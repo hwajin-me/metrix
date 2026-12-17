@@ -21,7 +21,7 @@ struct FailedSendTests {
     }
 
     @Test func failedTextAndFilesComeBack() async throws {
-        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "-a.txt")
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "-FailedSendTests.txt")
         try Data("a".utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let compose = ComposeViewModel()
@@ -58,7 +58,7 @@ struct FailedSendTests {
     }
 
     @Test func nothingComesBackAfterSignOut() async throws {
-        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "-a.txt")
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + "-FailedSendTests.txt")
         try Data("a".utf8).write(to: file)
         let compose = ComposeViewModel()
         compose.text = "hello"

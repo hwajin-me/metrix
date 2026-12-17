@@ -78,6 +78,8 @@ struct InMemoryMediaTests {
             let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
             while let url = enumerator?.nextObject() as? URL {
                 if url.path.contains("/com.apple.e5rt.e5bundlecache") { continue }
+                // Written by that suite, which runs in parallel.
+                if url.path.contains("FailedSendTests") { continue }
                 names.insert(url.path)
             }
         }
