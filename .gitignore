@@ -124,3 +124,8 @@ iOS/.derived/
 
 # App Store archives (scripts/release.sh)
 .release/
+
+## Etc
+.openidea/
+.serena
+.DS_Store
