@@ -1,6 +1,6 @@
 // MatrixService+Account.swift (this fork's overlay)
 //
-// The account's password and presence, which the SDK does not cover.
+// The account's password, presence and deletion, which the SDK does not cover.
 
 import Foundation
 import MatrixRustSDK
@@ -69,6 +69,44 @@ extension MatrixService {
                 throw MatrixHTTPError(status: 401, code: "", message: "The current password is not right.")
             }
         }
+    }
+
+    // MARK: Deletion
+
+    /// Whether the account can be deleted here, with its password. An account
+    /// that signs in through a web page is deleted there: upstream's Account
+    /// settings link to that page ("Delete Account" under Manage Account).
+    public func canDeleteAccountWithPassword() -> Bool {
+        guard let session = try? currentClient?.session() else { return false }
+        return session.oauthData == nil
+    }
+
+    /// Deactivates the account on its homeserver, which also asks it to erase
+    /// what it holds of it, then signs out here and removes the account's
+    /// data from this device. The server confirms with the password; nothing
+    /// is removed here unless it agreed.
+    public func deleteAccount(password: String) async throws {
+        guard let userId = userId() else { throw RoomToolError.unavailable }
+        let path = ["v3", "account", "deactivate"]
+        try await http { http in
+            var body: [String: Any] = ["erase": true]
+            guard case .challenge(let challenge) = try await http.send("POST", path, body: body) else { return }
+            guard challenge.flows.contains(["m.login.password"]) else {
+                throw MatrixHTTPError(
+                    status: 401, code: "", message: "This server wants a confirmation Plic cannot give. Delete the account on its website."
+                )
+            }
+            var auth: [String: Any] = [
+                "type": "m.login.password", "password": password,
+                "identifier": ["type": "m.id.user", "user": userId]
+            ]
+            auth["session"] = challenge.session
+            body["auth"] = auth
+            if case .challenge = try await http.send("POST", path, body: body) {
+                throw MatrixHTTPError(status: 401, code: "", message: "The password is not right.")
+            }
+        }
+        await logout()
     }
 
     // MARK: Presence

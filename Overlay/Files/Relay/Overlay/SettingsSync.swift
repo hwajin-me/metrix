@@ -232,7 +232,6 @@ enum OverlayAccountData {
     static func removeAll() {
         SettingsSync.shared.end()
         UserDefaults.standard.removeObject(forKey: PinnedOrder.storageKey)
-        CriticalAlerts.rooms = []
     }
 }
 

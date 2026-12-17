@@ -1,8 +1,8 @@
 diff --git a/Relay/RelayApp.swift b/Relay/RelayApp.swift
-index a11fb633b9711ac3e8384f81d6c2d310eae598af..a09baae820fbf91fd4b9cabd0c70ce4fd810a94a 100644
+index 8018b44d90d9e6038c31d11a549c65b41c74475f..5bf1925ba8b0b543b6c7715178bd14d49e7d9d09 100644
 --- a/Relay/RelayApp.swift
 +++ b/Relay/RelayApp.swift
-@@ -384,7 +384,10 @@ struct RelayApp: App {
+@@ -383,7 +383,10 @@ struct RelayApp: App {
      /// record, navigates to the target room, and stages the attachments in the
      /// compose bar for user review.
      private func checkForPendingShare() {
@@ -14,7 +14,7 @@ index a11fb633b9711ac3e8384f81d6c2d310eae598af..a09baae820fbf91fd4b9cabd0c70ce4f
          let shareId = share.id
          let idString = shareId.uuidString
  
-@@ -405,7 +408,11 @@ struct RelayApp: App {
+@@ -404,7 +407,11 @@ struct RelayApp: App {
  
          // Stage attachments in the compose bar for the target room.
          let draft = composeDraftStore.draft(for: share.roomId)
@@ -234,7 +234,7 @@ index 7f09bc60d3ae6b9abcb0c113c75c129abc3a793c..ba3e9529a92eefe6c3f7313d7ae9d66b
  }
  
 diff --git a/iOS/Plic/NotificationCoordinator.swift b/iOS/Plic/NotificationCoordinator.swift
-index cd4f4710f9be3b1e06072bd2722067f5d618a6b2..594b04c55201119508f634e87ddb284368d18d8b 100644
+index 75a8d3abd41e069d6befe3c5ecf04771b39881d9..842f227a3fef3c2fbcf2e7b04ee3d7860cdb6be6 100644
 --- a/iOS/Plic/NotificationCoordinator.swift
 +++ b/iOS/Plic/NotificationCoordinator.swift
 @@ -68,15 +68,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
@@ -276,7 +276,7 @@ index cd4f4710f9be3b1e06072bd2722067f5d618a6b2..594b04c55201119508f634e87ddb2843
      /// Asks for permission to notify, the first time only, and once it is
      /// given asks Apple for a device token so messages arrive with the app
      /// closed.
-@@ -254,6 +261,8 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
+@@ -253,6 +260,8 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
              await matrixService.restoreSession()
          }
          do {
@@ -327,89 +327,3 @@ index 9f36a2a15862b3acd4d28e421a7abb4576d30a48..1b47badc26658c6c4acc2ca6f93bbe8b
          }
          PendingShareStore.remove(id: share.id)
      }
-diff --git a/push-gateway/src/index.js b/push-gateway/src/index.js
-index 5d0a7335b71bb847e39b40b3004b486104c09a7f..04e585e29c35c6295fb1d2a25ba3302763c1bcda 100644
---- a/push-gateway/src/index.js
-+++ b/push-gateway/src/index.js
-@@ -37,9 +37,17 @@ function keyFor(environment, env) {
- /** A device token, as the app registers it: hexadecimal. */
- const DEVICE_TOKEN = /^[0-9a-f]{64,200}$/i;
- 
--/** More devices than one person has; the rest of a larger request is refused. */
-+/** More devices than one person has; a larger request is refused. */
- const MAX_DEVICES = 20;
- 
-+/** Apple was busy or out of reach: the homeserver is asked to try again. */
-+export class Undelivered extends Error {}
-+
-+/** Whether the same request may succeed in a moment. */
-+const isPassing = (result) => result.status === 429 || result.status >= 500 || result.reason === "ExpiredProviderToken";
-+
-+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-+
- function json(body, status = 200) {
-   return new Response(JSON.stringify(body), {
-     status,
-@@ -77,10 +85,13 @@ export function apnsRequest(notification) {
- /**
-  * Sends the notification to each device. Resolves to the push keys the
-  * homeserver should forget: Plic's own that Apple declares gone, and any
-- * that are not Plic's.
-+ * that are not Plic's. Throws when nothing was delivered but could be later;
-+ * after a partial delivery a second try would notify some devices twice.
-  */
--export async function notify(notification, env, send = sendToAPNs) {
--  const devices = notification.devices.slice(0, MAX_DEVICES);
-+export async function notify(notification, env, send = sendToAPNs, wait = pause) {
-+  const devices = notification.devices;
-+  let delivered = 0;
-+  let passing = 0;
-   const request = apnsRequest(notification);
-   const rejected = [];
-   if (!request) return rejected;
-@@ -92,15 +103,26 @@ export async function notify(notification, env, send = sendToAPNs) {
-       return;
-     }
-     const key = keyFor(environment, env);
--    const token = await providerToken(key);
--    const result = await send({ host: environment.host, deviceToken: pushkey, topic: env.APNS_TOPIC, token, ...request });
--    if (!result.ok) {
-+    let result;
-+    for (const delay of [0, 250, 1000]) {
-+      if (delay) await wait(delay);
-+      const token = await providerToken(key);
-+      result = await send({ host: environment.host, deviceToken: pushkey, topic: env.APNS_TOPIC, token, ...request })
-+        .catch(() => ({ ok: false, status: 503, reason: "Unreachable" }));
-+      if (result.ok || !isPassing(result)) break;
-+      if (result.status === 403) forgetProviderToken(key.keyId);
-+    }
-+    if (result.ok) {
-+      delivered += 1;
-+    } else {
-+      if (isPassing(result)) passing += 1;
-       // The reason only: no token, no room, nothing that identifies anyone.
-       console.log(`APNs ${result.status} ${result.reason ?? ""} (${device.app_id})`);
-       if (result.status === 403) forgetProviderToken(key.keyId);
-       if (result.gone) rejected.push(pushkey);
-     }
-   }));
-+  if (passing && !delivered) throw new Undelivered();
-   return rejected;
- }
- 
-@@ -124,6 +146,14 @@ export default {
-     if (!notification || !Array.isArray(notification.devices)) {
-       return json({ errcode: "M_BAD_JSON", error: "No notification devices" }, 400);
-     }
--    return json({ rejected: await notify(notification, env) });
-+    if (notification.devices.length > MAX_DEVICES) {
-+      return json({ errcode: "M_TOO_LARGE", error: `At most ${MAX_DEVICES} devices` }, 413);
-+    }
-+    try {
-+      return json({ rejected: await notify(notification, env) });
-+    } catch (error) {
-+      if (!(error instanceof Undelivered)) throw error;
-+      return json({ errcode: "M_UNKNOWN", error: "Apple's push service did not answer" }, 502);
-+    }
-   },
- };

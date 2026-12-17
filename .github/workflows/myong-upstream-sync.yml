@@ -4,7 +4,7 @@
 #   merge    Overlay/sync-upstream.sh merges upstream, replays our patches onto
 #            it and checks our settings, on the branch upstream-sync
 #   build    builds and tests that exact commit, without any token
-#   publish  moves main to it, and deploys the gateway
+#   publish  moves main to it
 #
 # If something does not fit, main stays as it is and a pull request from
 # upstream-sync says what. Fix it on that branch; the next run carries on from
@@ -151,10 +151,3 @@ jobs:
           fi
           [ "$PASSED" = true ]
 
-  gateway:
-    needs: [merge, publish]
-    if: ${{ !cancelled() && needs.publish.outputs.published == 'true' }}
-    uses: ./.github/workflows/myong-gateway.yml
-    with:
-      ref: ${{ needs.merge.outputs.sha }}
-    secrets: inherit

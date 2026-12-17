@@ -4,8 +4,8 @@
 // own server-managed encryption, and what its administrators get beyond the
 // Synapse Admin API. A server without them answers 404 and nothing shows.
 //
-// Not here: `us.myong.backfill`, which takes an application service's token
-// only, and opening a session as someone else.
+// Not here: what takes an application service's token only, and opening a
+// session as someone else.
 
 import Foundation
 import MatrixRustSDK

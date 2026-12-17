@@ -35,4 +35,4 @@ if [[ -n "$(git status --porcelain -- Overlay/Patches)" ]]; then
   git commit -qm "Refresh the overlay's patches for upstream $short"
 fi
 Overlay/overlay.py apply
-[[ "${1:-}" != "--build" ]] || Overlay/build.sh gateway ios test
+[[ "${1:-}" != "--build" ]] || Overlay/build.sh ios test

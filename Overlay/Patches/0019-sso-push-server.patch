@@ -1,0 +1,161 @@
+diff --git a/Relay/Views/Settings/SettingsNotificationsTab.swift b/Relay/Views/Settings/SettingsNotificationsTab.swift
+index 8983bb66f8017e5ba6d03bbcf050ca2d97ad8443..e50639e699f78417ef4f89357b6422cea3c20d11 100644
+--- a/Relay/Views/Settings/SettingsNotificationsTab.swift
++++ b/Relay/Views/Settings/SettingsNotificationsTab.swift
+@@ -136,6 +136,7 @@ struct SettingsNotificationsTab: View {
+                 NotificationPreviewSection()
+                 mentionsSection
+                 otherSection
++                PushServerSection()
+                 if !viewModel.roomsWithCustomSettings.isEmpty {
+                     customRoomsSection
+                 }
+diff --git a/RelayKit/Services/AuthenticationService.swift b/RelayKit/Services/AuthenticationService.swift
+index e3f88fb2be7d1d816a1ce4ef6a973aa0c62cf6d0..b341e36387b09a78ffe6c45d22cb70ee111919fb 100644
+--- a/RelayKit/Services/AuthenticationService.swift
++++ b/RelayKit/Services/AuthenticationService.swift
+@@ -564,6 +564,11 @@ final class AuthenticationService {
+ 
+         let loginDetails = await client.homeserverLoginDetails()
+         guard loginDetails.supportsOauthLogin() else {
++            // Overlay: a server without OAuth may still sign in through its
++            // single sign-on page (m.login.sso), in the same browser sheet.
++            if loginDetails.supportsSsoLogin() {
++                return try await finishSSOLogin(client: client, openURL: openURL)
++            }
+             activityLog?.log(
+                 category: .auth, severity: .warning, source: "AuthenticationService",
+                 summary: "Homeserver does not support OIDC",
+@@ -616,6 +621,36 @@ final class AuthenticationService {
+         return (clientProxy, session.userId)
+     }
+ 
++    /// Overlay: the legacy single sign-on flow. The server's page sends the
++    /// browser back to Plic's own URL scheme with a login token.
++    private func finishSSOLogin(
++        client: Client,
++        openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
++    ) async throws -> (ClientProxy, String) {
++        let handler = try await client.startSsoLogin(
++            redirectUrl: "\(OAuthClientIdentity.redirectScheme):/sso", idpId: nil
++        )
++        guard let url = URL(string: handler.url()), url.scheme == "https" else {
++            throw RelayError.oauthInvalidURL
++        }
++        activityLog?.log(
++            category: .auth, severity: .info, source: "AuthenticationService",
++            summary: "SSO login flow started"
++        )
++        let callbackURL = try await openURL(url)
++        try await handler.finish(callbackUrl: callbackURL.absoluteString)
++
++        let session = try client.session()
++        saveSession(session)
++        let clientProxy = try ClientProxy(client: client)
++        activityLog?.log(
++            category: .auth, severity: .info, source: "AuthenticationService",
++            summary: "SSO login succeeded",
++            metadata: ["userId": session.userId]
++        )
++        return (clientProxy, session.userId)
++    }
++
+     /// Clears the persisted session and local SDK data.
+     ///
+     /// Also invalidates the current session delegate so any lingering
+diff --git a/RelayKit/Services/MatrixService.swift b/RelayKit/Services/MatrixService.swift
+index 73697b995a7ad4c0503386e81b28a511d5c3b25d..7e8b82f61d166b14e0eba0227168e44baca4bd3a 100644
+--- a/RelayKit/Services/MatrixService.swift
++++ b/RelayKit/Services/MatrixService.swift
+@@ -374,6 +374,14 @@ public final class MatrixService: MatrixServiceProtocol {
+ 
+     /// Withdraws the pusher, so the device stops being woken for an
+     /// account that left it.
++    /// Overlay: withdraws this device's pusher when no push server is set,
++    /// whichever session registered it.
++    public func removePusher(pushkey: String, appId: String) async throws {
++        guard let client else { return }
++        try await client.deletePusher(identifiers: PusherIdentifiers(pushkey: pushkey, appId: appId))
++        registeredPusher = nil
++    }
++
+     private func removePusher() async {
+         guard let identifiers = registeredPusher else { return }
+         registeredPusher = nil
+diff --git a/iOS/Plic/PlicApp.swift b/iOS/Plic/PlicApp.swift
+index 1b47badc26658c6c4acc2ca6f93bbe8b3e990ccc..34af2916ab6d75098b08867f1f665566f99a7d14 100644
+--- a/iOS/Plic/PlicApp.swift
++++ b/iOS/Plic/PlicApp.swift
+@@ -34,6 +34,8 @@ struct PlicApp: App {
+     @State private var appLockWindows = AppLockWindows()
+     @AppStorage(AppLock.key) private var requireAuthentication = false
+     private let push = PushRegistration.shared
++    /// Overlay: the push gateway chosen in the Notifications settings.
++    @AppStorage(PushServer.storageKey) private var pushServer = ""
+     @AppStorage(NotificationPreview.key) private var notificationPreview = NotificationPreview.standard
+     @AppStorage("appearance.mode") private var appearanceMode: AppAppearance = .system
+     @Environment(\.scenePhase) private var scenePhase
+@@ -111,10 +113,27 @@ struct PlicApp: App {
+                 // the homeserver learns where to send notifications.
+                 .task(id: pusherRequest) {
+                     guard let pusherRequest else { return }
++                    guard let gatewayURL = pusherRequest.gatewayURL else {
++                        // Overlay: no push server chosen, so none may keep this
++                        // device's. Retried while offline: until the homeserver
++                        // agrees, the old gateway still gets notifications.
++                        for attempt in 1... {
++                            do {
++                                try await matrixService.removePusher(
++                                    pushkey: pusherRequest.deviceToken, appId: PushRegistration.appId
++                                )
++                                return
++                            } catch {
++                                try? await Task.sleep(for: .seconds(30 * min(attempt, 20)))
++                                if Task.isCancelled { return }
++                            }
++                        }
++                        return
++                    }
+                     try? await matrixService.registerPusher(
+                         pushkey: pusherRequest.deviceToken,
+                         appId: PushRegistration.appId,
+-                        gatewayURL: PushRegistration.gatewayURL,
++                        gatewayURL: gatewayURL,
+                         deviceName: UIDevice.current.name
+                     )
+                 }
+@@ -163,7 +182,10 @@ struct PlicApp: App {
+     private var pusherRequest: PusherRequest? {
+         guard case .loggedIn(let userId) = matrixService.authState,
+               let deviceToken = push.deviceToken else { return nil }
+-        return PusherRequest(userId: userId, deviceToken: deviceToken)
++        return PusherRequest(
++            userId: userId, deviceToken: deviceToken,
++            gatewayURL: PushServer.url(chosen: pushServer, builtIn: PushRegistration.gatewayURL)
++        )
+     }
+ 
+     /// The messages the icon badge counts, by conversation: the unread
+@@ -225,4 +247,5 @@ struct PlicApp: App {
+ private struct PusherRequest: Equatable {
+     let userId: String
+     let deviceToken: String
++    let gatewayURL: String?
+ }
+diff --git a/iOS/Plic/PushRegistration.swift b/iOS/Plic/PushRegistration.swift
+index 9da3a6a18efd20c6f2f8296b51913ade8b1f31d9..702c91d5c9fd6922234601903bec0e6cf3f607b6 100644
+--- a/iOS/Plic/PushRegistration.swift
++++ b/iOS/Plic/PushRegistration.swift
+@@ -22,9 +22,9 @@ final class PushRegistration {
+     /// The one the app delegate fills in and the app reads.
+     static let shared = PushRegistration()
+ 
+-    /// Plic's push gateway (`push-gateway/` in this repository), which
+-    /// passes the homeserver's notifications on to Apple.
+-    static let gatewayURL = "https://plic-push.dfmg.workers.dev/_matrix/push/v1/notify"
++    /// Overlay: no push gateway is built in. Notifications arrive with the
++    /// app closed only once one is set in the Notifications settings.
++    static let gatewayURL = ""
+ 
+     /// Tells the gateway which of Apple's servers holds the device token:
+     /// a debug build is signed for the sandbox, any other for production.

@@ -1,6 +1,6 @@
 // AccountSecuritySection.swift (this fork's overlay)
 //
-// Password and status, in the Account settings
+// Password, status, deleting the account and the privacy policy, in the Account settings
 // (Overlay/Patches/0012-account-forms.patch).
 
 import RelayInterface
@@ -12,9 +12,10 @@ struct AccountSecuritySection: View {
     @State private var change = PasswordChange.unavailable
     @State private var sheet: Sheet?
     @State private var isAdmin = false
+    @State private var canDelete = false
 
     private enum Sheet: String, Identifiable {
-        case password, status
+        case password, status, delete
         var id: String { rawValue }
     }
 
@@ -25,12 +26,14 @@ struct AccountSecuritySection: View {
                     switch sheet {
                     case .password: PasswordSheet()
                     case .status: StatusSheet()
+                    case .delete: DeleteAccountSheet()
                     }
                 }
                 .task {
                     guard let service = matrixService as? MatrixService else { return }
                     change = await service.passwordChange()
                     isAdmin = await service.isServerAdmin()
+                    canDelete = service.canDeleteAccountWithPassword()
                 }
             if change == .available {
                 Button("Change Password…") { sheet = .password }
@@ -41,6 +44,76 @@ struct AccountSecuritySection: View {
             }
         }
         if isAdmin { ServerAdminSection() }
+        Section {
+            if let policy = URL(string: OAuthClientIdentity.policyURI) {
+                Link("Privacy Policy", destination: policy)
+            }
+            if let support = URL(string: "support/", relativeTo: URL(string: OAuthClientIdentity.clientURI)) {
+                Link("Support", destination: support.absoluteURL)
+            }
+        }
+        if canDelete {
+            Section {
+                Button("Delete Account…", role: .destructive) { sheet = .delete }
+            } footer: {
+                Text("Your server deactivates the account for good and erases what it can. This cannot be undone.")
+            }
+        }
+    }
+}
+
+private struct DeleteAccountSheet: View {
+    @Environment(\.matrixService) private var matrixService
+    @Environment(\.dismiss) private var dismiss
+    @State private var password = ""
+    @State private var isConfirming = false
+    @State private var isWorking = false
+    @State private var failure: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField("Password", text: $password).textContentType(.password)
+                } footer: {
+                    Text("Your account is deactivated on your server: nobody can sign in to it again, and the ID cannot be used again. The server erases your profile, and your messages for people who join later. Messages others already have stay with them. Plic then removes everything of this account from this device.")
+                }
+                if let failure { Section { Text(failure).foregroundStyle(.red) } }
+            }
+            .formStyle(.grouped)
+            .disabled(isWorking)
+            .navigationTitle("Delete Account")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Delete", role: .destructive) { isConfirming = true }
+                        .disabled(password.isEmpty || isWorking)
+                }
+            }
+            .confirmationDialog("Delete this account for good?", isPresented: $isConfirming, titleVisibility: .visible) {
+                Button("Delete Account", role: .destructive) { delete() }
+            } message: {
+                Text("This cannot be undone.")
+            }
+        }
+        .interactiveDismissDisabled(isWorking)
+        .sheetFrame(width: 420, height: 340)
+    }
+
+    private func delete() {
+        isWorking = true
+        failure = nil
+        Task {
+            defer { isWorking = false }
+            do {
+                guard let service = matrixService as? MatrixService else { throw RoomToolError.unavailable }
+                try await service.deleteAccount(password: password)
+                password = ""
+                dismiss()
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
     }
 }
 

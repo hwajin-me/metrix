@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Overlay/build.sh: lay the overlay over upstream and build from the result.
 #
-#   Overlay/build.sh [ios] [mac] [gateway]   build those, unsigned (default: all)
+#   Overlay/build.sh [ios] [mac]             build those, unsigned (default: both)
 #   Overlay/build.sh test                    the Mac build, then its unit tests
 #   Overlay/build.sh prepare                 only make Overlay/.tree and its
 #                                            projects, to open in Xcode:
@@ -39,7 +39,6 @@ ios() {
 
 ./overlay.py apply
 entitle() { # entitlement, its value: true, or a string
-  # Not PlistBuddy: the gateway is built on Linux as well.
   python3 - "$1" "$2" <<'PY'
 import plistlib, sys
 path, (key, value) = ".tree/Relay/Relay.entitlements", sys.argv[1:]
@@ -54,12 +53,10 @@ PY
     's/^( +)com\.apple\.developer\.usernotifications\.time-sensitive: true\n/$&$1$ENV{key}: $ENV{value}\n/m' .tree/iOS/project.yml
   grep -qF "$1: $2" .tree/iOS/project.yml || { echo "iOS/project.yml has no place for $1" >&2; exit 1; }
 }
-[[ "$(./overlay.py value CRITICAL_ALERTS)" != YES ]] \
-  || entitle com.apple.developer.usernotifications.critical-alerts true
 # shellcheck disable=SC2016 # Xcode fills these in.
 [[ "$(./overlay.py value ICLOUD_SYNC)" != YES ]] \
   || entitle com.apple.developer.ubiquity-kvstore-identifier '$(TeamIdentifierPrefix)$(CFBundleIdentifier)'
-[[ $# -gt 0 ]] || set -- ios mac gateway
+[[ $# -gt 0 ]] || set -- ios mac
 for target in "$@"; do
   case "$target" in
     prepare) ios ;;
@@ -82,11 +79,6 @@ for target in "$@"; do
       export TEST_RUNNER_CFFIXED_USER_HOME="$home"
       build mac-test -project .tree/Relay.xcodeproj -scheme Relay \
         -destination 'platform=macOS' -configuration Debug test ;;
-    gateway)
-      echo "==> gateway"
-      (cd .tree/push-gateway && npm test --silent > "$LOGS/gateway.log" 2>&1) \
-        || { tail -40 "$LOGS/gateway.log" >&2; exit 1; }
-      echo "gateway tests pass" ;;
     *) sed -n '2,14p' "${BASH_SOURCE[0]}"; exit 2 ;;
   esac
 done
