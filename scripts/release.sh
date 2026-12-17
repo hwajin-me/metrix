@@ -32,9 +32,9 @@ build="${BUILD_NUMBER:-$(date -u +%Y%m%d%H%M%S)}"
 [[ "$build" =~ ^[0-9]+$ ]] || { echo "BUILD_NUMBER must be a number" >&2; exit 1; }
 
 command -v xcodegen >/dev/null || { echo "xcodegen is required: brew install xcodegen" >&2; exit 1; }
-(cd iOS && xcodegen generate --quiet)
 out="$PWD/.release/$version-$build"
 [[ ! -e "$out" ]] || { echo "$out exists already; set another BUILD_NUMBER" >&2; exit 1; }
+(cd iOS && xcodegen generate --quiet)
 mkdir -p "$out"
 destination="export"
 ! $upload || destination="upload"
@@ -60,12 +60,12 @@ archive() { # name, then xcodebuild arguments
   xcodebuild archive "$@" -configuration Release -archivePath "$out/$name.xcarchive" \
     -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" \
     MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build" > "$log" 2>&1 \
-    || { grep -E ': error: |^error: ' "$log" | sort -u | tail -20 >&2; echo "the log is $log" >&2; exit 1; }
+    || { grep -E ': error: |^error: ' "$log" | sort -u | tail -20 >&2 || true; echo "the log is $log" >&2; exit 1; }
   # The system's tools first: packaging runs /usr/bin/rsync, which fails when
   # it finds another rsync (Homebrew's) on the PATH to talk to.
   PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" xcodebuild -exportArchive -archivePath "$out/$name.xcarchive" -exportPath "$out/$name" \
     -exportOptionsPlist "$out/ExportOptions.plist" -allowProvisioningUpdates > "$out/$name-export.log" 2>&1 \
-    || { grep -E 'error|Error' "$out/$name-export.log" | sort -u | tail -20 >&2; echo "the log is $out/$name-export.log" >&2; exit 1; }
+    || { grep -E 'error|Error' "$out/$name-export.log" | sort -u | tail -20 >&2 || true; echo "the log is $out/$name-export.log" >&2; exit 1; }
   echo "$name: $destination done ($out/$name)"
 }
 

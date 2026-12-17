@@ -22,7 +22,7 @@ WORK="$(mktemp -d)"
 SYMBOLS="$REPO/.symbols"
 trap 'rm -rf "$WORK"' EXIT
 
-TEAM="${DEVELOPMENT_TEAM:-$(sed -n 's/^DEVELOPMENT_TEAM *= *//p' Secrets.xcconfig 2>/dev/null | head -1)}"
+TEAM="${DEVELOPMENT_TEAM:-$(sed -n 's/^DEVELOPMENT_TEAM *= *//p' Secrets.xcconfig 2>/dev/null | head -1 || true)}"
 [[ "$TEAM" =~ ^[A-Z0-9]{10}$ ]] || { echo "FAIL: set DEVELOPMENT_TEAM (Secrets.xcconfig or the environment)"; exit 1; }
 
 VERSION=$(grep -m1 -oE 'MARKETING_VERSION = [0-9.]+' Metrix.xcodeproj/project.pbxproj | sed 's/.*= //')
