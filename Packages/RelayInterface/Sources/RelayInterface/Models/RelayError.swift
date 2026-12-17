@@ -139,7 +139,7 @@ public enum RelayError: LocalizedError, Sendable {
         case .sessionExpired:
             "Session Expired"
         case .oauthNotSupported:
-            "OAuth Not Supported"
+            "Browser Sign-In Not Supported"
         case .oauthInvalidURL:
             "Invalid OAuth URL"
         case .syncFailed:
@@ -202,7 +202,7 @@ public enum RelayError: LocalizedError, Sendable {
         case .sessionExpired:
             "Your session's authentication token could not be refreshed. Please sign in again."
         case .oauthNotSupported:
-            "This homeserver does not support OAuth login."
+            "This homeserver does not support signing in through a browser (OAuth or single sign-on)."
         case .oauthInvalidURL:
             "The OAuth login URL was invalid."
         case .syncFailed(let reason):

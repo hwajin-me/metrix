@@ -1,0 +1,278 @@
+// SettingsSync.swift
+//
+// Keeps settings the same on a person's devices, through iCloud's key-value
+// store. Rooms, spaces, pins and tags
+// themselves come from the Matrix server; this carries what Metrix keeps beside
+// them. Off until turned on: what is in it leaves the device. Never in it:
+// passwords, tokens, keys, messages, and the app lock, which is one device's.
+
+import CryptoKit
+import Foundation
+import Observation
+import RelayInterface
+import RelayKit
+import SwiftUI
+
+/// What the sync needs of iCloud's store, so tests need no iCloud.
+protocol SettingsCloud: AnyObject {
+    func value(_ key: String) -> Any?
+    func put(_ value: Any, _ key: String)
+    func delete(_ key: String)
+    /// - Returns: False when this build was not signed for iCloud.
+    @discardableResult func flush() -> Bool
+    var keys: [String] { get }
+}
+
+extension NSUbiquitousKeyValueStore: SettingsCloud {
+    func value(_ key: String) -> Any? { object(forKey: key) }
+    func put(_ value: Any, _ key: String) { set(value, forKey: key) }
+    func delete(_ key: String) { removeObject(forKey: key) }
+    func flush() -> Bool { synchronize() }
+    var keys: [String] { Array(dictionaryRepresentation.keys) }
+}
+
+/// The account last used on any of the person's devices, to fill in the
+/// sign-in page of a new one.
+struct KnownAccount: Equatable {
+    let userId: String
+    let homeserver: String
+}
+
+@Observable
+final class SettingsSync {
+    static let shared = SettingsSync()
+
+    static let enabledKey = "settingsSync.isOn"
+    private static let accountKey = "account"
+    /// iCloud holds 1 MB for an app, and all of it stops when that is full.
+    private static let largestValue = 200_000
+
+    /// Settings of the person, the same for every account.
+    static let general = [
+        "roomSortOrder", "roomSortDirection", "roomTypeFilter", "showArchivedRooms", PinnedStyle.storageKey,
+        EncryptionWarnings.storageKey, "appearance.mode", MessageBubbleStyle.key, ConversationGround.Depth.key,
+        ConversationGround.FieldDepth.key, ConversationGround.BarShadow.key, "behavior.alwaysLoadNewest",
+        "behavior.animateGIFs", "behavior.showMembershipEvents", "behavior.showStateEvents", LinkPreviewSetting.key,
+        "safety.mediaPreviewMode", "safety.sendReadReceipts", "safety.sendTypingNotifications", NotificationPreview.key
+    ]
+    /// Settings keyed by room IDs, which belong to one account.
+    static let perAccount = [PinnedOrder.storageKey, RoomBehaviorStore.storageKey]
+
+    private(set) var isOn: Bool
+    /// Whether this build may use iCloud.
+    private(set) var isAvailable = true
+
+    @ObservationIgnored private let cloud: any SettingsCloud
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var account: KnownAccount?
+    /// What both sides had when they last agreed, by key.
+    @ObservationIgnored private var agreed: [String: NSObject] = [:]
+    @ObservationIgnored private var observers: [any NSObjectProtocol] = []
+    @ObservationIgnored private var pending: Task<Void, Never>?
+
+    init(cloud: any SettingsCloud = NSUbiquitousKeyValueStore.default, defaults: UserDefaults = .standard) {
+        self.cloud = cloud
+        self.defaults = defaults
+        isOn = defaults.bool(forKey: Self.enabledKey)
+        isAvailable = cloud.flush()
+    }
+
+    /// Called whenever someone is signed in. The account's own settings only
+    /// travel between devices with that account.
+    func begin(account: KnownAccount) {
+        guard account != self.account else { return }
+        self.account = account
+        observe()
+        if isOn { agree() }
+    }
+
+    /// Called at sign-out, before the account's settings are cleared here: that
+    /// is not a change to pass on.
+    func end() {
+        pending?.cancel()
+        pending = nil
+        account = nil
+        agreed = [:]
+    }
+
+    func turn(on value: Bool) {
+        isOn = value
+        defaults.set(value, forKey: Self.enabledKey)
+        pending?.cancel()
+        if value { agree() } else { agreed = [:] }
+    }
+
+    /// Takes everything out of iCloud, for the other devices as well.
+    func erase() {
+        turn(on: false)
+        // Those of accounts used before, too: the store holds nothing else.
+        for key in cloud.keys { cloud.delete(key) }
+        cloud.flush()
+    }
+
+    /// For the sign-in page. Reading what the person's other devices left
+    /// sends nothing.
+    func knownAccount() -> KnownAccount? {
+        cloud.flush()
+        guard let value = cloud.value(Self.accountKey) as? [String: String], let userId = value["userId"],
+              let homeserver = value["homeserver"], userId.hasPrefix("@"),
+              URL(string: homeserver)?.scheme == "https" else { return nil }
+        return KnownAccount(userId: userId, homeserver: homeserver)
+    }
+
+    // MARK: - Agreeing
+
+    /// Where the sides differ iCloud wins, as it holds the choice made last
+    /// on the devices in use. What it lacks comes from here.
+    private func agree() {
+        cloud.flush()
+        pull()
+        push()
+    }
+
+    /// - Parameter keys: The changed keys of the store, or nil for all.
+    func pull(_ keys: Set<String>? = nil) {
+        guard isOn, account != nil else { return }
+        for (local, remote) in mapped where keys?.contains(remote) ?? true {
+            guard let value = cloud.value(remote) as? NSObject, Self.isSetting(value) else { continue }
+            agreed[local] = value
+            guard defaults.object(forKey: local) as? NSObject != value else { continue }
+            defaults.set(value, forKey: local)
+            if local == RoomBehaviorStore.storageKey, defaults === UserDefaults.standard { RoomBehaviorStore.shared.reload() }
+        }
+    }
+
+    func push() {
+        guard isOn, let account else { return }
+        var didChange = false
+        for (local, remote) in mapped {
+            // A setting never touched here has nothing to say.
+            guard let value = defaults.object(forKey: local) as? NSObject, value != agreed[local],
+                  Self.isSetting(value), Self.size(value) < Self.largestValue else { continue }
+            agreed[local] = value
+            cloud.put(value, remote)
+            didChange = true
+        }
+        let known = ["userId": account.userId, "homeserver": account.homeserver]
+        if cloud.value(Self.accountKey) as? [String: String] != known {
+            cloud.put(known, Self.accountKey)
+            didChange = true
+        }
+        if didChange { cloud.flush() }
+    }
+
+    private var mapped: [(local: String, remote: String)] {
+        Self.general.map { ($0, $0) } + Self.perAccount.compactMap { key in cloudKey(key).map { (key, $0) } }
+    }
+
+    /// A key of iCloud's store has 64 bytes at most, and a user ID up to 255.
+    private func cloudKey(_ key: String) -> String? {
+        guard let account else { return nil }
+        let hash = SHA256.hash(data: Data(account.userId.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return "\(hash).\(key)"
+    }
+
+    /// Only the kinds of value a setting has.
+    private static func isSetting(_ value: NSObject) -> Bool { value is NSString || value is NSNumber || value is NSData }
+
+    private static func size(_ value: NSObject) -> Int {
+        (value as? String)?.utf8.count ?? (value as? Data)?.count ?? 8
+    }
+
+    private func observe() {
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.pushSoon() }
+            },
+            center.addObserver(
+                forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification, object: nil, queue: .main
+            ) { [weak self] note in
+                let reason = note.userInfo?[NSUbiquitousKeyValueStoreChangeReasonKey] as? Int
+                let keys = note.userInfo?[NSUbiquitousKeyValueStoreChangedKeysKey] as? [String]
+                MainActor.assumeIsolated { self?.changed(reason: reason, keys: keys) }
+            }
+        ]
+    }
+
+    func changed(reason: Int?, keys: [String]?) {
+        switch reason {
+        case NSUbiquitousKeyValueStoreAccountChange:
+            // Someone else's iCloud: it must neither change this device nor
+            // take its settings, unless the person says so again.
+            turn(on: false)
+        case NSUbiquitousKeyValueStoreQuotaViolationChange:
+            return
+        case NSUbiquitousKeyValueStoreInitialSyncChange:
+            // The first download on this device. What was written before it has
+            // been thrown away, so what iCloud lacks has to be sent again.
+            agreed = [:]
+            pull()
+            push()
+        default:
+            pull(keys.map(Set.init))
+        }
+    }
+
+    /// Sliders and the like change many times a second.
+    private func pushSoon() {
+        guard isOn, account != nil else { return }
+        pending?.cancel()
+        pending = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.push()
+        }
+    }
+}
+
+/// What this fork keeps on the device that belongs to the account.
+enum OverlayAccountData {
+    static func removeAll() {
+        SettingsSync.shared.end()
+        UserDefaults.standard.removeObject(forKey: PinnedOrder.storageKey)
+    }
+}
+
+/// On the list of rooms, which is on screen whenever someone is signed in.
+private struct SyncsSettings: ViewModifier {
+    @Environment(\.matrixService) private var matrixService
+
+    func body(content: Content) -> some View {
+        content.task(id: matrixService.userId()) {
+            guard let service = matrixService as? MatrixService, let account = service.knownAccount() else { return }
+            SettingsSync.shared.begin(account: KnownAccount(userId: account.userId, homeserver: account.homeserver))
+        }
+    }
+}
+
+extension View {
+    func syncsSettings() -> some View { modifier(SyncsSettings()) }
+}
+
+/// In the Behavior settings.
+struct SettingsSyncSection: View {
+    private var sync = SettingsSync.shared
+    @State private var confirmsErase = false
+
+    var body: some View {
+        Section {
+            Toggle("Sync Settings with iCloud", isOn: Binding(get: { sync.isOn }, set: { sync.turn(on: $0) }))
+                .disabled(!sync.isAvailable && !sync.isOn)
+            Button("Remove Settings from iCloud…", role: .destructive) { confirmsErase = true }
+                .disabled(!sync.isAvailable)
+                .confirmationDialog("Remove Metrix's settings from iCloud?", isPresented: $confirmsErase, titleVisibility: .visible) {
+                    Button("Remove", role: .destructive) { sync.erase() }
+                } message: {
+                    Text("Your devices keep the settings they have. A device that still syncs puts its own back.")
+                }
+        } header: {
+            Text("iCloud")
+        } footer: {
+            Text(sync.isAvailable
+                 ? "Your conversation list, pins' order, per-room behavior, appearance and other settings stay the same on your devices, and a new device knows your Matrix ID and server. Turn this on on each device that is signed in to your iCloud account. The IDs of rooms are part of this. Passwords, keys and messages are not."
+                 : "This build of Metrix was not signed for iCloud.")
+        }
+    }
+}

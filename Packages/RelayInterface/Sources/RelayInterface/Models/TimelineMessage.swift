@@ -349,7 +349,7 @@ public struct TimelineMessage: Identifiable, Sendable, Equatable {
     /// user. A receipt moves forward, so these name who has read this far.
     public var readByUserIds: [String]
 
-    /// A shared place. Plic shows it as text and an Open in Maps button:
+    /// A shared place. Metrix shows it as text and an Open in Maps button:
     /// drawing a map would send the coordinates to a tile server unasked.
     public struct Location: Sendable, Equatable {
         /// The `geo:` URI as sent.

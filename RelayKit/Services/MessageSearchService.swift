@@ -16,7 +16,7 @@ import Foundation
 import os
 import RelayInterface
 
-private let logger = Logger(subsystem: "im.plic", category: "MessageSearch")
+private let logger = Logger(subsystem: "us.myong.metrix", category: "MessageSearch")
 
 /// Full-text message search over the SDK's local store of decrypted events.
 ///
@@ -141,7 +141,7 @@ final class MessageSearchService: MessageSearchServiceProtocol {
         AuthenticationService.invalidateSearchIndexStamp()
         logger.error("Search index unreadable; scheduled for rebuild on next launch")
         return RelayError.searchFailed(
-            "The message index could not be opened. Plic will rebuild it the next time it starts, "
+            "The message index could not be opened. Metrix will rebuild it the next time it starts, "
             + "and search will work again after that."
         )
     }

@@ -14,7 +14,7 @@
 
 /// A page the homeserver can host for managing the signed-in account.
 ///
-/// Mirrors the subset of the SDK's `AccountManagementAction` that Plic uses.
+/// Mirrors the subset of the SDK's `AccountManagementAction` that Metrix uses.
 /// Declared here rather than re-exported because this package deliberately has
 /// no SDK dependency — that is what lets Xcode previews import it without
 /// loading the Rust binary. ``MatrixService`` translates between the two.

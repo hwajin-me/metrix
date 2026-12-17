@@ -18,7 +18,7 @@ import os
 import RelayInterface
 import Synchronization
 
-private let logger = Logger(subsystem: "im.plic", category: "Authentication")
+private let logger = Logger(subsystem: "us.myong.metrix", category: "Authentication")
 
 /// Outcome of an attempt to restore a previously saved session.
 ///
@@ -66,7 +66,7 @@ enum RestoreOutcome {
 /// the service to AppKit or AuthenticationServices.
 /// Thrown when the Keychain will not supply the local store key.
 ///
-/// Plic stores nothing unencrypted, so without the key it stores nothing: no
+/// Metrix stores nothing unencrypted, so without the key it stores nothing: no
 /// client is built at all.
 struct KeychainUnavailableError: Error {}
 
@@ -76,7 +76,7 @@ struct InsecureHomeserverError: LocalizedError {
     let homeserver: String
 
     var errorDescription: String? {
-        "\(homeserver) is not an https server. Plic only signs in over https."
+        "\(homeserver) is not an https server. Metrix only signs in over https."
     }
 }
 
@@ -202,7 +202,7 @@ final class AuthenticationService {
     /// never the key itself. It only has to answer "same key or not".
     private static func searchIndexFingerprint(of password: String) -> String {
         var hasher = SHA256()
-        hasher.update(data: Data("im.plic.search-index.key-check.v1".utf8))
+        hasher.update(data: Data("us.myong.metrix.search-index.key-check.v1".utf8))
         hasher.update(data: Data(password.utf8))
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
@@ -306,11 +306,11 @@ final class AuthenticationService {
             // their summaries current only when told to.
             .threadsEnabled(true, subscriptions: false)
             // MSC4153: only send room keys to devices signed by their owner's
-            // published identity. Element switches this on in October 2026; Plic
+            // published identity. Element switches this on in October 2026; Metrix
             // ships it on from the start, so an unverified device never receives
             // keys rather than receiving them until a deadline passes.
             .roomKeyRecipientStrategy(.identityBasedStrategy)
-            .userAgent("Plic")
+            .userAgent("Metrix")
             .setSessionDelegate(sessionDelegate)
 
         #if os(iOS)
@@ -371,7 +371,7 @@ final class AuthenticationService {
 
         #if os(iOS)
         // On iPhone and iPad the keychain outlives the app: deleted and
-        // installed again, Plic finds the session but not the stores that
+        // installed again, Metrix finds the session but not the stores that
         // held its encryption keys. Restored, the session would run without
         // them, a device the user's others no longer trust. It is signed out
         // instead, as far as the server can be reached, and forgotten; the
@@ -518,7 +518,7 @@ final class AuthenticationService {
         try await client.login(
             username: username,
             password: password,
-            initialDeviceName: "Plic",
+            initialDeviceName: "Metrix",
             deviceId: nil
         )
 
@@ -552,6 +552,7 @@ final class AuthenticationService {
     ///   user cancels.
     func startOAuthLogin(
         homeserver: String,
+        prompt: OAuthPrompt? = nil,
         openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
     ) async throws -> (ClientProxy, String) {
         Self.resetLocalSessionData()
@@ -563,6 +564,11 @@ final class AuthenticationService {
 
         let loginDetails = await client.homeserverLoginDetails()
         guard loginDetails.supportsOauthLogin() else {
+            // a server without OAuth may still sign in through its
+            // single sign-on page (m.login.sso), in the same browser sheet.
+            if loginDetails.supportsSsoLogin() {
+                return try await finishSSOLogin(client: client, openURL: openURL)
+            }
             activityLog?.log(
                 category: .auth, severity: .warning, source: "AuthenticationService",
                 summary: "Homeserver does not support OIDC",
@@ -572,7 +578,7 @@ final class AuthenticationService {
         }
 
         let oauthConfig = OAuthConfiguration(
-            clientName: "Plic",
+            clientName: "Metrix",
             redirectUri: OAuthClientIdentity.redirectURI,
             clientUri: OAuthClientIdentity.clientURI,
             logoUri: OAuthClientIdentity.logoURI,
@@ -583,7 +589,7 @@ final class AuthenticationService {
 
         let authData = try await client.urlForOauth(
             oauthConfiguration: oauthConfig,
-            prompt: nil,
+            prompt: prompt,
             loginHint: nil,
             deviceId: nil,
             additionalScopes: nil
@@ -610,6 +616,36 @@ final class AuthenticationService {
         activityLog?.log(
             category: .auth, severity: .info, source: "AuthenticationService",
             summary: "OAuth login succeeded",
+            metadata: ["userId": session.userId]
+        )
+        return (clientProxy, session.userId)
+    }
+
+    /// the legacy single sign-on flow. The server's page sends the
+    /// browser back to Metrix's own URL scheme with a login token.
+    private func finishSSOLogin(
+        client: Client,
+        openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
+    ) async throws -> (ClientProxy, String) {
+        let handler = try await client.startSsoLogin(
+            redirectUrl: "\(OAuthClientIdentity.redirectScheme):/sso", idpId: nil
+        )
+        guard let url = URL(string: handler.url()), url.scheme == "https" else {
+            throw RelayError.oauthInvalidURL
+        }
+        activityLog?.log(
+            category: .auth, severity: .info, source: "AuthenticationService",
+            summary: "SSO login flow started"
+        )
+        let callbackURL = try await openURL(url)
+        try await handler.finish(callbackUrl: callbackURL.absoluteString)
+
+        let session = try client.session()
+        saveSession(session)
+        let clientProxy = try ClientProxy(client: client)
+        activityLog?.log(
+            category: .auth, severity: .info, source: "AuthenticationService",
+            summary: "SSO login succeeded",
             metadata: ["userId": session.userId]
         )
         return (clientProxy, session.userId)
@@ -650,7 +686,7 @@ final class AuthenticationService {
     }
     #endif
 
-    private func saveSession(_ session: Session) {
+    func saveSession(_ session: Session) {
         let stored = StoredSession(
             accessToken: session.accessToken,
             refreshToken: session.refreshToken,

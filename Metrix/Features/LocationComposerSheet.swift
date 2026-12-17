@@ -1,0 +1,108 @@
+// LocationComposerSheet.swift
+//
+// Shows where the device is and sends it once, when asked. The place is read
+// only while this sheet is open.
+
+import CoreLocation
+import MapKit
+import RelayInterface
+import RelayKit
+import SwiftUI
+
+struct LocationComposerSheet: View {
+    let onSend: (_ geoURI: String, _ description: String?) async throws -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var location: CLLocation?
+    /// Updates stop while the device stays put, so an old place is still right.
+    @State private var isStationary = false
+    @State private var caption = ""
+    @State private var failure: String?
+    @State private var isSending = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                if let location {
+                    Map(initialPosition: .region(MKCoordinateRegion(
+                        center: location.coordinate, latitudinalMeters: 600, longitudinalMeters: 600
+                    ))) {
+                        Marker("You", coordinate: location.coordinate)
+                    }
+                    .clipShape(.rect(cornerRadius: 16))
+                    TextField("Add a description", text: $caption)
+                        .textFieldStyle(.roundedBorder)
+                } else if failure == nil {
+                    ProgressView("Finding where you are…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                if let failure {
+                    ContentUnavailableView("Location", systemImage: "location.slash", description: Text(failure))
+                }
+            }
+            .padding()
+            .navigationTitle("Send Location")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Send", action: send).disabled(location == nil || isSending)
+                }
+            }
+        }
+        .sheetFrame(width: 340, height: 420)
+        .task { await locate() }
+    }
+
+    private func locate() async {
+        #if os(macOS)
+        let manager = CLLocationManager()
+        manager.requestWhenInUseAuthorization()
+        defer { withExtendedLifetime(manager) {} }
+        #else
+        let session = CLServiceSession(authorization: .whenInUse)
+        defer { session.invalidate() }
+        #endif
+        do {
+            for try await update in CLLocationUpdate.liveUpdates() {
+                if update.authorizationDenied || update.authorizationDeniedGlobally || update.authorizationRestricted {
+                    location = nil
+                    failure = "Metrix may not use your location. You can allow it in the system's privacy settings."
+                    return
+                }
+                isStationary = update.stationary
+                // The first may be one the system kept from earlier.
+                guard let found = update.location, found.horizontalAccuracy >= 0,
+                      found.timestamp.timeIntervalSinceNow > -30 else { continue }
+                // Followed until the sheet closes, so what is sent is where
+                // the device is when Send is pressed.
+                location = found
+            }
+        } catch is CancellationError {
+        } catch {
+            if location == nil { failure = error.localizedDescription }
+        }
+    }
+
+    private func send() {
+        guard let location else { return }
+        guard isStationary || location.timestamp.timeIntervalSinceNow > -60 else {
+            // Too old to call where the device is: wait for the next one.
+            self.location = nil
+            return
+        }
+        isSending = true
+        let text = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            defer { isSending = false }
+            do {
+                try await onSend(GeoURI.string(
+                    latitude: location.coordinate.latitude, longitude: location.coordinate.longitude,
+                    accuracy: location.horizontalAccuracy
+                ), text.isEmpty ? nil : text)
+                dismiss()
+            } catch {
+                failure = error.localizedDescription
+            }
+        }
+    }
+}

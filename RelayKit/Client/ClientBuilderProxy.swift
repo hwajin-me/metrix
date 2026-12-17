@@ -225,7 +225,7 @@ public final class ClientBuilderProxy: @unchecked Sendable {
     /// Enables the local message search index.
     ///
     /// Without this the SDK indexes nothing and every search returns an empty
-    /// iterator — which is what Plic did before, while appearing to search.
+    /// iterator — which is what Metrix did before, while appearing to search.
     ///
     /// The index holds the **plaintext** of decrypted messages. Storing it
     /// without a password would undo end-to-end encryption on disk: anything
@@ -249,7 +249,7 @@ public final class ClientBuilderProxy: @unchecked Sendable {
 
     /// Chooses which of a recipient's devices may receive room keys.
     ///
-    /// Plic passes ``CollectStrategy/identityBasedStrategy``, the strategy
+    /// Metrix passes ``CollectStrategy/identityBasedStrategy``, the strategy
     /// [MSC4153](https://github.com/matrix-org/matrix-doc/pull/4153) recommends
     /// and the one Element runs in its "exclude insecure devices" mode: keys go
     /// only to devices signed by their owner's published identity. A user who

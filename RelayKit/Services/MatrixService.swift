@@ -33,7 +33,7 @@ import Synchronization
 // swiftlint:disable:next type_body_length
 public final class MatrixService: MatrixServiceProtocol {
 
-    public private(set) var authState: AuthState = .unknown
+    public internal(set) var authState: AuthState = .unknown
     public var syncState: SyncState { syncManager.syncState }
     public var rooms: [RelayInterface.RoomSummary] { roomListManager.rooms }
     public var spaces: [RelayInterface.RoomSummary] { spaceListManager.spaces }
@@ -96,7 +96,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     // MARK: - Private State
 
-    private var client: ClientProxy?
+    var client: ClientProxy?
     private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var timelineViewModels: [String: TimelineViewModel] = [:]
 
@@ -120,7 +120,7 @@ public final class MatrixService: MatrixServiceProtocol {
     // MARK: - Sub-Services
 
     private let networkMonitor = NetworkMonitor()
-    private let auth: AuthenticationService
+    let auth: AuthenticationService
     private let syncManager: SyncManager
     private let roomListManager = RoomListManager()
     private let spaceListManager = SpaceListManager()
@@ -297,10 +297,19 @@ public final class MatrixService: MatrixServiceProtocol {
         homeserver: String,
         openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
     ) async throws {
+        try await startOAuthLogin(homeserver: homeserver, prompt: nil, openURL: openURL)
+    }
+
+    func startOAuthLogin(
+        homeserver: String,
+        prompt: OAuthPrompt?,
+        openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
+    ) async throws {
         authState = .loggingIn
         do {
             let (newClient, userId) = try await auth.startOAuthLogin(
                 homeserver: homeserver,
+                prompt: prompt,
                 openURL: openURL
             )
             client = newClient
@@ -351,7 +360,7 @@ public final class MatrixService: MatrixServiceProtocol {
     public func registerPusher(pushkey: String, appId: String, gatewayURL: String, deviceName: String) async throws {
         guard let client else { return }
         let identifiers = PusherIdentifiers(pushkey: pushkey, appId: appId)
-        let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Plic"
+        let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Metrix"
         try await client.setPusher(
             identifiers: identifiers,
             kind: .http(data: HttpPusherData(url: gatewayURL, format: .eventIdOnly, defaultPayload: nil)),
@@ -365,6 +374,14 @@ public final class MatrixService: MatrixServiceProtocol {
 
     /// Withdraws the pusher, so the device stops being woken for an
     /// account that left it.
+    /// withdraws this device's pusher when no push server is set,
+    /// whichever session registered it.
+    public func removePusher(pushkey: String, appId: String) async throws {
+        guard let client else { return }
+        try await client.deletePusher(identifiers: PusherIdentifiers(pushkey: pushkey, appId: appId))
+        registeredPusher = nil
+    }
+
     private func removePusher() async {
         guard let identifiers = registeredPusher else { return }
         registeredPusher = nil
@@ -722,7 +739,7 @@ public final class MatrixService: MatrixServiceProtocol {
     /// Returns the client proxy, or `nil` with a logged warning if not available.
     ///
     /// Use in non-throwing methods where a nil client indicates an unexpected state.
-    private var currentClient: ClientProxy? {
+    var currentClient: ClientProxy? {
         guard let client else {
             _activityLog.log(
                 category: .auth, severity: .warning, source: "MatrixService",
@@ -1129,6 +1146,13 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func markAsRead(roomId: String, sendPublicReceipt: Bool) async {
         guard let room = room(id: roomId) else { return }
+
+        // Reading a room ends a mark as unread (MSC2867), as Element and
+        // Messages do.
+        if let summary = rooms.first(where: { $0.id == roomId }), summary.isMarkedUnread {
+            summary.isMarkedUnread = false
+            try? await room.setUnreadFlag(newValue: false)
+        }
 
         // Optimistically clear unread indicators so the room list updates immediately
         // rather than waiting for the server round-trip through the sync loop.
@@ -1859,7 +1883,7 @@ public final class MatrixService: MatrixServiceProtocol {
         return try await client.accountURL(action: action.map(Self.sdkAction))
     }
 
-    /// Translates Plic's own account action into the SDK's.
+    /// Translates Metrix's own account action into the SDK's.
     ///
     /// The indirection exists because `RelayInterface` carries no SDK
     /// dependency — that is what keeps Xcode previews from loading the Rust

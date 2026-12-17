@@ -512,6 +512,9 @@ private final class RoomEntry: Identifiable {
         }
     }
 
+    /// The time of the clearing the SDK has confirmed with counts of zero.
+    @ObservationIgnored private var confirmedClearing: Date?
+
     private func applyRoomInfo(_ info: RoomInfo, isInitialFetch: Bool = false) {
         let previousNotifications = summary.notificationCount
         summary.name = info.displayName ?? room.displayName() ?? id
@@ -541,12 +544,18 @@ private final class RoomEntry: Identifiable {
         if summary.isOptimisticallyCleared {
             let cooldownElapsed = summary.optimisticClearedAt
                 .map { Date.now.timeIntervalSince($0) >= 3 } ?? true
+            // Zeros may come within the cooldown, and then not again: what is
+            // counted after them is new, however little it is. And a receipt
+            // that never arrived must not hide the count for good.
+            if sdkNotifications == 0 && sdkHighlights == 0 { confirmedClearing = summary.optimisticClearedAt }
+            let isConfirmed = confirmedClearing != nil && confirmedClearing == summary.optimisticClearedAt
+            let hasExpired = summary.optimisticClearedAt.map { Date.now.timeIntervalSince($0) >= 60 } ?? true
             if sdkNotifications == 0 && sdkHighlights == 0 && cooldownElapsed {
                 // Server confirmed and cooldown elapsed — safe to clear the guard.
                 summary.isOptimisticallyCleared = false
                 summary.optimisticClearedAt = nil
                 summary.highlightCount = 0
-            } else if sdkNotifications > summary.optimisticClearedBaseline {
+            } else if sdkNotifications > summary.optimisticClearedBaseline || (isConfirmed && cooldownElapsed) || hasExpired {
                 // New messages arrived after the read receipt was sent.
                 // Accept the SDK's values and clear the optimistic flag.
                 summary.isOptimisticallyCleared = false
@@ -564,6 +573,8 @@ private final class RoomEntry: Identifiable {
         summary.canonicalAlias = info.canonicalAlias
         summary.pinnedEventIds = info.pinnedEventIds
         summary.isFavourite = info.isFavourite
+        summary.isLowPriority = info.isLowPriority
+        summary.isMarkedUnread = info.isMarkedUnread
         summary.successorRoomId = info.successorRoom?.roomId
         // A call that was not there a moment ago is one to announce; one
         // found already running at launch is not.

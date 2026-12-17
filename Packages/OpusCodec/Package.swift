@@ -22,7 +22,7 @@ import PackageDescription
 // Why they are here at all: macOS advertises an Opus encoder and an Ogg
 // container writer, and cannot actually produce the combination — AVAudioFile,
 // AVAudioRecorder and ExtAudioFile all fail with `pck?`. Matrix voice messages
-// are Ogg/Opus by MSC3245, so Plic has to encode them itself.
+// are Ogg/Opus by MSC3245, so Metrix has to encode them itself.
 let package = Package(
     name: "OpusCodec",
     platforms: [.macOS(.v15), .iOS("26.0")],

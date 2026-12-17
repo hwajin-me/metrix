@@ -40,7 +40,13 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     private(set) var typingUsers: [TypingUser] = []
     private(set) var timelineFocus: TimelineFocusState = .live
 
-    private let room: Room
+    let room: Room
+
+    /// Shows pictures, videos, files and recordings only. Set before loading.
+    @ObservationIgnored var mediaOnly = false
+
+    /// The thread this is a timeline of, for events the SDK does not place.
+    @ObservationIgnored private(set) var threadRootEventId: String?
     private let roomId: String
     /// A human-readable label for this room used in activity log entries.
     /// Prefers the canonical alias (e.g. ``"#design:matrix.org"``) over the
@@ -182,6 +188,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
     public func loadThreadTimeline(rootEventId: String) async {
         guard sdkTimeline == nil else { return }
+        threadRootEventId = rootEventId
 
         isLoading = true
         do {
@@ -339,7 +346,14 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         // The spec recommends always including m.mentions on every event, even
         // when empty, to prevent legacy push rules (e.g. .m.rule.contains_display_name)
         // from triggering unintentional notifications.
-        let msg = messageEventContentFromMarkdown(md: text)
+        switch await SlashCommand.run(text, in: room, mentions: mentionedUserIds) {
+        case .notACommand: break
+        case .done: return
+        case .failed(let reason):
+            errorReporter.report(.messageSendFailed(reason))
+            return
+        }
+        let msg = SlashCommand.content(for: text)
             .withMentions(mentions: Mentions(userIds: mentionedUserIds, room: false))
         do {
             if let eventId {
@@ -358,6 +372,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     func edit(messageId: String, newText: String, mentionedUserIds: [String] = []) async {
+        guard !SlashCommand.actsOnRoom(newText) else {
+            errorReporter.report(.messageSendFailed("A command cannot replace a message. Send it as a new one."))
+            return
+        }
         guard let sdkTimeline else { return }
         let itemId = eventOrTransactionId(from: messageId)
         let content = messageEventContentFromMarkdown(md: newText)
@@ -507,7 +525,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     ///
     /// Uses the SDK's `sendVoiceMessage`, which writes the
     /// [MSC3245](https://github.com/matrix-org/matrix-spec-proposals/pull/3245)
-    /// markers and the waveform into the event. Receiving clients — Plic
+    /// markers and the waveform into the event. Receiving clients — Metrix
     /// included — use those to render a waveform instead of a filename.
     ///
     /// The file is deleted once the upload settles, as with other attachments.
@@ -926,7 +944,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
         let config = TimelineConfiguration(
             focus: focus,
-            filter: .all,
+            filter: mediaOnly ? .onlyMessage(types: [.image, .video, .file, .audio]) : .all,
             internalIdPrefix: nil,
             dateDividerMode: .daily,
             trackReadReceipts: .allEvents,

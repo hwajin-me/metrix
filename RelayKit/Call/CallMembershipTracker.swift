@@ -20,7 +20,7 @@ import Foundation
 /// Call media keys are addressed to exactly these devices. Addressing them to
 /// a user's `*` instead makes the SDK encrypt for every device of that user it
 /// knows — its widget path uses `CollectStrategy::AllDevices`, bypassing the
-/// identity-based strategy Plic sets for room keys — so a device added with a
+/// identity-based strategy Metrix sets for room keys — so a device added with a
 /// stolen password would receive the key without ever appearing in the call.
 ///
 /// Fed by the widget driver, which pushes the room's current memberships when
@@ -91,7 +91,7 @@ nonisolated struct CallMembershipTracker {
     // MARK: - Parsing
 
     /// Both formats in circulation: one device per event (`device_id` at the
-    /// top level, what Element X and Plic publish) and the legacy per-user
+    /// top level, what Element X and Metrix publish) and the legacy per-user
     /// event listing a `memberships` array.
     ///
     /// The user is always the event's sender, never a field of the content:

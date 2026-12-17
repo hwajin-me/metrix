@@ -1,12 +1,13 @@
 # Security posture
 
-What Plic does today, what it deliberately does not do, and what is still open.
+What Metrix does today, what it deliberately does not do, and what is still open.
 Last reviewed 2026-10-02. Keep it honest — this file is worth nothing if it drifts.
 
 ## Reporting a vulnerability
 
-Please report security problems privately, by email, rather than in a public
-issue. The address is on the [support page](https://denisflorent.group/plic/support/).
+Please report security problems privately, with
+[a private security advisory](https://github.com/hwajin-me/metrix/security/advisories/new),
+rather than in a public issue.
 
 ## Room keys go only to signed devices
 
@@ -23,7 +24,7 @@ set up cross-signing receives no keys at all.
 
 Without this call the SDK falls back to a strategy that still shares with
 unsigned devices. Element switches the strict behaviour on in **October 2026**;
-Plic ships with it on, so an unverified device never receives keys rather than
+Metrix ships with it on, so an unverified device never receives keys rather than
 receiving them until a deadline passes.
 
 There is deliberately **no setting to turn this off**. A toggle that weakens key
@@ -72,14 +73,14 @@ files for known message text instead. Verified 2026-08-01: no plaintext message
 content appears in the state, crypto, event-cache or media stores, nor anywhere
 else under the app container.
 
-If the Keychain cannot supply the key, Plic opens nothing: it does not fall
+If the Keychain cannot supply the key, Metrix opens nothing: it does not fall
 back to an unencrypted store, and it says why instead of starting. The search
 index follows the same rule — no key, no index.
 
 ## Received content is handled with suspicion
 
 - **Attachments never reach the disk decrypted.** Images, PDFs and videos open
-  in Plic's own viewer, and audio plays in place, all from memory. Any other
+  in Metrix's own viewer, and audio plays in place, all from memory. Any other
   file is offered for saving, and written only where the user chooses.
   Decrypted copies left by older versions are deleted at launch.
 - **Images are decoded at display size.** ImageIO thumbnails replace
@@ -91,17 +92,17 @@ index follows the same rule — no key, no index.
 - **One link policy.** Only `https`, `http`, `ftp`, `mailto`, `magnet` and
   `matrix` links are clickable, wherever the link comes from — HTML, Markdown
   or a bare address — and the scheme is checked again on click.
-- **Link previews are off by default.** When turned on, Plic loads the linked
+- **Link previews are off by default.** When turned on, Metrix loads the linked
   page itself, so the site sees the user's IP address. Links that name a local
   address are never previewed.
 
 ## Notifications and the Share menu
 
-macOS keeps delivered notifications in its own database, outside Plic's
+macOS keeps delivered notifications in its own database, outside Metrix's
 encryption. By default a notification shows the sender and the message;
 Settings > Notifications can limit it to the sender's name, or to nothing.
 
-For the Share menu, Plic suggests conversations to macOS — each room's name,
+For the Share menu, Metrix suggests conversations to macOS — each room's name,
 and the sender's name for a message received — and writes the share
 extension a list of rooms with their names and avatars. Signing out withdraws
 the suggestions and deletes the list. Choosing to show nothing in
@@ -144,7 +145,7 @@ Nothing here is removable without removing a feature. If calls are ever cut,
 - **The interactive verification flow has no test coverage.** The *posture* now
   does: `SecurityPolicyTests` reads the builder's configuration record and fails
   if `.identityBasedStrategy`, store encryption, the encrypted search index or
-  the Plic user agent ever stop reaching the SDK, and
+  the Metrix user agent ever stop reaching the SDK, and
   `CompliancePostureTests` holds the privacy manifest and the shipped licence
   documents. What remains untested is the live SAS/emoji verification exchange
   itself, which needs two devices and a homeserver.
@@ -164,6 +165,6 @@ Nothing here is removable without removing a feature. If calls are ever cut,
 - **Previews can still reach the local network.** A public name that resolves
   or redirects to a local address is fetched anyway, because LinkPresentation
   follows it without asking. This is one reason previews are off by default.
-- **No independent review.** Plic has not been audited by a third party.
+- **No independent review.** Metrix has not been audited by a third party.
 - **Reproducible builds with published hashes** are what separate an app that
   claims to be secure from one that demonstrates it.

@@ -17,7 +17,7 @@ import OSLog
 /// Centralized performance signposts for profiling hot paths with Instruments.
 ///
 /// Open the Instruments "os_signpost" template and filter by subsystem
-/// `"im.plic.performance"` to see all intervals. Each category groups
+/// `"us.myong.metrix.performance"` to see all intervals. Each category groups
 /// related operations:
 ///
 /// - **Timeline**: Diff processing, message mapping, table updates
@@ -32,7 +32,7 @@ import OSLog
 /// ```
 nonisolated enum PerformanceSignposts: Sendable {
     /// The shared subsystem for all Relay performance signposts.
-    static let subsystem = "im.plic.performance"
+    static let subsystem = "us.myong.metrix.performance"
 
     // MARK: - Timeline
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # seed-homeserver.sh — Spin up a local Matrix homeserver and populate it with
-# realistic data for taking Relay screenshots and promotional material.
+# realistic data for taking Metrix screenshots and promotional material.
 #
 # The script creates a continuwuity (Matrix) homeserver inside a container,
 # then seeds it with users, spaces, rooms, and messages that look like the
@@ -1389,7 +1389,7 @@ echo "    URL:       ${SERVER_URL}"
 echo "    User:      @${SCREENSHOT_USER}:${SERVER_NAME}"
 echo "    Password:  ${PASSWORD}"
 echo ""
-echo "  Open Relay and sign in with the credentials above."
+echo "  Open Metrix and sign in with the credentials above."
 echo ""
 echo "  To stop the server:   ${RUNTIME} stop ${CONTAINER_NAME}"
 echo "  To remove all data:   ${RUNTIME} rm ${CONTAINER_NAME} && ${RUNTIME} volume rm ${VOLUME_NAME}"

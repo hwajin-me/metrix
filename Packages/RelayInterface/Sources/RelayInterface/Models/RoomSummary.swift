@@ -105,6 +105,15 @@ public final class RoomSummary: Identifiable {
     /// in a dedicated "Pinned" section at the top of the room list sidebar.
     public var isFavourite: Bool
 
+    /// Whether the room has the `m.lowpriority` tag. Low-priority rooms sort
+    /// after every other room in the list.
+    public var isLowPriority: Bool = false
+
+    /// Whether someone marked the room unread (MSC2867,
+    /// `m.marked_unread`). Shown as unread whatever its counts say, until the
+    /// room is opened or marked read.
+    public var isMarkedUnread: Bool = false
+
     /// Whether unread counts were optimistically cleared by ``markAsRead``.
     ///
     /// When `true`, the room list manager should not overwrite the cleared counts

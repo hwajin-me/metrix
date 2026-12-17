@@ -123,7 +123,7 @@ final class IntentDonationService {
         }
     }
 
-    /// Withdraws every conversation Plic has suggested to macOS.
+    /// Withdraws every conversation Metrix has suggested to macOS.
     ///
     /// Donations outlive the session: macOS keeps offering their rooms in the
     /// share sheet, by name, until the app deletes them. Debug and release

@@ -1,7 +1,7 @@
 #!/bin/bash
 # make-dmg.sh
 #
-# Packages the installed Plic.app into a notarized, stapled disk image.
+# Packages the installed Metrix.app into a notarized, stapled disk image.
 #
 # The app must already be installed by scripts/install-release.sh — this
 # packages what was verified there rather than building its own copy, so what
@@ -22,7 +22,7 @@ set -euo pipefail
 
 PROFILE="${NOTARY_PROFILE:-dfmg}"
 IDENTITY="Developer ID Application: Denis Florent Media Group SRL (7SM2WF75M4)"
-APP="/Applications/Plic.app"
+APP="/Applications/Metrix.app"
 
 [ -d "$APP" ] || { echo "FAIL: $APP not installed — run scripts/install-release.sh first"; exit 1; }
 xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1 \
@@ -31,29 +31,29 @@ xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1 \
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")
 BUILD=$(/usr/bin/plutil -extract CFBundleVersion raw "$APP/Contents/Info.plist")
-OUT="${1:-$REPO/.dist/Plic.dmg}"
+OUT="${1:-$REPO/.dist/Metrix.dmg}"
 mkdir -p "$(dirname "$OUT")"
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"; hdiutil detach "/Volumes/Plic" -quiet 2>/dev/null || true' EXIT
+trap 'rm -rf "$WORK"; hdiutil detach "/Volumes/Metrix" -quiet 2>/dev/null || true' EXIT
 
-echo "==> Plic $VERSION ($BUILD)"
+echo "==> Metrix $VERSION ($BUILD)"
 
 STAGE="$WORK/stage"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 
 echo "==> Notarizing the app"
-ditto -c -k --keepParent "$STAGE/Plic.app" "$WORK/Plic.zip"
-xcrun notarytool submit "$WORK/Plic.zip" --keychain-profile "$PROFILE" --wait
-xcrun stapler staple "$STAGE/Plic.app"
-xcrun stapler validate "$STAGE/Plic.app"
+ditto -c -k --keepParent "$STAGE/Metrix.app" "$WORK/Metrix.zip"
+xcrun notarytool submit "$WORK/Metrix.zip" --keychain-profile "$PROFILE" --wait
+xcrun stapler staple "$STAGE/Metrix.app"
+xcrun stapler validate "$STAGE/Metrix.app"
 
 # The link is the whole instruction the window needs to give.
 ln -s /Applications "$STAGE/Applications"
 
 echo "==> Building the image"
-hdiutil create -quiet -srcfolder "$STAGE" -volname "Plic" -fs HFS+ \
+hdiutil create -quiet -srcfolder "$STAGE" -volname "Metrix" -fs HFS+ \
     -format UDZO -imagekey zlib-level=9 -ov "$OUT"
 
 # Signing the image too: a signed app inside an unsigned container is judged
@@ -68,9 +68,9 @@ echo "==> Verifying what will actually be downloaded"
 spctl --assess --type open --context context:primary-signature "$OUT" \
   || { echo "FAIL: Gatekeeper rejects the image"; exit 1; }
 MOUNT="$(hdiutil attach -nobrowse -readonly "$OUT" | grep -o '/Volumes/.*' | head -1)"
-spctl --assess --type execute "$MOUNT/Plic.app" || { echo "FAIL: Gatekeeper rejects the app"; exit 1; }
-xcrun stapler validate "$MOUNT/Plic.app" || { echo "FAIL: app inside carries no ticket"; exit 1; }
-INNER=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$MOUNT/Plic.app/Contents/Info.plist")
+spctl --assess --type execute "$MOUNT/Metrix.app" || { echo "FAIL: Gatekeeper rejects the app"; exit 1; }
+xcrun stapler validate "$MOUNT/Metrix.app" || { echo "FAIL: app inside carries no ticket"; exit 1; }
+INNER=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$MOUNT/Metrix.app/Contents/Info.plist")
 hdiutil detach "$MOUNT" -quiet
 [ "$INNER" = "$VERSION" ] || { echo "FAIL: image holds $INNER, expected $VERSION"; exit 1; }
 

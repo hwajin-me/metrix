@@ -22,9 +22,9 @@ import Security
 /// fixed service/account pair. It is used by ``MatrixService`` to save and restore sessions
 /// across app launches, and by `KeychainSessionDelegate` to handle OIDC token refreshes.
 nonisolated enum KeychainService: Sendable {
-    nonisolated private static let logger = Logger(subsystem: "im.plic", category: "Keychain")
+    nonisolated private static let logger = Logger(subsystem: "us.myong.metrix", category: "Keychain")
 
-    private static let service = "im.plic"
+    private static let service = "us.myong.metrix"
     #if DEBUG
     private static let account = "matrix-session-debug"
     private static let storeKeyAccount = "store-key-debug"
@@ -282,7 +282,7 @@ nonisolated enum KeychainService: Sendable {
         // after a single successful pass there is nothing left to find, and
         // re-running a delete keyed on the live session's own account every
         // launch is risk with no upside.
-        let marker = "im.plic.legacyKeychainPurged"
+        let marker = "us.myong.metrix.legacyKeychainPurged"
         guard !UserDefaults.standard.bool(forKey: marker) else { return }
         purgeLegacyItems(accounts: [account, storeKeyAccount])
         UserDefaults.standard.set(true, forKey: marker)

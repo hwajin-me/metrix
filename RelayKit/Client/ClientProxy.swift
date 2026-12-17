@@ -45,7 +45,7 @@ import Observation
 @Observable
 public final class ClientProxy: ClientProxyProtocol, @unchecked Sendable {
     /// The underlying SDK client.
-    private let client: Client
+    let client: Client
 
     /// Retained task handles for active subscriptions.
     @ObservationIgnored nonisolated(unsafe) private var sendQueueTaskHandle: TaskHandle?

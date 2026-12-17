@@ -750,17 +750,20 @@ final class CallViewModel: CallViewModelProtocol {
         seconds: TimeInterval,
         _ work: @Sendable @escaping () async -> Void
     ) async {
-        let workTask: Task<Void, Never> = Task.detached(priority: .userInitiated) {
+        // Not a task group: one waits for all its children, and waiting for a
+        // task's value does not end when cancelled, so the work would be
+        // waited for after all.
+        let (finished, continuation) = AsyncStream.makeStream(of: Void.self)
+        Task.detached(priority: .userInitiated) {
             await work()
+            continuation.finish()
         }
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { await workTask.value }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(seconds))
-            }
-            await group.next()
-            group.cancelAll()
+        let timer = Task.detached {
+            try? await Task.sleep(for: .seconds(seconds))
+            continuation.finish()
         }
+        for await _ in finished {}
+        timer.cancel()
     }
 
     func toggleCamera() async throws {

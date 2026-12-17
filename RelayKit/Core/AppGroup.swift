@@ -15,7 +15,7 @@
 import Foundation
 
 public enum AppGroup: Sendable {
-    nonisolated public static let identifier = "group.7SM2WF75M4.im.plic"
+    nonisolated public static let identifier = "group.us.myong.metrix"
 
     nonisolated public static var containerURL: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)

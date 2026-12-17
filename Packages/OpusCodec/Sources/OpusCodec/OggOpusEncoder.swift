@@ -130,7 +130,7 @@ public enum OggOpusEncoder {
         // Each header occupies a page of its own, as RFC 7845 requires.
         try flushPages(from: &stream, to: handle, force: true)
 
-        let vendor = Data("Plic".utf8)
+        let vendor = Data("Metrix".utf8)
         var tags = Data("OpusTags".utf8)
         tags.append(contentsOf: withUnsafeBytes(of: UInt32(vendor.count).littleEndian, Array.init))
         tags.append(vendor)

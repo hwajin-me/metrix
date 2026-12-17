@@ -1,8 +1,8 @@
-# Contributing to Plic
+# Contributing to Metrix
 
 ## Building from Source
 
-Plic is a native macOS app built with SwiftUI and Xcode.
+Metrix is a native macOS app built with SwiftUI and Xcode.
 
 ### Requirements
 
@@ -14,8 +14,8 @@ Plic is a native macOS app built with SwiftUI and Xcode.
 1. Clone the repository:
 
    ```
-   git clone https://github.com/denisflorentmediagroup/plic.git
-   cd plic
+   git clone https://github.com/hwajin-me/metrix.git
+   cd metrix
    ```
 
 2. Create your local build settings from the template:
@@ -29,25 +29,25 @@ Plic is a native macOS app built with SwiftUI and Xcode.
    <https://developer.apple.com/account>. `Secrets.xcconfig` is gitignored and
    will not be committed.
 
-3. Open `Relay.xcodeproj` in Xcode. It resolves the Swift package dependencies
+3. Open `Metrix.xcodeproj` in Xcode. It resolves the Swift package dependencies
    on its own.
-4. Select the **Relay** scheme and build (`Cmd+B`) or run (`Cmd+R`).
+4. Select the **Metrix** scheme and build (`Cmd+B`) or run (`Cmd+R`).
 
 Run the tests with `Cmd+U`, or from the command line:
 
 ```
-xcodebuild test -project Relay.xcodeproj -scheme Relay -destination 'platform=macOS'
+xcodebuild test -project Metrix.xcodeproj -scheme Metrix -destination 'platform=macOS'
 ```
 
 ## Project Structure
 
 | Directory | Description |
 |---|---|
-| `Relay/` | App target -- SwiftUI views and app entry point |
+| `Metrix/` | App target -- SwiftUI views and app entry point |
 | `RelayKit/` | Framework target -- Matrix Rust SDK integration, services, and view models |
 | `Packages/RelayInterface/` | Local Swift package -- shared protocols and model types |
-| `RelayShareExtension/` | The Share menu extension |
-| `RelayTests/` | Unit tests |
+| `MetrixShareExtension/` | The Share menu extension |
+| `MetrixTests/` | Unit tests |
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains how these fit together.
 
@@ -158,7 +158,7 @@ complete.
 
 ### Signing In
 
-After the script finishes, open Plic (Debug build) and sign in on the sign-in
+After the script finishes, open Metrix (Debug build) and sign in on the sign-in
 page:
 
 | Field | Value |
@@ -192,7 +192,7 @@ Replace `docker` with your container runtime if different.
 
 ## Debugging with the Activity Log
 
-Plic includes a built-in Activity Log window for debugging sync and connection
+Metrix includes a built-in Activity Log window for debugging sync and connection
 issues. Open it from **Window > Activity Log** (Opt+Cmd+A).
 
 The log captures real-time diagnostic events from the service layer as they
@@ -313,7 +313,7 @@ pipeline. When investigating a missing message:
 
 ## Reporting Issues
 
-Open an issue on the [GitHub issue tracker](https://github.com/denisflorentmediagroup/plic/issues).
+Open an issue on the [GitHub issue tracker](https://github.com/hwajin-me/metrix/issues).
 Include steps to reproduce the problem, what you expected to happen, and what
 actually happened. Screenshots or logs are always helpful.
 
@@ -322,5 +322,5 @@ explains.
 
 ## License
 
-By contributing to Plic, you agree that your contributions will be licensed
+By contributing to Metrix, you agree that your contributions will be licensed
 under the [Apache License 2.0](LICENSE).

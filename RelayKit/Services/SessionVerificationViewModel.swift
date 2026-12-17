@@ -47,6 +47,9 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
     @ObservationIgnored private let activityLog: ActivityLog?
     private let errorReporter: ErrorReporter
 
+    /// The person to verify, or nil for one of the account's own devices.
+    @ObservationIgnored var otherUserId: String?
+
     /// - Parameters:
     ///   - controller: A proxy wrapping the SDK's verification controller.
     ///     The proxy must outlive any individual verification flow so that state
@@ -98,7 +101,7 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
     func requestVerification() async {
         // If an incoming request is already pending, accept it instead of
         // sending a competing outgoing request.
-        if case .receivedRequest(let details) = controller.flowState {
+        if case .receivedRequest(let details) = controller.flowState, isExpected(details) {
             activityLog?.log(
                 category: .auth, severity: .info, source: "SessionVerification",
                 summary: "Accepting pending incoming request",
@@ -110,7 +113,11 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
 
         state = .requesting
         do {
-            try await controller.requestDeviceVerification()
+            if let otherUserId {
+                try await controller.requestUserVerification(userId: otherUserId)
+            } else {
+                try await controller.requestDeviceVerification()
+            }
             activityLog?.log(
                 category: .auth, severity: .info, source: "SessionVerification",
                 summary: "Verification request sent"
@@ -342,6 +349,11 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
     /// `didAcceptVerificationRequest`, which transitions to `.accepted`
     /// and triggers ``handleAccepted()`` to start SAS negotiation.
     @MainActor
+    private func isExpected(_ details: SessionVerificationRequestDetails) -> Bool {
+        otherUserId == nil || otherUserId == details.senderProfile.userId
+    }
+
+    @MainActor
     private func handleIncomingRequest(_ details: SessionVerificationRequestDetails) async {
         activityLog?.log(
             category: .auth, severity: .info, source: "SessionVerification",
@@ -353,6 +365,9 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
         case .idle, .waitingForOtherDevice: break
         default: return
         }
+        // While waiting for one person, a request from another must not take
+        // their place: the emoji would be someone else's.
+        guard isExpected(details) else { return }
 
         state = .waitingForOtherDevice
         do {

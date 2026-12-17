@@ -469,7 +469,7 @@ enum LiveKitCredentialError: LocalizedError {
         case .invalidURL:
             return "Could not construct a valid URL for the call server."
         case .insecureURL:
-            return "The call server advertised for this call is not a secure, public address, so Plic will not use it."
+            return "The call server advertised for this call is not a secure, public address, so Metrix will not use it."
         case .serverError:
             return "The homeserver returned an error while fetching call credentials."
         case .openIDTokenFailed:

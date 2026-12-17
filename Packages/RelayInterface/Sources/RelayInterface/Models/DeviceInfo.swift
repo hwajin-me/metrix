@@ -23,7 +23,7 @@ public struct DeviceInfo: Identifiable, Sendable {
     /// The unique Matrix device identifier (e.g. `"ABCDEF1234"`).
     nonisolated public let id: String
 
-    /// The human-readable name assigned to this device, if any (e.g. `"Plic (macOS)"`).
+    /// The human-readable name assigned to this device, if any (e.g. `"Metrix (macOS)"`).
     nonisolated public let displayName: String?
 
     /// The last known IP address from which this device connected to the homeserver.

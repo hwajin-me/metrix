@@ -1,7 +1,7 @@
 /* Non-variadic wrappers around opus_encoder_ctl.
  *
  * opus_encoder_ctl is a variadic macro-driven control interface, which Swift
- * cannot call at all. Each setting Plic needs gets a plain function here.
+ * cannot call at all. Each setting Metrix needs gets a plain function here.
  */
 #ifndef COPUS_SHIM_H
 #define COPUS_SHIM_H

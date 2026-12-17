@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # visual-check.sh
 #
-# Builds the screenshot variant of Plic from this tree, runs it against the
+# Builds the screenshot variant of Metrix from this tree, runs it against the
 # fake homeserver, opens a few rooms and captures the window of each. The
 # captures are what to look at before a release: the 0.5.38 freeze passed
 # 328 unit tests and would have been visible in the first one of these.
@@ -30,23 +30,23 @@ ROOMS=(
 step() { printf '\n==> %s\n' "$*"; }
 
 step "Syncing sources into the variant"
-for dir in Relay RelayKit RelayShareExtension Packages/RelayInterface; do
+for dir in Metrix RelayKit MetrixShareExtension Packages/RelayInterface; do
   rsync -a --delete --exclude '.git' "$HERE/$dir/" "$VARIANT/$dir/"
 done
 # The variant keeps its own stores and Keychain items, so a run never opens
 # the real account. Re-applied after every sync, since the sync undoes it.
-find "$VARIANT/RelayKit" "$VARIANT/Relay" "$VARIANT/RelayShareExtension" -name '*.swift' -print0 \
+find "$VARIANT/RelayKit" "$VARIANT/Metrix" "$VARIANT/MetrixShareExtension" -name '*.swift' -print0 \
   | xargs -0 perl -pi -e 's/-debug(\.json)?"/-screenshots$1"/g'
-if grep -rlq -- '-debug"' "$VARIANT/RelayKit" "$VARIANT/Relay"; then
+if grep -rlq -- '-debug"' "$VARIANT/RelayKit" "$VARIANT/Metrix"; then
   echo "A storage name still says -debug; refusing to run the variant." >&2; exit 1
 fi
 
 step "Building the variant"
-xcodebuild build -project "$VARIANT/Relay.xcodeproj" -scheme Relay \
+xcodebuild build -project "$VARIANT/Metrix.xcodeproj" -scheme Metrix \
   -destination 'platform=macOS,arch=arm64' \
   -clonedSourcePackagesDirPath "$HERE/.spm-cache" \
-  -derivedDataPath "$VARIANT/.derived" -quiet 2>&1 | grep -E 'error:|warning: .*Relay' || true
-APP="$VARIANT/.derived/Build/Products/Debug/Plic.app"
+  -derivedDataPath "$VARIANT/.derived" -quiet 2>&1 | grep -E 'error:|warning: .*Metrix' || true
+APP="$VARIANT/.derived/Build/Products/Debug/Metrix.app"
 [[ -d "$APP" ]] || { echo "No app at $APP" >&2; exit 1; }
 
 step "Starting the fake homeserver"
@@ -75,7 +75,7 @@ SWIFT
 swiftc -O -o "$HELPER" "$HELPER.swift" 2>/dev/null
 
 mkdir -p "$OUT"
-quit_plic() { osascript -e 'tell application id "im.plic" to quit' >/dev/null 2>&1 || true; sleep 2; pkill -x Plic 2>/dev/null || true; sleep 1; }
+quit_plic() { osascript -e 'tell application id "im.plic" to quit' >/dev/null 2>&1 || true; sleep 2; pkill -x Metrix 2>/dev/null || true; sleep 1; }
 
 for entry in "${ROOMS[@]}"; do
   name="${entry%%:*}"; room="${entry#*:}"
@@ -84,7 +84,7 @@ for entry in "${ROOMS[@]}"; do
   defaults write "$DEFAULTS_DOMAIN" selectedRoomId -string "$room"
   open -a "$APP"
   sleep 12
-  pid="$(pgrep -x Plic | head -1)"
+  pid="$(pgrep -x Metrix | head -1)"
   wid="$("$HELPER" "$pid" || true)"
   if [[ -z "$wid" ]]; then
     echo "No window found for $name" >&2; continue
@@ -94,6 +94,6 @@ for entry in "${ROOMS[@]}"; do
 done
 
 quit_plic
-if [[ -d /Applications/Plic.app ]]; then open -a /Applications/Plic.app; fi
+if [[ -d /Applications/Metrix.app ]]; then open -a /Applications/Metrix.app; fi
 step "Done. Look at every capture before releasing."
 ls -1 "$OUT"

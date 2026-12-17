@@ -295,18 +295,11 @@ final class SyncManager {
         inputContinuation = continuation
 
         // --- Producer 1: Network connectivity ---
-        let networkTask = Task { [weak self] in
-            guard let self else { return }
-            while !Task.isCancelled {
-                let isConnected = await withCheckedContinuation { cont in
-                    withObservationTracking {
-                        _ = self.networkMonitor.isConnected
-                    } onChange: {
-                        Task { @MainActor in
-                            cont.resume(returning: self.networkMonitor.isConnected)
-                        }
-                    }
-                }
+        let monitor = networkMonitor
+        let networkTask = Task {
+            // Ends when cancelled, unlike waiting for the next change in a
+            // continuation. The first value is what it is already.
+            for await isConnected in Observations({ monitor.isConnected }).dropFirst() {
                 guard !Task.isCancelled else { return }
                 continuation.yield(isConnected ? .networkOnline : .networkOffline)
             }

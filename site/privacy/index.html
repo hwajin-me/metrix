@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Metrix: privacy</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 17px/1.5 system-ui, sans-serif; max-width: 36rem; margin: 4rem auto; padding: 0 1.25rem; }
+</style>
+</head>
+<body>
+<h1>Privacy</h1>
+<p>This page covers Metrix, the build of Plic whose source is at
+<a href="https://github.com/hwajin-me/metrix">github.com/hwajin-me/metrix</a>.</p>
+<h2>Your account and messages</h2>
+<p>Metrix connects to the Matrix homeserver you choose. Your account and messages are kept there, under
+that server's own privacy policy, and on your device. The app has no analytics and no crash reporting.</p>
+<h2>Notifications</h2>
+<p>Metrix has no push gateway of its own. While Metrix is closed, notifications arrive only if you enter a
+push server in the Notifications settings. Your homeserver then sends that server the room ID, the event
+ID and the unread count with your device's push token, and that server passes them to Apple. Whoever runs
+that server handles them under their own policy. The gateway Metrix is written for (tuwunel-ext's) drops
+the sender, the room name and the message and stores nothing. With no push server set, Metrix withdraws its
+pusher from your homeserver. This site is hosted by GitHub Pages, under GitHub's privacy statement, and
+collects nothing itself.</p>
+<h2>Location</h2>
+<p>Metrix reads your location only when you open “Send Location”, and sends it only when you press Send,
+to the conversation you are in. The map on that screen comes from Apple.</p>
+
+<h2>Camera</h2>
+<p>When you scan a sign-in code, Metrix reads the code from the camera's picture on your device. It keeps
+and sends no picture.</p>
+<h2>Widgets and stickers</h2>
+<p>A widget is a web page someone added to a room. Metrix loads it only after you agree, and names the
+server it comes from. That server sees your IP address and can learn your Matrix ID, name and picture
+and the room's ID. It can read and send the room's messages only if you allow that as well. Stickers you
+add are kept on your homeserver without encryption.</p>
+<h2>iCloud</h2>
+<p>If you turn on “Sync Settings with iCloud”, Metrix keeps its settings, the order of your pinned
+conversations with their room IDs, your Matrix ID and your server's address in your iCloud account, under
+Apple's privacy policy. Passwords, keys and messages are never part of it. You can remove it all in the
+same place.</p>
+<h2>Deleting your account</h2>
+<p>In Metrix, open Settings, then Account, and choose “Delete Account”. Metrix asks your homeserver to
+deactivate the account and erase what it can: your profile, and your messages for people who join later.
+Messages already delivered to others stay with them. Metrix then signs out and removes the account's data
+from your device. If your account signs in through your server's account page (OAuth), “Delete Account”
+opens that page instead; after deleting the account there, sign out of Metrix to remove its data from your
+device. An account without a password (single sign-on) is deleted on your server's website.</p>
+<h2>Questions</h2>
+<p>See the <a href="../support/">support page</a>.</p>
+</body>
+</html>

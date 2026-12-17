@@ -16,7 +16,7 @@ RelayKit.framework         (Xcode framework target)
 Packages/RelayInterface    (local SPM package, zero dependencies)
        |                   Protocols, models, enums — the API contract
        |
-Relay.app                  (SwiftUI app target)
+Metrix.app                 (SwiftUI app target)
                            Views, preview mocks, utilities
 ```
 
@@ -65,10 +65,10 @@ RelayKit and the app target import:
 Because this package has no SDK dependency, Xcode previews that import
 only `RelayInterface` never load the Rust binary.
 
-### Relay.app
+### Metrix.app
 
 The application target. Every view file imports `RelayInterface` and
-programs against protocols and model types. Only `RelayApp.swift` imports
+programs against protocols and model types. Only `MetrixMacApp.swift` imports
 `RelayKit` to create the concrete `MatrixService` instance.
 
 ## Key Design Patterns
@@ -78,7 +78,7 @@ programs against protocols and model types. Only `RelayApp.swift` imports
 ```
 MatrixServiceProtocol          (defined in RelayInterface)
     |
-    +-- MatrixService          (concrete, in RelayKit, created in RelayApp)
+    +-- MatrixService          (concrete, in RelayKit, created in MetrixMacApp)
     +-- PreviewMatrixService   (mock, in Relay app, used in #Preview)
 ```
 
@@ -209,8 +209,8 @@ Packages/RelayInterface/
     KeychainService.swift         Keychain read/write
     BlurHash.swift                Image hashing for attachments
 
-Relay/
-  RelayApp.swift              App entry point (imports RelayKit)
+Metrix/
+  MetrixMacApp.swift              App entry point (imports RelayKit)
   ContentView.swift           Routes on AuthState
   Views/                      All SwiftUI views (imports RelayInterface)
   ViewModels/                 Preview mock ViewModels

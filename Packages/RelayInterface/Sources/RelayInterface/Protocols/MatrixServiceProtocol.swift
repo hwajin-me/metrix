@@ -34,7 +34,7 @@ public enum AuthState: Equatable, Sendable {
     /// a way forward, not a failure message.
     case localDataUnreadable(userId: String)
     /// The Keychain would not supply the key that encrypts local data, so
-    /// nothing was opened. Plic has no unencrypted fallback. Unlike
+    /// nothing was opened. Metrix has no unencrypted fallback. Unlike
     /// ``localDataUnreadable(userId:)`` the key may still exist, so trying again
     /// once the Keychain responds can succeed.
     case keychainUnavailable
@@ -356,6 +356,12 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     ///   - roomId: The Matrix room identifier.
     ///   - isFavourite: `true` to pin the room, `false` to unpin it.
     func setFavourite(roomId: String, isFavourite: Bool) async throws
+
+    /// Sets or clears the room's `m.lowpriority` tag.
+    func setLowPriority(roomId: String, isLowPriority: Bool) async throws
+
+    /// Sets or clears the room's marked-unread flag (MSC2867).
+    func setMarkedUnread(roomId: String, isMarkedUnread: Bool) async throws
 
     /// Sends a read receipt for the latest message in a room.
     ///
@@ -795,7 +801,7 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     ///
     /// Account deletion lives with whoever holds the account — the homeserver —
     /// not in the client. This is how App Store guideline 5.1.1(v) is satisfied
-    /// without Plic pretending to own data it does not.
+    /// without Metrix pretending to own data it does not.
     func accountManagementURL(action: AccountAction?) async throws -> String?
 
     /// Removes a user from the ignore list.
@@ -1083,4 +1089,11 @@ private final class PlaceholderMatrixService: MatrixServiceProtocol {
     func editableSpaces() async -> [EditableSpace] { [] }
     func addChildToSpace(childId: String, spaceId: String) async throws {}
     func removeChildFromSpace(childId: String, spaceId: String) async throws {}
+}
+
+// Room flags added by this fork. Defaults, so every conformer that predates
+// them (previews, stubs) still compiles.
+public extension MatrixServiceProtocol {
+    func setLowPriority(roomId: String, isLowPriority: Bool) async throws {}
+    func setMarkedUnread(roomId: String, isMarkedUnread: Bool) async throws {}
 }

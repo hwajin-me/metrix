@@ -14,7 +14,7 @@
 
 import Foundation
 
-/// How Plic identifies itself when it registers as an OAuth client.
+/// How Metrix identifies itself when it registers as an OAuth client.
 ///
 /// The authorization server shows these on its consent screen, so every URL
 /// here must be on a domain the publisher actually owns. Matrix's reference
@@ -28,12 +28,12 @@ import Foundation
 public enum OAuthClientIdentity {
     /// Reverse-DNS of ``clientURI``'s host, plus the app. MAS accepts a scheme
     /// whose leading labels are the client host reversed.
-    public static let redirectScheme = "group.denisflorent.plic"
+    public static let redirectScheme = "us.myong.metrix"
 
     /// The redirect URI registered with the authorization server.
     public static let redirectURI = "\(redirectScheme):/"
 
-    public static let clientURI = "https://denisflorent.group/plic/"
-    public static let logoURI = "https://denisflorent.group/plic/icon-256.png"
-    public static let policyURI = "https://denisflorent.group/plic/privacy/"
+    public static let clientURI = "https://metrix.myong.us/"
+    public static let logoURI = "https://metrix.myong.us/icon-256.png"
+    public static let policyURI = "https://metrix.myong.us/privacy/"
 }
