@@ -136,6 +136,9 @@ final class VoiceRecorder {
             return true
         }
 
+        #if os(iOS)
+        AudioSession.end()
+        #endif
         Self.logger.error("No encoder would start")
         return false
     }
@@ -245,11 +248,20 @@ final class VoiceRecorder {
         if let recorder {
             recorder.stop()
             try? FileManager.default.removeItem(at: recorder.url)
+            #if os(iOS)
+            AudioSession.end()
+            #endif
         }
         recorder = nil
         isRecording = false
         duration = 0
         levels = []
+    }
+
+    /// The conversation was left while recording: nobody can send the
+    /// recording any more, so it must not stay on disk.
+    isolated deinit {
+        cancel()
     }
 
     private func startTicking() {

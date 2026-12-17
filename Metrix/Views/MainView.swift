@@ -95,7 +95,9 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 showQuickSwitch = true
             }
         }
-        .onChange(of: appActions.pendingRoomId) { _, roomId in
+        // Also on appearing: a share or a notification can ask for a room
+        // before this window is there.
+        .onChange(of: appActions.pendingRoomId, initial: true) { _, roomId in
             guard let roomId else { return }
             appActions.pendingRoomId = nil
             selectedSpaceId = nil

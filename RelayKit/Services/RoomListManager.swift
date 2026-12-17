@@ -656,9 +656,32 @@ private final class RoomEntry: Identifiable {
         // When the fetched event has the same timestamp as the last one
         // we processed, we yield briefly (up to 2 retries at 50ms) to
         // give the SDK time to flush the event into its cache.
+        refreshLatestEvent(checkNotification: shouldCheckNotification)
+    }
+
+    /// Whether a fetch of the latest event is under way.
+    @ObservationIgnored private var isRefreshingLatestEvent = false
+    /// Set when the room changed during that fetch: whether the fetch that
+    /// must follow checks for a notification.
+    @ObservationIgnored private var nextLatestEventCheck: Bool?
+
+    /// Fetches the latest event, one fetch at a time. A sync burst updates a
+    /// room many times, and all updates during a fetch need just one more.
+    private func refreshLatestEvent(checkNotification: Bool) {
+        guard !isRefreshingLatestEvent else {
+            nextLatestEventCheck = (nextLatestEventCheck ?? false) || checkNotification
+            return
+        }
+        isRefreshingLatestEvent = true
         Task { [weak self] in
-            guard let self else { return }
-            await self.fetchAndApplyLatestEvent(checkNotification: shouldCheckNotification)
+            var next: Bool? = checkNotification
+            while let check = next {
+                guard let self else { return }
+                await self.fetchAndApplyLatestEvent(checkNotification: check)
+                next = self.nextLatestEventCheck
+                self.nextLatestEventCheck = nil
+            }
+            self?.isRefreshingLatestEvent = false
         }
     }
 

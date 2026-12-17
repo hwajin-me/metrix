@@ -77,6 +77,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     @State private var tableProxy = TimelineTableProxy()
     @State private var isNearBottom = true
+    /// When the last page of newer messages was loaded.
+    @State private var reachedEndAt = Date.distantPast
     @State private var composeBarHeight: CGFloat = 0
     @State private var identityBannerHeight: CGFloat = 0
     /// Keeps the last non-empty user list so the typing indicator
@@ -717,6 +719,31 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         DeliveredNotifications.remove(forRoom: roomId)
     }
 
+    /// Called while scrolling close to the last message.
+    ///
+    /// Loads newer messages, and once there are none, goes from the messages
+    /// around an event back to the live timeline: only that one gets new
+    /// messages. Not right after the last page, whose rows may still be on
+    /// their way and are yet to be read.
+    private func loadMoreFuture() {
+        guard !viewModel.isLoading else { return }
+        if viewModel.hasReachedEnd {
+            guard viewModel.timelineFocus != .live,
+                  Date.now.timeIntervalSince(reachedEndAt) > 1 else { return }
+            Task { await viewModel.returnToLive() }
+            return
+        }
+        Task {
+            await viewModel.loadMoreFuture()
+            if viewModel.hasReachedEnd { reachedEndAt = .now }
+        }
+    }
+
+    /// Whether the renderers need not ask for anything newer.
+    private var isAtLiveEnd: Bool {
+        viewModel.hasReachedEnd && viewModel.timelineFocus == .live
+    }
+
     @ViewBuilder
     private var timelineRenderer: some View {
         if timelineUseLazyVStack {
@@ -735,7 +762,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                     guard !viewModel.isLoadingMore, !viewModel.hasReachedStart else { return }
                     Task { await viewModel.loadMoreHistory() }
                 },
-                onPaginateForward: { Task { await viewModel.loadMoreFuture(); markAsReadIfNeeded() } },
+                onPaginateForward: { loadMoreFuture() },
                 onVisibleMessagesChanged: { visibleIDs in
                     guard let newestVisibleID = visibleIDs.last,
                           let row = cachedMessageRows.first(where: { $0.id == newestVisibleID })
@@ -744,7 +771,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 },
                 onScrollSettled: { markAsReadIfNeeded() },
                 isLoadingMore: viewModel.isLoadingMore,
-                hasReachedEnd: viewModel.hasReachedEnd,
+                hasReachedEnd: isAtLiveEnd,
                 isLive: viewModel.timelineFocus == .live,
                 bottomContentMargin: composeBarHeight + 4,
                 topContentMargin: identityBannerHeight,
@@ -754,7 +781,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         } else {
             TimelineTableViewRepresentable(
                 rows: cachedMessageRows,
-                hasReachedEnd: viewModel.hasReachedEnd,
+                hasReachedEnd: isAtLiveEnd,
                 isLive: viewModel.timelineFocus == .live,
                 showUnreadMarker: showUnreadMarker,
                 firstUnreadMessageId: viewModel.firstUnreadMessageId,
@@ -771,7 +798,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                     guard !viewModel.isLoadingMore, !viewModel.hasReachedStart else { return }
                     Task { await viewModel.loadMoreHistory() }
                 },
-                onPaginateForward: { Task { await viewModel.loadMoreFuture(); markAsReadIfNeeded() } },
+                onPaginateForward: { loadMoreFuture() },
                 scrollProxy: tableProxy
             )
             .ignoresSafeArea()

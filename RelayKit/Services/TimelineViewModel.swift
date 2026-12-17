@@ -222,8 +222,17 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
     func loadMoreHistory() async {
         guard let sdkTimeline, !isLoadingMore, !hasReachedStart else { return }
+        // A live timeline reports its own progress; a thread or one focused
+        // on an event does not.
+        let reportsStatus = paginationHandle != nil
+        let generation = setupGeneration
+        if !reportsStatus { isLoadingMore = true }
+        defer {
+            if !reportsStatus, generation == setupGeneration { isLoadingMore = false }
+        }
         do {
-            _ = try await sdkTimeline.paginateBackwards(numEvents: 100)
+            let hitStart = try await sdkTimeline.paginateBackwards(numEvents: 100)
+            if !reportsStatus, generation == setupGeneration { hasReachedStart = hitStart }
         } catch {
             activityLog?.log(
                 category: .timeline, severity: .error, source: "TimelineViewModel",
@@ -234,17 +243,18 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
     }
 
+    @ObservationIgnored private var isLoadingFuture = false
+
     func loadMoreFuture() async {
-        guard let sdkTimeline, !hasReachedEnd else { return }
+        guard let sdkTimeline, !hasReachedEnd, !isLoadingFuture else { return }
+        let generation = setupGeneration
+        isLoadingFuture = true
+        defer { isLoadingFuture = false }
         do {
             let hitEnd = try await sdkTimeline.paginateForwards(numEvents: 40)
-            if hitEnd {
-                hasReachedEnd = true
-                // Auto-transition to live: the user has scrolled to the newest messages
-                if case .focusedOnEvent = timelineFocus {
-                    timelineFocus = .live
-                }
-            }
+            // Still focused on the event: this timeline gets no new messages.
+            // The view returns to the live one once the user is at its end.
+            if hitEnd, generation == setupGeneration { hasReachedEnd = true }
         } catch {
             activityLog?.log(
                 category: .timeline, severity: .error, source: "TimelineViewModel",

@@ -133,7 +133,13 @@ struct ComposeBar: View {
             compose.handleDropProviders(providers, errorReporter: errorReporter)
             return true
         }
-        .onAppear { pasteHandler.startMonitoring() }
+        .onAppear {
+            #if os(macOS)
+            pasteHandler.startMonitoring { [weak compose] in compose?.inputView }
+            #else
+            pasteHandler.startMonitoring()
+            #endif
+        }
         .onDisappear { pasteHandler.stopMonitoring() }
         .onChange(of: pasteHandler.pastedURLs) { _, urls in
             guard let urls else { return }
@@ -341,6 +347,9 @@ private struct ComposeBarContent: View {
                     return compose.confirmSelectedMention()
                 }
             )
+            #if os(macOS)
+            .onInputReady { [weak compose] in compose?.inputView = $0 }
+            #endif
             .frame(height: textViewHeight)
             // Starting a reply or an edit means typing next.
             .onChange(of: compose.replyingTo?.eventID) { _, eventID in

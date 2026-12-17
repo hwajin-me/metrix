@@ -43,6 +43,8 @@ struct ComposeTextView: NSViewRepresentable {
     /// Set by the representable on creation; the owner can call this closure
     /// to give the field keyboard focus.
     @Binding var focusHandler: (() -> Void)?
+    /// Given the text view itself once it exists; see ``onInputReady(_:)``.
+    private(set) var inputReadyHandler: ((NSTextView?) -> Void)?
     var onSubmit: () -> Void
     var onCancel: (() -> Void)?
     var onHeightChange: ((CGFloat) -> Void)?
@@ -52,6 +54,13 @@ struct ComposeTextView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
+    }
+
+    /// Hands over the text view, for a paste to tell whether it has focus.
+    func onInputReady(_ handler: @escaping (NSTextView?) -> Void) -> Self {
+        var copy = self
+        copy.inputReadyHandler = handler
+        return copy
     }
 
     func makeNSView(context: Context) -> ComposeScrollView {
@@ -110,6 +119,7 @@ struct ComposeTextView: NSViewRepresentable {
         self.insertTextHandler = { [weak coordinator] text in
             coordinator?.insertText(text)
         }
+        inputReadyHandler?(context.coordinator.textView)
         self.focusHandler = { [weak coordinator] in
             guard let textView = coordinator?.textView else { return }
             textView.window?.makeFirstResponder(textView)
@@ -158,6 +168,7 @@ struct ComposeTextView: NSViewRepresentable {
         self.insertTextHandler = { [weak coordinator] text in
             coordinator?.insertText(text)
         }
+        inputReadyHandler?(context.coordinator.textView)
         self.focusHandler = { [weak coordinator] in
             guard let textView = coordinator?.textView else { return }
             textView.window?.makeFirstResponder(textView)

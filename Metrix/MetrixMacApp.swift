@@ -81,14 +81,7 @@ struct MetrixMacApp: App {
             }
             CommandGroup(after: .windowArrangement) {
                 Button("Metrix") {
-                    NSApp.activate()
-                    if let window = NSApplication.shared.windows.first(where: { $0.canBecomeMain }) {
-                        window.deminiaturize(nil)
-                        window.makeKeyAndOrderFront(nil)
-                        NSApplication.shared.activate()
-                    } else {
-                        openWindow(id: "main")
-                    }
+                    MainWindow.show { openWindow(id: "main") }
                 }
                 .keyboardShortcut("0", modifiers: .command)
             }
@@ -228,6 +221,8 @@ struct MetrixMacApp: App {
         center.delegate = notificationDelegate
         notificationDelegate.matrixService = matrixService
         notificationDelegate.appActions = appActions
+        let openWindow = openWindow
+        notificationDelegate.openMainWindow = { openWindow(id: "main") }
         _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
 
         // Register the verification request notification category with an Accept action.
@@ -609,6 +604,8 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
 
     weak var matrixService: MatrixService?
     weak var appActions: AppActions?
+    /// Opens a main window, for a notification clicked after it was closed.
+    var openMainWindow: (() -> Void)?
 
     /// Show notifications even when the app is in the foreground.
     ///
@@ -658,11 +655,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
                     UserDefaults.standard.set(roomId, forKey: "selectedRoomId")
                     appActions?.pendingRoomId = roomId
                 }
-                NSApp.activate()
-                if let window = NSApplication.shared.windows.first(where: { $0.canBecomeMain }) {
-                    window.deminiaturize(nil)
-                    window.makeKeyAndOrderFront(nil)
-                }
+                MainWindow.show { openMainWindow?() }
             }
             return
         }

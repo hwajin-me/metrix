@@ -29,12 +29,20 @@ final class PasteHandler {
     var pastedURLs: [URL]?
     private var monitor: Any?
 
-    func startMonitoring() {
+    /// - Parameter input: Returns the compose field files are pasted into.
+    func startMonitoring(input: @escaping () -> NSTextView?) {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                   event.charactersIgnoringModifiers == "v"
             else { return event }
+
+            // Another window, or another field in this one: not ours to take.
+            // With no field in focus, as after a click in the timeline, the
+            // files still go to the compose bar.
+            guard let field = input(), let window = event.window, window === field.window else { return event }
+            let focused = window.firstResponder
+            if focused !== field, let other = focused as? NSTextView, other.isEditable { return event }
 
             if self?.extractPastedContent() == true { return nil }
             return event

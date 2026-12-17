@@ -110,6 +110,13 @@ final class ComposeViewModel {
     @ObservationIgnored
     var focusHandler: (() -> Void)?
 
+    #if os(macOS)
+    /// The compose field itself, so that a paste meant for another field is
+    /// left alone.
+    @ObservationIgnored
+    weak var inputView: NSTextView?
+    #endif
+
     // MARK: - Supported Types
 
     /// UTTypes accepted by the file picker and drop target.

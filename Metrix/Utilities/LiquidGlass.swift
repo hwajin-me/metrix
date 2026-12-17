@@ -53,6 +53,26 @@ struct LiquidGlassBackdrop: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) {}
 }
 
+/// The window with the conversations, told apart from Settings, the activity
+/// log, a call and the media viewers, which can all become main too.
+@MainActor
+enum MainWindow {
+    fileprivate(set) static weak var window: NSWindow?
+
+    /// Brings the window up, opening one with `open` when there is none.
+    static func show(orOpen open: () -> Void) {
+        // While the app is hidden its windows say they are not visible.
+        let wasHidden = NSApp.isHidden
+        NSApp.activate()
+        if let window, window.isVisible || window.isMiniaturized || wasHidden {
+            window.deminiaturize(nil)
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            open()
+        }
+    }
+}
+
 /// Makes the hosting window see-through for Liquid Glass, and solid again
 /// for the other appearances.
 struct GlassWindowConfigurator: NSViewRepresentable {
@@ -70,6 +90,7 @@ struct GlassWindowConfigurator: NSViewRepresentable {
 
     private func configure(_ window: NSWindow?) {
         guard let window else { return }
+        MainWindow.window = window
         window.isOpaque = !usesGlass
         window.backgroundColor = usesGlass ? .clear : .windowBackgroundColor
     }
