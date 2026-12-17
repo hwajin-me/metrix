@@ -28,7 +28,7 @@ struct CriticalAlertRoomSection: View {
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 4) {
-                Toggle("Critical Alerts", isOn: Binding(get: { isOn }, set: set))
+                Toggle("Critical Alerts", isOn: Binding(get: { isOn }, set: { set($0) }))
                     .disabled(isAsking)
                 Text("Messages that notify you here sound even in silent mode and any Focus.")
                     .font(.caption)

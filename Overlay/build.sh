@@ -38,18 +38,27 @@ ios() {
 }
 
 ./overlay.py apply
-entitle() { # entitlement, its type in the plist, its value
-  /usr/libexec/PlistBuddy -c "Add :$1 $2 $3" .tree/Relay/Relay.entitlements
+entitle() { # entitlement, its value: true, or a string
+  # Not PlistBuddy: the gateway is built on Linux as well.
+  python3 - "$1" "$2" <<'PY'
+import plistlib, sys
+path, (key, value) = ".tree/Relay/Relay.entitlements", sys.argv[1:]
+with open(path, "rb") as file:
+    entitlements = plistlib.load(file)
+entitlements[key] = True if value == "true" else value
+with open(path, "wb") as file:
+    plistlib.dump(entitlements, file)
+PY
   # xcodegen writes the iOS app's from the project's description.
-  key="$1" value="$3" perl -0pi -e \
+  key="$1" value="$2" perl -0pi -e \
     's/^( +)com\.apple\.developer\.usernotifications\.time-sensitive: true\n/$&$1$ENV{key}: $ENV{value}\n/m' .tree/iOS/project.yml
-  grep -qF "$1: $3" .tree/iOS/project.yml || { echo "iOS/project.yml has no place for $1" >&2; exit 1; }
+  grep -qF "$1: $2" .tree/iOS/project.yml || { echo "iOS/project.yml has no place for $1" >&2; exit 1; }
 }
 [[ "$(./overlay.py value CRITICAL_ALERTS)" != YES ]] \
-  || entitle com.apple.developer.usernotifications.critical-alerts bool true
+  || entitle com.apple.developer.usernotifications.critical-alerts true
 # shellcheck disable=SC2016 # Xcode fills these in.
 [[ "$(./overlay.py value ICLOUD_SYNC)" != YES ]] \
-  || entitle com.apple.developer.ubiquity-kvstore-identifier string '$(TeamIdentifierPrefix)$(CFBundleIdentifier)'
+  || entitle com.apple.developer.ubiquity-kvstore-identifier '$(TeamIdentifierPrefix)$(CFBundleIdentifier)'
 [[ $# -gt 0 ]] || set -- ios mac gateway
 for target in "$@"; do
   case "$target" in
