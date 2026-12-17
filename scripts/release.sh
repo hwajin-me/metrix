@@ -53,6 +53,44 @@ cat > "$out/ExportOptions.plist" <<PLIST
 </plist>
 PLIST
 
+# Prebuilt frameworks (LiveKit's WebRTC and UniFFI) ship stripped and without
+# dSYMs, so the export cannot upload symbols for them. Make one from each
+# binary: no line numbers, but the symbol table, under the binary's UUIDs, so
+# crash reports name the functions.
+symbolize() { # archive
+  local dsyms="$1/dSYMs" have list fw bin uuids missing out
+  mkdir -p "$dsyms"
+  have="$(find "$dsyms" -path '*/Contents/Resources/DWARF/*' -type f -exec dwarfdump --uuid {} + | awk '{print $2}')" \
+    || { echo "  warning: could not read the archive's dSYMs; not adding any" >&2; return 0; }
+  list="$(mktemp)"
+  find "$1/Products" -name '*.framework' -type d -print0 > "$list" \
+    || { echo "  warning: could not list the archive's frameworks; not adding dSYMs" >&2; rm -f "$list"; return 0; }
+  while IFS= read -r -d '' fw; do
+    bin="$fw/$(basename "$fw" .framework)"
+    [[ -f "$bin" ]] || continue
+    uuids="$(dwarfdump --uuid "$bin" | awk '{print $2}')" && [[ -n "$uuids" ]] \
+      || { echo "  warning: no UUID in $bin" >&2; continue; }
+    missing="$(grep -cvxF -f <(printf '%s\n' "$have") <<<"$uuids" || true)"
+    (( missing > 0 )) || continue
+    # Only binaries with no symbols at all: a partly covered one keeps what Xcode made.
+    if (( missing < $(wc -l <<<"$uuids") )); then
+      echo "  warning: $(basename "$fw") has symbols for some architectures only; left alone" >&2
+      continue
+    fi
+    out="$dsyms/$(basename "$fw").dSYM"
+    [[ ! -e "$out" ]] || out="$dsyms/$(basename "$fw" .framework)-$(head -1 <<<"$uuids").framework.dSYM"
+    [[ ! -e "$out" ]] || { echo "  warning: $out exists; no dSYM made for $(basename "$fw")" >&2; continue; }
+    if dsymutil "$bin" -o "$out" 2>/dev/null \
+      && [[ "$(dwarfdump --uuid "$out" | awk '{print $2}' | sort)" == "$(sort <<<"$uuids")" ]]; then
+      echo "  made a dSYM for $(basename "$fw")"
+    else
+      rm -rf "$out"
+      echo "  warning: no dSYM for $(basename "$fw"); its crashes stay unsymbolicated" >&2
+    fi
+  done < "$list"
+  rm -f "$list"
+}
+
 archive() { # name, then xcodebuild arguments
   local name="$1" log="$out/$1.log"
   shift
@@ -61,6 +99,7 @@ archive() { # name, then xcodebuild arguments
     -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" \
     MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build" > "$log" 2>&1 \
     || { grep -E ': error: |^error: ' "$log" | sort -u | tail -20 >&2 || true; echo "the log is $log" >&2; exit 1; }
+  symbolize "$out/$name.xcarchive"
   # The system's tools first: packaging runs /usr/bin/rsync, which fails when
   # it finds another rsync (Homebrew's) on the PATH to talk to.
   PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" xcodebuild -exportArchive -archivePath "$out/$name.xcarchive" -exportPath "$out/$name" \
