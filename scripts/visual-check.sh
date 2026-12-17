@@ -17,7 +17,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VARIANT="${PLIC_VARIANT:-/Volumes/SSD2TO/dev/plic-screenshots}"
 SERVER="${PLIC_FAKE_SERVER:-/Volumes/SSD2TO/dev/screenshot-homeserver}"
 OUT="${1:-$SERVER/captures/visual-check/$(date +%Y%m%d-%H%M)}"
-DEFAULTS_DOMAIN="$HOME/Library/Containers/im.plic/Data/Library/Preferences/im.plic"
+DEFAULTS_DOMAIN="$HOME/Library/Containers/us.myong.metrix/Data/Library/Preferences/us.myong.metrix"
 
 # Rooms on the fake server worth a look: a group room with media and
 # pills, a direct chat, and a room with many members for the inspector.
@@ -75,12 +75,12 @@ SWIFT
 swiftc -O -o "$HELPER" "$HELPER.swift" 2>/dev/null
 
 mkdir -p "$OUT"
-quit_plic() { osascript -e 'tell application id "im.plic" to quit' >/dev/null 2>&1 || true; sleep 2; pkill -x Metrix 2>/dev/null || true; sleep 1; }
+quit_metrix() { osascript -e 'tell application id "us.myong.metrix" to quit' >/dev/null 2>&1 || true; sleep 2; pkill -x Metrix 2>/dev/null || true; sleep 1; }
 
 for entry in "${ROOMS[@]}"; do
   name="${entry%%:*}"; room="${entry#*:}"
   step "Capturing $name"
-  quit_plic
+  quit_metrix
   defaults write "$DEFAULTS_DOMAIN" selectedRoomId -string "$room"
   open -a "$APP"
   sleep 12
@@ -93,7 +93,7 @@ for entry in "${ROOMS[@]}"; do
   echo "    $OUT/$name.png"
 done
 
-quit_plic
+quit_metrix
 if [[ -d /Applications/Metrix.app ]]; then open -a /Applications/Metrix.app; fi
 step "Done. Look at every capture before releasing."
 ls -1 "$OUT"

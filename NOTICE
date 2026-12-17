@@ -23,14 +23,14 @@ July 2026; this repository's history begins after those changes.
 
 This product bundles the following third-party software.
 
-Apache License 2.0 — full text in Relay/Resources/Licenses/Apache-2.0.txt
+Apache License 2.0 — full text in Metrix/Resources/Licenses/Apache-2.0.txt
 
   matrix-rust-sdk (Swift bindings)   Copyright The Matrix.org Foundation C.I.C.
   https://github.com/matrix-org/matrix-rust-components-swift
 
   LiveKit Swift SDK                  Copyright 2023 LiveKit, Inc.
   https://github.com/livekit/client-sdk-swift
-  (see Relay/Resources/Licenses/LiveKit-NOTICE.txt — reproduced under
+  (see Metrix/Resources/Licenses/LiveKit-NOTICE.txt — reproduced under
    section 4(d) of the Apache License, which is mandatory because that
    distribution includes a NOTICE file)
 
@@ -43,15 +43,15 @@ Apache License 2.0 — full text in Relay/Resources/Licenses/Apache-2.0.txt
 BSD 3-Clause — full texts alongside
 
   WebRTC        Copyright (c) 2011, The WebRTC project authors
-                Relay/Resources/Licenses/WebRTC-LICENSE.txt
+                Metrix/Resources/Licenses/WebRTC-LICENSE.txt
 
   libopus       Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
                 Jean-Marc Valin, Timothy B. Terriberry, CSIRO,
                 Gregory Maxwell, Mark Borgerding and others
-                Relay/Resources/Licenses/libopus-LICENSE.txt
+                Metrix/Resources/Licenses/libopus-LICENSE.txt
 
   libogg        Copyright (c) 2002, Xiph.org Foundation
-                Relay/Resources/Licenses/libogg-LICENSE.txt
+                Metrix/Resources/Licenses/libogg-LICENSE.txt
 
 The BSD 3-Clause licences above require that their copyright notice, the
 list of conditions and the disclaimer be reproduced in the documentation or

@@ -5,7 +5,7 @@
 #   scripts/release.sh [ios] [mac] --upload    and send them to App Store Connect
 #
 # The version is the VERSION file; each run numbers its build with the time
-# (UTC), so every upload is newer than the last. BUILD_NUMBER overrides it.
+# (UTC, to the second), so every upload is newer than the last. BUILD_NUMBER overrides it.
 # DEVELOPMENT_TEAM comes from the environment or Secrets.xcconfig. Signing is
 # automatic: Xcode, signed in to the team's account, makes the certificates
 # and profiles it needs. Uploading needs the app record in App Store Connect
@@ -28,12 +28,13 @@ team="${DEVELOPMENT_TEAM:-$(sed -n 's/^DEVELOPMENT_TEAM *= *//p' Secrets.xcconfi
 [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || { echo "set DEVELOPMENT_TEAM (Secrets.xcconfig or the environment)" >&2; exit 1; }
 version="$(tr -d '[:space:]' < VERSION)"
 [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || { echo "VERSION must look like 1.0.0" >&2; exit 1; }
-build="${BUILD_NUMBER:-$(date -u +%Y%m%d%H%M)}"
+build="${BUILD_NUMBER:-$(date -u +%Y%m%d%H%M%S)}"
 [[ "$build" =~ ^[0-9]+$ ]] || { echo "BUILD_NUMBER must be a number" >&2; exit 1; }
 
 command -v xcodegen >/dev/null || { echo "xcodegen is required: brew install xcodegen" >&2; exit 1; }
 (cd iOS && xcodegen generate --quiet)
 out="$PWD/.release/$version-$build"
+[[ ! -e "$out" ]] || { echo "$out exists already; set another BUILD_NUMBER" >&2; exit 1; }
 mkdir -p "$out"
 destination="export"
 ! $upload || destination="upload"
@@ -60,9 +61,11 @@ archive() { # name, then xcodebuild arguments
     -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" \
     MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build" > "$log" 2>&1 \
     || { grep -E ': error: |^error: ' "$log" | sort -u | tail -20 >&2; echo "the log is $log" >&2; exit 1; }
-  xcodebuild -exportArchive -archivePath "$out/$name.xcarchive" -exportPath "$out/$name" \
-    -exportOptionsPlist "$out/ExportOptions.plist" -allowProvisioningUpdates >> "$log" 2>&1 \
-    || { grep -E 'error|Error' "$log" | sort -u | tail -20 >&2; echo "the log is $log" >&2; exit 1; }
+  # The system's tools first: packaging runs /usr/bin/rsync, which fails when
+  # it finds another rsync (Homebrew's) on the PATH to talk to.
+  PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" xcodebuild -exportArchive -archivePath "$out/$name.xcarchive" -exportPath "$out/$name" \
+    -exportOptionsPlist "$out/ExportOptions.plist" -allowProvisioningUpdates > "$out/$name-export.log" 2>&1 \
+    || { grep -E 'error|Error' "$out/$name-export.log" | sort -u | tail -20 >&2; echo "the log is $out/$name-export.log" >&2; exit 1; }
   echo "$name: $destination done ($out/$name)"
 }
 
