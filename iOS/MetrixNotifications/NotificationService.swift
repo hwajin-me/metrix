@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import CallKit
 import Synchronization
 import UserNotifications
 
@@ -75,12 +74,6 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             case .unavailable:
                 break
             case .message(let message):
-                if let call = message.call, call.rings, !call.hasExpired,
-                   await handOverToCallKit(message, call: call, roomId: roomId, eventId: eventId) {
-                    // The phone's call screen rings instead of a banner.
-                    finish(with: UNNotificationContent())
-                    return
-                }
                 // With previews off, the banner shows nothing of the message. A
                 // call still rings, without saying whose it is.
                 let reveals = NotificationMessage.preview != .nothing
@@ -127,31 +120,5 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         }
         guard let ready else { return }
         ready.deliver(replacement ?? ready.content)
-    }
-
-    /// Gives a ringing call to the phone's call screen, which wakes the app
-    /// to report it. Takes Apple's notification filtering entitlement:
-    /// without it the system refuses, and the banner that rings stands in.
-    private func handOverToCallKit(
-        _ message: NotificationMessage,
-        call: NotificationMessage.Call,
-        roomId: String,
-        eventId: String
-    ) async -> Bool {
-        let reveals = NotificationMessage.preview != .nothing
-        let payload: [AnyHashable: Any] = [
-            "roomId": roomId,
-            "eventId": eventId,
-            "callerName": reveals ? (message.isDirect ? message.roomName : (message.author ?? message.roomName)) : "Metrix",
-            "isConcealed": !reveals,
-            "isVideo": call.isVideo,
-            "expiresAt": call.expiresAt.timeIntervalSince1970,
-        ]
-        do {
-            try await CXProvider.reportNewIncomingVoIPPushPayload(payload)
-            return true
-        } catch {
-            return false
-        }
     }
 }

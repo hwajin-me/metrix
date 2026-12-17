@@ -28,7 +28,6 @@ struct MetrixApp: App {
     @State private var audioPlayback = AudioPlaybackCoordinator()
     @State private var callManager: CallManager
     @State private var notifications: NotificationCoordinator
-    @State private var incomingCalls: IncomingCalls
     @State private var conversationFocus: ConversationFocus
     @State private var appLock = AppLock()
     @State private var appLockWindows = AppLockWindows()
@@ -64,9 +63,6 @@ struct MetrixApp: App {
         _callManager = State(initialValue: callManager)
         _conversationFocus = State(initialValue: conversationFocus)
         _notifications = State(initialValue: notifications)
-        let incomingCalls = IncomingCalls()
-        incomingCalls.start(matrixService: matrixService, callManager: callManager)
-        _incomingCalls = State(initialValue: incomingCalls)
     }
 
     var body: some Scene {
@@ -157,7 +153,7 @@ struct MetrixApp: App {
                 }
                 // Joining a call, or opening its room, answers the ring.
                 .onChange(of: callManager.hasActiveCall) { _, active in
-                    if active { CallRinger.shared.stop() } else { incomingCalls.callEndedInApp() }
+                    if active { CallRinger.shared.stop() }
                 }
                 .onChange(of: conversationFocus.roomId) {
                     CallRinger.shared.stop()

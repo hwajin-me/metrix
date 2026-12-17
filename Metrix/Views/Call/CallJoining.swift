@@ -2,8 +2,7 @@ import Foundation
 import RelayInterface
 
 extension CallManager {
-    /// Joins the call in a room, or starts one: from the call menu, and from
-    /// a call answered on the phone's own call screen.
+    /// Joins the call in a room, or starts one.
     ///
     /// The user may hang up, or a second request arrive, at any point while
     /// this waits for the server. After each wait it checks that this is
