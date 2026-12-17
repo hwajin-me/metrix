@@ -8,8 +8,9 @@
 #                                              never usable for external testers
 #                                              or the App Store
 #
-# The version is the VERSION file; each run numbers its build with the time
-# (UTC, to the second), so every upload is newer than the last. BUILD_NUMBER overrides it.
+# The version is the VERSION file. Each run takes the build number after the one
+# in BUILD_NUMBER and writes it back there, so no number is reused. BUILD_NUMBER=n
+# overrides it: not lower than the last; equal retries one platform under the same number.
 # DEVELOPMENT_TEAM comes from the environment or Secrets.xcconfig. Signing is
 # automatic: Xcode, signed in to the team's account, makes the certificates
 # and profiles it needs. Uploading needs the app record in App Store Connect
@@ -23,7 +24,7 @@ for arg in "$@"; do
     --upload) upload=true ;;
     --internal) upload=true internal=true ;;
     ios|mac) targets+=("$arg") ;;
-    *) sed -n '2,16p' "${BASH_SOURCE[0]}"; exit 2 ;;
+    *) sed -n '2,17p' "${BASH_SOURCE[0]}"; exit 2 ;;
   esac
 done
 [[ ${#targets[@]} -gt 0 ]] || targets=(ios mac)
@@ -33,11 +34,24 @@ team="${DEVELOPMENT_TEAM:-$(sed -n 's/^DEVELOPMENT_TEAM *= *//p' Secrets.xcconfi
 [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || { echo "set DEVELOPMENT_TEAM (Secrets.xcconfig or the environment)" >&2; exit 1; }
 version="$(tr -d '[:space:]' < VERSION)"
 [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || { echo "VERSION must look like 1.0.0" >&2; exit 1; }
-build="${BUILD_NUMBER:-$(date -u +%Y%m%d%H%M%S)}"
-[[ "$build" =~ ^[0-9]+$ ]] || { echo "BUILD_NUMBER must be a number" >&2; exit 1; }
+last_file=BUILD_NUMBER
+[[ -f "$last_file" ]] || { echo "BUILD_NUMBER is missing: it holds the last build number used" >&2; exit 1; }
+last="$(tr -d '[:space:]' < "$last_file")"
+[[ "$last" =~ ^[0-9]+$ ]] || { echo "BUILD_NUMBER file must hold digits only, not '$last'" >&2; exit 1; }
+last=$((10#$last))
+if [[ -n "${BUILD_NUMBER:-}" ]]; then
+  build="$BUILD_NUMBER"
+  [[ "$build" =~ ^[0-9]+$ ]] || { echo "BUILD_NUMBER must be a number" >&2; exit 1; }
+  build=$((10#$build))
+  (( build >= last )) || { echo "BUILD_NUMBER $build is lower than the last build, $last" >&2; exit 1; }
+else
+  build=$((last + 1))
+fi
 
 out="$PWD/.release/$version-$build"
-[[ ! -e "$out" ]] || { echo "$out exists already; set another BUILD_NUMBER" >&2; exit 1; }
+for target in "${targets[@]}"; do
+  [[ ! -e "$out/$target.xcarchive" ]] || { echo "$out/$target.xcarchive exists already; remove it to retry" >&2; exit 1; }
+done
 mkdir -p "$out"
 destination="export"
 ! $upload || destination="upload"
@@ -112,9 +126,19 @@ archive() { # name, then xcodebuild arguments
   echo "$name: $destination done ($out/$name)"
 }
 
+# Record the number before the first archive, so it is never used twice.
+changed=false
+if [[ "$build" != "$last" ]]; then
+  printf '%s\n' "$build" > "BUILD_NUMBER.$$.tmp"
+  mv "BUILD_NUMBER.$$.tmp" "$last_file"
+  changed=true
+fi
+
 for target in "${targets[@]}"; do
   case "$target" in
     ios) archive ios -project Metrix.xcodeproj -scheme 'Metrix iOS' -destination 'generic/platform=iOS' ;;
     mac) archive mac -project Metrix.xcodeproj -scheme Metrix -destination 'generic/platform=macOS' ;;
   esac
 done
+
+if $changed; then echo "BUILD_NUMBER changed to $build: commit it with this release"; fi

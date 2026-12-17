@@ -24,8 +24,15 @@ scripts/release.sh                 # archive and export iOS and Mac, signed
 scripts/release.sh --upload        # and upload to App Store Connect
 ```
 
-Every build gets the time as its number; the `VERSION` file is the
-version people see. Raise it for each release that goes to review.
+Each run takes the build number after the one in `BUILD_NUMBER` and writes
+it back there before archiving, so numbers are never reused; commit
+`BUILD_NUMBER` after a release. To retry one platform under the same number
+(say iOS uploaded and Mac failed), delete its failed
+`.release/<version>-<number>/<platform>.xcarchive` if present, then run
+`BUILD_NUMBER=<number> scripts/release.sh mac --upload`.
+
+The `VERSION` file is the version people see. Raise it for each release that
+goes to review.
 
 ## Private beta (TestFlight, no review)
 
