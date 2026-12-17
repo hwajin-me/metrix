@@ -113,15 +113,8 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     /// through. A room with no rule of its own follows the account's default
     /// for its kind, as the icon badge does.
     private func post(_ event: RoomNotificationEvent) {
-        let mode: DefaultNotificationMode = switch event.notificationMode {
-        case .mute: .mute
-        case .mentionsAndKeywordsOnly: .mentionsAndKeywordsOnly
-        case .allMessages: .allMessages
-        case nil:
-            (event.isDirect
-                ? matrixService?.defaultDirectNotificationMode
-                : matrixService?.defaultGroupNotificationMode) ?? .mentionsAndKeywordsOnly
-        }
+        let mode = matrixService?.effectiveNotificationMode(event.notificationMode, isDirect: event.isDirect)
+            ?? .mentionsAndKeywordsOnly
         guard mode != .mute else { return }
         if mode == .mentionsAndKeywordsOnly, !event.isMention { return }
         // Out of sight, the push brings this message in; a banner from here
@@ -154,7 +147,9 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     /// A banner for a call that just started, and a ring for a direct one,
     /// unless the user is already on a call or has the room in front of them.
     private func announceCall(in room: RoomSummary) {
-        guard callManager?.hasActiveCall != true, room.notificationMode != .mute else { return }
+        guard callManager?.hasActiveCall != true, let matrixService,
+              matrixService.effectiveNotificationMode(room.notificationMode, isDirect: room.isDirect) != .mute
+        else { return }
         // Out of sight, the push rings for it; ringing from here too would
         // announce the call twice.
         if push?.isDelivering == true, UIApplication.shared.applicationState != .active { return }

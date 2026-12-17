@@ -488,6 +488,10 @@ public final class MatrixService: MatrixServiceProtocol {
         media.reset()
         discardTimelines(ids: Array(timelineViewModels.keys))
         cachedNotificationKeywords = []
+        // Until the next account's own are loaded, not the last one's: a mute
+        // left behind would silence its calls.
+        defaultDirectNotificationMode = .allMessages
+        defaultGroupNotificationMode = .mentionsAndKeywordsOnly
         pendingDeepLink = nil
     }
 

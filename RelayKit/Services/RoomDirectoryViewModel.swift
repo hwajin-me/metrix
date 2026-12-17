@@ -46,7 +46,13 @@ final class RoomDirectoryViewModel: RoomDirectoryViewModelProtocol {
         self.errorReporter = errorReporter
     }
 
+    /// Counts searches. The wait for results does not end when its task is
+    /// cancelled, so an earlier search must not publish over a later one.
+    @ObservationIgnored private var searches = 0
+
     func search(query: String?) async {
+        searches += 1
+        let search = searches
         isSearching = true
         rooms = []
         isAtEnd = false
@@ -54,6 +60,7 @@ final class RoomDirectoryViewModel: RoomDirectoryViewModelProtocol {
         do {
             let proxy = RoomDirectorySearchProxy(search: client.roomDirectorySearch())
             await proxy.startListening()
+            guard search == searches else { return }
             self.searchProxy = proxy
 
             let filter = (query ?? "").trimmingCharacters(in: .whitespaces)
@@ -66,20 +73,25 @@ final class RoomDirectoryViewModel: RoomDirectoryViewModelProtocol {
 
             // Wait for the SDK listener to deliver results.
             let snapshot = await proxy.waitForNextUpdate(after: counterBefore)
+            guard search == searches else { return }
             rooms = snapshot.map { $0.toDirectoryRoom() }
-            isAtEnd = await checkIsAtLastPage(proxy)
+            let atEnd = await checkIsAtLastPage(proxy)
+            guard search == searches else { return }
+            isAtEnd = atEnd
         } catch is CancellationError {
             // Ignore cancellation
         } catch {
+            guard search == searches else { return }
             logger.error("Directory search failed: \(error)")
             errorReporter.report(.roomJoinFailed(error.localizedDescription))
         }
 
-        isSearching = false
+        if search == searches { isSearching = false }
     }
 
     func loadMore() async {
         guard let proxy = searchProxy, !isAtEnd, !isSearching else { return }
+        let search = searches
         isSearching = true
 
         do {
@@ -88,16 +100,20 @@ final class RoomDirectoryViewModel: RoomDirectoryViewModelProtocol {
 
             // Wait for the SDK listener to deliver updated results.
             let snapshot = await proxy.waitForNextUpdate(after: counterBefore)
+            guard search == searches else { return }
             rooms = snapshot.map { $0.toDirectoryRoom() }
-            isAtEnd = await checkIsAtLastPage(proxy)
+            let atEnd = await checkIsAtLastPage(proxy)
+            guard search == searches else { return }
+            isAtEnd = atEnd
         } catch is CancellationError {
             // Ignore cancellation
         } catch {
+            guard search == searches else { return }
             logger.error("Directory load more failed: \(error)")
             errorReporter.report(.roomJoinFailed(error.localizedDescription))
         }
 
-        isSearching = false
+        if search == searches { isSearching = false }
     }
 
     /// Checks whether the proxy has reached the last page of results.

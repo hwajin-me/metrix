@@ -213,7 +213,8 @@ struct RoomDirectoryView: View {
 
                 try? await Task.sleep(for: .milliseconds(500))
                 if let joined = matrixService.rooms.first(where: {
-                    $0.id == room.roomId || $0.canonicalAlias == room.alias
+                    // Many rooms have no alias, and those are not this one.
+                    $0.id == room.roomId || (room.alias != nil && $0.canonicalAlias == room.alias)
                 }) {
                     selectedRoomId = joined.id
                 }

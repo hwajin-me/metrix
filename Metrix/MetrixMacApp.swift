@@ -286,7 +286,9 @@ struct MetrixMacApp: App {
     /// opens the room, and for a direct chat a ring, unless the user is
     /// already on a call or has that room in front of them.
     private func handleCallStarted(in room: RoomSummary) {
-        guard !callManager.hasActiveCall, room.notificationMode != .mute else { return }
+        guard !callManager.hasActiveCall,
+              matrixService.effectiveNotificationMode(room.notificationMode, isDirect: room.isDirect) != .mute
+        else { return }
         let isWatching = NSApp.isActive && selectedRoomId == room.id
         if room.isDirect && !isWatching {
             CallRinger.shared.start()
@@ -320,11 +322,9 @@ struct MetrixMacApp: App {
     /// When the user is actively viewing the room, the banner is suppressed but
     /// the sound still plays (if warranted by the notification mode).
     private func handleNotificationEvent(_ event: RoomNotificationEvent) {
-        // Determine the effective notification mode for this room.
-        // When there is no per-room override, DMs default to "All Messages"
-        // and groups default to "Mentions & Keywords Only".
-        let effectiveMode: RelayInterface.RoomNotificationMode = event.notificationMode
-            ?? (event.isDirect ? .allMessages : .mentionsAndKeywordsOnly)
+        let effectiveMode = matrixService.effectiveNotificationMode(
+            event.notificationMode, isDirect: event.isDirect
+        )
 
         // Muted rooms produce no sound, banner, or other system notification.
         guard effectiveMode != .mute else { return }

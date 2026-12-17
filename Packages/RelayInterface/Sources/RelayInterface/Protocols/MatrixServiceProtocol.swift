@@ -933,6 +933,17 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
 }
 
 public extension MatrixServiceProtocol {
+    /// How a room notifies: by its own setting, or by the account's default
+    /// for its kind when it has none.
+    func effectiveNotificationMode(_ own: RoomNotificationMode?, isDirect: Bool) -> DefaultNotificationMode {
+        switch own {
+        case .mute: .mute
+        case .mentionsAndKeywordsOnly: .mentionsAndKeywordsOnly
+        case .allMessages: .allMessages
+        case nil: isDirect ? defaultDirectNotificationMode : defaultGroupNotificationMode
+        }
+    }
+
     /// Convenience overload that defaults to a fresh verification flow (not accepting an incoming request).
     func makeSessionVerificationViewModel() async throws -> (any SessionVerificationViewModelProtocol)? {
         try await makeSessionVerificationViewModel(acceptingIncomingRequest: false)
