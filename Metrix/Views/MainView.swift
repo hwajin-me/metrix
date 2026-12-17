@@ -137,7 +137,9 @@ struct MainView: View { // swiftlint:disable:this type_body_length
         }
     }
 
-    private var navigationContent: some View {
+    // In three parts: as one expression the compiler gives up on it on a
+    // slower machine, such as the one that runs the checks.
+    private var splitView: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebarColumn
                 .navigationSplitViewColumnWidth(
@@ -158,6 +160,10 @@ struct MainView: View { // swiftlint:disable:this type_body_length
         .navigationTitle("")
         .toolbar { windowToolbarContent }
         .onChange(of: listedRoom?.id, initial: true) { rememberListedRoom(listedRoom) }
+    }
+
+    private var searchingSplitView: some View {
+        splitView
         .onChange(of: searchModel.searchText) {
             if searchModel.isActive {
                 triggerMessageSearch()
@@ -187,6 +193,10 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 }
             }
         }
+    }
+
+    private var navigationContent: some View {
+        searchingSplitView
         .onChange(of: appActions.focusSearch) { _, shouldFocus in
             if shouldFocus {
                 appActions.focusSearch = false
