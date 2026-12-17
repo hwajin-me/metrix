@@ -248,7 +248,7 @@ struct ImageMessageView: View {
                 contentTypes: [.image]
             )
         } catch {
-            errorReporter.report(.mediaSaveFailed(filename: mediaInfo.filename, reason: error.localizedDescription))
+            errorReporter.report(.mediaSaveFailed(filename: mediaInfo.filename, reason: error.readableDescription))
         }
     }
 }

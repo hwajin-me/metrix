@@ -163,7 +163,7 @@ struct RegistrationSheet: View {
     private func perform(_ action: @escaping () async throws -> Void) {
         failure = nil
         task = Task {
-            do { try await action() } catch { if !Task.isCancelled { failure = error.localizedDescription } }
+            do { try await action() } catch { if !Task.isCancelled { failure = error.readableDescription } }
             if !Task.isCancelled { task = nil }
         }
     }

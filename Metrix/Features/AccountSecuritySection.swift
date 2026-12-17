@@ -32,7 +32,7 @@ struct AccountSecuritySection: View {
                     guard let service = matrixService as? MatrixService else { return }
                     change = await service.passwordChange()
                     isAdmin = await service.isServerAdmin()
-                    canDelete = service.canDeleteAccountWithPassword()
+                    canDelete = service.canDeleteAccountHere()
                 }
             if change == .available {
                 Button("Change Password…") { sheet = .password }
@@ -65,6 +65,8 @@ private struct DeleteAccountSheet: View {
     @Environment(\.matrixService) private var matrixService
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""
+    /// The deletion waits for the server's single sign-on page.
+    @State private var pending: MatrixService.WebConfirmation?
     @State private var isConfirming = false
     @State private var isWorking = false
     @State private var failure: String?
@@ -74,8 +76,19 @@ private struct DeleteAccountSheet: View {
             Form {
                 Section {
                     SecureField("Password", text: $password).textContentType(.password)
+                        .disabled(pending != nil)
+                } header: {
+                    Text("Leave the password empty if you sign in with single sign-on.")
+                        .textCase(nil)
                 } footer: {
                     Text("Your account is deactivated on your server: nobody can sign in to it again, and the ID cannot be used again. The server erases your profile, and your messages for people who join later. Messages others already have stay with them. Metrix then removes everything of this account from this device.")
+                }
+                if let pending {
+                    Section {
+                        Link("Open the Confirmation Page", destination: pending.page)
+                    } footer: {
+                        Text("Your server asks you to confirm with single sign-on. Finish on the page that opened, then choose Delete again.")
+                    }
                 }
                 if let failure { Section { Text(failure).foregroundStyle(.red) } }
             }
@@ -86,7 +99,7 @@ private struct DeleteAccountSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Delete", role: .destructive) { isConfirming = true }
-                        .disabled(password.isEmpty || isWorking)
+                        .disabled(isWorking)
                 }
             }
             .confirmationDialog("Delete this account for good?", isPresented: $isConfirming, titleVisibility: .visible) {
@@ -106,11 +119,19 @@ private struct DeleteAccountSheet: View {
             defer { isWorking = false }
             do {
                 guard let service = matrixService as? MatrixService else { throw RoomToolError.unavailable }
-                try await service.deleteAccount(password: password)
+                let wasPending = pending != nil
+                pending = try await service.deleteAccount(password: password, confirmed: pending)
+                if let pending {
+                    if wasPending { failure = "The server has not seen your confirmation yet." }
+                    PlatformActions.open(pending.page)
+                    return
+                }
                 password = ""
                 dismiss()
             } catch {
-                failure = error.localizedDescription
+                // The next try starts over: this confirmation may be spent.
+                pending = nil
+                failure = error.readableDescription
             }
         }
     }
@@ -176,7 +197,7 @@ private struct PasswordSheet: View {
                 (current, new, repeated) = ("", "", "")
                 isDone = true
             } catch {
-                failure = error.localizedDescription
+                failure = error.readableDescription
             }
         }
     }
@@ -240,7 +261,7 @@ private struct StatusSheet: View {
                 try await service.setPresence(presence)
                 dismiss()
             } catch {
-                failure = error.localizedDescription
+                failure = error.readableDescription
             }
         }
     }

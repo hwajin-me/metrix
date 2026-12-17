@@ -105,7 +105,7 @@ struct StickerPicker: View {
             guard let service = matrixService as? MatrixService else { throw RoomToolError.unavailable }
             packs = try await service.stickerPacks(roomId: roomId)
         } catch {
-            failure = error.localizedDescription
+            failure = error.readableDescription
         }
     }
 
@@ -128,7 +128,7 @@ struct StickerPicker: View {
         failure = nil
         Task {
             defer { isWorking = false }
-            do { try await action() } catch { failure = error.localizedDescription }
+            do { try await action() } catch { failure = error.readableDescription }
         }
     }
 

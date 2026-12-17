@@ -109,7 +109,7 @@ struct AddRoomToSpaceSheet: View {
                 try await matrixService.addChildToSpace(childId: room.id, spaceId: spaceId)
                 dismiss()
             } catch {
-                errorReporter.report(.roomJoinFailed(error.localizedDescription))
+                errorReporter.report(.roomJoinFailed(error.readableDescription))
                 isAdding = false
             }
         }

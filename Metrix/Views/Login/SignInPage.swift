@@ -14,13 +14,14 @@
 
 import AuthenticationServices
 import RelayInterface
+import RelayKit
 import SwiftUI
 
 /// The sign-in page for users who already have a Matrix account.
 ///
-/// Supports both password login (via Matrix ID and password) and OAuth/OIDC
-/// login. This view preserves the original authentication logic from the
-/// previous login form.
+/// Supports password login (via Matrix ID and password), OAuth/OIDC login and
+/// single sign-on. Once a server is known, the page offers what that server
+/// takes; until then, or when it cannot be asked, password and browser.
 struct SignInPage: View {
     @Binding var step: LoginStep
     @Environment(\.matrixService) private var matrixService
@@ -33,6 +34,8 @@ struct SignInPage: View {
     @State private var password = ""
     @State private var customHomeserver = ""
     @State private var advancedExpanded = false
+    /// What the server offers, and which server that is.
+    @State private var options: (server: String, value: LoginOptions)?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -47,9 +50,11 @@ struct SignInPage: View {
                         error: matrixIDError,
                         isFocused: $matrixIDFieldFocused
                     )
-                    SecureField("Password", text: $password)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit(signIn)
+                    if takesPassword {
+                        SecureField("Password", text: $password)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit(signIn)
+                    }
 
                     DisclosureGroup(isExpanded: $advancedExpanded) {
                         TextField("Homeserver URL (optional)", text: $customHomeserver)
@@ -80,23 +85,42 @@ struct SignInPage: View {
                 }
 
                 VStack(spacing: 10) {
-                    Button(action: signIn) {
-                        Text("Sign in")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .disabled(!matrixID.isValid || password.isEmpty)
+                    if takesPassword {
+                        Button(action: signIn) {
+                            Text("Sign in")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .disabled(!matrixID.isValid || password.isEmpty)
 
-                    OrDivider()
-
-                    Button(action: signInWithOAuth) {
-                        Label("Sign in with Browser", systemImage: "globe")
-                            .frame(maxWidth: .infinity)
+                        if offersBrowser { OrDivider() }
                     }
-                    .controlSize(.large)
-                    .disabled(!matrixID.isValid)
+
+                    if serverOptions?.oauth ?? true {
+                        Button { signInWithBrowser() } label: {
+                            Label("Sign in with Browser", systemImage: "globe")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .controlSize(.large)
+                        .disabled(server == nil)
+                    }
+                    if let serverOptions, serverOptions.sso {
+                        if serverOptions.providers.isEmpty {
+                            ssoButton("Single Sign-On", providerId: nil)
+                        }
+                        ForEach(serverOptions.providers) { provider in
+                            ssoButton(provider.name, providerId: provider.id)
+                        }
+                    }
+                    if !takesPassword, !offersBrowser {
+                        Text("This server offers no way to sign in that Metrix supports.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
                 }
+                .task(id: server) { await askServer() }
 
                 Button("Don't have an account? Get started", action: goToPickServer)
             }
@@ -140,9 +164,49 @@ struct SignInPage: View {
     }
     #endif
 
+    // MARK: - Server
+
+    /// The server to sign in to, as far as it has been typed.
+    private var server: String? {
+        let custom = customHomeserver.trimmingCharacters(in: .whitespacesAndNewlines)
+        return custom.isEmpty ? MatrixID.server(in: matrixIDText) : MatrixID.server(in: custom) ?? custom
+    }
+
+    /// What the typed server offers, once it has answered.
+    private var serverOptions: LoginOptions? {
+        options?.server == server ? options?.value : nil
+    }
+
+    private var takesPassword: Bool { serverOptions?.password ?? true }
+    private var offersBrowser: Bool { serverOptions.map { $0.oauth || $0.sso } ?? true }
+
+    private func askServer() async {
+        guard let server, let service = matrixService as? MatrixService else { return }
+        // Not while it is being typed: half a name may be someone else's.
+        try? await Task.sleep(for: .seconds(1))
+        guard !Task.isCancelled, let value = try? await service.loginOptions(server: server),
+              !Task.isCancelled else { return }
+        withAnimation { options = (server, value) }
+    }
+
+    private func ssoButton(_ name: String, providerId: String?) -> some View {
+        Button { signInWithBrowser(sso: true, providerId: providerId) } label: {
+            Label("Continue with \(name)", systemImage: "person.badge.key")
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+        }
+        .controlSize(.large)
+    }
+
     // MARK: - Validation
 
     private func validateMatrixID() {
+        if !matrixIDText.hasPrefix("@"), MatrixID.server(in: matrixIDText) != nil {
+            // Only a server: enough to sign in with the browser.
+            matrixID = MatrixID()
+            matrixIDError = nil
+            return
+        }
         let strategy = MatrixIDParseStrategy()
         do {
             matrixID = try strategy.parse(matrixIDText)
@@ -150,7 +214,7 @@ struct SignInPage: View {
             matrixIDError = nil
         } catch {
             matrixID = MatrixID()
-            matrixIDError = error.localizedDescription
+            matrixIDError = error.readableDescription
         }
     }
 
@@ -175,24 +239,29 @@ struct SignInPage: View {
         }
     }
 
-    private func signInWithOAuth() {
-        guard matrixID.isValid else { return }
+    /// Signs in on the server's own page: its OAuth page, or single sign-on
+    /// with one of its services.
+    private func signInWithBrowser(sso: Bool = false, providerId: String? = nil) {
+        guard let server else { return }
+        let openURL: @concurrent @Sendable (URL) async throws -> URL = { [webAuthenticationSession] url in
+            try await webAuthenticationSession.authenticate(
+                using: url,
+                callbackURLScheme: OAuthClientIdentity.redirectScheme,
+                preferredBrowserSession: .shared
+            )
+        }
         Task {
             do {
-                try await matrixService.startOAuthLogin(
-                    homeserver: effectiveHomeserver
-                ) { [webAuthenticationSession] url in
-                    try await webAuthenticationSession.authenticate(
-                        using: url,
-                        callbackURLScheme: OAuthClientIdentity.redirectScheme,
-                        preferredBrowserSession: .shared
-                    )
+                if sso, let service = matrixService as? MatrixService {
+                    await service.startSSOLogin(homeserver: server, providerId: providerId, openURL: openURL)
+                } else {
+                    try await matrixService.startOAuthLogin(homeserver: server, openURL: openURL)
                 }
             } catch let error as ASWebAuthenticationSessionError
                 where error.code == .canceledLogin {
                 return
             } catch {
-                errorReporter.report(.loginFailed(error.localizedDescription))
+                errorReporter.report(.loginFailed(error.readableDescription))
             }
             if case .error(let msg) = matrixService.authState {
                 errorReporter.report(.loginFailed(msg))
@@ -221,7 +290,7 @@ private struct SignInHeader: View {
                 .font(.title2)
                 .bold()
 
-            Text("Enter your full Matrix ID to get started.")
+            Text("Enter your Matrix ID, or only your server to sign in with its single sign-on.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

@@ -1,0 +1,69 @@
+// SingleSignOnTests.swift
+// MetrixTests
+//
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import Testing
+
+@testable import Metrix
+@testable import RelayKit
+
+@MainActor
+struct SingleSignOnTests {
+    @Test func readsWhatAServerOffers() {
+        let reply: [String: Any] = ["flows": [
+            ["type": "m.login.token"], ["type": "m.login.password"],
+            ["type": "m.login.sso", "identity_providers": [
+                ["id": "one", "name": "Work"], ["id": "two", "name": " "], ["name": "No ID"]
+            ]]
+        ]]
+        let options = LoginOptions(flows: reply, oauth: true)
+        #expect(options == LoginOptions(password: true, oauth: true, sso: true, providers: [
+            .init(id: "one", name: "Work"), .init(id: "two", name: "two")
+        ]))
+    }
+
+    @Test func aServerMayNameNoProvider() {
+        let options = LoginOptions(flows: ["flows": [["type": "m.login.sso"]]], oauth: false)
+        #expect(options == LoginOptions(password: false, oauth: false, sso: true))
+    }
+
+    @Test func aStandInForOAuthIsNotOfferedTwice() {
+        for key in ["oauth_aware_preferred", "org.matrix.msc3824.delegated_oidc_compatibility"] {
+            let reply: [String: Any] = ["flows": [
+                ["type": "m.login.sso", key: true, "identity_providers": [["id": "a", "name": "A"]]]
+            ]]
+            #expect(LoginOptions(flows: reply, oauth: true) == LoginOptions(password: false, oauth: true, sso: false))
+            #expect(LoginOptions(flows: reply, oauth: false).sso)
+        }
+    }
+
+    @Test func confirmsTheWayThePersonSignedIn() {
+        func challenge(_ flows: [[String]], session: String? = "s") -> AuthChallenge {
+            AuthChallenge(session: session, flows: flows, completed: [], policies: [], message: nil)
+        }
+        let both = challenge([["m.login.password"], ["m.login.sso"]])
+        #expect(ServerConfirmation(both, prefersWeb: false) == .password)
+        #expect(ServerConfirmation(both, prefersWeb: true) == .web)
+        #expect(ServerConfirmation(challenge([["m.login.sso"]]), prefersWeb: false) == .web)
+        #expect(ServerConfirmation(challenge([["m.login.sso"]], session: nil), prefersWeb: true) == nil)
+        #expect(ServerConfirmation(challenge([["m.login.password"]]), prefersWeb: true) == .password)
+        #expect(ServerConfirmation(challenge([["m.login.email.identity"]]), prefersWeb: true) == nil)
+    }
+
+    @Test func theConfirmationPageNamesItsSession() throws {
+        let http = try MatrixHTTP(homeserver: "https://example.org/", token: nil)
+        #expect(try http.singleSignOnPage(session: "a&b").absoluteString
+            == "https://example.org/_matrix/client/v3/auth/m.login.sso/fallback/web?session=a%26b")
+    }
+
+    @Test func findsTheServerInWhatWasTyped() {
+        #expect(MatrixID.server(in: "@me:example.org") == "example.org")
+        #expect(MatrixID.server(in: " example.org ") == "example.org")
+        #expect(MatrixID.server(in: "https://matrix.example.org") == "https://matrix.example.org")
+        for text in ["", "@me", "@me:", "me", "example.", "me@example.org", "two words.org"] {
+            #expect(MatrixID.server(in: text) == nil, "\(text)")
+        }
+    }
+}

@@ -144,7 +144,7 @@ struct LeaveSpaceSheet: View {
                 )
                 dismiss()
             } catch {
-                errorReporter.report(.roomLeaveFailed(error.localizedDescription))
+                errorReporter.report(.roomLeaveFailed(error.readableDescription))
                 isLeaving = false
             }
         }

@@ -268,7 +268,7 @@ struct AudioMessageView: View {
                 contentTypes: [.audio, .mp3, .mpeg4Audio, .wav, .aiff]
             )
         } catch {
-            errorReporter.report(.mediaSaveFailed(filename: mediaInfo.filename, reason: error.localizedDescription))
+            errorReporter.report(.mediaSaveFailed(filename: mediaInfo.filename, reason: error.readableDescription))
         }
     }
 

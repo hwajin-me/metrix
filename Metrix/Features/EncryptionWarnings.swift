@@ -97,7 +97,7 @@ private struct ManagedEncryptionSection: View {
         notice = nil
         Task {
             defer { isWorking = false }
-            do { try await action() } catch { notice = error.localizedDescription }
+            do { try await action() } catch { notice = error.readableDescription }
         }
     }
 }

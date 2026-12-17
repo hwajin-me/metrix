@@ -316,7 +316,7 @@ extension RoomListView {
             do {
                 try await matrixService.leaveRoom(id: room.id)
             } catch {
-                errorReporter.report(.roomLeaveFailed(error.localizedDescription))
+                errorReporter.report(.roomLeaveFailed(error.readableDescription))
             }
         }
     }
@@ -333,7 +333,7 @@ extension RoomListView {
                 selectedRoomId = joined.id
             }
         } catch {
-            errorReporter.report(.roomJoinFailed(error.localizedDescription))
+            errorReporter.report(.roomJoinFailed(error.readableDescription))
         }
     }
 
@@ -370,7 +370,7 @@ extension RoomListView {
                         try await matrixService.setRoomNotificationMode(roomId: room.id, mode: .mute)
                     }
                 } catch {
-                    errorReporter.report(.notificationSettingsFailed(error.localizedDescription))
+                    errorReporter.report(.notificationSettingsFailed(error.readableDescription))
                 }
             }
         }
@@ -398,7 +398,7 @@ extension RoomListView {
                 do {
                     try await matrixService.setLowPriority(roomId: room.id, isLowPriority: !room.isLowPriority)
                 } catch {
-                    errorReporter.report(.pinFailed(error.localizedDescription))
+                    errorReporter.report(.pinFailed(error.readableDescription))
                 }
             }
         }
@@ -409,7 +409,7 @@ extension RoomListView {
             do {
                 try await matrixService.setMarkedUnread(roomId: room.id, isMarkedUnread: value)
             } catch {
-                errorReporter.report(.pinFailed(error.localizedDescription))
+                errorReporter.report(.pinFailed(error.readableDescription))
             }
         }
     }
@@ -419,7 +419,7 @@ extension RoomListView {
             do {
                 try await matrixService.setFavourite(roomId: room.id, isFavourite: !room.isFavourite)
             } catch {
-                errorReporter.report(.pinFailed(error.localizedDescription))
+                errorReporter.report(.pinFailed(error.readableDescription))
             }
         }
     }
@@ -434,7 +434,7 @@ extension RoomListView {
             do {
                 try await matrixService.declineInvite(roomId: invite.id)
             } catch {
-                errorReporter.report(.roomLeaveFailed(error.localizedDescription))
+                errorReporter.report(.roomLeaveFailed(error.readableDescription))
             }
         }
     }

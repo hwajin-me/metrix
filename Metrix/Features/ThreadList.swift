@@ -107,7 +107,7 @@ private struct ThreadListSheet: View {
                 threads = try await service.threads(roomId: roomId)
             } catch is CancellationError {
             } catch {
-                failure = error.localizedDescription
+                failure = error.readableDescription
             }
         }
     }

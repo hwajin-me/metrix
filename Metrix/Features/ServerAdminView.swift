@@ -36,7 +36,7 @@ final class AdminTask {
         problem = nil
         Task {
             defer { isWorking = false }
-            do { try await action() } catch is CancellationError {} catch { problem = error.localizedDescription }
+            do { try await action() } catch is CancellationError {} catch { problem = error.readableDescription }
         }
     }
 }
@@ -152,7 +152,7 @@ struct AdminList<Item: Identifiable & Sendable, Row: View>: View {
             total = page.total
         } catch {
             guard mine == generation, asked == search, !Task.isCancelled else { return }
-            problem = error.localizedDescription
+            problem = error.readableDescription
         }
         isLoading = false
     }
@@ -387,7 +387,7 @@ private struct AdminUserPage: View {
             user = try await service.adminUser(userId)
             devices = try await service.adminDevices(userId)
         } catch {
-            if !Task.isCancelled { task.problem = error.localizedDescription }
+            if !Task.isCancelled { task.problem = error.readableDescription }
         }
     }
 
@@ -559,7 +559,7 @@ private struct AdminTokens: View {
         }
         .task {
             do { tokens = try await service.adminTokens() } catch {
-                if !Task.isCancelled { task.problem = error.localizedDescription }
+                if !Task.isCancelled { task.problem = error.readableDescription }
             }
         }
     }

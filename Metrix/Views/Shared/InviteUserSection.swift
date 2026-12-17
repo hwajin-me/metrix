@@ -80,7 +80,7 @@ struct InviteUserSection: View {
                 userId = ""
                 isFieldFocused = true
             } catch {
-                errorReporter.report(.roomJoinFailed(error.localizedDescription))
+                errorReporter.report(.roomJoinFailed(error.readableDescription))
             }
             isSending = false
         }

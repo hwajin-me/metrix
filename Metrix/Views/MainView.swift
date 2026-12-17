@@ -278,7 +278,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                         children: children
                     )
                 } catch {
-                    errorReporter.report(.roomLeaveFailed(error.localizedDescription))
+                    errorReporter.report(.roomLeaveFailed(error.readableDescription))
                 }
             }
         }, onOpenSettings: { space in
@@ -629,7 +629,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
             do {
                 selectedRoomId = try await matrixService.createDirectMessage(userId: userId)
             } catch {
-                errorReporter.report(.dmCreationFailed(error.localizedDescription))
+                errorReporter.report(.dmCreationFailed(error.readableDescription))
             }
         }
     }
@@ -661,7 +661,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 }
                 previewingLinkedRoom = nil
             } catch {
-                errorReporter.report(.roomJoinFailed(error.localizedDescription))
+                errorReporter.report(.roomJoinFailed(error.readableDescription))
             }
             isJoiningLinkedRoom = false
         }
@@ -677,7 +677,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
             do {
                 try await matrixService.acceptInvite(roomId: invite.id)
             } catch {
-                errorReporter.report(.roomJoinFailed(error.localizedDescription))
+                errorReporter.report(.roomJoinFailed(error.readableDescription))
             }
         }
     }
@@ -689,7 +689,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
             do {
                 try await matrixService.declineInvite(roomId: invite.id)
             } catch {
-                errorReporter.report(.roomLeaveFailed(error.localizedDescription))
+                errorReporter.report(.roomLeaveFailed(error.readableDescription))
             }
         }
     }
@@ -731,7 +731,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 // Every keystroke raised an alert. Check the task instead of
                 // trusting the error type.
                 guard !Task.isCancelled else { return }
-                errorReporter.report(.searchFailed(error.localizedDescription))
+                errorReporter.report(.searchFailed(error.readableDescription))
             }
             searchModel.isSearchingMessages = false
         }
@@ -753,7 +753,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 errorReporter.report(relayError)
             } catch {
                 guard !Task.isCancelled else { return }
-                errorReporter.report(.searchFailed(error.localizedDescription))
+                errorReporter.report(.searchFailed(error.readableDescription))
             }
             searchModel.isSearchingMessages = false
         }
@@ -777,7 +777,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                         selectedRoomId = dmRoomId
                         showingInspector = false
                     } catch {
-                        errorReporter.report(.dmCreationFailed(error.localizedDescription))
+                        errorReporter.report(.dmCreationFailed(error.readableDescription))
                     }
                 }
             },
@@ -797,7 +797,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                         selectedRoomId = dmRoomId
                         showingInspector = false
                     } catch {
-                        errorReporter.report(.dmCreationFailed(error.localizedDescription))
+                        errorReporter.report(.dmCreationFailed(error.readableDescription))
                     }
                 }
             }
@@ -884,7 +884,7 @@ private struct SheetModifiers: ViewModifier {
                 }
                 previewingLinkedRoom = nil
             } catch {
-                errorReporter.report(.roomJoinFailed(error.localizedDescription))
+                errorReporter.report(.roomJoinFailed(error.readableDescription))
             }
             isJoiningLinkedRoom = false
         }

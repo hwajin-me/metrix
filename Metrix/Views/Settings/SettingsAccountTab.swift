@@ -247,7 +247,7 @@ struct SettingsAccountTab: View {
                 displayName = trimmed
                 savedDisplayName = trimmed
             } catch {
-                errorReporter.report(.displayNameUpdateFailed(error.localizedDescription))
+                errorReporter.report(.displayNameUpdateFailed(error.readableDescription))
             }
             isEditingDisplayName = false
         }
@@ -281,7 +281,7 @@ struct SettingsAccountTab: View {
                 try await matrixService.uploadUserAvatar(mimeType: mimeType, data: data)
                 avatarURL = await matrixService.userAvatarURL()
             } catch {
-                errorReporter.report(.avatarUpdateFailed(error.localizedDescription))
+                errorReporter.report(.avatarUpdateFailed(error.readableDescription))
             }
         }
     }
@@ -291,7 +291,7 @@ struct SettingsAccountTab: View {
             try await matrixService.removeUserAvatar()
             avatarURL = nil
         } catch {
-            errorReporter.report(.avatarUpdateFailed(error.localizedDescription))
+            errorReporter.report(.avatarUpdateFailed(error.readableDescription))
         }
     }
 }

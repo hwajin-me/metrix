@@ -24,6 +24,21 @@ struct MatrixID: Equatable {
     }
 }
 
+extension MatrixID {
+    /// The server in what was typed: the end of a Matrix ID, or a server's
+    /// name or address by itself. Nil when there is none yet.
+    static func server(in text: String) -> String? {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("@") {
+            guard let id = try? MatrixIDParseStrategy().parse(text), id.isValid else { return nil }
+            return id.homeserver
+        }
+        guard !text.contains(where: \.isWhitespace), !text.contains("@"),
+              let dot = text.firstIndex(of: "."), dot != text.startIndex, text.last != "." else { return nil }
+        return text
+    }
+}
+
 /// A `ParseableFormatStyle` that converts between ``MatrixID`` and the `@user:homeserver` string format.
 struct MatrixIDFormat: ParseableFormatStyle {
     var parseStrategy: MatrixIDParseStrategy { MatrixIDParseStrategy() }

@@ -70,7 +70,7 @@ extension CallManager {
             // Surface the failure and fully tear down the call so the call
             // button (disabled while busy) is re-enabled.
             if !(error is CancellationError) {
-                errorReporter.report(.callFailed(error.localizedDescription))
+                errorReporter.report(.callFailed(error.readableDescription))
             }
             await endCall()
             return false

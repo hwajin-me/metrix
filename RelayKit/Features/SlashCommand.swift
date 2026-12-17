@@ -20,6 +20,7 @@
 
 import Foundation
 import MatrixRustSDK
+import RelayInterface
 
 nonisolated enum SlashCommand {
     /// What became of a command that acts on the room.
@@ -89,7 +90,7 @@ nonisolated enum SlashCommand {
             }
             return .done
         } catch {
-            return .failed(error.localizedDescription)
+            return .failed(error.readableDescription)
         }
     }
 

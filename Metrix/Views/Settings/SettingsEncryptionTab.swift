@@ -163,7 +163,7 @@ struct SettingsEncryptionTab: View {
             do {
                 try await work()
             } catch {
-                errorReporter.report(.verificationFailed(error.localizedDescription))
+                errorReporter.report(.verificationFailed(error.readableDescription))
             }
             await loadState()
             isWorking = false

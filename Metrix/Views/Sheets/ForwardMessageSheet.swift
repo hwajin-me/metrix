@@ -95,7 +95,7 @@ struct ForwardMessageSheet: View {
                 try await matrixService.forwardMessage(eventId: message.eventID, from: fromRoomId, to: room.id)
                 dismiss()
             } catch {
-                errorReporter.report(.messageSendFailed(error.localizedDescription))
+                errorReporter.report(.messageSendFailed(error.readableDescription))
                 isSending = false
             }
         }

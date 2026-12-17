@@ -263,7 +263,7 @@ struct SpaceSettingsSheet: View {
             do {
                 try await action()
             } catch {
-                errorReporter.report(.roomJoinFailed(error.localizedDescription))
+                errorReporter.report(.roomJoinFailed(error.readableDescription))
             }
         }
     }

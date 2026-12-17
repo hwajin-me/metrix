@@ -276,8 +276,8 @@ struct CreateEntitySheet: View {
             } catch {
                 errorReporter.report(.roomCreationFailed(
                     createdRoomId == nil
-                        ? error.localizedDescription
-                        : "The space was created but could not be added here. Try again to add it. (\(error.localizedDescription))"
+                        ? error.readableDescription
+                        : "The space was created but could not be added here. Try again to add it. (\(error.readableDescription))"
                 ))
                 isCreating = false
             }

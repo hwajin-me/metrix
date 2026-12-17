@@ -220,7 +220,7 @@ struct RoomDirectoryView: View {
                 }
                 dismiss()
             } catch {
-                errorReporter.report(.roomJoinFailed(error.localizedDescription))
+                errorReporter.report(.roomJoinFailed(error.readableDescription))
             }
             isJoining = false
             joiningRoomId = nil

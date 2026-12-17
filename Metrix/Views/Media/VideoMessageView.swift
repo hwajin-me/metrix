@@ -225,7 +225,7 @@ struct VideoMessageView: View {
                 contentTypes: [.movie, .video, .mpeg4Movie, .quickTimeMovie]
             )
         } catch {
-            errorReporter.report(.mediaSaveFailed(filename: mediaInfo.filename, reason: error.localizedDescription))
+            errorReporter.report(.mediaSaveFailed(filename: mediaInfo.filename, reason: error.readableDescription))
         }
     }
 }

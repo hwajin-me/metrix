@@ -30,7 +30,7 @@ final class SessionsSettingsViewModel {
             devices = try await service.getDevices().sorted(by: Self.deviceOrder)
             isSessionVerified = await service.isCurrentSessionVerified()
         } catch {
-            errorReporter?.report(.sessionsFailed(error.localizedDescription))
+            errorReporter?.report(.sessionsFailed(error.readableDescription))
         }
         isLoading = false
     }
@@ -66,6 +66,8 @@ struct SettingsSessionsTab: View {
     @State private var verificationItem: VerificationItem?
     @State private var pendingSignOut: PendingSignOut?
     @State private var passwordRequest: PendingSignOut?
+    /// A sign-out that waits for the server's single sign-on page.
+    @State private var webRequest: PendingSignOut?
 
     var body: some View {
         Form {
@@ -105,7 +107,7 @@ struct SettingsSessionsTab: View {
                                         verificationItem = VerificationItem(viewModel: vm)
                                     }
                                 } catch {
-                                    errorReporter.report(.verificationFailed(error.localizedDescription))
+                                    errorReporter.report(.verificationFailed(error.readableDescription))
                                 }
                             }
                         } label: {
@@ -163,9 +165,19 @@ struct SettingsSessionsTab: View {
                 signOut(request, password: password)
             }
         }
+        .alert("Confirm in Your Browser", isPresented: webRequestBinding, presenting: webRequest) { request in
+            Button("Continue") { signOut(request, password: nil) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Your server asks you to confirm with single sign-on. Finish on the page that opened, then continue here.")
+        }
     }
 
-    /// Signs devices out, handling the three answers a server can give.
+    private var webRequestBinding: Binding<Bool> {
+        Binding { webRequest != nil } set: { if !$0 { webRequest = nil } }
+    }
+
+    /// Signs devices out, handling the answers a server can give.
     private func signOut(_ request: PendingSignOut, password: String?) {
         Task {
             do {
@@ -174,11 +186,14 @@ struct SettingsSessionsTab: View {
                     await viewModel.load(service: matrixService)
                 case .passwordRequired:
                     passwordRequest = request
+                case .webConfirmationRequired(let url):
+                    PlatformActions.open(url)
+                    webRequest = request
                 case .managedElsewhere(let url):
                     if let url = URL(string: url) { PlatformActions.open(url) }
                 }
             } catch {
-                errorReporter.report(.sessionsFailed(error.localizedDescription))
+                errorReporter.report(.sessionsFailed(error.readableDescription))
             }
         }
     }

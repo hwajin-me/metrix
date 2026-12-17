@@ -122,7 +122,7 @@ struct WidgetList: View {
     }
 
     private func load() async {
-        do { widgets = try await service().widgets(roomId: roomId) } catch { failure = error.localizedDescription }
+        do { widgets = try await service().widgets(roomId: roomId) } catch { failure = error.readableDescription }
     }
 
     private func perform(_ action: @escaping () async throws -> Void) {
@@ -130,7 +130,7 @@ struct WidgetList: View {
         failure = nil
         Task {
             defer { isWorking = false }
-            do { try await action() } catch { failure = error.localizedDescription }
+            do { try await action() } catch { failure = error.readableDescription }
         }
     }
 }
@@ -162,7 +162,7 @@ private struct WidgetPage: View {
                 guard let service = matrixService as? MatrixService else { throw RoomToolError.unavailable }
                 connection = try await service.open(widget, roomId: roomId, allowsRoomAccess: allowsRoomAccess)
             } catch {
-                failure = error.localizedDescription
+                failure = error.readableDescription
             }
         }
         .onDisappear { connection?.stop() }

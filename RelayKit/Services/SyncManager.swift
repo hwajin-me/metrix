@@ -644,7 +644,7 @@ final class SyncManager {
                     detail: error.localizedDescription
                 )
                 transitionPhase(to: .active) // Terminal — no recovery
-                syncState = .error("Failed to restart sync: \(error.localizedDescription)")
+                syncState = .error("Failed to restart sync: \(error.readableDescription)")
             }
         }
     }

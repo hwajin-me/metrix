@@ -170,7 +170,7 @@ struct QrLinkSheet: View {
     }
 
     private func fail(_ error: Error) {
-        failure = error.localizedDescription
+        failure = error.readableDescription
     }
 
     private func restart() {

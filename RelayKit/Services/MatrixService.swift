@@ -228,7 +228,7 @@ public final class MatrixService: MatrixServiceProtocol {
             authState = .keychainUnavailable
 
         case .failed(let error):
-            authState = .error(error.localizedDescription)
+            authState = .error(error.readableDescription)
             _activityLog.log(
                 category: .auth, severity: .error, source: "MatrixService",
                 summary: "Session restore failed",
@@ -269,7 +269,7 @@ public final class MatrixService: MatrixServiceProtocol {
             authState = .keychainUnavailable
 
         case .failed(let error):
-            authState = .error(error.localizedDescription)
+            authState = .error(error.readableDescription)
 
         case .noSavedSession:
             // Keychain went away under us mid-restore. Bounce to login.
@@ -292,7 +292,7 @@ public final class MatrixService: MatrixServiceProtocol {
         } catch is KeychainUnavailableError {
             authState = .keychainUnavailable
         } catch {
-            authState = .error(error.localizedDescription)
+            authState = .error(error.readableDescription)
         }
     }
 
@@ -310,14 +310,28 @@ public final class MatrixService: MatrixServiceProtocol {
         prompt: OAuthPrompt?,
         openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
     ) async throws {
+        await signInWithBrowser {
+            try await self.auth.startOAuthLogin(homeserver: homeserver, prompt: prompt, openURL: openURL)
+        }
+    }
+
+    /// Signs in with a server's single sign-on (`m.login.sso`), with one of
+    /// the services from ``loginOptions(server:)`` or the server's own choice.
+    public func startSSOLogin(
+        homeserver: String,
+        providerId: String?,
+        openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
+    ) async {
+        await signInWithBrowser {
+            try await self.auth.startSSOLogin(homeserver: homeserver, providerId: providerId, openURL: openURL)
+        }
+    }
+
+    private func signInWithBrowser(_ signIn: () async throws -> (ClientProxy, String)) async {
         authState = .loggingIn
         await finishSignOut()
         do {
-            let (newClient, userId) = try await auth.startOAuthLogin(
-                homeserver: homeserver,
-                prompt: prompt,
-                openURL: openURL
-            )
+            let (newClient, userId) = try await signIn()
             client = newClient
             await newClient.loadProfile()
             authState = .loggedIn(userId: userId)
@@ -329,7 +343,7 @@ public final class MatrixService: MatrixServiceProtocol {
             // Closing the browser sheet is a choice, not a failure.
             authState = .loggedOut
         } catch {
-            authState = .error(error.localizedDescription)
+            authState = .error(error.readableDescription)
         }
     }
 
@@ -2146,13 +2160,17 @@ public final class MatrixService: MatrixServiceProtocol {
                 "password": password,
                 "session": pendingDeviceDeletionSession as Any,
             ]
+        } else if let confirmed = pendingWebConfirmation, confirmed.ids == ids {
+            // Confirmed on the server's page: the server knows by the session.
+            body["auth"] = ["session": confirmed.session]
         }
+        pendingWebConfirmation = nil
         // MatrixHTTP follows no redirect, which would take the password along.
         let reply: MatrixHTTP.Reply
         do {
             reply = try await http { try await $0.send("POST", ["v3", "delete_devices"], body: body) }
         } catch let error as MatrixHTTPError {
-            throw RelayError.sessionsFailed(error.localizedDescription)
+            throw RelayError.sessionsFailed(error.readableDescription)
         }
         switch reply {
         case .ok:
@@ -2168,9 +2186,24 @@ public final class MatrixService: MatrixServiceProtocol {
             if password != nil {
                 throw RelayError.sessionsFailed("The password was not accepted.")
             }
-            return .passwordRequired
+            switch ServerConfirmation(challenge, prefersWeb: AuthenticationService.signedInWithSSO) {
+            case .password:
+                return .passwordRequired
+            case .web:
+                let authSession = challenge.session ?? ""
+                let page = try await http { try $0.singleSignOnPage(session: authSession) }
+                pendingWebConfirmation = (ids, authSession)
+                return .webConfirmationRequired(url: page)
+            case nil:
+                throw RelayError.sessionsFailed(
+                    "This server wants a confirmation Metrix cannot give. Sign the session out on its website."
+                )
+            }
         }
     }
+
+    /// The sign-out of devices that waits for the server's single sign-on page.
+    @ObservationIgnored private var pendingWebConfirmation: (ids: [String], session: String)?
 
     /// The user-interactive auth session of a device sign-out awaiting a
     /// password. Not a secret: an opaque server-side handle.

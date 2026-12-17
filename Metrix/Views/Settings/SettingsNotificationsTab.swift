@@ -50,7 +50,7 @@ final class NotificationSettingsViewModel {
             hasConfigurationMismatch = try await !service.hasConsistentNotificationSettings()
             roomsWithCustomSettings = try await service.roomsWithCustomNotificationSettings()
         } catch {
-            errorReporter?.report(.notificationSettingsFailed(error.localizedDescription))
+            errorReporter?.report(.notificationSettingsFailed(error.readableDescription))
         }
 
         // Check system notification authorization
@@ -68,7 +68,7 @@ final class NotificationSettingsViewModel {
             do {
                 try await block(matrixService)
             } catch {
-                errorReporter?.report(.notificationSettingsFailed(error.localizedDescription))
+                errorReporter?.report(.notificationSettingsFailed(error.readableDescription))
             }
         }
     }
@@ -87,7 +87,7 @@ final class NotificationSettingsViewModel {
                     groupRoomsMode = try await service.getDefaultNotificationMode(isOneToOne: false)
                 }
             } catch {
-                errorReporter?.report(.notificationSettingsFailed(error.localizedDescription))
+                errorReporter?.report(.notificationSettingsFailed(error.readableDescription))
             }
             isFixingMismatch = false
         }

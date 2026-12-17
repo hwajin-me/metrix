@@ -380,7 +380,7 @@ struct TuwunelRoomSections: View {
             } header: {
                 Text("Tuwunel").task {
                     managesEncryption = (try? await service.adminManagesEncryption()) ?? false
-                    do { try await read() } catch { if !Task.isCancelled { task.problem = error.localizedDescription } }
+                    do { try await read() } catch { if !Task.isCancelled { task.problem = error.readableDescription } }
                 }
             }
         }

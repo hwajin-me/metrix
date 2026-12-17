@@ -1019,7 +1019,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 } catch {
                     errorReporter.report(.mediaSaveFailed(
                         filename: mediaInfo.filename,
-                        reason: error.localizedDescription
+                        reason: error.readableDescription
                     ))
                 }
             }

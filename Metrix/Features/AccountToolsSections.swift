@@ -175,7 +175,7 @@ private struct EncryptionResetSheet: View {
     private func perform(_ action: @escaping () async throws -> Void) {
         notice = nil
         task = Task {
-            do { try await action() } catch { if !Task.isCancelled { notice = error.localizedDescription } }
+            do { try await action() } catch { if !Task.isCancelled { notice = error.readableDescription } }
             if !Task.isCancelled {
                 task = nil
                 awaitsWebPage = false
@@ -221,7 +221,7 @@ private struct IgnoredUsersSheet: View {
                                     try await matrixService.unignoreUser(userId: user)
                                     users?.removeAll { $0 == user }
                                 } catch {
-                                    failure = error.localizedDescription
+                                    failure = error.readableDescription
                                 }
                             }
                         }
@@ -239,7 +239,7 @@ private struct IgnoredUsersSheet: View {
                 guard let service = matrixService as? MatrixService else { throw RoomToolError.unavailable }
                 users = try await service.ignoredUserIds()
             } catch {
-                failure = error.localizedDescription
+                failure = error.readableDescription
             }
         }
     }

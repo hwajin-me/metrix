@@ -79,7 +79,7 @@ struct LocationComposerSheet: View {
             }
         } catch is CancellationError {
         } catch {
-            if location == nil { failure = error.localizedDescription }
+            if location == nil { failure = error.readableDescription }
         }
     }
 
@@ -101,7 +101,7 @@ struct LocationComposerSheet: View {
                 ), text.isEmpty ? nil : text)
                 dismiss()
             } catch {
-                failure = error.localizedDescription
+                failure = error.readableDescription
             }
         }
     }

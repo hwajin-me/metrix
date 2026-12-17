@@ -198,7 +198,7 @@ public enum RelayError: LocalizedError, Sendable {
         case .notLoggedIn:
             "Please sign in to continue."
         case .loginFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .sessionExpired:
             "Your session's authentication token could not be refreshed. Please sign in again."
         case .oauthNotSupported:
@@ -206,53 +206,53 @@ public enum RelayError: LocalizedError, Sendable {
         case .oauthInvalidURL:
             "The OAuth login URL was invalid."
         case .syncFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .roomCreationFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .roomJoinFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .roomLeaveFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .roomNotFound(let reason):
-            reason
+            ErrorText.readable(reason)
         case .messageSendFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .messageLoadFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .reactionFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .editFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .redactFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .pinFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .mediaPreviewFailed(let filename, let reason):
-            "Could not preview \(filename): \(reason)"
+            "Could not preview \(filename): \(ErrorText.readable(reason))"
         case .mediaSaveFailed(let filename, let reason):
-            "Could not save \(filename): \(reason)"
+            "Could not save \(filename): \(ErrorText.readable(reason))"
         case .attachmentSendFailed(let filename, let reason):
-            "Could not send \(filename): \(reason)"
+            "Could not send \(filename): \(ErrorText.readable(reason))"
         case .fileCopyFailed(let filename, let reason):
-            "Could not read \(filename): \(reason)"
+            "Could not read \(filename): \(ErrorText.readable(reason))"
         case .verificationFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .notificationSettingsFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .sessionsFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .displayNameUpdateFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .avatarUpdateFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .dmCreationFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .callFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .searchFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         case .reportFailed(let reason):
-            reason
+            ErrorText.readable(reason)
         }
     }
 }

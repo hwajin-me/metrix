@@ -301,7 +301,7 @@ struct SpaceDetailView: View {
             do {
                 try await viewModel.joinRoom(roomId: currentSpaceId)
             } catch {
-                errorReporter.report(.roomJoinFailed(error.localizedDescription))
+                errorReporter.report(.roomJoinFailed(error.readableDescription))
             }
         }
     }
@@ -316,7 +316,7 @@ struct SpaceDetailView: View {
                     children: children
                 )
             } catch {
-                errorReporter.report(.roomLeaveFailed(error.localizedDescription))
+                errorReporter.report(.roomLeaveFailed(error.readableDescription))
             }
         }
     }
@@ -326,7 +326,7 @@ struct SpaceDetailView: View {
             do {
                 try await matrixService.removeChildFromSpace(childId: child.roomId, spaceId: currentSpaceId)
             } catch {
-                errorReporter.report(.roomLeaveFailed(error.localizedDescription))
+                errorReporter.report(.roomLeaveFailed(error.readableDescription))
             }
         }
     }
@@ -360,7 +360,7 @@ struct SpaceDetailView: View {
                     selectedRoomId = child.roomId
                 }
             } catch {
-                errorReporter.report(.roomJoinFailed(error.localizedDescription))
+                errorReporter.report(.roomJoinFailed(error.readableDescription))
             }
         }
     }

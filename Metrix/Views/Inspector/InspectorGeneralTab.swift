@@ -761,7 +761,7 @@ private struct InspectorAliasSection: View {
                 isAddingAlias = false
                 newAliasLocalPart = ""
             } catch {
-                aliasError = error.localizedDescription
+                aliasError = error.readableDescription
             }
         }
     }

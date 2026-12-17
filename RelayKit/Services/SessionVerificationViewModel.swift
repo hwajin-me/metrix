@@ -129,7 +129,7 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
                 summary: "Verification request failed",
                 detail: error.localizedDescription
             )
-            state = .failed(error.localizedDescription)
+            state = .failed(error.readableDescription)
             errorReporter.report(.verificationFailed(error.localizedDescription))
         }
     }
@@ -145,7 +145,7 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
                 summary: "Verification approval failed",
                 detail: error.localizedDescription
             )
-            state = .failed(error.localizedDescription)
+            state = .failed(error.readableDescription)
             errorReporter.report(.verificationFailed(error.localizedDescription))
         }
     }
@@ -165,7 +165,7 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
                 summary: "Failed to decline verification",
                 detail: error.localizedDescription
             )
-            state = .failed(error.localizedDescription)
+            state = .failed(error.readableDescription)
             errorReporter.report(.verificationFailed(error.localizedDescription))
         }
     }
@@ -185,7 +185,7 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
                 summary: "Failed to cancel verification",
                 detail: error.localizedDescription
             )
-            state = .failed(error.localizedDescription)
+            state = .failed(error.readableDescription)
             errorReporter.report(.verificationFailed(error.localizedDescription))
         }
     }
@@ -386,7 +386,7 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
                 summary: "Failed to accept incoming request",
                 detail: error.localizedDescription
             )
-            state = .failed(error.localizedDescription)
+            state = .failed(error.readableDescription)
             errorReporter.report(.verificationFailed(error.localizedDescription))
         }
     }
@@ -403,7 +403,7 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
                 summary: "Failed to start SAS verification",
                 detail: error.localizedDescription
             )
-            state = .failed(error.localizedDescription)
+            state = .failed(error.readableDescription)
             errorReporter.report(.verificationFailed(error.localizedDescription))
         }
     }

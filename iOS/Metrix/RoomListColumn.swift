@@ -134,7 +134,7 @@ struct RoomListColumn: View {
         if let relayError = error as? RelayError {
             errorReporter.report(relayError)
         } else if !(error is CancellationError) {
-            errorReporter.report(.searchFailed(error.localizedDescription))
+            errorReporter.report(.searchFailed(error.readableDescription))
         }
     }
 }

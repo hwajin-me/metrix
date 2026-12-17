@@ -139,7 +139,7 @@ struct TimelineBottomBar: View {
                         try? await Task.sleep(for: .milliseconds(500))
                         onRoomTap?(.roomId(id: successorRoomId, via: []))
                     } catch {
-                        errorReporter.report(.roomJoinFailed(error.localizedDescription))
+                        errorReporter.report(.roomJoinFailed(error.readableDescription))
                     }
                 }
             } label: {

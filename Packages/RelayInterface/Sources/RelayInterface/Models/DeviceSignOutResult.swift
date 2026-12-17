@@ -21,6 +21,9 @@ public enum DeviceSignOutResult: Sendable, Equatable {
     case signedOut
     /// The server wants the account password first; call again with it.
     case passwordRequired
+    /// The server wants it confirmed with single sign-on, on this page; call
+    /// again once that is done.
+    case webConfirmationRequired(url: URL)
     /// The server manages devices on its own account page, at this URL.
     case managedElsewhere(url: String)
 }

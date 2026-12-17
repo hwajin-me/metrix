@@ -166,7 +166,7 @@ struct FileMessageView: View {
                 contentTypes: [resolvedContentType], message: message
             )
         } catch {
-            errorReporter.report(.mediaSaveFailed(filename: mediaInfo.filename, reason: error.localizedDescription))
+            errorReporter.report(.mediaSaveFailed(filename: mediaInfo.filename, reason: error.readableDescription))
         }
     }
 

@@ -395,7 +395,7 @@ final class ComposeViewModel {
                 logger.error("Failed to copy file \(url.lastPathComponent): \(error)")
                 errorReporter.report(
                     .fileCopyFailed(
-                        filename: url.lastPathComponent, reason: error.localizedDescription
+                        filename: url.lastPathComponent, reason: error.readableDescription
                     )
                 )
                 continue

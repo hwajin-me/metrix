@@ -8,6 +8,7 @@ import CoreImage.CIFilterBuiltins
 import RelayKit
 import SwiftUI
 import Vision
+import RelayInterface
 
 struct QrCodeImage: View {
     let data: Data
@@ -60,7 +61,7 @@ struct QrScanner: View {
                     break
                 }
             } catch {
-                failure = error.localizedDescription
+                failure = error.readableDescription
             }
             camera.stop()
         }

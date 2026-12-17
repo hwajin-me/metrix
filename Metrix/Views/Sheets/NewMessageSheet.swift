@@ -160,7 +160,7 @@ struct NewMessageSheet: View {
                 selectedRoomId = roomId
                 dismiss()
             } catch {
-                errorReporter.report(.dmCreationFailed(error.localizedDescription))
+                errorReporter.report(.dmCreationFailed(error.readableDescription))
                 isOpening = false
             }
         }

@@ -272,7 +272,7 @@ struct MainView: View {
                 roomInfo = nil
                 selectedRoomId = roomId
             } catch {
-                errorReporter.report(.dmCreationFailed(error.localizedDescription))
+                errorReporter.report(.dmCreationFailed(error.readableDescription))
             }
         }
     }
@@ -295,7 +295,7 @@ struct MainView: View {
                 let children = try await matrixService.leaveSpace(spaceId: space.id)
                 leaveSpaceItem = LeaveSpaceItem(id: space.id, name: space.name, children: children)
             } catch {
-                errorReporter.report(.roomLeaveFailed(error.localizedDescription))
+                errorReporter.report(.roomLeaveFailed(error.readableDescription))
             }
         }
     }
@@ -392,7 +392,7 @@ struct MainView: View {
                     }
                 }
             } catch {
-                errorReporter.report(.roomJoinFailed(error.localizedDescription))
+                errorReporter.report(.roomJoinFailed(error.readableDescription))
             }
             isJoiningLinkedRoom = false
         }

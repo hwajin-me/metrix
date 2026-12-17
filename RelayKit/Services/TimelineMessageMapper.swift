@@ -642,7 +642,7 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
         case .invalidMimeType(let mimeType):
             "Invalid file type: \(mimeType)"
         case .genericApiError(let msg):
-            msg
+            ErrorText.readable(msg)
         }
     }
 

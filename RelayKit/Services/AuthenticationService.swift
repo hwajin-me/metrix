@@ -524,6 +524,7 @@ final class AuthenticationService {
 
         let session = try client.session()
         saveSession(session)
+        Self.signedInWithSSO = false
 
         let clientProxy = try ClientProxy(client: client)
         activityLog?.log(
@@ -587,13 +588,23 @@ final class AuthenticationService {
             staticRegistrations: [:]
         )
 
-        let authData = try await client.urlForOauth(
-            oauthConfiguration: oauthConfig,
-            prompt: prompt,
-            loginHint: nil,
-            deviceId: nil,
-            additionalScopes: nil
-        )
+        let authData: OAuthAuthorizationData
+        do {
+            authData = try await client.urlForOauth(
+                oauthConfiguration: oauthConfig,
+                prompt: prompt,
+                loginHint: nil,
+                deviceId: nil,
+                additionalScopes: nil
+            )
+        } catch where prompt == nil && loginDetails.supportsSsoLogin() {
+            // Such as a server that registers no new apps.
+            activityLog?.log(
+                category: .auth, severity: .warning, source: "AuthenticationService",
+                summary: "OAuth login refused, using SSO: \(error.localizedDescription)"
+            )
+            return try await finishSSOLogin(client: client, openURL: openURL)
+        }
 
         let loginURL = authData.loginUrl()
         guard let url = URL(string: loginURL) else {
@@ -611,6 +622,7 @@ final class AuthenticationService {
 
         let session = try client.session()
         saveSession(session)
+        Self.signedInWithSSO = false
 
         let clientProxy = try ClientProxy(client: client)
         activityLog?.log(
@@ -621,14 +633,38 @@ final class AuthenticationService {
         return (clientProxy, session.userId)
     }
 
-    /// the legacy single sign-on flow. The server's page sends the
+    /// Signs in with the server's single sign-on (`m.login.sso`).
+    /// - Parameter providerId: Which of the server's services to use; nil for
+    ///   the server's own choice.
+    func startSSOLogin(
+        homeserver: String,
+        providerId: String?,
+        openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
+    ) async throws -> (ClientProxy, String) {
+        Self.resetLocalSessionData()
+        let client = try await makeBuilder()
+            .serverNameOrHomeserverUrl(homeserver)
+            .buildClient()
+        try Self.requireSecureHomeserver(client.homeserver())
+        return try await finishSSOLogin(client: client, providerId: providerId, openURL: openURL)
+    }
+
+    /// Whether this account signed in with single sign-on, and so may have
+    /// no password to confirm things with.
+    static var signedInWithSSO: Bool {
+        get { UserDefaults.standard.bool(forKey: "signedInWithSSO") }
+        set { UserDefaults.standard.set(newValue, forKey: "signedInWithSSO") }
+    }
+
+    /// The single sign-on flow. The server's page sends the
     /// browser back to Metrix's own URL scheme with a login token.
     private func finishSSOLogin(
         client: Client,
+        providerId: String? = nil,
         openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
     ) async throws -> (ClientProxy, String) {
         let handler = try await client.startSsoLogin(
-            redirectUrl: "\(OAuthClientIdentity.redirectScheme):/sso", idpId: nil
+            redirectUrl: "\(OAuthClientIdentity.redirectScheme):/sso", idpId: providerId
         )
         guard let url = URL(string: handler.url()), url.scheme == "https" else {
             throw RelayError.oauthInvalidURL
@@ -642,6 +678,11 @@ final class AuthenticationService {
 
         let session = try client.session()
         saveSession(session)
+        Self.signedInWithSSO = true
+        // This flow, unlike the others, cannot name the device as it signs in.
+        if let http = try? MatrixHTTP(homeserver: session.homeserverUrl, token: session.accessToken) {
+            Task { _ = try? await http.call("PUT", ["v3", "devices", session.deviceId], body: ["display_name": "Metrix"]) }
+        }
         let clientProxy = try ClientProxy(client: client)
         activityLog?.log(
             category: .auth, severity: .info, source: "AuthenticationService",

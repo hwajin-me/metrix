@@ -112,7 +112,7 @@ struct ServerPickerPage: View {
                 where error.code == .canceledLogin {
                 return
             } catch {
-                errorReporter.report(.loginFailed(error.localizedDescription))
+                errorReporter.report(.loginFailed(error.readableDescription))
             }
             if case .error(let msg) = matrixService.authState {
                 errorReporter.report(.loginFailed(msg))

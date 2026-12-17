@@ -80,7 +80,7 @@ struct MemberTrustSection: View {
 
     private func load() async {
         presence = await service?.presence(userId: userId)
-        do { trust = try await service?.trust(userId: userId) } catch { failure = error.localizedDescription }
+        do { trust = try await service?.trust(userId: userId) } catch { failure = error.readableDescription }
     }
 
     private func verify() {
@@ -95,7 +95,7 @@ struct MemberTrustSection: View {
         failure = nil
         Task {
             defer { isWorking = false }
-            do { try await action() } catch { failure = error.localizedDescription }
+            do { try await action() } catch { failure = error.readableDescription }
         }
     }
 }

@@ -658,7 +658,7 @@ final class CallViewModel: CallViewModelProtocol {
             if error.localizedDescription.contains("-9000") {
                 message = "Microphone access was denied. Grant access in System Settings \u{203A} Privacy & Security."
             } else {
-                message = error.localizedDescription
+                message = error.readableDescription
             }
 
             state = .failed(message)

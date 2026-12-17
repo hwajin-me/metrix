@@ -145,7 +145,7 @@ struct ReportContentSheet: View {
                 reason: trimmed
             )
         } catch {
-            errorReporter.report(.reportFailed(error.localizedDescription))
+            errorReporter.report(.reportFailed(error.readableDescription))
             return
         }
 
@@ -156,7 +156,7 @@ struct ReportContentSheet: View {
             do {
                 try await matrixService.ignoreUser(userId: message.senderID)
             } catch {
-                errorReporter.report(.reportFailed(error.localizedDescription))
+                errorReporter.report(.reportFailed(error.readableDescription))
                 return
             }
         }
