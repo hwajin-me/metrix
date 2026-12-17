@@ -167,7 +167,8 @@ final class MediaService {
 
             // 3a. Check on-disk cache (runs off main actor).
             if let diskData = await self.readDiskCache(key: cacheKey),
-               let image = await ImageDecoding.decodedThumbnail(from: diskData, maxPixelSize: CGFloat(px)) {
+               let image = await ImageDecoding.decodedThumbnail(from: diskData, maxPixelSize: CGFloat(px)),
+               !Task.isCancelled {
                 self.avatarCache.setObject(image, forKey: cacheKey as NSString)
                 PerformanceSignposts.media.endInterval(
                     PerformanceSignposts.MediaName.avatarThumbnail,
@@ -197,10 +198,25 @@ final class MediaService {
                     )
                     return nil
                 }
+                // Signed out while decoding: the caches are no longer this
+                // account's to fill.
+                guard !Task.isCancelled else {
+                    PerformanceSignposts.media.endInterval(
+                        PerformanceSignposts.MediaName.avatarThumbnail, state, "cancelled"
+                    )
+                    return nil
+                }
                 self.avatarCache.setObject(image, forKey: cacheKey as NSString)
 
                 // Write to disk cache in the background.
                 await self.writeDiskCache(key: cacheKey, data: data)
+                if Task.isCancelled {
+                    // ``reset()`` may have emptied the directory before this
+                    // write finished.
+                    try? FileManager.default.removeItem(
+                        at: self.diskCacheURL.appending(path: self.diskFileName(for: cacheKey))
+                    )
+                }
 
                 PerformanceSignposts.media.endInterval(
                     PerformanceSignposts.MediaName.avatarThumbnail,

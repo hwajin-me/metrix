@@ -41,7 +41,15 @@ enum ShareHandoff {
         guard !savedFilenames.isEmpty else { throw ShareError.noAttachments }
 
         let share = PendingShare(roomId: roomId, filenames: savedFilenames)
-        try savePendingShare(share)
+        do {
+            try savePendingShare(share)
+        } catch {
+            // Nothing points at the copies, so nothing would ever remove them.
+            for filename in savedFilenames {
+                try? FileManager.default.removeItem(at: pendingDir.appending(path: filename))
+            }
+            throw error
+        }
         try writeLatestShareId(share.id)
     }
 

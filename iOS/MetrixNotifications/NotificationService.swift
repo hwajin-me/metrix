@@ -75,21 +75,23 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             case .unavailable:
                 break
             case .message(let message):
-                // With previews off, the banner shows nothing of the message.
-                guard NotificationMessage.preview != .nothing else { break }
                 if let call = message.call, call.rings, !call.hasExpired,
                    await handOverToCallKit(message, call: call, roomId: roomId, eventId: eventId) {
                     // The phone's call screen rings instead of a banner.
                     finish(with: UNNotificationContent())
                     return
                 }
+                // With previews off, the banner shows nothing of the message. A
+                // call still rings, without saying whose it is.
+                let reveals = NotificationMessage.preview != .nothing
+                guard reveals || message.call != nil else { break }
                 countInBadge()
                 let content = pending.withLock { pending -> UNMutableNotificationContent? in
                     guard let content = pending?.content else { return nil }
                     message.apply(to: content)
                     return content
                 }
-                if let content, let styled = await message.communicating(content, roomId: roomId) {
+                if reveals, let content, let styled = await message.communicating(content, roomId: roomId) {
                     finish(with: styled)
                     return
                 }
@@ -141,6 +143,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             "roomId": roomId,
             "eventId": eventId,
             "callerName": reveals ? (message.isDirect ? message.roomName : (message.author ?? message.roomName)) : "Metrix",
+            "isConcealed": !reveals,
             "isVideo": call.isVideo,
             "expiresAt": call.expiresAt.timeIntervalSince1970,
         ]

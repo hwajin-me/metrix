@@ -169,6 +169,10 @@ final class SyncManager {
     private var syncStateHandle: TaskHandle?
     private var phase: LifecyclePhase = .idle
 
+    /// Counts calls to ``stop()``, so a start that was waiting meanwhile can
+    /// tell that the session it was for is over.
+    private var stops = 0
+
     /// The single consumer task that processes all ``ConnectivityInput``
     /// events sequentially.
     private var eventLoopTask: Task<Void, Never>?
@@ -213,6 +217,7 @@ final class SyncManager {
     func startSync(client: any ClientProxyProtocol) async throws {
         guard phase == .idle || phase == .pendingRestore else { return }
 
+        let session = stops
         self.client = client
         syncState = .syncing
         activityLog.log(
@@ -225,6 +230,7 @@ final class SyncManager {
 
         // Wait for the first .running state (up to 15 seconds)
         let reachedRunning = await waitForFirstSync()
+        guard session == stops else { throw CancellationError() }
         reconnectAttempt = 0
         transitionPhase(to: .active)
         activityLog.log(
@@ -260,6 +266,7 @@ final class SyncManager {
     /// Stops the sync service, tears down the event loop, and resets all
     /// state. Called during logout to fully tear down the sync layer.
     func stop() async {
+        stops += 1
         eventLoopTask?.cancel()
         eventLoopTask = nil
         inputContinuation?.finish()
@@ -575,7 +582,9 @@ final class SyncManager {
             try await buildAndStartSyncService(client: client, offlineMode: true)
             try Task.checkCancellation()
 
+            let session = stops
             let reached = await waitForFirstSync()
+            guard session == stops else { return }
 
             // Another event (e.g. networkOffline, systemWillSleep) may
             // have changed the phase while we were waiting. If so, the
@@ -594,6 +603,7 @@ final class SyncManager {
             }
 
             await client.enableAllSendQueues(enable: true)
+            guard session == stops else { return }
             transitionPhase(to: .active)
             reconnectAttempt = 0
 
@@ -658,17 +668,25 @@ final class SyncManager {
         client: any ClientProxyProtocol,
         offlineMode: Bool = false
     ) async throws {
+        let session = stops
         var builder = client.syncService()
         if offlineMode {
             builder = builder.withOfflineMode()
         }
         let service = try await builder.finish()
         try Task.checkCancellation()
+        guard session == stops else { throw CancellationError() }
 
         syncStateHandle = nil
         wireSdkStateObserver(for: service)
 
         await service.start()
+        guard session == stops else {
+            // Stopped while this was starting, when `stop()` had no service
+            // to stop yet.
+            await service.stop()
+            throw CancellationError()
+        }
         syncService = service
     }
 

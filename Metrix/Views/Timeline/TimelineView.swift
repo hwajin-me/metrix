@@ -264,6 +264,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                         compose: compose,
                         viewModel: viewModel,
                         roomId: roomId,
+                        isThread: threadRootEventId != nil,
                         successorRoomId: successorRoomId,
                         onRoomTap: onRoomTap,
                         onSendWillScroll: {

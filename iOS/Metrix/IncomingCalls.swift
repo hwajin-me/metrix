@@ -36,6 +36,8 @@ final class IncomingCalls: NSObject, @preconcurrency CXProviderDelegate, @precon
         static let roomId = "roomId"
         static let eventId = "eventId"
         static let callerName = "callerName"
+        /// Whether previews are off, so the call screen must not say whose call it is.
+        static let isConcealed = "isConcealed"
         static let isVideo = "isVideo"
         static let expiresAt = "expiresAt"
     }
@@ -120,7 +122,9 @@ final class IncomingCalls: NSObject, @preconcurrency CXProviderDelegate, @precon
             }
             return
         }
-        update.remoteHandle = CXHandle(type: .generic, value: roomId)
+        // The system shows the handle, and keeps it in the list of recent calls.
+        let isConcealed = info[PayloadKey.isConcealed] as? Bool ?? false
+        update.remoteHandle = CXHandle(type: .generic, value: isConcealed ? "Metrix" : roomId)
         calls[uuid] = Call(roomId: roomId, eventId: eventId, isVideo: update.hasVideo)
 
         provider.reportNewIncomingCall(with: uuid, update: update) { error in
@@ -165,6 +169,8 @@ final class IncomingCalls: NSObject, @preconcurrency CXProviderDelegate, @precon
             if matrixService.authState == .unknown {
                 await matrixService.restoreSession()
             }
+            // Hung up while the session was being restored.
+            guard calls[action.callUUID] != nil else { return }
             let joined = await callManager.join(
                 roomId: call.roomId, video: call.isVideo,
                 matrixService: matrixService,

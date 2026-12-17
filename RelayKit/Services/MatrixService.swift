@@ -242,10 +242,14 @@ public final class MatrixService: MatrixServiceProtocol {
     /// ``AuthenticationService/restoreSession()`` and, on success, hands
     /// the freshly built ``ClientProxy`` to the sync pipeline.
     private func retryPendingOnlineRestore() async {
-        switch await auth.restoreSession() {
+        let restored = await auth.restoreSession()
+        // Signing out cancels the event loop this runs in.
+        guard !Task.isCancelled else { return }
+        switch restored {
         case .restored(let restoredClient, let userId):
             client = restoredClient
             await restoredClient.loadProfile()
+            guard !Task.isCancelled, client === restoredClient else { return }
             authState = .loggedIn(userId: userId)
             // Tear down the placeholder pending-restore handler before
             // performSync wires up the real onSyncServiceRestarted hook.
@@ -553,19 +557,32 @@ public final class MatrixService: MatrixServiceProtocol {
                 }
             }
 
+            // After each wait: the user may have signed out, and what starts
+            // after that would run on for a session that is over.
+            func checkStillSignedIn() throws {
+                guard self.client === client else { throw CancellationError() }
+            }
+
             try await syncManager.startSync(client: client)
+            try checkStillSignedIn()
             _activityLog.log(
                 category: .sync, severity: .info, source: "MatrixService",
                 summary: "Sync manager started, starting client observation"
             )
             try await client.startObserving()
-            if let sdkController = try? await client.getSessionVerificationController() {
+            let sdkController = try? await client.getSessionVerificationController()
+            try checkStillSignedIn()
+            if let sdkController {
                 verificationController = SessionVerificationControllerProxy(controller: sdkController)
                 observeVerificationController()
             }
             observeVerificationState(client: client)
             if let syncService = syncManager.syncService {
                 try await roomListManager.start(syncService: syncService)
+                guard self.client === client else {
+                    if self.client == nil { roomListManager.reset() }
+                    throw CancellationError()
+                }
                 _activityLog.log(
                     category: .sync, severity: .info, source: "MatrixService",
                     summary: "Room list manager started"
@@ -573,13 +590,20 @@ public final class MatrixService: MatrixServiceProtocol {
             }
             observeSpaceDescendants()
             await spaceListManager.start(client: client)
+            guard self.client === client else {
+                if self.client == nil { spaceListManager.reset() }
+                throw CancellationError()
+            }
             _activityLog.log(
                 category: .sync, severity: .info, source: "MatrixService",
                 summary: "Space list manager started — sync pipeline complete"
             )
-            cachedNotificationKeywords = (try? await getNotificationKeywords()) ?? []
-            roomListManager.notificationKeywords = cachedNotificationKeywords
+            let keywords = (try? await getNotificationKeywords()) ?? []
+            try checkStillSignedIn()
+            cachedNotificationKeywords = keywords
+            roomListManager.notificationKeywords = keywords
             await refreshDefaultNotificationModes()
+            try checkStillSignedIn()
             roomListManager.currentUserId = client.userID
         } catch is CancellationError {
             // Logout cancelled the sync — don't overwrite state

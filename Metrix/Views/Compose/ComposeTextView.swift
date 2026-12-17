@@ -330,6 +330,8 @@ struct ComposeTextView: NSViewRepresentable {
             storage.enumerateAttributes(in: fullRange) { attrs, range, _ in
                 // Don't change the font on pill attachments.
                 if attrs[.attachment] is PillTextAttachment { return }
+                // Set again, it would lay out the whole draft at every keystroke.
+                if attrs[.font] as? NSFont == font { return }
                 storage.addAttribute(.font, value: font, range: range)
             }
             storage.endEditing()

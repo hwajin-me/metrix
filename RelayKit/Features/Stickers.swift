@@ -51,8 +51,12 @@ extension MatrixService {
     private static var roomPack: String { "im.ponies.room_emotes" }
 
     public func stickerPacks(roomId: String) async throws -> [StickerPack] {
-        var packs = [Self.pack(try await ownPackContent(), id: "own", fallbackName: "My Stickers", isOwn: true)]
+        guard let client = currentClient else { throw RoomToolError.unavailable }
+        var packs = [Self.pack(try await ownPackContent(client), id: "own", fallbackName: "My Stickers", isOwn: true)]
         let state = try await http { try await $0.list(["v3", "rooms", roomId, "state"]) }
+        // Another account by now: these would be one's stickers with the
+        // other's room.
+        guard self.client === client else { throw RoomToolError.unavailable }
         for event in state where event["type"] as? String == Self.roomPack {
             guard let key = event["state_key"] as? String, let content = event["content"] as? [String: Any] else { continue }
             let pack = Self.pack(content, id: "room/\(key)", fallbackName: key.isEmpty ? "This Room" : key, isOwn: false)
@@ -87,7 +91,8 @@ extension MatrixService {
     public func addSticker(name: String, data: Data, mimeType: String, width: Int, height: Int) async throws {
         guard let client = currentClient else { throw RoomToolError.unavailable }
         let url = try await client.uploadMedia(mimeType: mimeType, data: data, progressWatcher: nil)
-        try await editOwnPack { images in
+        // The same client throughout: the upload may outlast the session.
+        try await editOwnPack(client) { images in
             let base = name.isEmpty ? "sticker" : name
             var code = base
             var number = 2
@@ -103,11 +108,11 @@ extension MatrixService {
     }
 
     public func removeSticker(_ sticker: Sticker) async throws {
-        try await editOwnPack { $0[sticker.id] = nil }
+        guard let client = currentClient else { throw RoomToolError.unavailable }
+        try await editOwnPack(client) { $0[sticker.id] = nil }
     }
 
-    private func ownPackContent() async throws -> [String: Any] {
-        guard let client = currentClient else { throw RoomToolError.unavailable }
+    private func ownPackContent(_ client: ClientProxy) async throws -> [String: Any] {
         guard let json = try await client.client.accountData(eventType: Self.ownPack) else { return [:] }
         // Content that cannot be read must not be taken for an empty pack: the
         // next change would replace it.
@@ -119,9 +124,10 @@ extension MatrixService {
 
     /// Changes the images and leaves the rest of the pack, and fields Metrix
     /// does not know, as they are.
-    private func editOwnPack(_ change: (inout [String: Any]) -> Void) async throws {
-        guard let client = currentClient else { throw RoomToolError.unavailable }
-        var content = try await ownPackContent()
+    private func editOwnPack(
+        _ client: ClientProxy, _ change: (inout [String: Any]) -> Void
+    ) async throws {
+        var content = try await ownPackContent(client)
         var images = content["images"] as? [String: Any] ?? [:]
         change(&images)
         content["images"] = images

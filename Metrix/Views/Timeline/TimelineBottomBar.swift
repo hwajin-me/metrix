@@ -23,6 +23,8 @@ struct TimelineBottomBar: View {
     @Bindable var compose: ComposeViewModel
     let viewModel: any TimelineViewModelProtocol
     let roomId: String
+    /// Whether this is a thread's compose bar rather than the room's.
+    var isThread = false
     var successorRoomId: String?
     var onRoomTap: ((MatrixURI) -> Void)?
     var onSendWillScroll: () -> Void
@@ -61,7 +63,8 @@ struct TimelineBottomBar: View {
                         using: viewModel,
                         matrixService: matrixService,
                         roomId: roomId,
-                        sendTypingNotifications: sendTypingNotifications
+                        sendTypingNotifications: sendTypingNotifications,
+                        keepsRoomDraft: !isThread
                     ) {
                         onSendWillScroll()
                     }

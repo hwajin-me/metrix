@@ -457,7 +457,9 @@ extension RoomListView {
     /// order, pinned rooms first, wrapping at either end.
     private func stepSelection(by step: Int) {
         let filtered = filteredRooms
-        let ordered = arrangePinned(filtered.filter(\.isFavourite)) + filtered.filter { !$0.isFavourite }
+        let ordered = arrangePinned(filtered.filter(\.isFavourite))
+            + filtered.filter { !$0.isFavourite && !$0.isLowPriority }
+            + filtered.filter { !$0.isFavourite && $0.isLowPriority }
         guard !ordered.isEmpty else { return }
         let current = ordered.firstIndex { $0.id == selectedRoomId } ?? (step > 0 ? -1 : 0)
         let next = ((current + step) % ordered.count + ordered.count) % ordered.count

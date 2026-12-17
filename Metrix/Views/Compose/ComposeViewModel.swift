@@ -263,12 +263,15 @@ final class ComposeViewModel {
     ///   - matrixService: The Matrix service for typing notices.
     ///   - roomId: The room to send in.
     ///   - sendTypingNotifications: Whether typing notices are enabled.
+    ///   - keepsRoomDraft: Whether this is the room's own compose bar, whose
+    ///     text the SDK keeps as the room's draft. A thread's is not.
     ///   - onScrollToBottom: Called when a new message is sent (not an edit).
     func send(
         using viewModel: any TimelineViewModelProtocol,
         matrixService: any MatrixServiceProtocol,
         roomId: String,
         sendTypingNotifications: Bool,
+        keepsRoomDraft: Bool = true,
         onScrollToBottom: (() -> Void)? = nil
     ) {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -311,7 +314,9 @@ final class ComposeViewModel {
         Task {
             // Before sending: a large file takes a while, and by then the
             // room may hold the draft of the next message.
-            await matrixService.saveDraft(roomId: roomId, text: "")
+            if keepsRoomDraft {
+                await matrixService.saveDraft(roomId: roomId, text: "")
+            }
             if sendTypingNotifications {
                 await matrixService.sendTypingNotice(roomId: roomId, isTyping: false)
             }
@@ -323,6 +328,9 @@ final class ComposeViewModel {
                 guard isSent else {
                     restore(unsent)
                     restore(pendingAttachments)
+                    if keepsRoomDraft, !isDiscarded {
+                        persistDraft(roomId: roomId, matrixService: matrixService)
+                    }
                     return
                 }
             }

@@ -49,6 +49,8 @@ struct CreateEntitySheet: View {
     @State private var isEncrypted = true
     @State private var serverDisablesEncryption = false
     @State private var isCreating = false
+    /// A sub-space that was created but not yet added to its parent.
+    @State private var createdRoomId: String?
     @FocusState private var focusedField: Field?
 
     private enum Field: Hashable {
@@ -253,9 +255,16 @@ struct CreateEntitySheet: View {
                     isSpace: isSpace
                 )
 
-                let roomId = try await matrixService.createRoom(options: options)
+                // Created on an earlier try that failed to add it to its
+                // parent: add that one rather than create another.
+                let roomId = if let createdRoomId {
+                    createdRoomId
+                } else {
+                    try await matrixService.createRoom(options: options)
+                }
 
                 if case .subSpace(let parentId, _) = kind {
+                    createdRoomId = roomId
                     try await matrixService.addChildToSpace(childId: roomId, spaceId: parentId)
                 }
 
@@ -265,7 +274,11 @@ struct CreateEntitySheet: View {
 
                 dismiss()
             } catch {
-                errorReporter.report(.roomCreationFailed(error.localizedDescription))
+                errorReporter.report(.roomCreationFailed(
+                    createdRoomId == nil
+                        ? error.localizedDescription
+                        : "The space was created but could not be added here. Try again to add it. (\(error.localizedDescription))"
+                ))
                 isCreating = false
             }
         }

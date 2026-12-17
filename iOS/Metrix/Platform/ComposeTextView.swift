@@ -172,6 +172,8 @@ struct ComposeTextView: UIViewRepresentable {
             storage.beginEditing()
             storage.enumerateAttributes(in: fullRange) { attributes, range, _ in
                 if attributes[.attachment] is PillTextAttachment { return }
+                // Set again, it would lay out the whole draft at every keystroke.
+                if attributes[.font] as? UIFont == font { return }
                 storage.addAttribute(.font, value: font, range: range)
             }
             storage.endEditing()
