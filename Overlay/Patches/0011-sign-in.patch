@@ -1,0 +1,121 @@
+diff --git a/Relay/Views/Login/WelcomePage.swift b/Relay/Views/Login/WelcomePage.swift
+index 21de9447686188e6011e72ae45d90a92fc4152f4..aa8b4c3d6f3b1764a348a10c4387375ebf43520b 100644
+--- a/Relay/Views/Login/WelcomePage.swift
++++ b/Relay/Views/Login/WelcomePage.swift
+@@ -99,6 +99,8 @@ private struct ActionSection: View {
+                     .frame(maxWidth: .infinity)
+             }
+             .controlSize(.large)
++
++            MoreWaysInButtons()
+         }
+     }
+ 
+diff --git a/Relay/Views/Settings/SettingsSessionsTab.swift b/Relay/Views/Settings/SettingsSessionsTab.swift
+index ac720f1165001031c4c8fc9ef7351aa9761b1754..b13d8229cdb2d59c0a31b56335f81394f85580f8 100644
+--- a/Relay/Views/Settings/SettingsSessionsTab.swift
++++ b/Relay/Views/Settings/SettingsSessionsTab.swift
+@@ -93,6 +93,8 @@ struct SettingsSessionsTab: View {
+                     }
+                 }
+ 
++                LinkDeviceSection()
++
+                 if others.count > 0 {
+                     Section {
+                         Button {
+diff --git a/RelayKit/Client/ClientProxy.swift b/RelayKit/Client/ClientProxy.swift
+index 5412b3c8c68691dfe6db810c9768f117ced0cf1d..534f18c75e7c1346f4d76e2de8badba83912428e 100644
+--- a/RelayKit/Client/ClientProxy.swift
++++ b/RelayKit/Client/ClientProxy.swift
+@@ -45,7 +45,7 @@ import Observation
+ @Observable
+ public final class ClientProxy: ClientProxyProtocol, @unchecked Sendable {
+     /// The underlying SDK client.
+-    private let client: Client
++    let client: Client
+ 
+     /// Retained task handles for active subscriptions.
+     @ObservationIgnored nonisolated(unsafe) private var sendQueueTaskHandle: TaskHandle?
+diff --git a/RelayKit/Services/AuthenticationService.swift b/RelayKit/Services/AuthenticationService.swift
+index 5aa4fe04b3ebabac32b28f17b59665bba49822f6..e3f88fb2be7d1d816a1ce4ef6a973aa0c62cf6d0 100644
+--- a/RelayKit/Services/AuthenticationService.swift
++++ b/RelayKit/Services/AuthenticationService.swift
+@@ -552,6 +552,7 @@ final class AuthenticationService {
+     ///   user cancels.
+     func startOAuthLogin(
+         homeserver: String,
++        prompt: OAuthPrompt? = nil,
+         openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
+     ) async throws -> (ClientProxy, String) {
+         Self.resetLocalSessionData()
+@@ -583,7 +584,7 @@ final class AuthenticationService {
+ 
+         let authData = try await client.urlForOauth(
+             oauthConfiguration: oauthConfig,
+-            prompt: nil,
++            prompt: prompt,
+             loginHint: nil,
+             deviceId: nil,
+             additionalScopes: nil
+@@ -650,7 +651,7 @@ final class AuthenticationService {
+     }
+     #endif
+ 
+-    private func saveSession(_ session: Session) {
++    func saveSession(_ session: Session) {
+         let stored = StoredSession(
+             accessToken: session.accessToken,
+             refreshToken: session.refreshToken,
+diff --git a/RelayKit/Services/MatrixService.swift b/RelayKit/Services/MatrixService.swift
+index c7a601c295dffd0651f5bd0b1124f1904cc186e3..73697b995a7ad4c0503386e81b28a511d5c3b25d 100644
+--- a/RelayKit/Services/MatrixService.swift
++++ b/RelayKit/Services/MatrixService.swift
+@@ -33,7 +33,7 @@ import Synchronization
+ // swiftlint:disable:next type_body_length
+ public final class MatrixService: MatrixServiceProtocol {
+ 
+-    public private(set) var authState: AuthState = .unknown
++    public internal(set) var authState: AuthState = .unknown
+     public var syncState: SyncState { syncManager.syncState }
+     public var rooms: [RelayInterface.RoomSummary] { roomListManager.rooms }
+     public var spaces: [RelayInterface.RoomSummary] { spaceListManager.spaces }
+@@ -96,7 +96,7 @@ public final class MatrixService: MatrixServiceProtocol {
+ 
+     // MARK: - Private State
+ 
+-    private var client: ClientProxy?
++    var client: ClientProxy?
+     private var syncTask: Task<Void, Never>?
+     @ObservationIgnored private var timelineViewModels: [String: TimelineViewModel] = [:]
+ 
+@@ -120,7 +120,7 @@ public final class MatrixService: MatrixServiceProtocol {
+     // MARK: - Sub-Services
+ 
+     private let networkMonitor = NetworkMonitor()
+-    private let auth: AuthenticationService
++    let auth: AuthenticationService
+     private let syncManager: SyncManager
+     private let roomListManager = RoomListManager()
+     private let spaceListManager = SpaceListManager()
+@@ -296,11 +296,20 @@ public final class MatrixService: MatrixServiceProtocol {
+     public func startOAuthLogin(
+         homeserver: String,
+         openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
++    ) async throws {
++        try await startOAuthLogin(homeserver: homeserver, prompt: nil, openURL: openURL)
++    }
++
++    func startOAuthLogin(
++        homeserver: String,
++        prompt: OAuthPrompt?,
++        openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
+     ) async throws {
+         authState = .loggingIn
+         do {
+             let (newClient, userId) = try await auth.startOAuthLogin(
+                 homeserver: homeserver,
++                prompt: prompt,
+                 openURL: openURL
+             )
+             client = newClient

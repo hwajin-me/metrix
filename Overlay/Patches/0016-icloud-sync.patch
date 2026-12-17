@@ -1,0 +1,72 @@
+diff --git a/Relay/Models/RoomBehaviorSettings.swift b/Relay/Models/RoomBehaviorSettings.swift
+index 684a636982f256d61fb030101854305ee15ce9a7..b13c7efab155314f16ce8452e5678c7b733a52c4 100644
+--- a/Relay/Models/RoomBehaviorSettings.swift
++++ b/Relay/Models/RoomBehaviorSettings.swift
+@@ -52,7 +52,7 @@ struct RoomBehaviorOverrides: Codable, Equatable {
+ final class RoomBehaviorStore {
+     static let shared = RoomBehaviorStore()
+ 
+-    private static let storageKey = "roomBehaviorOverrides"
++    static let storageKey = "roomBehaviorOverrides"
+     private var cache: [String: RoomBehaviorOverrides] = [:]
+ 
+     private init() {
+@@ -79,8 +79,12 @@ final class RoomBehaviorStore {
+     func removeAll() {
+         cache = [:]
+         UserDefaults.standard.removeObject(forKey: Self.storageKey)
++        OverlayAccountData.removeAll()
+     }
+ 
++    /// Takes up what another device's settings left in UserDefaults.
++    func reload() { load() }
++
+     // MARK: - Persistence
+ 
+     private func load() {
+diff --git a/Relay/Views/Login/SignInPage.swift b/Relay/Views/Login/SignInPage.swift
+index 217b33b7556c31d219d9e85fdbf6de3528096d72..7a7fc0487a93c2f28985bc012c91b57b1eb7a896 100644
+--- a/Relay/Views/Login/SignInPage.swift
++++ b/Relay/Views/Login/SignInPage.swift
+@@ -111,6 +111,16 @@ struct SignInPage: View {
+         #if DEBUG
+         .onAppear(perform: prefillForTesting)
+         #endif
++        .onAppear(perform: prefillFromOtherDevices)
++    }
++
++    /// The account of the person's other devices, when those sync settings.
++    private func prefillFromOtherDevices() {
++        guard matrixIDText.isEmpty, let account = SettingsSync.shared.knownAccount() else { return }
++        matrixIDText = account.userId
++        customHomeserver = account.homeserver
++        advancedExpanded = true
++        validateMatrixID()
+     }
+ 
+     #if DEBUG
+diff --git a/Relay/Views/RoomList/RoomListView.swift b/Relay/Views/RoomList/RoomListView.swift
+index 097ef4e6fc462d18d62326d1bca0ac54d0fa2e53..b08aa4c543da26bb1383166beaea23f4fe0405da 100644
+--- a/Relay/Views/RoomList/RoomListView.swift
++++ b/Relay/Views/RoomList/RoomListView.swift
+@@ -167,6 +167,7 @@ struct RoomListView: View {
+         #endif
+         .animation(.default, value: invites.map(\.id))
+         .focusSectionOnMac()
++        .syncsSettings()
+         .toolbar {
+             ToolbarItemGroup(placement: .automatic) {
+                 roomDirectoryButton
+diff --git a/Relay/Views/Settings/SettingsBehaviorTab.swift b/Relay/Views/Settings/SettingsBehaviorTab.swift
+index f1c465bb85fb192e73efbfebc672394e784b7f2c..7053dde06c56d3c8d62b379923f8eb2e15728201 100644
+--- a/Relay/Views/Settings/SettingsBehaviorTab.swift
++++ b/Relay/Views/Settings/SettingsBehaviorTab.swift
+@@ -28,6 +28,8 @@ struct SettingsBehaviorTab: View {
+ 
+     var body: some View {
+         Form {
++            SettingsSyncSection()
++
+             Section("Privacy") {
+                 Toggle("Send Read Receipts", isOn: $sendReadReceipts)
+                 Toggle("Send Typing Notifications", isOn: $sendTypingNotifications)

@@ -1,0 +1,78 @@
+diff --git a/Relay/Views/Banners/SessionVerificationBanner.swift b/Relay/Views/Banners/SessionVerificationBanner.swift
+index ce60f583d6c95e3d4728c97b2a2b9649c3eaaeb0..4ab7a9bfba4d17f16ae5e0b4526249866f9d4500 100644
+--- a/Relay/Views/Banners/SessionVerificationBanner.swift
++++ b/Relay/Views/Banners/SessionVerificationBanner.swift
+@@ -28,6 +28,7 @@ struct SessionVerificationBanner: View {
+     @Environment(\.matrixService) private var matrixService
+     @Binding var verificationItem: VerificationItem?
+     @State private var isDismissed = false
++    @AppStorage(EncryptionWarnings.storageKey) private var hidesWarnings = false
+     @Environment(\.hasSpaceRail) private var hasSpaceRail
+     @State private var bannerWidth: CGFloat = 0
+ 
+@@ -48,6 +49,7 @@ struct SessionVerificationBanner: View {
+         return matrixService.hasCheckedVerificationState
+             && !matrixService.isSessionVerified
+             && !isDismissed
++            && !hidesWarnings
+     }
+ 
+     var body: some View {
+diff --git a/Relay/Views/Inspector/InspectorSecurityTab.swift b/Relay/Views/Inspector/InspectorSecurityTab.swift
+index 0c6fc22d4a5b8ee37d22ed6c313d081c271846c6..1105fed3d9a5975f9dce739e799320c4e91aa48e 100644
+--- a/Relay/Views/Inspector/InspectorSecurityTab.swift
++++ b/Relay/Views/Inspector/InspectorSecurityTab.swift
+@@ -22,6 +22,7 @@ import SwiftUI
+ /// and directory visibility become editable. Each section is gated by the corresponding
+ /// fine-grained permission from ``RoomPermissions``.
+ struct InspectorSecurityTab: View {
++    @AppStorage(EncryptionWarnings.storageKey) private var hidesEncryptionWarnings = false
+     let viewModel: TimelineInspectorViewModel
+ 
+     @State private var isSaving = false
+@@ -58,11 +59,13 @@ struct InspectorSecurityTab: View {
+         GroupBox {
+             SecurityStatusRow(
+                 icon: details.isEncrypted ? "lock.fill" : "lock.open",
+-                color: details.isEncrypted ? .green : .orange,
++                color: details.isEncrypted ? .green : (hidesEncryptionWarnings ? .secondary : .orange),
+                 title: details.isEncrypted ? "End-to-End Encrypted" : "Not Encrypted",
+                 detail: details.isEncrypted
+                     ? "Messages are secured with end-to-end encryption."
+-                    : "Messages are not encrypted and may be visible to the server."
++                    : hidesEncryptionWarnings
++                        ? "Messages are sent without end-to-end encryption."
++                        : "Messages are not encrypted and may be visible to the server."
+             )
+             .padding(.vertical, 2)
+         } label: {
+diff --git a/Relay/Views/Settings/SettingsEncryptionTab.swift b/Relay/Views/Settings/SettingsEncryptionTab.swift
+index 9937f92c0446b0fa9e157a4c92cd9b4d66ab296e..ce2ac2c4b753998ed51f4f8a483854dc84fa590e 100644
+--- a/Relay/Views/Settings/SettingsEncryptionTab.swift
++++ b/Relay/Views/Settings/SettingsEncryptionTab.swift
+@@ -26,6 +26,7 @@ struct SettingsEncryptionTab: View {
+     @Environment(\.matrixService) private var matrixService
+     @Environment(\.errorReporter) private var errorReporter
+     @State private var isSessionVerified = false
++    @AppStorage(EncryptionWarnings.storageKey) private var hidesWarnings = false
+     @State private var status = EncryptionStatus()
+     @State private var isWorking = false
+     @State private var newRecoveryKey: RecoveryKeyPresentation?
+@@ -36,7 +37,7 @@ struct SettingsEncryptionTab: View {
+             Section {
+                 SecurityStatusRow(
+                     icon: isSessionVerified ? "checkmark.shield.fill" : "xmark.shield.fill",
+-                    color: isSessionVerified ? .green : .red,
++                    color: isSessionVerified ? .green : (hidesWarnings ? .secondary : .red),
+                     title: isSessionVerified ? "Session Verified" : "Session Not Verified",
+                     detail: isSessionVerified
+                         ? "This device has been verified by another session."
+@@ -48,6 +49,8 @@ struct SettingsEncryptionTab: View {
+                 Text("Allows you to verify other Matrix accounts and automatically trust their verified sessions.")
+             }
+ 
++            EncryptionWarningsSection()
++
+             Section {
+                 SecurityStatusRow(
+                     // swiftlint:disable:next line_length

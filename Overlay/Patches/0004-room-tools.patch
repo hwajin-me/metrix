@@ -1,0 +1,26 @@
+diff --git a/Relay/Views/Inspector/InspectorSecurityTab.swift b/Relay/Views/Inspector/InspectorSecurityTab.swift
+index 467ff2b53fe1147d011ee1b6be50f1c79b65173a..0c6fc22d4a5b8ee37d22ed6c313d081c271846c6 100644
+--- a/Relay/Views/Inspector/InspectorSecurityTab.swift
++++ b/Relay/Views/Inspector/InspectorSecurityTab.swift
+@@ -39,6 +39,8 @@ struct InspectorSecurityTab: View {
+                     visibilitySection(details)
+                     joinRuleSection(details)
+                     historySection(details)
++                    RoomToolsSection(roomId: details.id, isEncrypted: details.isEncrypted)
++                        .id(details.id)
+                 } else {
+                     ProgressView()
+                         .frame(maxWidth: .infinity)
+diff --git a/RelayKit/Services/MatrixService.swift b/RelayKit/Services/MatrixService.swift
+index 453ab1afd194a982801293f87ce659600895286b..c7a601c295dffd0651f5bd0b1124f1904cc186e3 100644
+--- a/RelayKit/Services/MatrixService.swift
++++ b/RelayKit/Services/MatrixService.swift
+@@ -722,7 +722,7 @@ public final class MatrixService: MatrixServiceProtocol {
+     /// Returns the client proxy, or `nil` with a logged warning if not available.
+     ///
+     /// Use in non-throwing methods where a nil client indicates an unexpected state.
+-    private var currentClient: ClientProxy? {
++    var currentClient: ClientProxy? {
+         guard let client else {
+             _activityLog.log(
+                 category: .auth, severity: .warning, source: "MatrixService",

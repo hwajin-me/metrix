@@ -1,0 +1,25 @@
+diff --git a/RelayKit/Services/TimelineViewModel.swift b/RelayKit/Services/TimelineViewModel.swift
+index 6e48e5798d77fff46bde47c881eee8bf41ce0380..1543b746e01b22f1c088a215b52552ed9cdd0103 100644
+--- a/RelayKit/Services/TimelineViewModel.swift
++++ b/RelayKit/Services/TimelineViewModel.swift
+@@ -40,7 +40,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
+     private(set) var typingUsers: [TypingUser] = []
+     private(set) var timelineFocus: TimelineFocusState = .live
+ 
+-    private let room: Room
++    let room: Room
++
++    /// Shows pictures, videos, files and recordings only. Set before loading.
++    @ObservationIgnored var mediaOnly = false
+     private let roomId: String
+     /// A human-readable label for this room used in activity log entries.
+     /// Prefers the canonical alias (e.g. ``"#design:matrix.org"``) over the
+@@ -937,7 +940,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
+ 
+         let config = TimelineConfiguration(
+             focus: focus,
+-            filter: .all,
++            filter: mediaOnly ? .onlyMessage(types: [.image, .video, .file, .audio]) : .all,
+             internalIdPrefix: nil,
+             dateDividerMode: .daily,
+             trackReadReceipts: .allEvents,

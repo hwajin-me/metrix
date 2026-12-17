@@ -1,0 +1,31 @@
+diff --git a/RelayKit/Services/TimelineViewModel.swift b/RelayKit/Services/TimelineViewModel.swift
+index 63a64f598d52786fd3a00bf81920aeeb9b410770..6e48e5798d77fff46bde47c881eee8bf41ce0380 100644
+--- a/RelayKit/Services/TimelineViewModel.swift
++++ b/RelayKit/Services/TimelineViewModel.swift
+@@ -339,7 +339,14 @@ final class TimelineViewModel: TimelineViewModelProtocol {
+         // The spec recommends always including m.mentions on every event, even
+         // when empty, to prevent legacy push rules (e.g. .m.rule.contains_display_name)
+         // from triggering unintentional notifications.
+-        let msg = messageEventContentFromMarkdown(md: text)
++        switch await SlashCommand.run(text, in: room, mentions: mentionedUserIds) {
++        case .notACommand: break
++        case .done: return
++        case .failed(let reason):
++            errorReporter.report(.messageSendFailed(reason))
++            return
++        }
++        let msg = SlashCommand.content(for: text)
+             .withMentions(mentions: Mentions(userIds: mentionedUserIds, room: false))
+         do {
+             if let eventId {
+@@ -358,6 +365,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
+     }
+ 
+     func edit(messageId: String, newText: String, mentionedUserIds: [String] = []) async {
++        guard !SlashCommand.actsOnRoom(newText) else {
++            errorReporter.report(.messageSendFailed("A command cannot replace a message. Send it as a new one."))
++            return
++        }
+         guard let sdkTimeline else { return }
+         let itemId = eventOrTransactionId(from: messageId)
+         let content = messageEventContentFromMarkdown(md: newText)

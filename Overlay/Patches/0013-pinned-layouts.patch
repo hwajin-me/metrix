@@ -1,0 +1,72 @@
+diff --git a/Relay/Views/RoomList/RoomListView.swift b/Relay/Views/RoomList/RoomListView.swift
+index 5a9104adbdd4d5ce068767c93ef12d0198625dd7..097ef4e6fc462d18d62326d1bca0ac54d0fa2e53 100644
+--- a/Relay/Views/RoomList/RoomListView.swift
++++ b/Relay/Views/RoomList/RoomListView.swift
+@@ -29,6 +29,8 @@ struct RoomListView: View {
+     @AppStorage("roomSortDirection") private var sortDirection: RoomSortDirection = .descending
+     @AppStorage("roomTypeFilter") private var typeFilter: RoomTypeFilter = .all
+     @AppStorage("showArchivedRooms") private var showArchivedRooms = false
++    @AppStorage(PinnedStyle.storageKey) private var pinnedStyle: PinnedStyle = .messages
++    @AppStorage(PinnedOrder.storageKey) private var pinnedOrder = PinnedOrder()
+     @State private var roomToLeave: RoomSummary?
+     @State private var showLeaveConfirmation = false
+     @State private var verificationItem: VerificationItem?
+@@ -53,7 +55,7 @@ struct RoomListView: View {
+         // access to pinnedRooms / unpinnedRooms recomputed filteredRooms.
+         let invites = pendingInvites
+         let filtered = filteredRooms
+-        let pinned = filtered.filter(\.isFavourite)
++        let pinned = arrangePinned(filtered.filter(\.isFavourite))
+         // Low-priority rooms keep their order among themselves, after the rest.
+         let unpinned = filtered.filter { !$0.isFavourite && !$0.isLowPriority }
+             + filtered.filter { !$0.isFavourite && $0.isLowPriority }
+@@ -82,7 +84,19 @@ struct RoomListView: View {
+                 }
+             }
+ 
+-            if !pinned.isEmpty {
++            if !pinned.isEmpty, pinnedStyle != .list {
++                PinnedRooms(
++                    rooms: pinned, style: pinnedStyle, order: $pinnedOrder, selectedRoomId: $selectedRoomId
++                ) { room in
++                    Button("Unpin", systemImage: "pin.slash") { toggleFavourite(room) }
++                    Divider()
++                    roomFlagMenuItems(room)
++                    #if os(iOS)
++                    muteSwipeButton(room)
++                    #endif
++                    Button("Leave", systemImage: "door.right.hand.open", role: .destructive) { confirmLeave(room) }
++                }
++            } else if !pinned.isEmpty {
+                 Section {
+                     ForEach(pinned) { room in
+                         RoomListRow(room: room)
+@@ -271,6 +285,8 @@ struct RoomListView: View {
+                 }
+             }
+ 
++            Section { PinnedStylePicker() }
++
+             Section {
+                 Toggle(isOn: $showArchivedRooms.animation()) {
+                     Label("Archived Rooms", systemImage: "archivebox")
+@@ -440,13 +456,18 @@ extension RoomListView {
+     /// order, pinned rooms first, wrapping at either end.
+     private func stepSelection(by step: Int) {
+         let filtered = filteredRooms
+-        let ordered = filtered.filter(\.isFavourite) + filtered.filter { !$0.isFavourite }
++        let ordered = arrangePinned(filtered.filter(\.isFavourite)) + filtered.filter { !$0.isFavourite }
+         guard !ordered.isEmpty else { return }
+         let current = ordered.firstIndex { $0.id == selectedRoomId } ?? (step > 0 ? -1 : 0)
+         let next = ((current + step) % ordered.count + ordered.count) % ordered.count
+         selectedRoomId = ordered[next].id
+     }
+ 
++    /// The list sorts pinned rooms as any others; the layouts keep them in place.
++    private func arrangePinned(_ rooms: [RoomSummary]) -> [RoomSummary] {
++        pinnedStyle == .list ? rooms : pinnedOrder.arrange(rooms)
++    }
++
+     /// All joined rooms with the current space, type, search filter, and sort applied.
+     private var filteredRooms: [RoomSummary] {
+         let state = Self.perfSignposter.beginInterval(

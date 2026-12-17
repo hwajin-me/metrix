@@ -1,0 +1,95 @@
+diff --git a/Relay/RelayApp.swift b/Relay/RelayApp.swift
+index 8018b44d90d9e6038c31d11a549c65b41c74475f..a11fb633b9711ac3e8384f81d6c2d310eae598af 100644
+--- a/Relay/RelayApp.swift
++++ b/Relay/RelayApp.swift
+@@ -359,6 +359,7 @@ struct RelayApp: App {
+         if NSApp.isActive, selectedRoomId == event.roomId {
+             content.interruptionLevel = .passive
+         }
++        CriticalAlerts.apply(to: content, roomId: event.roomId)
+ 
+         let request = UNNotificationRequest(
+             identifier: "room-\(event.roomId)-\(Date.now.timeIntervalSince1970)",
+diff --git a/Relay/Views/Inspector/InspectorNotificationsTab.swift b/Relay/Views/Inspector/InspectorNotificationsTab.swift
+index c138d5f9c6f5a08e6d734229c6c9e3100383691d..6f29a60c35b014c07a3a7b04dbedb77534b7a035 100644
+--- a/Relay/Views/Inspector/InspectorNotificationsTab.swift
++++ b/Relay/Views/Inspector/InspectorNotificationsTab.swift
+@@ -42,6 +42,7 @@ struct InspectorNotificationsTab: View {
+     private var notificationContent: some View {
+         VStack(spacing: 20) {
+             modeSection
++            CriticalAlertRoomSection(roomId: viewModel.roomId)
+             defaultSection
+         }
+     }
+diff --git a/Relay/Views/Settings/SettingsNotificationsTab.swift b/Relay/Views/Settings/SettingsNotificationsTab.swift
+index 8983bb66f8017e5ba6d03bbcf050ca2d97ad8443..e7a19d2609d4f7f69c34afb967f2d186e9544acf 100644
+--- a/Relay/Views/Settings/SettingsNotificationsTab.swift
++++ b/Relay/Views/Settings/SettingsNotificationsTab.swift
+@@ -134,6 +134,7 @@ struct SettingsNotificationsTab: View {
+                 }
+                 defaultLevelsSection
+                 NotificationPreviewSection()
++                CriticalAlertSettingsSection()
+                 mentionsSection
+                 otherSection
+                 if !viewModel.roomsWithCustomSettings.isEmpty {
+diff --git a/iOS/Plic/NotificationCoordinator.swift b/iOS/Plic/NotificationCoordinator.swift
+index 75a8d3abd41e069d6befe3c5ecf04771b39881d9..cd4f4710f9be3b1e06072bd2722067f5d618a6b2 100644
+--- a/iOS/Plic/NotificationCoordinator.swift
++++ b/iOS/Plic/NotificationCoordinator.swift
+@@ -135,6 +135,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
+         content.userInfo = ["roomId": event.roomId]
+         content.categoryIdentifier = Self.roomMessageCategory
+         if isWatching(event.roomId) { content.interruptionLevel = .passive }
++        CriticalAlerts.apply(to: content, roomId: event.roomId)
+ 
+         UNUserNotificationCenter.current().add(UNNotificationRequest(
+             identifier: "room-\(event.roomId)-\(Date.now.timeIntervalSince1970)",
+diff --git a/iOS/PlicNotifications/NotificationService.swift b/iOS/PlicNotifications/NotificationService.swift
+index 269c94a593d49ab01a899eab1d41dcf764ebcaff..5b8a716d216e9875b7ab8ad4c325ed5c0a3973df 100644
+--- a/iOS/PlicNotifications/NotificationService.swift
++++ b/iOS/PlicNotifications/NotificationService.swift
+@@ -56,6 +56,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
+         content.threadIdentifier = roomId
+         content.categoryIdentifier = "ROOM_MESSAGE"
+         content.userInfo["roomId"] = roomId
++        // Before the message is read: it may not be in time.
++        CriticalAlerts.apply(to: content, roomId: roomId)
+ 
+         pending.withLock {
+             $0 = Pending(
+@@ -76,7 +78,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
+                 break
+             case .message(let message):
+                 // With previews off, the banner shows nothing of the message.
+-                guard NotificationMessage.preview != .nothing else { break }
++                guard NotificationMessage.preview != .nothing else {
++                    if !message.isNoisy || message.call != nil {
++                        pending.withLock { if let content = $0?.content { CriticalAlerts.quiet(content) } }
++                    }
++                    break
++                }
+                 if let call = message.call, call.rings, !call.hasExpired,
+                    await handOverToCallKit(message, call: call, roomId: roomId, eventId: eventId) {
+                     // The phone's call screen rings instead of a banner.
+@@ -87,6 +94,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
+                 let content = pending.withLock { pending -> UNMutableNotificationContent? in
+                     guard let content = pending?.content else { return nil }
+                     message.apply(to: content)
++                    if message.call == nil { CriticalAlerts.apply(to: content, roomId: roomId) }
+                     return content
+                 }
+                 if let content, let styled = await message.communicating(content, roomId: roomId) {
+diff --git a/iOS/project.yml b/iOS/project.yml
+index f8d8207c5d6cd7747c4268e5247e89799a1cfddd..b2a4a365a55cc4022338dbf077db8268dfdac73a 100644
+--- a/iOS/project.yml
++++ b/iOS/project.yml
+@@ -211,6 +211,7 @@ targets:
+       - path: ../RelayKit/Services/KeychainService.swift
+       - path: ../Relay/Models/NotificationPreview.swift
+       - path: ../RelayKit/Core/UnreadBadge.swift
++      - path: ../RelayKit/Overlay/CriticalAlerts.swift
+     dependencies:
+       - package: MatrixRustSDK
+     entitlements:

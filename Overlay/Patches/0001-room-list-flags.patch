@@ -1,0 +1,204 @@
+diff --git a/Packages/RelayInterface/Sources/RelayInterface/Models/RoomSummary.swift b/Packages/RelayInterface/Sources/RelayInterface/Models/RoomSummary.swift
+index 626b99717c35f99079e4e16050a46fc4930151a6..a24dd112381f5d3490ce81341dd845a29f13bbad 100644
+--- a/Packages/RelayInterface/Sources/RelayInterface/Models/RoomSummary.swift
++++ b/Packages/RelayInterface/Sources/RelayInterface/Models/RoomSummary.swift
+@@ -105,6 +105,15 @@ public final class RoomSummary: Identifiable {
+     /// in a dedicated "Pinned" section at the top of the room list sidebar.
+     public var isFavourite: Bool
+ 
++    /// Whether the room has the `m.lowpriority` tag. Low-priority rooms sort
++    /// after every other room in the list.
++    public var isLowPriority: Bool = false
++
++    /// Whether someone marked the room unread (MSC2867,
++    /// `m.marked_unread`). Shown as unread whatever its counts say, until the
++    /// room is opened or marked read.
++    public var isMarkedUnread: Bool = false
++
+     /// Whether unread counts were optimistically cleared by ``markAsRead``.
+     ///
+     /// When `true`, the room list manager should not overwrite the cleared counts
+diff --git a/Packages/RelayInterface/Sources/RelayInterface/Protocols/MatrixServiceProtocol.swift b/Packages/RelayInterface/Sources/RelayInterface/Protocols/MatrixServiceProtocol.swift
+index 40dca8a5384fdbddd8c7be82662f86556adc9d9b..018b1902d1437a6ae1658cab65a21fe7e8156e93 100644
+--- a/Packages/RelayInterface/Sources/RelayInterface/Protocols/MatrixServiceProtocol.swift
++++ b/Packages/RelayInterface/Sources/RelayInterface/Protocols/MatrixServiceProtocol.swift
+@@ -357,6 +357,12 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
+     ///   - isFavourite: `true` to pin the room, `false` to unpin it.
+     func setFavourite(roomId: String, isFavourite: Bool) async throws
+ 
++    /// Sets or clears the room's `m.lowpriority` tag.
++    func setLowPriority(roomId: String, isLowPriority: Bool) async throws
++
++    /// Sets or clears the room's marked-unread flag (MSC2867).
++    func setMarkedUnread(roomId: String, isMarkedUnread: Bool) async throws
++
+     /// Sends a read receipt for the latest message in a room.
+     ///
+     /// - Parameters:
+@@ -1084,3 +1090,10 @@ private final class PlaceholderMatrixService: MatrixServiceProtocol {
+     func addChildToSpace(childId: String, spaceId: String) async throws {}
+     func removeChildFromSpace(childId: String, spaceId: String) async throws {}
+ }
++
++// Room flags added by this fork. Defaults, so every conformer that predates
++// them (previews, stubs) still compiles.
++public extension MatrixServiceProtocol {
++    func setLowPriority(roomId: String, isLowPriority: Bool) async throws {}
++    func setMarkedUnread(roomId: String, isMarkedUnread: Bool) async throws {}
++}
+diff --git a/Relay/Views/RoomList/RoomListRow.swift b/Relay/Views/RoomList/RoomListRow.swift
+index 94b434e5a21abbb5bc067e187a5032b39c4c12c1..9aba486a45d359f741ac5127f3ec8656759ac5c3 100644
+--- a/Relay/Views/RoomList/RoomListRow.swift
++++ b/Relay/Views/RoomList/RoomListRow.swift
+@@ -38,12 +38,14 @@ struct RoomListRow: View {
+ 
+     /// Whether the room name should appear bold (has notification-worthy unread activity).
+     private var hasVisibleUnread: Bool {
++        if room.isMarkedUnread { return true }
+         guard !room.isMuted else { return false }
+         return room.notificationCount > 0
+     }
+ 
+     /// Whether the trailing unread badge should be visible.
+     private var showBadge: Bool {
++        if room.isMarkedUnread { return true }
+         guard !room.isMuted else { return false }
+         return room.notificationCount > 0
+     }
+@@ -162,7 +164,13 @@ struct RoomListRow: View {
+     /// A numeric badge at the trailing edge of the row showing the notification count.
+     @ViewBuilder
+     private var notificationBadge: some View {
+-        if showBadge {
++        if showBadge && room.notificationCount == 0 {
++            // Marked unread with nothing to count: Messages' plain dot.
++            Circle()
++                .fill(Color.accentColor)
++                .frame(width: 10, height: 10)
++                .frame(minWidth: 18, minHeight: 18)
++        } else if showBadge {
+             Text(room.notificationCount, format: .number)
+                 .font(.system(size: 11, weight: .semibold, design: .rounded))
+                 .foregroundStyle(.white)
+diff --git a/Relay/Views/RoomList/RoomListView.swift b/Relay/Views/RoomList/RoomListView.swift
+index 0de4980bf2ab571bc39e6e39a6b3cdb149b1689e..5a9104adbdd4d5ce068767c93ef12d0198625dd7 100644
+--- a/Relay/Views/RoomList/RoomListView.swift
++++ b/Relay/Views/RoomList/RoomListView.swift
+@@ -54,7 +54,9 @@ struct RoomListView: View {
+         let invites = pendingInvites
+         let filtered = filteredRooms
+         let pinned = filtered.filter(\.isFavourite)
+-        let unpinned = filtered.filter { !$0.isFavourite }
++        // Low-priority rooms keep their order among themselves, after the rest.
++        let unpinned = filtered.filter { !$0.isFavourite && !$0.isLowPriority }
++            + filtered.filter { !$0.isFavourite && $0.isLowPriority }
+ 
+         List(selection: $selectedRoomId) {
+             if !invites.isEmpty {
+@@ -100,6 +102,7 @@ struct RoomListView: View {
+                                     systemImage: room.isFavourite ? "pin.slash" : "pin",
+                                     action: { toggleFavourite(room) }
+                                 )
++                                roomFlagMenuItems(room)
+                                 Divider()
+                                 Button("Leave", systemImage: "door.right.hand.open", role: .destructive, action: { confirmLeave(room) })
+                             }
+@@ -128,6 +131,7 @@ struct RoomListView: View {
+                                 systemImage: room.isFavourite ? "pin.slash" : "pin",
+                                 action: { toggleFavourite(room) }
+                             )
++                            roomFlagMenuItems(room)
+                             Divider()
+                             Button("Leave", systemImage: "door.right.hand.open", role: .destructive, action: { confirmLeave(room) })
+                         }
+@@ -322,12 +326,15 @@ extension RoomListView {
+     /// Read and pin, on the leading edge, as Messages and Mail have them.
+     @ViewBuilder
+     private func leadingSwipeButtons(_ room: RoomSummary) -> some View {
+-        if room.notificationCount > 0 || room.highlightCount > 0 {
++        if room.notificationCount > 0 || room.highlightCount > 0 || room.isMarkedUnread {
+             Button("Read", systemImage: "envelope.open") {
+                 let sendReceipt = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
+                 Task { await matrixService.markAsRead(roomId: room.id, sendPublicReceipt: sendReceipt) }
+             }
+             .tint(.blue)
++        } else {
++            Button("Unread", systemImage: "envelope.badge") { setMarkedUnread(room, true) }
++                .tint(.blue)
+         }
+         Button(room.isFavourite ? "Unpin" : "Pin", systemImage: room.isFavourite ? "pin.slash" : "pin") {
+             toggleFavourite(room)
+@@ -354,6 +361,42 @@ extension RoomListView {
+     }
+     #endif
+ 
++    /// Mark unread or read, and low priority: the room tags and flags
++    /// Messages-style clients offer beside Pin.
++    @ViewBuilder
++    private func roomFlagMenuItems(_ room: RoomSummary) -> some View {
++        if room.isMarkedUnread || room.notificationCount > 0 {
++            Button("Mark as Read", systemImage: "envelope.open") {
++                let sendReceipt = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
++                Task { await matrixService.markAsRead(roomId: room.id, sendPublicReceipt: sendReceipt) }
++            }
++        } else {
++            Button("Mark as Unread", systemImage: "envelope.badge") { setMarkedUnread(room, true) }
++        }
++        Button(
++            room.isLowPriority ? "Remove from Low Priority" : "Low Priority",
++            systemImage: room.isLowPriority ? "arrow.up.circle" : "arrow.down.circle"
++        ) {
++            Task {
++                do {
++                    try await matrixService.setLowPriority(roomId: room.id, isLowPriority: !room.isLowPriority)
++                } catch {
++                    errorReporter.report(.pinFailed(error.localizedDescription))
++                }
++            }
++        }
++    }
++
++    private func setMarkedUnread(_ room: RoomSummary, _ value: Bool) {
++        Task {
++            do {
++                try await matrixService.setMarkedUnread(roomId: room.id, isMarkedUnread: value)
++            } catch {
++                errorReporter.report(.pinFailed(error.localizedDescription))
++            }
++        }
++    }
++
+     private func toggleFavourite(_ room: RoomSummary) {
+         Task {
+             do {
+diff --git a/RelayKit/Services/MatrixService.swift b/RelayKit/Services/MatrixService.swift
+index 902bd1904804dfea9dfc37579854e92f2a1e7b59..453ab1afd194a982801293f87ce659600895286b 100644
+--- a/RelayKit/Services/MatrixService.swift
++++ b/RelayKit/Services/MatrixService.swift
+@@ -1130,6 +1130,13 @@ public final class MatrixService: MatrixServiceProtocol {
+     public func markAsRead(roomId: String, sendPublicReceipt: Bool) async {
+         guard let room = room(id: roomId) else { return }
+ 
++        // Reading a room ends a mark as unread (MSC2867), as Element and
++        // Messages do.
++        if let summary = rooms.first(where: { $0.id == roomId }), summary.isMarkedUnread {
++            summary.isMarkedUnread = false
++            try? await room.setUnreadFlag(newValue: false)
++        }
++
+         // Optimistically clear unread indicators so the room list updates immediately
+         // rather than waiting for the server round-trip through the sync loop.
+         // The isOptimisticallyCleared flag prevents the room info listener from
+diff --git a/RelayKit/Services/RoomListManager.swift b/RelayKit/Services/RoomListManager.swift
+index 95556fef1ea0e5d8bafaf675537c240f0400dc5a..f3e9f58e8625e7aa1dbc05047b981976c2528378 100644
+--- a/RelayKit/Services/RoomListManager.swift
++++ b/RelayKit/Services/RoomListManager.swift
+@@ -564,6 +564,8 @@ private final class RoomEntry: Identifiable {
+         summary.canonicalAlias = info.canonicalAlias
+         summary.pinnedEventIds = info.pinnedEventIds
+         summary.isFavourite = info.isFavourite
++        summary.isLowPriority = info.isLowPriority
++        summary.isMarkedUnread = info.isMarkedUnread
+         summary.successorRoomId = info.successorRoom?.roomId
+         // A call that was not there a moment ago is one to announce; one
+         // found already running at launch is not.

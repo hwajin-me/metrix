@@ -1,0 +1,13 @@
+diff --git a/Relay/Views/Settings/SettingsAccountTab.swift b/Relay/Views/Settings/SettingsAccountTab.swift
+index da0e4edf7182c2d2950abb0f5cac369a498a58d4..a800e39adfceb142822f9eb512e98eecf5c51b39 100644
+--- a/Relay/Views/Settings/SettingsAccountTab.swift
++++ b/Relay/Views/Settings/SettingsAccountTab.swift
+@@ -170,6 +170,8 @@ struct SettingsAccountTab: View {
+                 }
+             }
+ 
++            AccountSecuritySection()
++
+             Section {
+                 HStack {
+                     Button("Clear Cache…") {

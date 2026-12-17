@@ -1,0 +1,74 @@
+diff --git a/Relay/Views/Compose/ComposeBar.swift b/Relay/Views/Compose/ComposeBar.swift
+index 1bb548e6c17d8f334d327db17103a9adf2fff761..352a748f3632222b6c94b6cb2284babc95336be8 100644
+--- a/Relay/Views/Compose/ComposeBar.swift
++++ b/Relay/Views/Compose/ComposeBar.swift
+@@ -487,6 +487,9 @@ private struct ComposeAttachButton: View {
+         Button("Create Poll…", systemImage: "chart.bar") {
+             compose.isShowingPollComposer = true
+         }
++        Button("Send Sticker…", systemImage: "face.smiling") {
++            compose.isShowingStickers = true
++        }
+         Button("Send Location…", systemImage: "location") {
+             compose.isShowingLocationComposer = true
+         }
+diff --git a/Relay/Views/Compose/ComposeViewModel.swift b/Relay/Views/Compose/ComposeViewModel.swift
+index a7b60f1f3f00e884ba92b09eea7c5d8a2e71d07d..2a83d377a0d4c823ce72425d0ea687ce87f01d27 100644
+--- a/Relay/Views/Compose/ComposeViewModel.swift
++++ b/Relay/Views/Compose/ComposeViewModel.swift
+@@ -73,6 +73,9 @@ final class ComposeViewModel {
+     /// Whether the sheet that sends the device's location is up.
+     var isShowingLocationComposer = false
+ 
++    /// Whether the stickers are up.
++    var isShowingStickers = false
++
+     /// Whether the emoji picker popover is presented.
+     var isShowingEmojiPicker = false
+ 
+diff --git a/Relay/Views/Timeline/TimelineBottomBar.swift b/Relay/Views/Timeline/TimelineBottomBar.swift
+index 0a6f9762560957a8e4a155512fce33159c1bb5e4..bff7adb306a6eaebabc19c1171f8a9cc73c6c77d 100644
+--- a/Relay/Views/Timeline/TimelineBottomBar.swift
++++ b/Relay/Views/Timeline/TimelineBottomBar.swift
+@@ -97,6 +97,19 @@ struct TimelineBottomBar: View {
+                     onSendWillScroll()
+                 }
+             }
++            .background {
++                // On a view of its own: one view presents one sheet.
++                Color.clear.sheet(isPresented: Binding(
++                    get: { compose.isShowingStickers },
++                    set: { compose.isShowingStickers = $0 }
++                )) {
++                    StickerPicker(roomId: roomId) { sticker in
++                        guard let sender = viewModel as? any StickerSending else { throw RoomToolError.unavailable }
++                        try await sender.send(sticker)
++                        onSendWillScroll()
++                    }
++                }
++            }
+             .padding(.horizontal, 16)
+             .padding(.top, TimelineMetrics.composeBarSpacing)
+             .padding(.bottom, 8)
+diff --git a/RelayKit/Services/TimelineViewModel.swift b/RelayKit/Services/TimelineViewModel.swift
+index 1543b746e01b22f1c088a215b52552ed9cdd0103..2495a4f0f2ac58365a2ee1fb6de2f54aad576121 100644
+--- a/RelayKit/Services/TimelineViewModel.swift
++++ b/RelayKit/Services/TimelineViewModel.swift
+@@ -44,6 +44,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
+ 
+     /// Shows pictures, videos, files and recordings only. Set before loading.
+     @ObservationIgnored var mediaOnly = false
++
++    /// The thread this is a timeline of, for events the SDK does not place.
++    @ObservationIgnored private(set) var threadRootEventId: String?
+     private let roomId: String
+     /// A human-readable label for this room used in activity log entries.
+     /// Prefers the canonical alias (e.g. ``"#design:matrix.org"``) over the
+@@ -185,6 +188,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
+ 
+     public func loadThreadTimeline(rootEventId: String) async {
+         guard sdkTimeline == nil else { return }
++        threadRootEventId = rootEventId
+ 
+         isLoading = true
+         do {
