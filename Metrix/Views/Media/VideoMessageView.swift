@@ -153,7 +153,7 @@ struct VideoMessageView: View {
                 width: UInt64(displaySize.width * 2),
                 height: UInt64(displaySize.height * 2)
             ) {
-                thumbnail = ImageDecoding.thumbnail(
+                thumbnail = await ImageDecoding.decodedThumbnail(
                     from: data, maxPixelSize: max(displaySize.width, displaySize.height) * 2
                 )
             }

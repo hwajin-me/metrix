@@ -53,6 +53,13 @@ public enum ImageDecoding {
         #endif
     }
 
+    /// ``thumbnail(from:maxPixelSize:)`` away from the main thread, for images
+    /// decoded while the user scrolls.
+    @concurrent
+    public static func decodedThumbnail(from data: Data, maxPixelSize: CGFloat) async -> PlatformImage? {
+        thumbnail(from: data, maxPixelSize: maxPixelSize)
+    }
+
     /// Width and height in pixels, read from the header without decoding.
     public static func pixelSize(of data: Data) -> CGSize? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),

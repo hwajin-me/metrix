@@ -684,11 +684,13 @@ public final class MatrixService: MatrixServiceProtocol {
         for summaries: [RelayInterface.RoomSummary],
         from descendants: [String: Set<String>]
     ) {
+        // Turned around once, rather than searching every space for each room.
+        var parents: [String: Set<String>] = [:]
+        for (spaceId, childIds) in descendants {
+            for childId in childIds { parents[childId, default: []].insert(spaceId) }
+        }
         for summary in summaries {
-            var newParents = Set<String>()
-            for (spaceId, childIds) in descendants where childIds.contains(summary.id) {
-                newParents.insert(spaceId)
-            }
+            let newParents = parents[summary.id] ?? []
             if summary.parentSpaceIds != newParents {
                 summary.parentSpaceIds = newParents
             }
@@ -741,8 +743,13 @@ public final class MatrixService: MatrixServiceProtocol {
             }
 
             guard shareableRooms != self.lastWrittenShareableRooms else { return }
+            // Encoding carries every avatar, so it runs off the main actor.
+            // The write stays on it, after the check: sign-out cancels this
+            // task and removes the file, and nothing may put it back.
+            guard let encoded = await PendingShareStore.encodeRoomCache(shareableRooms),
+                  !Task.isCancelled else { return }
             self.lastWrittenShareableRooms = shareableRooms
-            PendingShareStore.writeRoomCache(shareableRooms)
+            PendingShareStore.writeRoomCache(encoded)
         }
     }
 

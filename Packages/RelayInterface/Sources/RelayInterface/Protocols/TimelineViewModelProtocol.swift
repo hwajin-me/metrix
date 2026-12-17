@@ -115,7 +115,11 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
     ///   - eventId: The event ID of the message being replied to, or `nil` for a new message.
     ///   - mentionedUserIds: Matrix user IDs mentioned in the message, included in the
     ///     `m.mentions` event content for notification routing. Defaults to an empty array.
-    func send(text: String, inReplyTo eventId: String?, mentionedUserIds: [String]) async
+    ///
+    /// - Returns: Whether the message was accepted. When it was not, the
+    ///   failure has been reported and the caller still holds the content.
+    @discardableResult
+    func send(text: String, inReplyTo eventId: String?, mentionedUserIds: [String]) async -> Bool
 
     /// Sends a file attachment to the room.
     ///
@@ -126,7 +130,11 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
     ///   - url: A local file URL pointing to the attachment to upload.
     ///   - caption: Optional alt-text / caption to include with the attachment.
     ///   - inReplyTo: The event ID of the message being replied to, or `nil` for a standalone message.
-    func sendAttachment(url: URL, caption: String?, inReplyTo: String?) async
+    ///
+    /// - Returns: Whether the file was accepted. The file is deleted then, and
+    ///   left in place otherwise, so that it can be sent again.
+    @discardableResult
+    func sendAttachment(url: URL, caption: String?, inReplyTo: String?) async -> Bool
 
     /// Sends a recording as an MSC3245 voice message, carrying its waveform.
     func sendVoiceMessage(
@@ -153,7 +161,11 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
     ///   - messageId: The event or transaction ID of the message to edit.
     ///   - newText: The replacement message body (may contain Markdown and Matrix.to mention links).
     ///   - mentionedUserIds: Matrix user IDs mentioned in the new text.
-    func edit(messageId: String, newText: String, mentionedUserIds: [String]) async
+    ///
+    /// - Returns: Whether the message was accepted. When it was not, the
+    ///   failure has been reported and the caller still holds the content.
+    @discardableResult
+    func edit(messageId: String, newText: String, mentionedUserIds: [String]) async -> Bool
 
     /// Redacts (deletes) a message from the room timeline.
     ///

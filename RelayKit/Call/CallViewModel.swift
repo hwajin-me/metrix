@@ -323,6 +323,7 @@ final class CallViewModel: CallViewModelProtocol {
     // MARK: - CallViewModelProtocol
 
     func connect(url: String, token: String, sfuServiceURL: String = "", video: Bool = true) async throws {
+        let attempt = hangUps
         state = .connecting
         connectingPhase = "Joining call server…"
         activityLog?.log(
@@ -385,6 +386,7 @@ final class CallViewModel: CallViewModelProtocol {
                 connectOptions: connectOpts,
                 roomOptions: roomOpts
             )
+            try checkStillWanted(attempt)
             connectingPhase = "Preparing encryption…"
             localParticipantID = room.localParticipant.identity?.stringValue
             activityLog?.log(
@@ -510,6 +512,7 @@ final class CallViewModel: CallViewModelProtocol {
 
                 // Debug: log existing call member events to compare formats.
                 await encryptionService.fetchCallMemberEvents()
+                try checkStillWanted(attempt)
 
                 // 1. Send call membership state event. Pass the widget
                 // bridge's membershipId UUID so the state-event
@@ -529,6 +532,8 @@ final class CallViewModel: CallViewModelProtocol {
                     let description = String(reflecting: error)
                     self.logCallMembershipFailure(error, description: description)
                 }
+
+                try checkStillWanted(attempt)
 
                 // 2. Start the membership heartbeat. matrix-js-sdk's
                 // `MatrixRTCSession` re-sends roughly every `expires/2`;
@@ -581,6 +586,7 @@ final class CallViewModel: CallViewModelProtocol {
 
             // Key is now installed locally and (best-effort) distributed to
             // any existing call participants. Safe to publish media.
+            try checkStillWanted(attempt)
             connectingPhase = video ? "Starting camera & microphone…" : "Starting microphone…"
             await refreshCameras()
             // Prefer the last-used camera if it's still present; otherwise let
@@ -596,10 +602,13 @@ final class CallViewModel: CallViewModelProtocol {
                 AudioManager.shared.inputDevice = device
                 selectedAudioInputID = savedAudio
             }
+            try checkStillWanted(attempt)
             try await room.localParticipant.setMicrophone(enabled: true)
+            try checkStillWanted(attempt)
             try await room.localParticipant.setCamera(enabled: video, captureOptions: selectedCameraCaptureOptions())
             // Reflect whichever device actually started so the picker checkmark
             // is correct even when we defaulted.
+            try checkStillWanted(attempt)
             if selectedCameraID == nil { selectedCameraID = currentCameraDeviceID() }
 
             isLocalCameraEnabled = video
@@ -634,6 +643,13 @@ final class CallViewModel: CallViewModelProtocol {
                 roomId: roomID
             )
         } catch {
+            // Hung up while connecting. The hang-up may have run before the
+            // step that was waiting, so clear what that step left behind.
+            if attempt != hangUps {
+                await disconnect()
+                throw CancellationError()
+            }
+
             // The native WebRTC audio engine returns -9000
             // (kAudioEngineErrorInsufficientDevicePermission) when
             // microphone access is denied. The LiveKit SDK wraps this in a
@@ -657,7 +673,16 @@ final class CallViewModel: CallViewModelProtocol {
         }
     }
 
+    /// Hang-ups so far; ``connect(url:token:sfuServiceURL:video:)`` compares
+    /// it after each wait, so that it stops once the user has hung up.
+    @ObservationIgnored private var hangUps = 0
+
+    private func checkStillWanted(_ attempt: Int) throws {
+        guard attempt == hangUps else { throw CancellationError() }
+    }
+
     func disconnect() async {
+        hangUps += 1
         activityLog?.log(
             category: .call, severity: .info, source: "CallViewModel",
             summary: "Disconnected from call",

@@ -29,12 +29,40 @@ final class CallManager {
     var isPreparingCredentials: Bool = false
     var callRoomId: String?
 
-    /// Whether there is an active or preparing call.
+    /// Counts calls begun and ended, so work that waited can tell whether the
+    /// call it was for is still the one wanted.
+    @ObservationIgnored private var attempt = 0
+
+    /// Whether there is a call to show.
     var hasActiveCall: Bool {
         activeCallViewModel != nil
     }
 
+    /// Whether a call is shown or being prepared, so no other can begin.
+    var isBusy: Bool {
+        hasActiveCall || isPreparingCredentials
+    }
+
+    /// Claims the one call there can be, before anything is awaited.
+    ///
+    /// - Returns: A number to pass to ``isCurrent(_:)``, or `nil` when there
+    ///   is a call already.
+    func begin(roomId: String) -> Int? {
+        guard !isBusy else { return nil }
+        attempt += 1
+        isPreparingCredentials = true
+        callRoomId = roomId
+        return attempt
+    }
+
+    /// Whether the call begun as `attempt` has neither ended nor been replaced.
+    func isCurrent(_ attempt: Int) -> Bool {
+        self.attempt == attempt
+    }
+
     func endCall() async {
+        attempt += 1
+        let ending = attempt
         await activeCallViewModel?.disconnect()
         // Defer observable state teardown to the next run-loop iteration.
         // Setting activeCallViewModel = nil swaps the entire CallWindowView
@@ -42,6 +70,7 @@ final class CallManager {
         // AppKit layout pass it triggers a recursive constraint update crash
         // on the main window.
         DispatchQueue.main.async { [self] in
+            guard isCurrent(ending) else { return }
             activeCallViewModel = nil
             isPreparingCredentials = false
             callRoomId = nil

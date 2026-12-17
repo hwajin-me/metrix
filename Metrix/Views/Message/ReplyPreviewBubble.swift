@@ -56,7 +56,7 @@ struct ReplyPreviewBubble: View {
                 mxcURL: mxcURL, mediaSourceJSON: nil,
                 width: size, height: size
             ) {
-                thumbnailImage = ImageDecoding.thumbnail(from: data, maxPixelSize: CGFloat(size))
+                thumbnailImage = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: CGFloat(size))
             }
         }
     }

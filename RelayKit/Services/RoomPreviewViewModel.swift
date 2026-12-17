@@ -229,15 +229,15 @@ final class RoomPreviewViewModel: RoomPreviewViewModelProtocol, TimelineViewMode
     func focusOnEvent(eventId: String) async {}
     func returnToLive() async {}
     func sendFullyReadReceipt(upTo eventId: String) async {}
-    func send(text: String, inReplyTo eventId: String?, mentionedUserIds: [String]) async {}
-    func sendAttachment(url: URL, caption: String?, inReplyTo: String?) async {}
+    func send(text: String, inReplyTo eventId: String?, mentionedUserIds: [String]) async -> Bool { false }
+    func sendAttachment(url: URL, caption: String?, inReplyTo: String?) async -> Bool { false }
 
     func sendVoiceMessage(
         url: URL, duration: TimeInterval, waveform: [UInt16], mimeType: String, inReplyTo: String?
     ) async {}
 
     func toggleReaction(messageId: String, key: String) async {}
-    func edit(messageId: String, newText: String, mentionedUserIds: [String]) async {}
+    func edit(messageId: String, newText: String, mentionedUserIds: [String]) async -> Bool { false }
     func redact(messageId: String, reason: String?) async {}
 
     // A preview has no send queue: nothing can be queued from a room the

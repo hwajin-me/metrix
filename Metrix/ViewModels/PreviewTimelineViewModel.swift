@@ -21,6 +21,8 @@ import RelayInterface
 /// to allow previewing different states (loaded, loading, empty, with typing indicators, etc.).
 @Observable
 final class PreviewTimelineViewModel: TimelineViewModelProtocol {
+    /// Whether sending works; tests turn it off.
+    var acceptsSends = true
     var messages: [TimelineMessage]
     var messagesVersion: UInt = 0
     var isLoading: Bool
@@ -52,14 +54,14 @@ final class PreviewTimelineViewModel: TimelineViewModelProtocol {
     func focusOnEvent(eventId: String) async { timelineFocus = .focusedOnEvent(eventId) }
     func returnToLive() async { timelineFocus = .live }
     func sendFullyReadReceipt(upTo eventId: String) async {}
-    func send(text: String, inReplyTo eventId: String?, mentionedUserIds: [String]) async {}
-    func sendAttachment(url: URL, caption: String?, inReplyTo: String?) async {}
+    func send(text: String, inReplyTo eventId: String?, mentionedUserIds: [String]) async -> Bool { acceptsSends }
+    func sendAttachment(url: URL, caption: String?, inReplyTo: String?) async -> Bool { acceptsSends }
 
     func sendVoiceMessage(
         url: URL, duration: TimeInterval, waveform: [UInt16], mimeType: String, inReplyTo: String?
     ) async {}
 
-    func edit(messageId: String, newText: String, mentionedUserIds: [String]) async {}
+    func edit(messageId: String, newText: String, mentionedUserIds: [String]) async -> Bool { acceptsSends }
     func toggleReaction(messageId: String, key: String) async {}
     func redact(messageId: String, reason: String?) async {}
     func retrySend(messageId: String) async {}

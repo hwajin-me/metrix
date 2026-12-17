@@ -918,11 +918,12 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     /// across devices. It is separate from `markAsRead` which sends `m.read` to
     /// clear the room's unread badge.
     private func advanceFullyReadMarker(to eventId: String) {
-        // Only advance if this event is later in the timeline than the last marker
+        // Only advance if this event is later in the timeline than the last
+        // marker. Searched from the end, where the marker nearly always is:
+        // this runs for every row that scrolls into view.
         if let lastId = lastFullyReadEventId,
-           let lastIndex = viewModel.messages.firstIndex(where: { $0.eventID == lastId }),
-           let newIndex = viewModel.messages.firstIndex(where: { $0.eventID == eventId }),
-           newIndex <= lastIndex {
+           let later = viewModel.messages.last(where: { $0.eventID == lastId || $0.eventID == eventId }),
+           later.eventID == lastId {
             return
         }
 

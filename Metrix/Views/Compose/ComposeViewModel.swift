@@ -173,6 +173,7 @@ final class ComposeViewModel {
     /// Cancels the current reply.
     func cancelReply() {
         replyingTo = nil
+        restoreHeld()
     }
 
     /// Cancels the current edit, restoring the draft to empty.
@@ -180,6 +181,77 @@ final class ComposeViewModel {
         editingMessage = nil
         text = ""
         mentions = []
+        restoreHeld()
+    }
+
+    // MARK: - Failed sends
+
+    /// What was typed for a message or an edit that could not be sent.
+    struct UnsentText {
+        var text: String
+        var mentions: [Mention]
+        var replyingTo: TimelineMessage?
+    }
+
+    /// A failed message that came back while another was being edited. It
+    /// waits here: put in the field, it would become part of the edit.
+    @ObservationIgnored private var heldDraft: UnsentText?
+
+    /// Edits that failed while the compose bar was in use. Each comes back
+    /// once the bar is empty after a send or a cancel, but not while the user
+    /// is deleting text, where it would appear under their fingers.
+    @ObservationIgnored private var heldEdits: [(message: TimelineMessage, unsent: UnsentText)] = []
+
+    /// Whether the drafts were discarded, as on sign-out: nothing that fails
+    /// after that may come back.
+    @ObservationIgnored private var isDiscarded = false
+
+    /// Puts a failed message back in the field, before anything typed since.
+    func restore(_ unsent: UnsentText) {
+        guard !isDiscarded else { return }
+        guard editingMessage == nil else {
+            if var held = heldDraft {
+                held.text += "\n" + unsent.text
+                held.mentions += unsent.mentions
+                heldDraft = held
+            } else {
+                heldDraft = unsent
+            }
+            return
+        }
+        if !unsent.text.isEmpty {
+            text = text.isEmpty ? unsent.text : unsent.text + "\n" + text
+            mentions = unsent.mentions + mentions
+        }
+        if replyingTo == nil { replyingTo = unsent.replyingTo }
+    }
+
+    /// Puts files that were not sent back in the compose bar, ahead of any
+    /// staged since.
+    func restore(_ unsent: [StagedAttachment]) {
+        guard !isDiscarded else {
+            for attachment in unsent { try? FileManager.default.removeItem(at: attachment.url) }
+            return
+        }
+        // One the system has cleaned up meanwhile cannot be sent again.
+        attachments.insert(
+            contentsOf: unsent.filter { FileManager.default.fileExists(atPath: $0.url.path) }, at: 0
+        )
+    }
+
+    /// Brings back what waited for the compose bar: the draft first, then the
+    /// failed edits one at a time.
+    private func restoreHeld() {
+        guard !isDiscarded, editingMessage == nil else { return }
+        if let held = heldDraft {
+            heldDraft = nil
+            restore(held)
+        }
+        guard replyingTo == nil, !hasContent, !heldEdits.isEmpty else { return }
+        let edit = heldEdits.removeFirst()
+        editingMessage = edit.message
+        text = edit.unsent.text
+        mentions = edit.unsent.mentions
     }
 
     // MARK: - Send
@@ -210,18 +282,22 @@ final class ComposeViewModel {
         )
         let messageText = markdownWithMentions().trimmingCharacters(in: .whitespacesAndNewlines)
 
+        let unsent = UnsentText(text: text, mentions: mentions, replyingTo: replyingTo)
+
         if let editing = editingMessage {
             let editId = editing.eventID
-            text = ""
-            mentions = []
-            editingMessage = nil
+            cancelEdit()
             Task {
                 if sendTypingNotifications {
                     await matrixService.sendTypingNotice(roomId: roomId, isTyping: false)
                 }
-                await viewModel.edit(
+                let isSent = await viewModel.edit(
                     messageId: editId, newText: messageText, mentionedUserIds: mentionedUserIds
                 )
+                if !isSent {
+                    heldEdits.append((editing, unsent))
+                    restoreHeld()
+                }
             }
             return
         }
@@ -240,18 +316,33 @@ final class ComposeViewModel {
                 await matrixService.sendTypingNotice(roomId: roomId, isTyping: false)
             }
             if !messageText.isEmpty {
-                await viewModel.send(
+                let isSent = await viewModel.send(
                     text: messageText, inReplyTo: replyEventId, mentionedUserIds: mentionedUserIds
                 )
+                // The files were to follow the message, so they wait with it.
+                guard isSent else {
+                    restore(unsent)
+                    restore(pendingAttachments)
+                    return
+                }
             }
+            var failed: [StagedAttachment] = []
             for attachment in pendingAttachments {
                 let caption = attachment.caption.trimmingCharacters(in: .whitespacesAndNewlines)
-                await viewModel.sendAttachment(
+                let isSent = await viewModel.sendAttachment(
                     url: attachment.url, caption: caption.isEmpty ? nil : caption,
                     inReplyTo: replyEventId
                 )
+                if !isSent { failed.append(attachment) }
             }
-            matrixService.donateOutgoingInteraction(roomId: roomId)
+            if !failed.isEmpty {
+                restore(UnsentText(text: "", mentions: [], replyingTo: unsent.replyingTo))
+                restore(failed)
+            }
+            if !messageText.isEmpty || failed.count < pendingAttachments.count {
+                matrixService.donateOutgoingInteraction(roomId: roomId)
+            }
+            restoreHeld()
         }
     }
 
@@ -518,10 +609,13 @@ final class ComposeViewModel {
         guard let index = attachments.firstIndex(where: { $0.id == id }) else { return }
         let removed = attachments.remove(at: index)
         try? FileManager.default.removeItem(at: removed.url)
+        restoreHeld()
     }
 
-    /// Drops every staged attachment and its temporary copy.
+    /// Drops every staged attachment and its temporary copy, for good: a send
+    /// still under way brings nothing back.
     func discardAttachments() {
+        isDiscarded = true
         for attachment in attachments {
             try? FileManager.default.removeItem(at: attachment.url)
         }

@@ -35,8 +35,22 @@ private let logger = Logger(subsystem: "RelayKit", category: "Media")
 /// (the "thundering herd" problem that occurs during room switches and fast scrolling).
 @MainActor
 final class MediaService {
-    private let avatarCache = NSCache<NSString, PlatformImage>()
-    private let mediaCache = NSCache<NSString, NSData>()
+    private let avatarCache: NSCache<NSString, PlatformImage> = {
+        let cache = NSCache<NSString, PlatformImage>()
+        cache.countLimit = 1_000
+        return cache
+    }()
+    /// Limited by size: one video can be as large as hundreds of photos. What
+    /// is dropped is read again from the SDK's encrypted store.
+    private let mediaCache: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        #if os(iOS)
+        cache.totalCostLimit = 64 * 1_024 * 1_024
+        #else
+        cache.totalCostLimit = 256 * 1_024 * 1_024
+        #endif
+        return cache
+    }()
 
     /// In-flight avatar download tasks keyed by cache key, used to deduplicate
     /// concurrent requests for the same thumbnail.
@@ -153,7 +167,7 @@ final class MediaService {
 
             // 3a. Check on-disk cache (runs off main actor).
             if let diskData = await self.readDiskCache(key: cacheKey),
-               let image = ImageDecoding.thumbnail(from: diskData, maxPixelSize: CGFloat(px)) {
+               let image = await ImageDecoding.decodedThumbnail(from: diskData, maxPixelSize: CGFloat(px)) {
                 self.avatarCache.setObject(image, forKey: cacheKey as NSString)
                 PerformanceSignposts.media.endInterval(
                     PerformanceSignposts.MediaName.avatarThumbnail,
@@ -175,7 +189,7 @@ final class MediaService {
                 }
                 // The hosting server chooses the size — for someone's own
                 // avatar, that can be their server. Decode no larger than shown.
-                guard let image = ImageDecoding.thumbnail(from: data, maxPixelSize: CGFloat(px)) else {
+                guard let image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: CGFloat(px)) else {
                     PerformanceSignposts.media.endInterval(
                         PerformanceSignposts.MediaName.avatarThumbnail,
                         state,
@@ -262,7 +276,7 @@ final class MediaService {
                     )
                     return nil
                 }
-                self.mediaCache.setObject(data as NSData, forKey: cacheKey as NSString)
+                self.mediaCache.setObject(data as NSData, forKey: cacheKey as NSString, cost: data.count)
 
                 PerformanceSignposts.media.endInterval(
                     PerformanceSignposts.MediaName.mediaContent,
@@ -336,7 +350,7 @@ final class MediaService {
                     )
                     return nil
                 }
-                self.mediaCache.setObject(data as NSData, forKey: cacheKey as NSString)
+                self.mediaCache.setObject(data as NSData, forKey: cacheKey as NSString, cost: data.count)
 
                 PerformanceSignposts.media.endInterval(
                     PerformanceSignposts.MediaName.avatarThumbnail,

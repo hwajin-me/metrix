@@ -146,7 +146,7 @@ final class IncomingCalls: NSObject, @preconcurrency CXProviderDelegate, @precon
 
     func providerDidReset(_ provider: CXProvider) {
         calls = [:]
-        if let callManager, callManager.hasActiveCall {
+        if let callManager, callManager.isBusy {
             Task { await callManager.endCall() }
         }
     }
@@ -165,9 +165,9 @@ final class IncomingCalls: NSObject, @preconcurrency CXProviderDelegate, @precon
             if matrixService.authState == .unknown {
                 await matrixService.restoreSession()
             }
-            let joined = await CallJoining.join(
+            let joined = await callManager.join(
                 roomId: call.roomId, video: call.isVideo,
-                matrixService: matrixService, callManager: callManager,
+                matrixService: matrixService,
                 errorReporter: matrixService.errorReporter
             )
             if !joined {

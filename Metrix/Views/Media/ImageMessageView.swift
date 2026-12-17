@@ -188,8 +188,10 @@ struct ImageMessageView: View {
                 ) {
                     // Animation decodes every frame at full size, so a GIF too
                     // large to play safely is shown as its first frame.
+                    let decoded = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: maxPixelSize)
+                    guard !Task.isCancelled else { return }
                     imageData = ImageDecoding.canAnimate(data) ? data : nil
-                    image = ImageDecoding.thumbnail(from: data, maxPixelSize: maxPixelSize)
+                    image = decoded
                 }
             } else {
                 if let data = await matrixService.mediaThumbnail(
@@ -198,7 +200,9 @@ struct ImageMessageView: View {
                     width: UInt64(displaySize.width * 2),
                     height: UInt64(displaySize.height * 2)
                 ) {
-                    image = ImageDecoding.thumbnail(from: data, maxPixelSize: maxPixelSize)
+                    let decoded = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: maxPixelSize)
+                    guard !Task.isCancelled else { return }
+                    image = decoded
                 }
             }
             isLoading = false

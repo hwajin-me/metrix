@@ -341,17 +341,23 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
     }
 
-    func send(text: String, inReplyTo eventId: String? = nil, mentionedUserIds: [String] = []) async {
-        guard let sdkTimeline else { return }
+    private static let notLoadedReason = "The conversation has not loaded yet. Try again in a moment."
+
+    @discardableResult
+    func send(text: String, inReplyTo eventId: String? = nil, mentionedUserIds: [String] = []) async -> Bool {
+        guard let sdkTimeline else {
+            errorReporter.report(.messageSendFailed(Self.notLoadedReason))
+            return false
+        }
         // The spec recommends always including m.mentions on every event, even
         // when empty, to prevent legacy push rules (e.g. .m.rule.contains_display_name)
         // from triggering unintentional notifications.
         switch await SlashCommand.run(text, in: room, mentions: mentionedUserIds) {
         case .notACommand: break
-        case .done: return
+        case .done: return true
         case .failed(let reason):
             errorReporter.report(.messageSendFailed(reason))
-            return
+            return false
         }
         let msg = SlashCommand.content(for: text)
             .withMentions(mentions: Mentions(userIds: mentionedUserIds, room: false))
@@ -361,6 +367,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             } else {
                 _ = try await sdkTimeline.send(msg: msg)
             }
+            return true
         } catch {
             activityLog?.log(
                 category: .timeline, severity: .error, source: "TimelineViewModel",
@@ -368,21 +375,27 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 detail: error.localizedDescription, roomId: roomId
             )
             errorReporter.report(.messageSendFailed(error.localizedDescription))
+            return false
         }
     }
 
-    func edit(messageId: String, newText: String, mentionedUserIds: [String] = []) async {
+    @discardableResult
+    func edit(messageId: String, newText: String, mentionedUserIds: [String] = []) async -> Bool {
         guard !SlashCommand.actsOnRoom(newText) else {
             errorReporter.report(.messageSendFailed("A command cannot replace a message. Send it as a new one."))
-            return
+            return false
         }
-        guard let sdkTimeline else { return }
+        guard let sdkTimeline else {
+            errorReporter.report(.editFailed(Self.notLoadedReason))
+            return false
+        }
         let itemId = eventOrTransactionId(from: messageId)
         let content = messageEventContentFromMarkdown(md: newText)
             .withMentions(mentions: Mentions(userIds: mentionedUserIds, room: false))
         let editedContent = EditedContent.roomMessage(content: content)
         do {
             try await sdkTimeline.edit(eventOrTransactionId: itemId, newContent: editedContent)
+            return true
         } catch {
             activityLog?.log(
                 category: .timeline, severity: .error, source: "TimelineViewModel",
@@ -390,6 +403,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 detail: error.localizedDescription, roomId: roomId
             )
             errorReporter.report(.editFailed(error.localizedDescription))
+            return false
         }
     }
 
@@ -591,18 +605,30 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         return (5 ... 8).contains(orientation) ? (height, width) : (width, height)
     }
 
+    @discardableResult
     // swiftlint:disable:next function_body_length
-    func sendAttachment(url: URL, caption: String? = nil, inReplyTo: String? = nil) async {
-        // The staged copy is a plaintext file: gone whichever way this ends.
-        defer { try? FileManager.default.removeItem(at: url) }
-        guard let sdkTimeline else { return }
-
+    func sendAttachment(url: URL, caption: String? = nil, inReplyTo: String? = nil) async -> Bool {
         let filename = url.stagedFileOriginalName
         // The SDK reads movies and audio from disk and names them after the
         // path, so those go out from a folder of their own, under the file's
         // own name. It lives until the upload below has finished.
         let uploadFolder = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        defer { try? FileManager.default.removeItem(at: uploadFolder) }
+        // Both are plaintext. Once sent, neither is needed; until then the
+        // staged copy stays with the composer, which offers it again or
+        // deletes it.
+        var isSent = false
+        defer {
+            if isSent {
+                try? FileManager.default.removeItem(at: url)
+            } else if !FileManager.default.fileExists(atPath: url.path) {
+                try? FileManager.default.moveItem(at: uploadFolder.appending(path: filename), to: url)
+            }
+            try? FileManager.default.removeItem(at: uploadFolder)
+        }
+        guard let sdkTimeline else {
+            errorReporter.report(.attachmentSendFailed(filename: filename, reason: Self.notLoadedReason))
+            return false
+        }
         let utType = UTType(filenameExtension: url.pathExtension) ?? .data
         let mime = utType.preferredMIMEType
 
@@ -625,7 +651,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                         detail: error.localizedDescription, roomId: roomId
                     )
                     errorReporter.report(.fileCopyFailed(filename: filename, reason: error.localizedDescription))
-                    return
+                    return false
                 }
                 guard let data = imageDataRemovingLocation(data) else {
                     let reason = "Its location could not be removed, so it was not sent."
@@ -635,7 +661,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                         detail: reason, roomId: roomId
                     )
                     errorReporter.report(.attachmentSendFailed(filename: filename, reason: reason))
-                    return
+                    return false
                 }
                 let fileSize = UInt64(data.count)
                 let size = Self.displayedSize(of: imageSource) ?? (cgImage.width, cgImage.height)
@@ -679,7 +705,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                             detail: error.localizedDescription, roomId: roomId
                         )
                         errorReporter.report(.attachmentSendFailed(filename: filename, reason: reason))
-                        return
+                        return false
                     }
                 } else {
                     try FileManager.default.moveItem(at: url, to: videoURL)
@@ -762,7 +788,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                         detail: error.localizedDescription, roomId: roomId
                     )
                     errorReporter.report(.fileCopyFailed(filename: filename, reason: error.localizedDescription))
-                    return
+                    return false
                 }
                 let fileSize = UInt64(data.count)
                 let params = UploadParameters(
@@ -782,6 +808,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             }
 
             try await handle.join()
+            isSent = true
+            return true
         } catch {
             activityLog?.log(
                 category: .timeline, severity: .error, source: "TimelineViewModel",
@@ -789,8 +817,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 detail: error.localizedDescription, roomId: roomId
             )
             errorReporter.report(.attachmentSendFailed(filename: filename, reason: error.localizedDescription))
+            return false
         }
-
     }
 
     // MARK: - Timeline Lifecycle

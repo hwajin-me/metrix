@@ -504,7 +504,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
         }
         .help(label)
         .accessibilityLabel(label)
-        .disabled(callManager.hasActiveCall)
+        .disabled(callManager.isBusy)
     }
 
     private var toolbarTitleCapsule: some View {
@@ -540,7 +540,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
     // MARK: - Call Handling
 
     private func startCall(roomId: String, video: Bool) {
-        guard !callManager.hasActiveCall else { return }
+        guard !callManager.isBusy else { return }
 
         Task {
             // If the user has previously denied access to something this call
@@ -552,53 +552,15 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 return
             }
 
-            callManager.isPreparingCredentials = true
-            callManager.callRoomId = roomId
             // Starting the call, not joining one under way: the other person
             // is rung once it connects.
             let startsCall = !(matrixService.rooms.first { $0.id == roomId }?.hasRoomCall ?? false)
-
-            guard let viewModel = await matrixService.makeCallViewModel(roomId: roomId) else {
-                callManager.isPreparingCredentials = false
-                callManager.callRoomId = nil
-                errorReporter.report(.callFailed(
-                    "Metrix could not tell whether this room is encrypted, so it did not start the call. Try again in a moment."
-                ))
-                return
-            }
-
-            // Defer the observable state change + window open to the next
-            // run-loop iteration. Setting activeCallViewModel invalidates
-            // the CallWindowView body across window boundaries; if that
-            // fires during an active layout pass the recursive constraint
-            // update crash occurs.
             let openWindowAction = openWindow
-            DispatchQueue.main.async {
-                callManager.activeCallViewModel = viewModel
+            await callManager.join(
+                roomId: roomId, video: video, rings: startsCall,
+                matrixService: matrixService, errorReporter: errorReporter
+            ) {
                 openWindowAction(id: "call")
-            }
-
-            do {
-                let creds = try await matrixService.callCredentials(for: roomId)
-                try await viewModel.connect(
-                    url: creds.livekitURL,
-                    token: creds.token,
-                    sfuServiceURL: creds.sfuServiceURL,
-                    video: video
-                )
-                callManager.isPreparingCredentials = false
-                if startsCall {
-                    await matrixService.ringForCall(roomId: roomId, isVideo: video)
-                }
-            } catch {
-                // Surface the failure and fully tear down the call so the
-                // toolbar call button (disabled while `hasActiveCall`) is
-                // re-enabled. Without this the failed view model stays set
-                // and the button is stuck disabled until the app restarts —
-                // the `.failed` overlay's Dismiss is the only other path and
-                // its window is easily missed behind the main window.
-                errorReporter.report(.callFailed(error.localizedDescription))
-                await callManager.endCall()
             }
         }
     }

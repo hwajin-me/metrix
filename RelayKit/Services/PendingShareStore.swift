@@ -16,7 +16,7 @@ import Foundation
 import os
 import RelayInterface
 
-private let logger = Logger(subsystem: "RelayKit", category: "PendingShareStore")
+private nonisolated let logger = Logger(subsystem: "RelayKit", category: "PendingShareStore")
 
 /// Manages pending share records and files in the app group container.
 ///
@@ -181,14 +181,24 @@ public enum PendingShareStore: Sendable {
     ///
     /// Called by the main app after the room list is loaded or updated so the
     /// share extension has a recent snapshot of available rooms.
-    public static func writeRoomCache(_ rooms: [ShareableRoom]) {
+    public static func writeRoomCache(_ data: Data) {
         guard let container = AppGroup.containerURL else { return }
         let cacheURL = container.appending(path: roomCacheFilename)
         do {
-            let data = try JSONEncoder().encode(rooms)
             try data.write(to: cacheURL, options: .atomic)
         } catch {
             logger.error("Failed to write room cache: \(error)")
+        }
+    }
+
+    /// The room list as ``writeRoomCache(_:)`` stores it.
+    @concurrent
+    public static func encodeRoomCache(_ rooms: [ShareableRoom]) async -> Data? {
+        do {
+            return try JSONEncoder().encode(rooms)
+        } catch {
+            logger.error("Failed to encode room cache: \(error)")
+            return nil
         }
     }
 
