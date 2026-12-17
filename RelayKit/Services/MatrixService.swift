@@ -579,10 +579,7 @@ public final class MatrixService: MatrixServiceProtocol {
             observeVerificationState(client: client)
             if let syncService = syncManager.syncService {
                 try await roomListManager.start(syncService: syncService)
-                guard self.client === client else {
-                    if self.client == nil { roomListManager.reset() }
-                    throw CancellationError()
-                }
+                try checkStillSignedIn()
                 _activityLog.log(
                     category: .sync, severity: .info, source: "MatrixService",
                     summary: "Room list manager started"

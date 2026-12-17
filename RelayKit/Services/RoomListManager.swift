@@ -59,6 +59,10 @@ final class RoomListManager {
     private var stateObservationTask: Task<Void, Never>?
     private var entriesTask: Task<Void, Never>?
 
+    /// Counts calls to ``reset()``, so a subscription that was waiting
+    /// meanwhile is not set up for a session that is over.
+    @ObservationIgnored private var resets = 0
+
     /// Internal room entries that wrap SDK `Room` objects and manage `subscribeToRoomInfoUpdates`.
     private var roomEntries: [RoomEntry] = []
 
@@ -119,7 +123,10 @@ final class RoomListManager {
         let entriesListener = SDKListener<[RoomListEntriesUpdate]> { updates in
             entriesContinuation.yield(updates)
         }
+        let session = resets
         let allRooms = try await rls.allRooms()
+        // Signed out meanwhile: subscribing now would outlive the session.
+        guard session == resets else { throw CancellationError() }
         let handle = allRooms.entriesWithDynamicAdapters(pageSize: 100, listener: entriesListener)
         _ = handle.controller().setFilter(kind: .all(filters: [.nonLeft, .nonSpace]))
         entriesHandle = handle
@@ -181,7 +188,10 @@ final class RoomListManager {
         let entriesListener = SDKListener<[RoomListEntriesUpdate]> { updates in
             entriesContinuation.yield(updates)
         }
+        let session = resets
         let allRooms = try await rls.allRooms()
+        // Signed out meanwhile: subscribing now would outlive the session.
+        guard session == resets else { throw CancellationError() }
         let handle = allRooms.entriesWithDynamicAdapters(pageSize: 100, listener: entriesListener)
         _ = handle.controller().setFilter(kind: .all(filters: [.nonLeft, .nonSpace]))
         entriesHandle = handle
@@ -202,6 +212,7 @@ final class RoomListManager {
 
     /// Stops listening and clears state.
     func reset() {
+        resets += 1
         stateObservationTask?.cancel()
         stateObservationTask = nil
         entriesTask?.cancel()
