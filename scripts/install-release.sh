@@ -6,7 +6,7 @@
 #
 # Why this exists: the Help book is only served to the app LaunchServices has
 # registered for the bundle identifier, which is the copy in /Applications. A
-# development build sharing im.plic never gets its own book, so anything
+# development build sharing us.myong.metrix never gets its own book, so anything
 # touching Metrix.help has to be installed before it can be looked at.
 #
 # The development build stays the right tool for everything else — it builds in
@@ -22,7 +22,8 @@ WORK="$(mktemp -d)"
 SYMBOLS="$REPO/.symbols"
 trap 'rm -rf "$WORK"' EXIT
 
-TEAM="7SM2WF75M4"
+TEAM="${DEVELOPMENT_TEAM:-$(sed -n 's/^DEVELOPMENT_TEAM *= *//p' Secrets.xcconfig 2>/dev/null | head -1)}"
+[[ "$TEAM" =~ ^[A-Z0-9]{10}$ ]] || { echo "FAIL: set DEVELOPMENT_TEAM (Secrets.xcconfig or the environment)"; exit 1; }
 
 VERSION=$(grep -m1 -oE 'MARKETING_VERSION = [0-9.]+' Metrix.xcodeproj/project.pbxproj | sed 's/.*= //')
 BUILD=$(grep -m1 -oE 'CURRENT_PROJECT_VERSION = [0-9]+' Metrix.xcodeproj/project.pbxproj | sed 's/.*= //')

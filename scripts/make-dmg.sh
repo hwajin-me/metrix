@@ -20,11 +20,13 @@
 
 set -euo pipefail
 
-PROFILE="${NOTARY_PROFILE:-dfmg}"
-IDENTITY="Developer ID Application: Denis Florent Media Group SRL (7SM2WF75M4)"
+PROFILE="${NOTARY_PROFILE:-metrix}"
 APP="/Applications/Metrix.app"
 
 [ -d "$APP" ] || { echo "FAIL: $APP not installed — run scripts/install-release.sh first"; exit 1; }
+# The Developer ID certificate the installed app was signed with.
+IDENTITY="${SIGNING_IDENTITY:-$(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=\(Developer ID Application: .*\)$/\1/p' | head -1 || true)}"
+[ -n "$IDENTITY" ] || { echo "FAIL: $APP is not signed with a Developer ID; set SIGNING_IDENTITY"; exit 1; }
 xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1 \
   || { echo "FAIL: no working notarytool profile \"$PROFILE\" — create it with: xcrun notarytool store-credentials \"$PROFILE\""; exit 1; }
 
