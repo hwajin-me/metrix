@@ -126,7 +126,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         if mode == .mentionsAndKeywordsOnly, !event.isMention { return }
         // Out of sight, the push brings this message in; a banner from here
         // too would show it twice.
-        if push?.deviceToken != nil, UIApplication.shared.applicationState != .active { return }
+        if push?.isDelivering == true, UIApplication.shared.applicationState != .active { return }
 
         let preview = UserDefaults.standard.string(forKey: NotificationPreview.key)
             .flatMap(NotificationPreview.init(rawValue:)) ?? .standard
@@ -157,7 +157,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         guard callManager?.hasActiveCall != true, room.notificationMode != .mute else { return }
         // Out of sight, the push rings for it; ringing from here too would
         // announce the call twice.
-        if push?.deviceToken != nil, UIApplication.shared.applicationState != .active { return }
+        if push?.isDelivering == true, UIApplication.shared.applicationState != .active { return }
         let watching = isWatching(room.id)
         if room.isDirect, !watching { CallRinger.shared.start() }
 

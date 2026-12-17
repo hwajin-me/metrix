@@ -407,15 +407,9 @@ struct MetrixMacApp: App {
 
         // Stage attachments in the compose bar for the target room.
         let draft = composeDraftStore.draft(for: share.roomId)
-        let staged = draft.attachments.count
-        draft.stageAttachments(fileURLs, errorReporter: matrixService.errorReporter)
-        // None could be copied, as on a full disk: they are tried again the
-        // next time Metrix becomes active.
-        guard draft.attachments.count > staged else { return }
-
-        // Remove the pending share record (files will be cleaned up after send
-        // by TimelineViewModel.sendAttachment, which deletes the temp URL).
-        PendingShareStore.remove(id: shareId)
+        let staged = draft.stageAttachments(fileURLs, errorReporter: matrixService.errorReporter)
+        // The copies are removed after send by TimelineViewModel.sendAttachment.
+        PendingShareStore.finish(share, staged: staged)
     }
 
     private func postVerificationNotification(request: IncomingVerificationRequest) {

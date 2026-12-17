@@ -79,9 +79,11 @@ public enum PendingShareStore: Sendable {
 
     /// Saves a pending share record to the manifest.
     public static func save(_ share: PendingShare) {
-        var all = loadAll()
-        all.append(share)
-        writeManifest(all)
+        coordinated {
+            var all = loadAll()
+            all.append(share)
+            writeManifest(all)
+        }
     }
 
     /// Loads all pending share records.
@@ -99,10 +101,14 @@ public enum PendingShareStore: Sendable {
 
     /// Removes a pending share record by ID and deletes its associated files.
     public static func remove(id: UUID) {
-        var all = loadAll()
-        guard let index = all.firstIndex(where: { $0.id == id }) else { return }
-        let share = all.remove(at: index)
-        writeManifest(all)
+        var removed: PendingShare?
+        coordinated {
+            var all = loadAll()
+            guard let index = all.firstIndex(where: { $0.id == id }) else { return }
+            removed = all.remove(at: index)
+            writeManifest(all)
+        }
+        guard let share = removed else { return }
 
         // Clean up the shared files.
         guard let dir = pendingSharesDirectoryURL else { return }
@@ -133,9 +139,29 @@ public enum PendingShareStore: Sendable {
         return share
     }
 
+    /// Called once `staged` files have been copied out of the container. The
+    /// rest, as on a full disk, stay with their record and are tried again.
+    public static func finish(_ share: PendingShare, staged: [URL]) {
+        for url in staged { try? FileManager.default.removeItem(at: url) }
+        let waiting = share.filenames.compactMap { fileURL(for: $0) }
+            .contains { FileManager.default.fileExists(atPath: $0.path) }
+        if !waiting { remove(id: share.id) }
+    }
+
     /// Returns the full file URL for a pending share's file within the container.
     public static func fileURL(for filename: String) -> URL? {
         pendingSharesDirectoryURL?.appending(path: filename)
+    }
+
+    /// The app and the share extension both rewrite the manifest; one at a
+    /// time, or the later write drops the other's record.
+    private static func coordinated(_ change: () -> Void) {
+        guard let container = AppGroup.containerURL else { return }
+        var error: NSError?
+        NSFileCoordinator().coordinate(
+            writingItemAt: container.appending(path: manifestFilename), options: .forMerging, error: &error
+        ) { _ in change() }
+        if let error { logger.error("Failed to coordinate the pending shares manifest: \(error)") }
     }
 
     private static func writeManifest(_ shares: [PendingShare]) {

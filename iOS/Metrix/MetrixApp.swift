@@ -112,6 +112,7 @@ struct MetrixApp: App {
                 // Once both the account and Apple's device token are known,
                 // the homeserver learns where to send notifications.
                 .task(id: pusherRequest) {
+                    push.isDelivering = false
                     guard let pusherRequest else { return }
                     guard let gatewayURL = pusherRequest.gatewayURL else {
                         // no push server chosen, so none may keep this
@@ -130,12 +131,23 @@ struct MetrixApp: App {
                         }
                         return
                     }
-                    try? await matrixService.registerPusher(
-                        pushkey: pusherRequest.deviceToken,
-                        appId: PushRegistration.appId,
-                        gatewayURL: gatewayURL,
-                        deviceName: UIDevice.current.name
-                    )
+                    // Retried too: a launch without a network would
+                    // otherwise leave the device unreachable until the next.
+                    for attempt in 1... {
+                        do {
+                            try await matrixService.registerPusher(
+                                pushkey: pusherRequest.deviceToken,
+                                appId: PushRegistration.appId,
+                                gatewayURL: gatewayURL,
+                                deviceName: UIDevice.current.name
+                            )
+                            if !Task.isCancelled { push.isDelivering = true }
+                            return
+                        } catch {
+                            try? await Task.sleep(for: .seconds(30 * min(attempt, 20)))
+                            if Task.isCancelled { return }
+                        }
+                    }
                 }
                 .onChange(of: unreadCounts, initial: true) { _, counts in
                     showBadge(counts)
@@ -233,12 +245,10 @@ struct MetrixApp: App {
             // Staging copies the files out of the container, so the record
             // and its files can go right after.
             let draft = composeDraftStore.draft(for: share.roomId)
-            let staged = draft.attachments.count
-            draft.stageAttachments(fileURLs, errorReporter: matrixService.errorReporter)
+            let staged = draft.stageAttachments(fileURLs, errorReporter: matrixService.errorReporter)
             appActions.pendingRoomId = share.roomId
-            // None could be copied, as on a full disk: they are tried again
-            // the next time Metrix opens.
-            guard draft.attachments.count > staged else { return }
+            PendingShareStore.finish(share, staged: staged)
+            return
         }
         PendingShareStore.remove(id: share.id)
     }

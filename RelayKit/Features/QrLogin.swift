@@ -89,6 +89,8 @@ extension MatrixService {
             default: throw RoomToolError.unavailable
             }
         }
+        // Before anything touches the disk, which a sign-out still clears.
+        await finishSignOut()
         try requireSignedOut()
         let (client, userId) = try await auth.signInWithQr(server: server) { handler in
             try await run(handler)

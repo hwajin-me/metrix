@@ -106,6 +106,8 @@ struct AdminList<Item: Identifiable & Sendable, Row: View>: View {
     @State private var total: Int?
     @State private var isLoading = true
     @State private var problem: String?
+    /// Counts reads from the start, so a page of an older one is not appended.
+    @State private var generation = 0
 
     var body: some View {
         List {
@@ -135,19 +137,21 @@ struct AdminList<Item: Identifiable & Sendable, Row: View>: View {
 
     private func read(from start: String?) async {
         let asked = search
+        if start == nil { generation += 1 }
+        let mine = generation
         isLoading = true
         problem = nil
         do {
             let page = try await load(asked.trimmingCharacters(in: .whitespacesAndNewlines), start)
             // An answer to what is no longer asked.
-            guard asked == search, !Task.isCancelled else { return }
+            guard mine == generation, asked == search, !Task.isCancelled else { return }
             // The server's pages may overlap when something changed between them.
             let known = Set(start == nil ? [] : items.map(\.id))
             items = (start == nil ? [] : items) + page.items.filter { !known.contains($0.id) }
             next = page.items.isEmpty ? nil : page.next
             total = page.total
         } catch {
-            guard asked == search, !Task.isCancelled else { return }
+            guard mine == generation, asked == search, !Task.isCancelled else { return }
             problem = error.localizedDescription
         }
         isLoading = false

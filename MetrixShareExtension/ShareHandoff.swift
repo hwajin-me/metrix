@@ -103,13 +103,24 @@ enum ShareHandoff {
         guard let container = AppGroup.containerURL else { throw ShareError.containerUnavailable }
         let manifestURL = container.appending(path: manifestFilename)
 
-        var existing: [PendingShare] = []
-        if let data = try? Data(contentsOf: manifestURL) {
-            existing = (try? JSONDecoder().decode([PendingShare].self, from: data)) ?? []
+        // Coordinated with the app, which removes records as it takes them.
+        var coordinationError: NSError?
+        var writeError: Error?
+        NSFileCoordinator().coordinate(
+            writingItemAt: manifestURL, options: .forMerging, error: &coordinationError
+        ) { _ in
+            var existing: [PendingShare] = []
+            if let data = try? Data(contentsOf: manifestURL) {
+                existing = (try? JSONDecoder().decode([PendingShare].self, from: data)) ?? []
+            }
+            existing.append(share)
+            do {
+                try JSONEncoder().encode(existing).write(to: manifestURL, options: .atomic)
+            } catch {
+                writeError = error
+            }
         }
-        existing.append(share)
-
-        try JSONEncoder().encode(existing).write(to: manifestURL, options: .atomic)
+        if let error = writeError ?? coordinationError { throw error }
     }
 
     /// Writes the latest share ID to the app group container so the main app

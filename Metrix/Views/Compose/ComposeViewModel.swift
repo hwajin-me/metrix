@@ -261,7 +261,10 @@ final class ComposeViewModel {
     ///
     /// Files are copied to a temp directory so security-scoped bookmarks can be
     /// released immediately. Already-temp files (e.g. from paste) are used directly.
-    func stageAttachments(_ urls: [URL], errorReporter: ErrorReporter) {
+    /// - Returns: The given URLs that could be staged.
+    @discardableResult
+    func stageAttachments(_ urls: [URL], errorReporter: ErrorReporter) -> [URL] {
+        var copied: [URL] = []
         let tempDir = FileManager.default.temporaryDirectory
         for url in urls {
             let didAccessScope = url.startAccessingSecurityScopedResource()
@@ -273,6 +276,7 @@ final class ComposeViewModel {
                     url: url, filename: url.stagedFileOriginalName, thumbnail: thumbnail
                 )
                 attachments.append(staged)
+                copied.append(url)
                 continue
             }
 
@@ -296,7 +300,9 @@ final class ComposeViewModel {
                 url: dest, filename: url.stagedFileOriginalName, thumbnail: thumbnail
             )
             attachments.append(staged)
+            copied.append(url)
         }
+        return copied
     }
 
     // MARK: - Drop Handling

@@ -38,6 +38,10 @@ final class PushRegistration {
 
     /// The device token, in hexadecimal, once Apple has given one.
     var deviceToken: String?
+
+    /// Whether the homeserver has this device's pusher, so notifications
+    /// arrive by themselves while the app is out of sight.
+    var isDelivering = false
 }
 
 /// Receives the device token, which only an application delegate is told.

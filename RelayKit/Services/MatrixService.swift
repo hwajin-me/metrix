@@ -277,6 +277,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func login(username: String, password: String, homeserver: String) async {
         authState = .loggingIn
+        await finishSignOut()
         do {
             let (newClient, userId) = try await auth.login(
                 username: username, password: password, homeserver: homeserver
@@ -306,6 +307,7 @@ public final class MatrixService: MatrixServiceProtocol {
         openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
     ) async throws {
         authState = .loggingIn
+        await finishSignOut()
         do {
             let (newClient, userId) = try await auth.startOAuthLogin(
                 homeserver: homeserver,
@@ -334,15 +336,40 @@ public final class MatrixService: MatrixServiceProtocol {
         // This prevents ContentView from seeing syncState == .idle (after
         // syncManager.stop()) and re-triggering startSyncIfNeeded() on the
         // old client while logout is still tearing down.
-        authState = .loggedOut
+        await signingOut {
+            await self.removePusher()
+            try? await self.client?.logout()
+            self.auth.clearSession()
+            await self.teardown()
+            await self.forgetShareTargets()
+            // Room and user names from this session have no place in the next.
+            self._activityLog.clear()
+        }
+    }
 
-        await removePusher()
-        try? await client?.logout()
-        auth.clearSession()
-        await teardown()
-        await forgetShareTargets()
-        // Room and user names from this session have no place in the next.
-        _activityLog.clear()
+    @ObservationIgnored private var logoutInFlight: Task<Void, Never>?
+
+    /// Shows the login screen while `work` still runs on the old client. A
+    /// sign-in waits for it (``finishSignOut()``), or it would lose its
+    /// session and stores to the rest of this sign-out.
+    private func signingOut(_ work: @escaping @MainActor () async -> Void) async {
+        // Queued, not dropped: a reset asked for during a sign-out still resets.
+        let previous = logoutInFlight
+        let task = Task {
+            await previous?.value
+            await work()
+        }
+        logoutInFlight = task
+        authState = .loggedOut
+        await finishSignOut()
+    }
+
+    /// Returns once no sign-out is running.
+    func finishSignOut() async {
+        while let task = logoutInFlight {
+            await task.value
+            if logoutInFlight == task { logoutInFlight = nil }
+        }
     }
 
     // MARK: - Push Notifications
@@ -358,7 +385,7 @@ public final class MatrixService: MatrixServiceProtocol {
     /// key replaces the earlier pusher, including one another account on
     /// this device left behind.
     public func registerPusher(pushkey: String, appId: String, gatewayURL: String, deviceName: String) async throws {
-        guard let client else { return }
+        guard let client else { throw RoomToolError.unavailable }
         let identifiers = PusherIdentifiers(pushkey: pushkey, appId: appId)
         let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Metrix"
         try await client.setPusher(
@@ -377,7 +404,7 @@ public final class MatrixService: MatrixServiceProtocol {
     /// withdraws this device's pusher when no push server is set,
     /// whichever session registered it.
     public func removePusher(pushkey: String, appId: String) async throws {
-        guard let client else { return }
+        guard let client else { throw RoomToolError.unavailable }
         try await client.deletePusher(identifiers: PusherIdentifiers(pushkey: pushkey, appId: appId))
         registeredPusher = nil
     }
@@ -396,11 +423,12 @@ public final class MatrixService: MatrixServiceProtocol {
     /// search index goes too: it holds decrypted message text under the same
     /// missing key.
     public func signOutAndResetLocalData() async {
-        authState = .loggedOut
-        await teardown()
-        AuthenticationService.resetAllLocalData()
-        auth.clearSession()
-        await forgetShareTargets()
+        await signingOut {
+            await self.teardown()
+            AuthenticationService.resetAllLocalData()
+            self.auth.clearSession()
+            await self.forgetShareTargets()
+        }
     }
 
     /// Removes what the share sheet and the share extension know about this
@@ -2089,34 +2117,28 @@ public final class MatrixService: MatrixServiceProtocol {
                 "session": pendingDeviceDeletionSession as Any,
             ]
         }
-        var request = URLRequest(url: URL(string: "\(client.homeserver)_matrix/client/v3/delete_devices")!)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        switch status {
-        case 200:
+        // MatrixHTTP follows no redirect, which would take the password along.
+        let reply: MatrixHTTP.Reply
+        do {
+            reply = try await http { try await $0.send("POST", ["v3", "delete_devices"], body: body) }
+        } catch let error as MatrixHTTPError {
+            throw RelayError.sessionsFailed(error.localizedDescription)
+        }
+        switch reply {
+        case .ok:
             pendingDeviceDeletionSession = nil
             _activityLog.log(
                 category: .auth, severity: .info, source: "MatrixService",
                 summary: "Signed out \(ids.count) other device(s)"
             )
             return .signedOut
-        case 401:
+        case .challenge(let challenge):
             // The server's auth session, to quote back with the password.
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            pendingDeviceDeletionSession = json?["session"] as? String
+            pendingDeviceDeletionSession = challenge.session
             if password != nil {
                 throw RelayError.sessionsFailed("The password was not accepted.")
             }
             return .passwordRequired
-        default:
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let message = json?["error"] as? String ?? "The server answered \(status)."
-            throw RelayError.sessionsFailed(message)
         }
     }
 
