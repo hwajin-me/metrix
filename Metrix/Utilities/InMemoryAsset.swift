@@ -30,7 +30,7 @@ nonisolated final class InMemoryAsset: NSObject, AVAssetResourceLoaderDelegate, 
     /// choosing — its API, not a preference for GCD.
     private let queue = DispatchQueue(label: "us.myong.metrix.in-memory-asset")
 
-    static let scheme = "plic-memory"
+    static let scheme = "metrix-memory"
 
     init(data: Data, mimeType: String?, filename: String) {
         self.data = data

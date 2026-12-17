@@ -40,7 +40,7 @@ struct SettingsAcknowledgementsTab: View {
         Document(
             id: "Apache-2.0",
             title: "Apache License 2.0",
-            subtitle: "Plic, Relay, matrix-rust-sdk, LiveKit, SwiftProtobuf"
+            subtitle: "Metrix, Plic, Relay, matrix-rust-sdk, LiveKit, SwiftProtobuf"
         ),
         Document(
             id: "LiveKit-NOTICE",
@@ -91,7 +91,7 @@ struct SettingsAcknowledgementsTab: View {
                 Text("Metrix is built on open source.")
                     .font(.headline)
                 Text(
-                    "Plic is a fork of Relay by Link Dupont, Andrew Hunter, "
+                    "Metrix is a fork of Plic, itself a fork of Relay by Link Dupont, Andrew Hunter, "
                         + "Lukas Frias Santos and other contributors."
                 )
                 .font(.caption)
@@ -131,7 +131,7 @@ struct SettingsAcknowledgementsTab: View {
             } header: {
                 Text("Metrix is built on open source.")
             } footer: {
-                Text("Plic is a fork of Relay by Link Dupont, Andrew Hunter, Lukas Frias Santos and other contributors.")
+                Text("Metrix is a fork of Plic, itself a fork of Relay by Link Dupont, Andrew Hunter, Lukas Frias Santos and other contributors.")
             }
         }
     }

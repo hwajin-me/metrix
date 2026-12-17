@@ -27,7 +27,7 @@ import Testing
 struct MessageBubbleStyleTests {
 
     private func scratchDefaults() -> UserDefaults {
-        let suite = "plic.bubblestyle.\(UUID().uuidString)"
+        let suite = "metrix.bubblestyle.\(UUID().uuidString)"
         return UserDefaults(suiteName: suite)!
     }
 

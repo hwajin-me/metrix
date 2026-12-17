@@ -14,8 +14,8 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VARIANT="${PLIC_VARIANT:-/Volumes/SSD2TO/dev/plic-screenshots}"
-SERVER="${PLIC_FAKE_SERVER:-/Volumes/SSD2TO/dev/screenshot-homeserver}"
+VARIANT="${METRIX_VARIANT:-/Volumes/SSD2TO/dev/metrix-screenshots}"
+SERVER="${METRIX_FAKE_SERVER:-/Volumes/SSD2TO/dev/screenshot-homeserver}"
 OUT="${1:-$SERVER/captures/visual-check/$(date +%Y%m%d-%H%M)}"
 DEFAULTS_DOMAIN="$HOME/Library/Containers/us.myong.metrix/Data/Library/Preferences/us.myong.metrix"
 
@@ -60,7 +60,7 @@ curl -sf -m 5 http://127.0.0.1:8008/_matrix/client/versions >/dev/null || { echo
 
 # A tiny helper that prints the window number of the variant's main window,
 # for screencapture. Compiled once per run; needs no screen permission.
-HELPER="$(mktemp -d)/plic-window"
+HELPER="$(mktemp -d)/metrix-window"
 cat > "$HELPER.swift" <<'SWIFT'
 import CoreGraphics
 let pid = Int32(CommandLine.arguments[1])!

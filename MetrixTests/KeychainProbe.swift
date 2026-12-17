@@ -25,7 +25,7 @@ import Testing
 /// for a reason that has nothing to do with Metrix.
 nonisolated enum KeychainProbe {
     static let isUsable: Bool = {
-        let account = "plic.test.probe.\(UUID().uuidString)"
+        let account = "metrix.test.probe.\(UUID().uuidString)"
         defer { KeychainService.delete(account: account) }
         return KeychainService.save(Data([1]), account: account)
             && KeychainService.load(account: account) == Data([1])

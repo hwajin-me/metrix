@@ -67,7 +67,7 @@ struct SecurityPolicyTests {
     }
 
     @Test("The app identifies itself as Metrix to homeservers")
-    func userAgentIsPlic() throws {
+    func userAgentIsMetrix() throws {
         let builder = try makeConfiguredBuilder()
         #expect(builder.configuredUserAgent == "Metrix")
     }

@@ -41,7 +41,7 @@ struct KeychainRefusalTests {
     func missingItemIsNotFound() {
         // The distinction the recovery screens depend on: "absent" may lead to
         // clearing data, so it must only ever mean absent.
-        let lookup = KeychainService.lookUp(account: "plic.test.never-written.\(UUID().uuidString)")
+        let lookup = KeychainService.lookUp(account: "metrix.test.never-written.\(UUID().uuidString)")
         guard case .notFound = lookup else {
             Issue.record("expected .notFound, got \(lookup)")
             return

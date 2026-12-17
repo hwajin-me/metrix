@@ -35,7 +35,7 @@ struct SearchIndexStampTests {
         var stamp: URL { root.appending(path: "search-index.keycheck") }
 
         init() {
-            root = URL.temporaryDirectory.appending(path: "plic-index-\(UUID().uuidString)")
+            root = URL.temporaryDirectory.appending(path: "metrix-index-\(UUID().uuidString)")
             try? FileManager.default.createDirectory(at: index, withIntermediateDirectories: true)
         }
 

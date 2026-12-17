@@ -171,7 +171,7 @@ private struct WidgetPage: View {
 
 /// The page, and the widget API between it and the SDK.
 private final class WidgetCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
-    private static let name = "plicWidget"
+    private static let name = "metrixWidget"
     /// Passes on what a widget says to its client. The page has no frame
     /// around it, so what it posts to its parent reaches its own window.
     private static let script = """

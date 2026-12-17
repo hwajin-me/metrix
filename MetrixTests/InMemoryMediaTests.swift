@@ -31,7 +31,7 @@ struct InMemoryMediaTests {
     // MARK: - Fixtures
 
     private func scratchFile(_ ext: String) -> URL {
-        URL.temporaryDirectory.appending(path: "plic-fixture-\(UUID().uuidString).\(ext)")
+        URL.temporaryDirectory.appending(path: "metrix-fixture-\(UUID().uuidString).\(ext)")
     }
 
     /// A mono tone as WAV bytes.

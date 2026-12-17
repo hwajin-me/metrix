@@ -80,12 +80,12 @@ public enum OggOpusEncoder {
         else { throw EncodingError.encoderUnavailable(status) }
         defer { opus_encoder_destroy(encoder) }
 
-        _ = plic_opus_set_bitrate(encoder, bitRate)
+        _ = metrix_opus_set_bitrate(encoder, bitRate)
 
         // The encoder discards this many samples of its own latency at the
         // start; the container has to declare it so players can skip them.
         var lookahead: Int32 = 0
-        _ = plic_opus_get_lookahead(encoder, &lookahead)
+        _ = metrix_opus_get_lookahead(encoder, &lookahead)
         let preSkip = UInt16(clamping: lookahead)
 
         FileManager.default.createFile(atPath: destination.path, contents: nil)

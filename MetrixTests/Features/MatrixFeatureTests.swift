@@ -94,7 +94,7 @@ struct RegistrationTests {
         Registration.nextStage(AuthChallenge(session: "s", flows: flows, completed: done, policies: [], message: nil))
     }
 
-    @Test func prefersWhatPlicCanAskFor() {
+    @Test func prefersWhatMetrixCanAskFor() {
         #expect(next([["m.login.recaptcha", "m.login.terms"], ["m.login.registration_token", "m.login.terms"]])
             == "m.login.registration_token")
         #expect(next([["m.login.dummy"]]) == "m.login.dummy")

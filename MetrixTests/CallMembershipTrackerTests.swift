@@ -53,7 +53,7 @@ struct CallMembershipTrackerTests {
         var tracker = CallMembershipTracker()
         tracker.apply(events: [member("@alice:a.org", "ALICEPHONE"), member("@bob:b.org", "BOBMAC")])
 
-        let targets = tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "PLIC", now: now)
+        let targets = tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "METRIX", now: now)
 
         #expect(targets == ["@alice:a.org": ["ALICEPHONE"], "@bob:b.org": ["BOBMAC"]])
         #expect(!targets.values.joined().contains("*"))
@@ -62,10 +62,10 @@ struct CallMembershipTrackerTests {
     @Test("This device is excluded, the user's other devices in the call are not")
     func ownDevice() {
         var tracker = CallMembershipTracker()
-        tracker.apply(events: [member("@me:m.org", "PLIC"), member("@me:m.org", "MYPHONE")])
+        tracker.apply(events: [member("@me:m.org", "METRIX"), member("@me:m.org", "MYPHONE")])
 
         // The phone joined the same call and must be able to decrypt this Mac.
-        #expect(tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "PLIC", now: now) == ["@me:m.org": ["MYPHONE"]])
+        #expect(tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "METRIX", now: now) == ["@me:m.org": ["MYPHONE"]])
     }
 
     @Test("A departure removes the device")
@@ -75,7 +75,7 @@ struct CallMembershipTrackerTests {
         let changed = tracker.apply(event: departure("@alice:a.org", "ALICEPHONE"))
 
         #expect(changed)
-        #expect(tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "PLIC", now: now).isEmpty)
+        #expect(tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "METRIX", now: now).isEmpty)
     }
 
     @Test("A lapsed membership no longer receives keys")
@@ -85,7 +85,7 @@ struct CallMembershipTrackerTests {
         // crashed without leaving.
         tracker.apply(event: member("@alice:a.org", "STALE", createdMs: nowMs - 5 * 3_600_000))
 
-        #expect(tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "PLIC", now: now).isEmpty)
+        #expect(tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "METRIX", now: now).isEmpty)
     }
 
     @Test("An event under someone else's state key counts for nobody")
@@ -99,7 +99,7 @@ struct CallMembershipTrackerTests {
         let applied = tracker.apply(event: forged)
 
         #expect(!applied)
-        #expect(tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "PLIC", now: now).isEmpty)
+        #expect(tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "METRIX", now: now).isEmpty)
     }
 
     @Test("The legacy per-user format is understood")
@@ -114,7 +114,7 @@ struct CallMembershipTrackerTests {
             ]] as [String: Any],
         ])
 
-        #expect(tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "PLIC", now: now) == ["@carol:c.org": ["CAROL1", "CAROL2"]])
+        #expect(tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "METRIX", now: now) == ["@carol:c.org": ["CAROL1", "CAROL2"]])
     }
 
     @Test("Other event types and replays change nothing")
@@ -143,7 +143,7 @@ struct CallMembershipTrackerTests {
         let takenOver = tracker.apply(event: takeover)
         #expect(!evicted)
         #expect(!takenOver)
-        let targets = tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "PLIC", now: now)
+        let targets = tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "METRIX", now: now)
         #expect(targets == ["@alice:a.org": ["ALICEPHONE"]])
     }
 }

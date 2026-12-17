@@ -41,7 +41,7 @@ struct StoreKeyLossTests {
         // hasLocalStoreData drives the branch: false means create a key and
         // continue, true with no key means stop and explain.
         let scratch = FileManager.default.temporaryDirectory
-            .appending(path: "plic-store-\(UUID().uuidString)")
+            .appending(path: "metrix-store-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratch) }
 
@@ -56,7 +56,7 @@ struct StoreKeyLossTests {
     @Test("A missing directory reads as no data rather than throwing")
     func missingDirectoryIsNotAnError() {
         let absent = FileManager.default.temporaryDirectory
-            .appending(path: "plic-absent-\(UUID().uuidString)")
+            .appending(path: "metrix-absent-\(UUID().uuidString)")
         let contents = try? FileManager.default.contentsOfDirectory(atPath: absent.path)
         #expect((contents ?? []).isEmpty, "an absent directory must not be mistaken for data")
     }

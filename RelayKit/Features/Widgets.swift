@@ -69,7 +69,7 @@ public final class WidgetConnection {
         // Cancelling does not reach the SDK: it would wait for the next message
         // for ever, holding on to the room. A question it always answers ends
         // that wait, and with it the last use of the handle.
-        send(#"{"api":"fromWidget","action":"supported_api_versions","requestId":"plic-close","widgetId":\#(Self.quoted(widgetId)),"data":{}}"#)
+        send(#"{"api":"fromWidget","action":"supported_api_versions","requestId":"metrix-close","widgetId":\#(Self.quoted(widgetId)),"data":{}}"#)
     }
 
     private static func quoted(_ text: String) -> String {
@@ -143,7 +143,7 @@ extension MatrixService {
         guard url.scheme == "https", url.host() != nil else {
             throw MatrixHTTPError(status: 0, code: "", message: "A widget's address has to start with https://.")
         }
-        let id = "plic_\(UUID().uuidString)"
+        let id = "metrix_\(UUID().uuidString)"
         let content = try JSONSerialization.data(withJSONObject: [
             "id": id, "type": "m.custom", "name": name, "url": url.absoluteString,
             "creatorUserId": userId, "data": [String: String]()

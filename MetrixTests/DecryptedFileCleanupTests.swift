@@ -23,7 +23,7 @@ import Testing
 struct DecryptedFileCleanupTests {
 
     private func scratch() throws -> URL {
-        let url = URL.temporaryDirectory.appending(path: "plic-cleanup-\(UUID().uuidString)")
+        let url = URL.temporaryDirectory.appending(path: "metrix-cleanup-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

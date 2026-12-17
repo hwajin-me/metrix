@@ -129,10 +129,10 @@ struct SignInPage: View {
     /// no typing in a simulator. Release builds compile none of this.
     private func prefillForTesting() {
         let environment = ProcessInfo.processInfo.environment
-        guard matrixIDText.isEmpty, let id = environment["PLIC_TEST_MATRIX_ID"] else { return }
+        guard matrixIDText.isEmpty, let id = environment["METRIX_TEST_MATRIX_ID"] else { return }
         matrixIDText = id
-        password = environment["PLIC_TEST_PASSWORD"] ?? ""
-        if let homeserver = environment["PLIC_TEST_HOMESERVER"] {
+        password = environment["METRIX_TEST_PASSWORD"] ?? ""
+        if let homeserver = environment["METRIX_TEST_HOMESERVER"] {
             customHomeserver = homeserver
             advancedExpanded = true
         }
