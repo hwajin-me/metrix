@@ -22,6 +22,7 @@
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>matrix</string>
+				<string>metrix</string>
 			</array>
 		</dict>
 	</array>

@@ -37,6 +37,10 @@ struct MainView: View {
     @State private var showingSettings = false
     @State private var incomingVerificationItem: VerificationItem?
     @State private var previewingLinkedRoom: DirectoryRoom?
+    @State private var isJoiningLinkedRoom = false
+    @State private var deepLinkTask: Task<Void, Never>?
+    /// The user a link named while no conversation was open.
+    @State private var linkedUserId: String?
     @State private var leaveSpaceItem: LeaveSpaceItem?
     @State private var spaceSettingsItem: SpaceSettingsItem?
     @State private var spaceInviteItem: SpaceInviteItem?
@@ -89,6 +93,11 @@ struct MainView: View {
             appActions.pendingRoomId = nil
             selectedRoomId = roomId
         }
+        // Initial too: a link may have launched the app, or waited for sign-in.
+        .onChange(of: matrixService.pendingDeepLink, initial: true) { _, link in
+            if let link { handleDeepLink(link) }
+        }
+        .messageUserPrompt($linkedUserId) { messageUser($0) }
         .onChange(of: matrixService.shouldPresentVerificationSheet) { _, shouldPresent in
             guard shouldPresent else { return }
             matrixService.shouldPresentVerificationSheet = false
@@ -203,7 +212,7 @@ struct MainView: View {
                 onUserTap: { profile in
                     roomInfo = RoomInfoSelection(roomId: selectedRoomId, profile: profile)
                 },
-                onRoomTap: { identifier in handleRoomTap(identifier) },
+                onRoomTap: { link in handleRoomTap(link) },
                 onOpenThread: { rootEventId in
                     openThread = ThreadSelection(roomId: selectedRoomId, rootEventId: rootEventId)
                 }
@@ -289,27 +298,88 @@ struct MainView: View {
         }
     }
 
-    private func handleRoomTap(_ identifier: String) {
-        if let joined = matrixService.rooms.first(where: { $0.id == identifier || $0.canonicalAlias == identifier }) {
-            selectedRoomId = joined.id
+    /// Opens what a link from outside the app names.
+    private func handleDeepLink(_ uri: MatrixURI) {
+        matrixService.pendingDeepLink = nil
+        deepLinkTask?.cancel()
+        deepLinkTask = Task {
+            // Whatever sheet is open would cover the place the link opens, and
+            // a new one can only come up once it is gone.
+            if closeSheets() { try? await Task.sleep(for: .milliseconds(600)) }
+            if case .user(let userId) = uri {
+                guard !Task.isCancelled else { return }
+                if let currentRoom, !currentRoom.isInvited {
+                    roomInfo = RoomInfoSelection(roomId: currentRoom.id, profile: UserProfile(userId: userId))
+                } else {
+                    linkedUserId = userId
+                }
+                return
+            }
+            await matrixService.waitForRooms()
+            guard !Task.isCancelled else { return }
+            handleRoomTap(uri)
+        }
+    }
+
+    /// - Returns: Whether any was open.
+    private func closeSheets() -> Bool {
+        let wasOpen = showingSettings || roomInfo != nil || openThread != nil || previewingLinkedRoom != nil
+            || leaveSpaceItem != nil || spaceSettingsItem != nil || spaceInviteItem != nil
+            || appActions.showNewMessage || appActions.showCreateRoom || appActions.showCreateSpace
+            || appActions.showJoinRoom || appActions.showRoomDirectory
+        showingSettings = false
+        roomInfo = nil
+        openThread = nil
+        previewingLinkedRoom = nil
+        leaveSpaceItem = nil
+        spaceSettingsItem = nil
+        spaceInviteItem = nil
+        appActions.showNewMessage = false
+        appActions.showCreateRoom = false
+        appActions.showCreateSpace = false
+        appActions.showJoinRoom = false
+        appActions.showRoomDirectory = false
+        return wasOpen
+    }
+
+    private func handleRoomTap(_ uri: MatrixURI) {
+        guard let joined = matrixService.knownRoom(uri.identifier) else {
+            previewingLinkedRoom = DirectoryRoom(link: uri)
             return
         }
-        previewingLinkedRoom = identifier.hasPrefix("#")
-            ? DirectoryRoom(roomId: identifier, alias: identifier)
-            : DirectoryRoom(roomId: identifier)
+        if joined.isSpace, !joined.isInvited {
+            selectedRoomId = nil
+            selectedSpaceId = joined.id
+            return
+        }
+        let isOpen = selectedRoomId == joined.id
+        selectedRoomId = joined.id
+        guard case .event(_, let eventId, _) = uri, !joined.isInvited else { return }
+        Task {
+            // The conversation has to be on screen to scroll.
+            if !isOpen { try? await Task.sleep(for: .milliseconds(300)) }
+            guard selectedRoomId == joined.id else { return }
+            focusedMessageId = eventId
+        }
     }
 
     private func join(_ room: DirectoryRoom) {
+        guard !isJoiningLinkedRoom else { return }
+        isJoiningLinkedRoom = true
         Task {
             do {
-                try await matrixService.joinRoom(idOrAlias: room.alias ?? room.roomId)
+                let roomId = try await matrixService.joinAndWait(room)
                 previewingLinkedRoom = nil
-                selectedRoomId = matrixService.rooms.first {
-                    $0.id == room.roomId || ($0.canonicalAlias != nil && $0.canonicalAlias == room.alias)
-                }?.id ?? room.roomId
+                if matrixService.knownRoom(roomId)?.isSpace == true {
+                    selectedRoomId = nil
+                    selectedSpaceId = roomId
+                } else {
+                    selectedRoomId = roomId
+                }
             } catch {
                 errorReporter.report(.roomJoinFailed(error.localizedDescription))
             }
+            isJoiningLinkedRoom = false
         }
     }
 }

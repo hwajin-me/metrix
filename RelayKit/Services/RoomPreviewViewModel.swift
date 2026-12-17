@@ -40,6 +40,7 @@ final class RoomPreviewViewModel: RoomPreviewViewModelProtocol, TimelineViewMode
     private(set) var messages: [TimelineMessage] = []
     private(set) var isLoading = false
     let roomId: String
+    private let via: [String]
 
     // MARK: - TimelineViewModelProtocol (read-only stubs)
 
@@ -63,9 +64,11 @@ final class RoomPreviewViewModel: RoomPreviewViewModelProtocol, TimelineViewMode
     ///
     /// - Parameters:
     ///   - roomId: The Matrix room ID to preview.
+    ///   - via: Servers that know the room, if the user's own does not.
     ///   - client: The authenticated client proxy.
-    init(roomId: String, client: any ClientProxyProtocol, errorReporter: ErrorReporter) {
+    init(roomId: String, via: [String], client: any ClientProxyProtocol, errorReporter: ErrorReporter) {
         self.roomId = roomId
+        self.via = via
         self.client = client
         self.messageMapper = TimelineMessageMapper(currentUserId: client.userID, notificationKeywords: [])
         self.errorReporter = errorReporter
@@ -86,7 +89,7 @@ final class RoomPreviewViewModel: RoomPreviewViewModelProtocol, TimelineViewMode
             } else {
                 preview = try await client.getRoomPreviewFromRoomId(
                     roomId: roomId,
-                    viaServers: []
+                    viaServers: via
                 )
             }
             let proxy = RoomPreviewProxy(preview: preview)

@@ -17,6 +17,7 @@ import AppKit
 #else
 import UIKit
 #endif
+import RelayInterface
 
 /// Which links in message text Metrix makes clickable, and will open.
 ///
@@ -32,10 +33,10 @@ import UIKit
 /// HTML, Markdown or detection — and again at click time, for any path that
 /// adds a link later.
 enum LinkPolicy {
-    /// Web, mail and torrent links, and `matrix:` URIs, which Metrix resolves
+    /// Web, mail and torrent links, and `matrix:` and `metrix:` URIs, which Metrix resolves
     /// itself and never passes to `NSWorkspace`. Not `ftp`: Finder answers it
     /// by mounting the server, the same hostile-share risk as `smb` or `afp`.
-    static let allowedSchemes: Set<String> = ["https", "http", "mailto", "magnet", "matrix"]
+    static let allowedSchemes: Set<String> = ["https", "http", "mailto", "magnet", "matrix", "metrix"]
 
     static func isOpenable(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased() else { return false }
@@ -45,7 +46,7 @@ enum LinkPolicy {
     /// Whether a link may be handed to another app. `matrix:` is openable in
     /// Metrix but has no meaning outside it.
     static func opensOutside(_ url: URL) -> Bool {
-        isOpenable(url) && url.scheme?.lowercased() != "matrix"
+        isOpenable(url) && !MatrixURI.schemes.contains(url.scheme?.lowercased() ?? "")
     }
 
     /// The link attribute's value as a URL, whichever form it was stored in.

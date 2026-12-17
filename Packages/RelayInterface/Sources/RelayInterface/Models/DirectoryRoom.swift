@@ -52,6 +52,9 @@ public struct DirectoryRoom: Identifiable, Hashable, Sendable {
     /// Spaces use rounded-rectangle avatars while rooms use circular avatars.
     public let isSpace: Bool
 
+    /// Servers that can help preview and join the room, as a link to it names.
+    public let via: [String]
+
     /// Creates a new ``DirectoryRoom`` value.
     ///
     /// - Parameters:
@@ -63,6 +66,7 @@ public struct DirectoryRoom: Identifiable, Hashable, Sendable {
     ///   - memberCount: The number of joined members.
     ///   - isWorldReadable: Whether the room has world-readable history.
     ///   - isSpace: Whether this entry is a space.
+    ///   - via: Servers that can help preview and join the room.
     nonisolated public init(
         roomId: String,
         name: String? = nil,
@@ -71,7 +75,8 @@ public struct DirectoryRoom: Identifiable, Hashable, Sendable {
         avatarURL: String? = nil,
         memberCount: UInt64 = 0,
         isWorldReadable: Bool = false,
-        isSpace: Bool = false
+        isSpace: Bool = false,
+        via: [String] = []
     ) {
         self.roomId = roomId
         self.name = name
@@ -81,5 +86,6 @@ public struct DirectoryRoom: Identifiable, Hashable, Sendable {
         self.memberCount = memberCount
         self.isWorldReadable = isWorldReadable
         self.isSpace = isSpace
+        self.via = via
     }
 }

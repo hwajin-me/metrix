@@ -36,8 +36,8 @@ struct MessageTextView: NSViewRepresentable {
     /// Called when the user clicks a `matrix.to` user mention link, with the Matrix user ID.
     var onUserTap: ((String) -> Void)?
 
-    /// Called when the user clicks a `matrix.to` room link, with the room ID or alias.
-    var onRoomTap: ((String) -> Void)?
+    /// Called when the user clicks a Matrix room or message link.
+    var onRoomTap: ((MatrixURI) -> Void)?
 
     /// When set with ``contextMessage`` and ``onMessageContextAction``, right-click merges Relay actions into the text menu.
     var contextMessage: TimelineMessage?

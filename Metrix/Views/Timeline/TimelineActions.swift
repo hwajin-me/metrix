@@ -89,7 +89,7 @@ final class TimelineActions: Equatable {
     var userTap: (String) -> Void = { _ in }
 
     /// Opens a room from a room link click.
-    var roomTap: ((String) -> Void)?
+    var roomTap: ((MatrixURI) -> Void)?
 
     /// Dispatches a context menu action (reply, copy, pin, edit, delete).
     var contextAction: (TimelineRowContextAction) -> Void = { _ in }

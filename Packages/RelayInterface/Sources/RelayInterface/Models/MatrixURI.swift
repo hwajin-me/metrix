@@ -29,6 +29,14 @@ import Foundation
 /// matrix:roomid/room:server/e/event          → event permalink
 /// ```
 ///
+/// Metrix's own `metrix:` scheme takes the same paths, also after `//`, for
+/// links meant for this app rather than whichever Matrix client is installed:
+///
+/// ```
+/// metrix://r/somewhere:example.org
+/// metrix://roomid/room:server/e/event?via=example.org
+/// ```
+///
 /// ## `matrix.to` URL Examples
 ///
 /// ```
@@ -47,7 +55,7 @@ public enum MatrixURI: Equatable, Sendable {
     /// A user referenced by their Matrix ID (e.g. `@alice:example.org`).
     case user(id: String)
 
-    /// An event permalink within a room.
+    /// An event permalink within a room, given by its ID or an alias.
     case event(roomId: String, eventId: String, via: [String])
 
     /// The primary Matrix identifier with its sigil (e.g. `"#room:server"`, `"!id:server"`, `"@user:server"`).
@@ -74,14 +82,26 @@ public enum MatrixURI: Equatable, Sendable {
         }
     }
 
+    /// The schemes that open Metrix: the one all Matrix clients share, and its own.
+    public static let schemes: Set<String> = ["matrix", "metrix"]
+
+    /// The servers named as able to help join the room.
+    public var via: [String] {
+        switch self {
+        case .room(_, let via), .roomId(_, let via), .event(_, _, let via): via
+        case .user: []
+        }
+    }
+
     /// Attempts to parse a URL as a `matrix:` URI or `https://matrix.to` link.
     ///
     /// - Parameter url: The URL to parse.
     /// - Returns: A ``MatrixURI`` value, or `nil` if the URL is not a recognized Matrix link.
     public init?(url: URL) {
-        if url.scheme == "matrix" {
+        let scheme = url.scheme?.lowercased() ?? ""
+        if Self.schemes.contains(scheme) {
             self.init(matrixSchemeURL: url)
-        } else if url.scheme == "https", url.host?.lowercased() == "matrix.to" {
+        } else if scheme == "https", url.host?.lowercased() == "matrix.to" {
             self.init(matrixToURL: url)
         } else {
             return nil
@@ -98,26 +118,10 @@ public enum MatrixURI: Equatable, Sendable {
     /// - `u` — user (sigil `@`)
     /// - `e` — event (sigil `$`), nested under a room
     private init?(matrixSchemeURL url: URL) {
-        // URL path for "matrix:r/somewhere:example.org" gives "r/somewhere:example.org"
-        // depending on the URL parser. We need to handle both URL.path and opaque URI forms.
-        let raw: String
-        if #available(macOS 13.0, *) {
-            // On modern macOS, `URL.path()` returns the path without percent-encoding.
-            // For opaque URIs like "matrix:r/foo:bar", absoluteString minus scheme is the path.
-            let abs = url.absoluteString
-            if let schemeEnd = abs.range(of: "matrix:") {
-                raw = String(abs[schemeEnd.upperBound...])
-            } else {
-                return nil
-            }
-        } else {
-            let abs = url.absoluteString
-            if let schemeEnd = abs.range(of: "matrix:") {
-                raw = String(abs[schemeEnd.upperBound...])
-            } else {
-                return nil
-            }
-        }
+        // The URI is opaque, so its path is what follows the scheme.
+        let abs = url.absoluteString
+        guard let colon = abs.firstIndex(of: ":") else { return nil }
+        let raw = String(abs[abs.index(after: colon)...].prefix { $0 != "#" })
 
         // Split off query string.
         let pathPart: String
@@ -138,23 +142,26 @@ public enum MatrixURI: Equatable, Sendable {
         let entityType = segments[0]
         let entityId = Self.decode(segments[1])
 
+        // Only a room ID may lack a server name (room version 12).
+        guard !entityId.isEmpty, entityType == "roomid" || entityId.contains(":") else { return nil }
+
+        // An event under its room: .../e/event. "event", like "room" and
+        // "user" below, is the older spelling.
+        var eventId: String?
+        if segments.count >= 4, ["e", "event"].contains(segments[2]) {
+            eventId = "$" + Self.decode(segments[3])
+        }
+
         switch entityType {
-        case "r":
-            // Room alias: matrix:r/somewhere:example.org → #somewhere:example.org
-            self = .room(alias: "#\(entityId)", via: via)
+        case "r", "room":
+            let alias = "#\(entityId)"
+            self = eventId.map { .event(roomId: alias, eventId: $0, via: via) } ?? .room(alias: alias, via: via)
 
         case "roomid":
-            // Room ID: matrix:roomid/somewhere:example.org → !somewhere:example.org
-            if segments.count >= 4, segments[2] == "e" {
-                // Event permalink: matrix:roomid/room:server/e/event
-                let eventId = Self.decode(segments[3])
-                self = .event(roomId: "!\(entityId)", eventId: "$\(eventId)", via: via)
-            } else {
-                self = .roomId(id: "!\(entityId)", via: via)
-            }
+            let id = "!\(entityId)"
+            self = eventId.map { .event(roomId: id, eventId: $0, via: via) } ?? .roomId(id: id, via: via)
 
-        case "u":
-            // User: matrix:u/alice:example.org → @alice:example.org
+        case "u", "user":
             self = .user(id: "@\(entityId)")
 
         default:
@@ -186,7 +193,7 @@ public enum MatrixURI: Equatable, Sendable {
 
         // Strip event permalink suffix (/$eventId).
         var eventIdRaw: String?
-        if let eventStart = raw.range(of: "/\\$", options: .regularExpression) {
+        if let eventStart = raw.range(of: "/(\\$|%24)", options: .regularExpression) {
             eventIdRaw = String(raw[raw.index(after: eventStart.lowerBound)...])
             raw = String(raw[raw.startIndex..<eventStart.lowerBound])
         }
@@ -195,14 +202,14 @@ public enum MatrixURI: Equatable, Sendable {
 
         if identifier.hasPrefix("@") {
             self = .user(id: identifier)
-        } else if identifier.hasPrefix("!") {
+        } else if identifier.hasPrefix("!") || identifier.hasPrefix("#") {
             if let eventId = eventIdRaw.map(Self.decode) {
                 self = .event(roomId: identifier, eventId: eventId, via: via)
-            } else {
+            } else if identifier.hasPrefix("!") {
                 self = .roomId(id: identifier, via: via)
+            } else {
+                self = .room(alias: identifier, via: via)
             }
-        } else if identifier.hasPrefix("#") {
-            self = .room(alias: identifier, via: via)
         } else {
             return nil
         }

@@ -80,6 +80,9 @@ struct MetrixApp: App {
                 .environment(\.callManager, callManager)
                 .environment(appActions)
                 .environment(conversationFocus)
+                .onOpenURL { url in
+                    if let uri = MatrixURI(url: url) { matrixService.pendingDeepLink = uri }
+                }
                 .onChange(of: matrixService.authState, initial: true) { _, state in
                     if case .loggedIn = state {
                         Task { await notifications.requestAuthorization() }

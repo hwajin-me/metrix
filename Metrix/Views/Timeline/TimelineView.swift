@@ -49,8 +49,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     /// Called when a user's profile should be shown (e.g. after double-tapping an avatar).
     var onUserTap: ((UserProfile) -> Void)?
 
-    /// Called when the user clicks a `matrix.to` room link, with the room ID or alias.
-    var onRoomTap: ((String) -> Void)?
+    /// Called when the user clicks a Matrix room or message link.
+    var onRoomTap: ((MatrixURI) -> Void)?
 
     /// When `true`, the timeline is displayed in a read-only mode suitable for
     /// room previews. The compose bar, reply/edit overlays, typing notifications,
@@ -106,7 +106,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         viewModel: any TimelineViewModelProtocol,
         focusedMessageId: Binding<String?>,
         onUserTap: ((UserProfile) -> Void)? = nil,
-        onRoomTap: ((String) -> Void)? = nil,
+        onRoomTap: ((MatrixURI) -> Void)? = nil,
         readOnly: Bool = false,
         threadRootEventId: String? = nil,
         onOpenThread: ((String) -> Void)? = nil

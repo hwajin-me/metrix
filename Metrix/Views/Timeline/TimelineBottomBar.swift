@@ -24,7 +24,7 @@ struct TimelineBottomBar: View {
     let viewModel: any TimelineViewModelProtocol
     let roomId: String
     var successorRoomId: String?
-    var onRoomTap: ((String) -> Void)?
+    var onRoomTap: ((MatrixURI) -> Void)?
     var onSendWillScroll: () -> Void
     var onHeightChanged: (CGFloat) -> Void
 
@@ -134,7 +134,7 @@ struct TimelineBottomBar: View {
                         // Wait briefly for the room list to sync so the
                         // successor appears in the sidebar before we navigate.
                         try? await Task.sleep(for: .milliseconds(500))
-                        onRoomTap?(successorRoomId)
+                        onRoomTap?(.roomId(id: successorRoomId, via: []))
                     } catch {
                         errorReporter.report(.roomJoinFailed(error.localizedDescription))
                     }

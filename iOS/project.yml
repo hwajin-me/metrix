@@ -150,6 +150,11 @@ targets:
           - CFBundleURLName: OAuth sign-in
             CFBundleURLSchemes:
               - us.myong.metrix
+          # matrix: is every Matrix client's, metrix: only this app's.
+          - CFBundleURLName: Matrix links
+            CFBundleURLSchemes:
+              - matrix
+              - metrix
         LSApplicationCategoryType: public.app-category.social-networking
         NSHumanReadableCopyright: "Copyright © 2026 the Metrix contributors. Portions copyright © 2026 Denis Florent Media Group SRL and the Relay contributors, licensed under Apache 2.0."
     settings:

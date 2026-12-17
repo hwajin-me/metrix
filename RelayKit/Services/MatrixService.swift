@@ -947,8 +947,13 @@ public final class MatrixService: MatrixServiceProtocol {
     // MARK: - Room Management
 
     public func joinRoom(idOrAlias: String) async throws {
-        guard let client = currentClient else { return }
-        _ = try await client.joinRoomByIdOrAlias(roomIdOrAlias: idOrAlias, serverNames: [])
+        guard currentClient != nil else { return }
+        _ = try await joinRoom(idOrAlias: idOrAlias, via: [])
+    }
+
+    public func joinRoom(idOrAlias: String, via: [String]) async throws -> String {
+        guard let client = currentClient else { throw RoomToolError.unavailable }
+        return try await client.joinRoomByIdOrAlias(roomIdOrAlias: idOrAlias, serverNames: via).id()
     }
 
     public func acceptInvite(roomId: String) async throws {
@@ -1037,9 +1042,9 @@ public final class MatrixService: MatrixServiceProtocol {
         return MessageSearchService(client: client)
     }
 
-    public func makeRoomPreviewViewModel(roomId: String) -> (any RoomPreviewViewModelProtocol)? {
+    public func makeRoomPreviewViewModel(roomId: String, via: [String]) -> (any RoomPreviewViewModelProtocol)? {
         guard let client = currentClient else { return nil }
-        return RoomPreviewViewModel(roomId: roomId, client: client, errorReporter: errorReporter)
+        return RoomPreviewViewModel(roomId: roomId, via: via, client: client, errorReporter: errorReporter)
     }
 
     public func makeSpaceHierarchyViewModel(spaceId: String) -> (any SpaceHierarchyViewModelProtocol)? {

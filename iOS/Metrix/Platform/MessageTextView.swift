@@ -33,8 +33,8 @@ struct MessageTextView: UIViewRepresentable {
     /// Called when the user taps a `matrix.to` user mention link, with the Matrix user ID.
     var onUserTap: ((String) -> Void)?
 
-    /// Called when the user taps a `matrix.to` room link, with the room ID or alias.
-    var onRoomTap: ((String) -> Void)?
+    /// Called when the user taps a Matrix room or message link.
+    var onRoomTap: ((MatrixURI) -> Void)?
 
     var contextMessage: TimelineMessage?
     var onMessageContextAction: ((TimelineRowContextAction) -> Void)?
@@ -118,9 +118,7 @@ struct MessageTextView: UIViewRepresentable {
                 return UIAction { _ in
                     switch uri {
                     case .user(let id): onUserTap?(id)
-                    case .room(let alias, _): onRoomTap?(alias)
-                    case .roomId(let id, _): onRoomTap?(id)
-                    case .event(let roomId, _, _): onRoomTap?(roomId)
+                    case .room, .roomId, .event: onRoomTap?(uri)
                     }
                 }
             }

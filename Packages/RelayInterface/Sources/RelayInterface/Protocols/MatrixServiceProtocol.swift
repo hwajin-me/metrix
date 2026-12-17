@@ -269,6 +269,12 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// - Parameter idOrAlias: A room ID (e.g. `"!abc:matrix.org"`) or alias (e.g. `"#room:matrix.org"`).
     func joinRoom(idOrAlias: String) async throws
 
+    /// Joins a room through the servers its link names, for a room the user's
+    /// own server does not know yet.
+    ///
+    /// - Returns: The ID of the joined room, also when given an alias.
+    func joinRoom(idOrAlias: String, via: [String]) async throws -> String
+
     /// Creates a new room and returns its room ID.
     ///
     /// Creates a new room with detailed options and returns its room ID.
@@ -303,7 +309,7 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     ///
     /// - Parameter roomId: The Matrix room identifier to preview.
     /// - Returns: A ``RoomPreviewViewModelProtocol`` instance, or `nil` if not available.
-    func makeRoomPreviewViewModel(roomId: String) -> (any RoomPreviewViewModelProtocol)?
+    func makeRoomPreviewViewModel(roomId: String, via: [String]) -> (any RoomPreviewViewModelProtocol)?
 
     /// Creates a view model for browsing the room hierarchy within a space.
     ///
@@ -998,11 +1004,12 @@ private final class PlaceholderMatrixService: MatrixServiceProtocol {
     func suspendTimeline(roomId: String) {}
     func resumeTimeline(roomId: String) async {}
     func joinRoom(idOrAlias: String) async throws {}
+    func joinRoom(idOrAlias: String, via: [String]) async throws -> String { idOrAlias }
     func createRoom(options: CreateRoomOptions) async throws -> String { "" }
     func createDirectMessage(userId: String) async throws -> String { "" }
     func makeRoomDirectoryViewModel() -> (any RoomDirectoryViewModelProtocol)? { nil }
     func makeMessageSearchService() -> (any MessageSearchServiceProtocol)? { nil }
-    func makeRoomPreviewViewModel(roomId: String) -> (any RoomPreviewViewModelProtocol)? { nil }
+    func makeRoomPreviewViewModel(roomId: String, via: [String]) -> (any RoomPreviewViewModelProtocol)? { nil }
     func makeSpaceHierarchyViewModel(spaceId: String) -> (any SpaceHierarchyViewModelProtocol)? { nil }
     func acceptInvite(roomId: String) async throws {}
     func declineInvite(roomId: String) async throws {}

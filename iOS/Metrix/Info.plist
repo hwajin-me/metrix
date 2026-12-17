@@ -28,6 +28,15 @@
 				<string>us.myong.metrix</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Matrix links</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>matrix</string>
+				<string>metrix</string>
+			</array>
+		</dict>
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>

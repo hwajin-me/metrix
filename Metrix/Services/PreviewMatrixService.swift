@@ -60,6 +60,7 @@ final class PreviewMatrixService: MatrixServiceProtocol {
     }
     func suspendTimeline(roomId: String) {}
     func resumeTimeline(roomId: String) async {}
+    func joinRoom(idOrAlias: String, via: [String]) async throws -> String { idOrAlias }
     func joinRoom(idOrAlias: String) async throws {}
     func acceptInvite(roomId: String) async throws {
         if let index = rooms.firstIndex(where: { $0.id == roomId }) {
@@ -73,7 +74,7 @@ final class PreviewMatrixService: MatrixServiceProtocol {
     func createDirectMessage(userId: String) async throws -> String { "!dm:matrix.org" }
     func makeRoomDirectoryViewModel() -> (any RoomDirectoryViewModelProtocol)? { PreviewRoomDirectoryViewModel() }
     func makeMessageSearchService() -> (any MessageSearchServiceProtocol)? { nil }
-    func makeRoomPreviewViewModel(roomId: String) -> (any RoomPreviewViewModelProtocol)? {
+    func makeRoomPreviewViewModel(roomId: String, via: [String]) -> (any RoomPreviewViewModelProtocol)? {
         PreviewRoomPreviewViewModel(roomId: roomId)
     }
     var previewSpaceChildren: [SpaceChild]?

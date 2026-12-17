@@ -31,8 +31,8 @@ final class MessageTextContent: NSTextView {
     /// Called when the user clicks a `matrix.to` user mention link, with the Matrix user ID.
     var onUserTap: ((String) -> Void)?
 
-    /// Called when the user clicks a `matrix.to` room link, with the room ID or alias.
-    var onRoomTap: ((String) -> Void)?
+    /// Called when the user clicks a Matrix room or message link.
+    var onRoomTap: ((MatrixURI) -> Void)?
 
     /// Timeline message for contextual actions (reply, pin, …). Set by ``MessageTextView``.
     var contextMessage: TimelineMessage?
@@ -55,12 +55,8 @@ final class MessageTextContent: NSTextView {
             switch uri {
             case .user(let id):
                 onUserTap?(id)
-            case .room(let alias, _):
-                onRoomTap?(alias)
-            case .roomId(let id, _):
-                onRoomTap?(id)
-            case .event(let roomId, _, _):
-                onRoomTap?(roomId)
+            case .room, .roomId, .event:
+                onRoomTap?(uri)
             }
             return
         }
