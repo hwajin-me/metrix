@@ -7,9 +7,11 @@ acknowledgements and NOTICE, as their license asks.
 
 ## Once
 
-1. App Store Connect > Apps > New App: platforms iOS and macOS, name
-   **Metrix** (it must be free on the store; a subtitle can follow), primary
+1. App Store Connect > Apps > New App: platforms iOS and macOS, primary
    language English, bundle ID `us.myong.metrix`, a SKU such as `metrix`.
+   The store name must be unique, and **Metrix** alone was taken, so the
+   listing uses a longer one (such as *Metrix Chat*); the name under the icon
+   stays Metrix (`APP_DISPLAY_NAME`). The record exists: Apple ID 6848524560.
 2. App Information: category Social Networking (secondary: Productivity);
    privacy policy URL `https://metrix.myong.us/privacy/`; support URL
    `https://metrix.myong.us/support/`.
