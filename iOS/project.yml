@@ -241,3 +241,11 @@ targets:
         SKIP_INSTALL: YES
         # Called on the system's threads, not the main one.
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+
+schemes:
+  Metrix:
+    build:
+      targets:
+        Metrix: all
+    archive:
+      config: Release
