@@ -87,6 +87,18 @@ extension MatrixHTTP {
 }
 
 extension MatrixService {
+    /// Whether a room is encrypted, or nil when that cannot be told now.
+    /// ``roomDetails(roomId:)`` takes a room it cannot read for encrypted,
+    /// which suits a lock in a header but not a decision to send.
+    public func isRoomEncrypted(_ roomId: String) async -> Bool? {
+        guard let info = try? await room(id: roomId)?.roomInfo() else { return nil }
+        switch info.encryptionState {
+        case .encrypted: return true
+        case .notEncrypted: return false
+        case .unknown: return nil
+        }
+    }
+
     /// Asks a server how people sign in to it.
     /// - Parameter server: A server name or a homeserver's URL.
     public func loginOptions(server: String) async throws -> LoginOptions {

@@ -62,6 +62,8 @@ enum MediaFileHelper {
         // Legacy: `<16 hex digits>-<name>` from before the prefix existed.
         let head = name.prefix(17)
         if head.count == 17 && head.last == "-" && head.dropLast().allSatisfy(\.isHexDigit) { return true }
+        // A recording that was never sent: plaintext as well.
+        if name.hasPrefix("voice-"), UUID(uuidString: String(name.dropFirst(6).prefix(36))) != nil { return true }
         return isStagedCopy(name)
     }
 

@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import RelayInterface
 import SwiftUI
 
 /// The Behavior tab of the Settings window, providing toggles and pickers for
 /// privacy, timeline display, and media preferences.
 struct SettingsBehaviorTab: View {
     @AppStorage(ContactGrouping.key) private var groupsByContact = true
+    @Environment(\.matrixService) private var matrixService
     @AppStorage("safety.sendReadReceipts") private var sendReadReceipts = true
     @AppStorage("safety.sendTypingNotifications") private var sendTypingNotifications = true
     @AppStorage("safety.mediaPreviewMode") private var mediaPreviewMode = MediaPreviewMode.privateOnly
@@ -32,7 +34,20 @@ struct SettingsBehaviorTab: View {
             SettingsSyncSection()
 
             ContactsSettingsSection()
-            if ContactsDirectory.shared.enabled { ContactSuggestionsSection() }
+            if ContactsDirectory.shared.enabled {
+                Section {
+                    Toggle("Trust Bridge Accounts on \(matrixService.ownServer ?? "My Server")", isOn: Binding(
+                        get: {
+                            _ = ContactsDirectory.shared.revision
+                            return ContactLinks.trustsBridges(on: matrixService.ownServer)
+                        },
+                        set: { ContactLinks.setTrustsBridges($0, on: matrixService.ownServer) }
+                    ))
+                } footer: {
+                    Text("Accounts a bridge makes on your own server carry the person's number or address in their ID, and Metrix can show the contact for them without asking. Turn this on only if nobody else can register on your server: otherwise anyone could register such an ID.")
+                }
+                ContactSuggestionsSection()
+            }
             if ContactsDirectory.shared.enabled {
                 Section {
                     Toggle("Keep One Row per Person", isOn: $groupsByContact)

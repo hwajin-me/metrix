@@ -150,7 +150,7 @@ struct LiveKitCredentialService {
         var request = URLRequest(url: url)
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.withoutRedirects.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw LiveKitCredentialError.serverError
         }
@@ -198,7 +198,7 @@ struct LiveKitCredentialService {
         var request = URLRequest(url: url)
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.withoutRedirects.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw LiveKitCredentialError.serverError
         }
@@ -282,7 +282,7 @@ struct LiveKitCredentialService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data("{}".utf8)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.withoutRedirects.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw LiveKitCredentialError.openIDTokenFailed
         }
@@ -364,7 +364,7 @@ struct LiveKitCredentialService {
         )
         request.httpBody = try JSONEncoder().encode(body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.withoutRedirects.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw LiveKitCredentialError.serverError
         }
@@ -404,7 +404,7 @@ struct LiveKitCredentialService {
         let body = SFUGetRequest(room: roomID, openidToken: openIDToken, deviceId: deviceID)
         request.httpBody = try JSONEncoder().encode(body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.withoutRedirects.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw LiveKitCredentialError.serverError
         }

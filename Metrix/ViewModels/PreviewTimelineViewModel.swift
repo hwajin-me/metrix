@@ -59,7 +59,7 @@ final class PreviewTimelineViewModel: TimelineViewModelProtocol {
 
     func sendVoiceMessage(
         url: URL, duration: TimeInterval, waveform: [UInt16], mimeType: String, inReplyTo: String?
-    ) async {}
+    ) async -> Bool { acceptsSends }
 
     func edit(messageId: String, newText: String, mentionedUserIds: [String]) async -> Bool { acceptsSends }
     func toggleReaction(messageId: String, key: String) async {}

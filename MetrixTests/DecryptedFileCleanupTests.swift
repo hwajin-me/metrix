@@ -39,7 +39,7 @@ struct DecryptedFileCleanupTests {
 
         try touch(dir, "decrypted-46cb4f7ee9ba69b9-voice.ogg")     // 0.5.33
         try touch(dir, "9c5c92e86244bd94-voice message.ogg")      // earlier builds: never deleted
-        try touch(dir, "voice-3F2504E0-4F89-11D3-9A0C-0305E82C3301.ogg")          // a recording in progress
+        try touch(dir, "voice-3F2504E0-4F89-11D3-9A0C-0305E82C3301.ogg")          // a recording never sent: this runs at launch, when none is being made
         try touch(dir, "3F2504E0-4F89-11D3-9A0C-0305E82C3301-report.pdf")         // staged, then forgotten
         try touch(dir, "3F2504E0-4F89-11D3-9A0C-0305E82C3301-Pasted Image.png")   // pasted, then forgotten
         try touch(dir, "unrelated.txt")
@@ -47,10 +47,9 @@ struct DecryptedFileCleanupTests {
         let removed = MediaFileHelper.removeDecryptedFiles(in: dir)
         let left = try FileManager.default.contentsOfDirectory(atPath: dir.path).sorted()
 
-        #expect(removed == 4)
+        #expect(removed == 5)
         #expect(left == [
             "unrelated.txt",
-            "voice-3F2504E0-4F89-11D3-9A0C-0305E82C3301.ogg",
         ])
     }
 }

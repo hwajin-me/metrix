@@ -137,13 +137,16 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
     func sendAttachment(url: URL, caption: String?, inReplyTo: String?) async -> Bool
 
     /// Sends a recording as an MSC3245 voice message, carrying its waveform.
+    /// - Returns: Whether it was sent. The recording's file is removed when
+    ///   it was; otherwise it is the caller's, to send again or to remove.
+    @discardableResult
     func sendVoiceMessage(
         url: URL,
         duration: TimeInterval,
         waveform: [UInt16],
         mimeType: String,
         inReplyTo: String?
-    ) async
+    ) async -> Bool
 
     /// Toggles an emoji reaction on a message. Adds the reaction if not present; removes it if already sent.
     ///
@@ -214,7 +217,9 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
     func endPoll(pollStartEventId: String) async
 
     /// Starts a poll in the room.
-    func createPoll(question: String, answers: [String], maxSelections: Int, isDisclosed: Bool) async
+    /// - Returns: Whether the poll was sent.
+    @discardableResult
+    func createPoll(question: String, answers: [String], maxSelections: Int, isDisclosed: Bool) async -> Bool
 }
 
 public extension TimelineViewModelProtocol {
@@ -222,5 +227,5 @@ public extension TimelineViewModelProtocol {
     func acknowledgeIdentityChange(userId: String) async {}
     func respondToPoll(pollStartEventId: String, answerIds: [String]) async {}
     func endPoll(pollStartEventId: String) async {}
-    func createPoll(question: String, answers: [String], maxSelections: Int, isDisclosed: Bool) async {}
+    func createPoll(question: String, answers: [String], maxSelections: Int, isDisclosed: Bool) async -> Bool { false }
 }

@@ -35,15 +35,20 @@ struct ComposeBar: View {
 
     /// Starts a poll: question, answers, how many one may pick, whether
     /// results show while it runs.
-    var onCreatePoll: (String, [String], Int, Bool) async -> Void = { _, _, _, _ in }
+    var onCreatePoll: (String, [String], Int, Bool) async -> Bool = { _, _, _, _ in false }
 
     /// Called when the user finishes recording a voice message.
-    var onSendVoice: (VoiceRecorder.Recording) async -> Void
+    var onSendVoice: (VoiceRecorder.Recording) async -> Bool
 
     @Environment(\.errorReporter) private var errorReporter
     @State private var pasteHandler = PasteHandler()
     @State private var mentionSuggestionsHeight: CGFloat = 0
     @State private var recorder = VoiceRecorder()
+    /// A recording that could not be sent, kept to send again.
+    @State private var unsentVoice: VoiceRecorder.Recording?
+    @State private var isSendingVoice = false
+    /// Says whether this bar is still there when a send comes back.
+    @State private var voiceOwner = VoiceOwner()
     #if os(iOS)
     @State private var photoSelection: [PhotosPickerItem] = []
     #endif
@@ -54,7 +59,9 @@ struct ComposeBar: View {
     var body: some View {
         GlassEffectContainer {
             HStack(alignment: .bottom, spacing: 8) {
-                if recorder.isEncoding {
+                if let unsentVoice {
+                    unsentVoiceStrip(unsentVoice)
+                } else if recorder.isEncoding {
                     encodingStrip
                 } else if recorder.isRecording {
                     recordingStrip
@@ -84,6 +91,13 @@ struct ComposeBar: View {
         .animation(.easeOut(duration: 0.15), value: compose.mentionQuery != nil)
         .animation(.spring(duration: 0.35, bounce: 0.15), value: compose.replyingTo != nil)
         .animation(.spring(duration: 0.35, bounce: 0.15), value: compose.editingMessage != nil)
+        // A recording is a plaintext file: not left behind with the room.
+        .onAppear { voiceOwner.isGone = false }
+        .onDisappear {
+            voiceOwner.isGone = true
+            if let unsentVoice, !isSendingVoice { try? FileManager.default.removeItem(at: unsentVoice.url) }
+            if !isSendingVoice { unsentVoice = nil }
+        }
         .sheet(isPresented: $compose.isShowingPollComposer) {
             PollComposerSheet { question, answers, maxSelections, isDisclosed in
                 await onCreatePoll(question, answers, maxSelections, isDisclosed)
@@ -184,6 +198,60 @@ struct ComposeBar: View {
     /// simply looked stalled. Reuses the audio bubble's shape so it reads as the
     /// message being prepared, with the waveform filling left to right against
     /// real encoder progress rather than an indeterminate spinner.
+    /// Sends a recording; one that fails stays in the bar.
+    private func sendVoice(_ recording: VoiceRecorder.Recording) async {
+        isSendingVoice = true
+        defer { isSendingVoice = false }
+        let owner = voiceOwner
+        let sent = await onSendVoice(recording)
+        if !sent, owner.isGone {
+            // Nobody is left to send it again: a plaintext file, not kept.
+            try? FileManager.default.removeItem(at: recording.url)
+            return
+        }
+        unsentVoice = sent ? nil : recording
+    }
+
+    /// Stands in the bar for a recording that was not sent.
+    private func unsentVoiceStrip(_ recording: VoiceRecorder.Recording) -> some View {
+        HStack(spacing: 10) {
+            Button("Discard Recording", systemImage: "trash") {
+                try? FileManager.default.removeItem(at: recording.url)
+                unsentVoice = nil
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .foregroundStyle(.red)
+            .help("Discard recording")
+
+            Label("Voice message not sent", systemImage: "exclamationmark.circle")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Text(recording.duration.formattedDuration)
+                .font(.callout)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+
+            if isSendingVoice {
+                ProgressView().controlSize(.small)
+            } else {
+                Button("Send Again", systemImage: "arrow.clockwise.circle.fill") {
+                    Task { await sendVoice(recording) }
+                }
+                .labelStyle(.iconOnly)
+                .font(.system(size: 26))
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+                .help("Send again")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .glassEffect(in: .rect(cornerRadius: 20))
+    }
+
     private var encodingStrip: some View {
         HStack(spacing: 10) {
             ZStack {
@@ -259,7 +327,7 @@ struct ComposeBar: View {
             Button {
                 Task {
                     if let recording = await recorder.finish() {
-                        await onSendVoice(recording)
+                        await sendVoice(recording)
                     }
                 }
             } label: {
@@ -613,7 +681,7 @@ private let previewMembers: [RoomMemberDetails] = [
         }(),
         onSend: {},
         onAttach: { _ in },
-        onSendVoice: { _ in },
+        onSendVoice: { _ in true },
     )
     .frame(width: 400)
     .environment(\.matrixService, PreviewMatrixService())
@@ -629,7 +697,7 @@ private let previewMembers: [RoomMemberDetails] = [
         }(),
         onSend: {},
         onAttach: { _ in },
-        onSendVoice: { _ in },
+        onSendVoice: { _ in true },
     )
     .frame(width: 400)
     .environment(\.matrixService, PreviewMatrixService())
@@ -658,7 +726,7 @@ private let previewMembers: [RoomMemberDetails] = [
         }(),
         onSend: {},
         onAttach: { _ in },
-        onSendVoice: { _ in },
+        onSendVoice: { _ in true },
     )
     .frame(width: 500)
     .environment(\.matrixService, PreviewMatrixService())
@@ -677,10 +745,16 @@ private let previewMembers: [RoomMemberDetails] = [
             }(),
             onSend: {},
             onAttach: { _ in },
-            onSendVoice: { _ in },
+            onSendVoice: { _ in true },
         )
         .frame(width: 400)
     }
     .frame(height: 350)
     .environment(\.matrixService, PreviewMatrixService())
+}
+
+/// Outlives the bar's own state for the length of a send.
+@MainActor
+private final class VoiceOwner {
+    var isGone = false
 }

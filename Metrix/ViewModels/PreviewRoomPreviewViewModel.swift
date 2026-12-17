@@ -76,7 +76,7 @@ final class PreviewRoomPreviewViewModel: RoomPreviewViewModelProtocol, TimelineV
 
     func sendVoiceMessage(
         url: URL, duration: TimeInterval, waveform: [UInt16], mimeType: String, inReplyTo: String?
-    ) async {}
+    ) async -> Bool { false }
 
     func toggleReaction(messageId: String, key: String) async {}
     func edit(messageId: String, newText: String, mentionedUserIds: [String]) async -> Bool { false }

@@ -14,6 +14,7 @@
 
 
 import RelayInterface
+import RelayKit
 import SwiftUI
 
 /// Picks the room a message is forwarded to.
@@ -26,6 +27,8 @@ struct ForwardMessageSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var isSending = false
+    /// The room a forward waits on the user's word for.
+    @State private var unencryptedDestination: RoomSummary?
     @FocusState private var isFieldFocused: Bool
 
     private var rooms: [RoomSummary] {
@@ -85,12 +88,38 @@ struct ForwardMessageSheet: View {
         }
         .sheetFrame(width: 440, height: 460)
         .onAppear { isFieldFocused = true }
+        .confirmationDialog(
+            "Forward without encryption?",
+            isPresented: Binding(get: { unencryptedDestination != nil }, set: { if !$0 { unencryptedDestination = nil } }),
+            titleVisibility: .visible,
+            presenting: unencryptedDestination
+        ) { room in
+            Button("Forward to \(room.name)") { forward(to: room, confirmed: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { room in
+            Text("\(room.name) is not known to be encrypted. If it is not, its server and anyone with access to it could read this message.")
+        }
     }
 
-    private func forward(to room: RoomSummary) {
+    /// Forwards, unless that would take the message out of encryption:
+    /// then the user is asked first.
+    private func forward(to room: RoomSummary, confirmed: Bool = false) {
         guard !isSending else { return }
         isSending = true
         Task {
+            if !confirmed {
+                let service = matrixService as? MatrixService
+                let source = await service?.isRoomEncrypted(fromRoomId)
+                let destination = await service?.isRoomEncrypted(room.id)
+                // Asked unless the source is known to be open or the
+                // destination known to be encrypted: once too often before
+                // once too seldom.
+                if source != false, destination != true {
+                    isSending = false
+                    unencryptedDestination = room
+                    return
+                }
+            }
             do {
                 try await matrixService.forwardMessage(eventId: message.eventID, from: fromRoomId, to: room.id)
                 dismiss()

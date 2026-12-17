@@ -79,15 +79,16 @@ struct TimelineBottomBar: View {
                     )
                 },
                 onSendVoice: { recording in
-                    await viewModel.sendVoiceMessage(
+                    guard await viewModel.sendVoiceMessage(
                         url: recording.url,
                         duration: recording.duration,
                         waveform: recording.waveform,
                         mimeType: recording.mimeType,
                         inReplyTo: compose.replyingTo?.eventID
-                    )
+                    ) else { return false }
                     compose.replyingTo = nil
                     onSendWillScroll()
+                    return true
                 }
             )
             .sheet(isPresented: Binding(

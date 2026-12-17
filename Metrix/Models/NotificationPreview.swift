@@ -41,6 +41,20 @@ enum NotificationPreview: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The banner's title for a call under this setting: a call names the
+    /// conversation no more than a message would.
+    func callTitle(roomName: String, isDirect: Bool) -> String {
+        switch self {
+        case .nameAndMessage, .nameOnly: isDirect ? "\(roomName) is calling" : "Call in \(roomName)"
+        case .nothing: "Incoming Call"
+        }
+    }
+
+    /// The setting as it is stored now.
+    static var current: NotificationPreview {
+        UserDefaults.standard.string(forKey: key).flatMap(NotificationPreview.init(rawValue:)) ?? .standard
+    }
+
     /// The banner's title and body for a message under this setting.
     func banner(roomName: String, author: String?, message: String?, isDirect: Bool) -> (title: String, body: String) {
         let who = isDirect ? roomName : "\(author ?? "Unknown sender") in \(roomName)"

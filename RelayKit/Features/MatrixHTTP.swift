@@ -160,6 +160,14 @@ extension MatrixHTTP {
     }
 }
 
+extension URLSession {
+    /// For requests that carry a token or a password: it follows no
+    /// redirect, which would take those along to a server nobody checked.
+    nonisolated static let withoutRedirects = URLSession(
+        configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil
+    )
+}
+
 /// A redirect could carry a token or a password to another server.
 nonisolated private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
     // Not the async form: the compiler crashes on it.

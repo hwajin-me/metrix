@@ -161,7 +161,7 @@ struct CallEncryptionService {
         var request = URLRequest(url: url)
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
 
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await URLSession.withoutRedirects.data(for: request),
               let http = response as? HTTPURLResponse, http.statusCode == 200,
               let events = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             return

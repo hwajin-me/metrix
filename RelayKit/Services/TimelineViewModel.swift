@@ -566,10 +566,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         waveform: [UInt16],
         mimeType: String,
         inReplyTo: String? = nil
-    ) async {
-        // The recording is a plaintext file: gone whichever way this ends.
-        defer { try? FileManager.default.removeItem(at: url) }
-        guard let sdkTimeline else { return }
+    ) async -> Bool {
+        guard let sdkTimeline else { return false }
 
         let filename = url.lastPathComponent
         do {
@@ -591,15 +589,19 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 waveform: waveform.map(Float.init)
             )
             try await handle.join()
+            // The recording is a plaintext file: gone once it is sent.
+            try? FileManager.default.removeItem(at: url)
+            return true
         } catch {
             activityLog?.log(
                 category: .timeline, severity: .error, source: "TimelineViewModel",
                 summary: "Failed to send voice message in \(roomLabel)",
                 detail: error.localizedDescription, roomId: roomId
             )
-            errorReporter.report(.attachmentSendFailed(filename: filename, reason: error.localizedDescription))
+            errorReporter.report(.attachmentSendFailed(filename: filename, reason: error.readableDescription))
+            // Kept for the compose bar, which offers to send it again.
+            return false
         }
-
     }
 
     /// The image's size as it is shown: a camera stores a portrait photo as
@@ -1331,8 +1333,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
     }
 
-    func createPoll(question: String, answers: [String], maxSelections: Int, isDisclosed: Bool) async {
-        guard let sdkTimeline else { return }
+    func createPoll(question: String, answers: [String], maxSelections: Int, isDisclosed: Bool) async -> Bool {
+        guard let sdkTimeline else { return false }
         do {
             try await sdkTimeline.createPoll(
                 question: question,
@@ -1340,8 +1342,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 maxSelections: UInt8(clamping: max(1, maxSelections)),
                 pollKind: isDisclosed ? .disclosed : .undisclosed
             )
+            return true
         } catch {
-            errorReporter.report(.messageSendFailed(error.localizedDescription))
+            errorReporter.report(.messageSendFailed(error.readableDescription))
+            return false
         }
     }
 
@@ -1672,38 +1676,16 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         pendingChangedIndices = indices
     }
 
-    /// Compares old and new item IDs after a `.reset` diff and marks only the
-    /// indices that actually changed, avoiding a full remap when most content
-    /// is unchanged (e.g. resuming a room with a few new messages).
-    ///
-    /// Falls back to a full remap (`pendingChangedIndices = nil`) when the
-    /// arrays have diverged too much to cheaply diff (shared prefix < 50%
-    /// of the smaller array).
+    /// After a `.reset` diff everything is mapped again. An item with the
+    /// same ID as before need not have the same content: it may have been
+    /// edited or redacted while the timeline was away, and a message reused
+    /// by its ID alone would go on showing what was taken back. The mapping
+    /// runs on several cores, so a long timeline affords this.
     private func markChangedIndicesForReset(
         oldIDs: [String?],
         newIDs: [String?]
     ) {
-        // Find the longest shared prefix of identical IDs.
-        let minCount = min(oldIDs.count, newIDs.count)
-        var sharedPrefix = 0
-        while sharedPrefix < minCount && oldIDs[sharedPrefix] == newIDs[sharedPrefix] {
-            sharedPrefix += 1
-        }
-
-        // If less than half the items match, a full remap is cheaper than
-        // tracking a large changed set.
-        if sharedPrefix < minCount / 2 {
-            pendingChangedIndices = nil
-            return
-        }
-
-        // Mark every index beyond the shared prefix as changed.
-        if sharedPrefix < newIDs.count {
-            if pendingChangedIndices == nil {
-                pendingChangedIndices = IndexSet()
-            }
-            pendingChangedIndices?.insert(integersIn: sharedPrefix..<newIDs.count)
-        }
+        pendingChangedIndices = nil
     }
 
     /// Performs an incremental rebuild of messages, mapping only changed items

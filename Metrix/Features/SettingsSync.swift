@@ -231,6 +231,8 @@ final class SettingsSync {
 enum OverlayAccountData {
     static func removeAll() {
         SettingsSync.shared.end()
+        if let account = ContactLinks.account { ContactLinks.forget(account: account) }
+        ContactLinks.account = nil
         UserDefaults.standard.removeObject(forKey: PinnedOrder.storageKey)
     }
 }
@@ -241,6 +243,9 @@ private struct SyncsSettings: ViewModifier {
 
     func body(content: Content) -> some View {
         content.task(id: matrixService.userId()) {
+            // Whose links to contacts apply; the lists read them again.
+            ContactLinks.account = matrixService.userId()
+            ContactsDirectory.shared.touch()
             guard let service = matrixService as? MatrixService, let account = service.knownAccount() else { return }
             SettingsSync.shared.begin(account: KnownAccount(userId: account.userId, homeserver: account.homeserver))
         }

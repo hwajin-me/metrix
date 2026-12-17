@@ -18,8 +18,12 @@ import SwiftUI
 ///   the contact's card.
 /// - That Matrix ID is of the user's own homeserver and carries the
 ///   contact's number or address, as the accounts a bridge makes do
-///   (`@imessage_8210…:own.server`). Only that server's administrator makes
-///   such accounts.
+///   (`@imessage_8210…:own.server`), and the user said that only bridges
+///   make such accounts there (``trustsBridgesKey``). On a server where
+///   anyone may register, anyone could pick such a name.
+///
+/// Links belong to the account that made them: the next account to sign in
+/// on this device starts with none.
 ///
 /// Anything else that looks like a contact is a suggestion (``suggestion(for:)``)
 /// until the user says so.
@@ -27,15 +31,41 @@ import SwiftUI
 enum ContactLinks {
     static let linksKey = "contacts.roomLinks"
     static let declinedKey = "contacts.declinedRooms"
+    static let trustsBridgesKey = "contacts.trustsOwnServerBridges"
+
+    /// The signed-in account, whose links these are. Set by the app as the
+    /// account changes.
+    static var account: String?
+
+    private static func key(_ base: String) -> String? { account.map { base + "." + $0 } }
 
     private static var links: [String: String] {
-        get { UserDefaults.standard.dictionary(forKey: linksKey) as? [String: String] ?? [:] }
-        set { UserDefaults.standard.set(newValue, forKey: linksKey) }
+        get { key(linksKey).flatMap { UserDefaults.standard.dictionary(forKey: $0) as? [String: String] } ?? [:] }
+        set { if let key = key(linksKey) { UserDefaults.standard.set(newValue, forKey: key) } }
     }
 
     private static var declined: Set<String> {
-        get { Set(UserDefaults.standard.stringArray(forKey: declinedKey) ?? []) }
-        set { UserDefaults.standard.set(newValue.sorted(), forKey: declinedKey) }
+        get { Set(key(declinedKey).flatMap { UserDefaults.standard.stringArray(forKey: $0) } ?? []) }
+        set { if let key = key(declinedKey) { UserDefaults.standard.set(newValue.sorted(), forKey: key) } }
+    }
+
+    /// Whether the user said that only bridges make accounts with numbers
+    /// and addresses in their names on this server. Said of one server, it
+    /// says nothing of the next one signed in to.
+    static func trustsBridges(on server: String?) -> Bool {
+        guard let server else { return false }
+        return UserDefaults.standard.bool(forKey: trustsBridgesKey + "." + server.lowercased())
+    }
+
+    static func setTrustsBridges(_ trusts: Bool, on server: String?) {
+        guard let server else { return }
+        UserDefaults.standard.set(trusts, forKey: trustsBridgesKey + "." + server.lowercased())
+        ContactsDirectory.shared.touch()
+    }
+
+    /// Forgets what an account linked, when it signs out for good.
+    static func forget(account: String) {
+        for base in [linksKey, declinedKey] { UserDefaults.standard.removeObject(forKey: base + "." + account) }
     }
 
     /// The contact a conversation shows.
@@ -51,7 +81,7 @@ enum ContactLinks {
     /// The contact of a Matrix ID that the server vouches for.
     static func vouched(_ userId: String, ownServer: String?) -> ContactPerson? {
         let directory = ContactsDirectory.shared
-        if isBridged(userId, ownServer: ownServer) {
+        if trustsBridges(on: ownServer), isBridged(userId, ownServer: ownServer) {
             return directory.person(roomName: nil, directUserId: userId, directDisplayName: nil)
         }
         // Elsewhere only the ID as a whole counts, not what its name carries.
@@ -190,9 +220,10 @@ struct ContactSuggestionsSection: View {
         let suggestions = matrixService.rooms.compactMap { room in
             ContactLinks.suggestion(for: room, ownServer: ownServer).map { (room: room, person: $0) }
         }
+        let shown = Array(suggestions.prefix(50))
         if !suggestions.isEmpty {
             Section {
-                ForEach(suggestions.prefix(50), id: \.room.id) { suggestion in
+                ForEach(shown, id: \.room.id) { suggestion in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(suggestion.room.name).lineLimit(1)
@@ -203,8 +234,14 @@ struct ContactSuggestionsSection: View {
                         Button("Not Them") { ContactLinks.unlink(suggestion.room) }
                     }
                 }
-                Button("Link All \(suggestions.count)") {
-                    for suggestion in suggestions { ContactLinks.link(suggestion.room, to: suggestion.person) }
+                // Only what is listed above: nothing is linked unseen.
+                Button("Link These \(shown.count)") {
+                    for suggestion in shown { ContactLinks.link(suggestion.room, to: suggestion.person) }
+                }
+                if suggestions.count > shown.count {
+                    Text("\(suggestions.count - shown.count) more follow once these are decided.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             } header: {
                 Text("Suggested Links")

@@ -86,3 +86,30 @@ struct MediaDiskCacheTests {
         #expect(left == ["middle", "new"])
     }
 }
+
+@MainActor
+struct RedTeamFixTests {
+    @Test func aCallNamesNoMoreThanAMessageWould() {
+        #expect(NotificationPreview.nothing.callTitle(roomName: "Alice", isDirect: true) == "Incoming Call")
+        #expect(NotificationPreview.nameOnly.callTitle(roomName: "Alice", isDirect: true) == "Alice is calling")
+        #expect(NotificationPreview.nameAndMessage.callTitle(roomName: "Team", isDirect: false) == "Call in Team")
+    }
+
+    @Test func unsentRecordingsAreSweptAtStartup() {
+        #expect(MediaFileHelper.isDecryptedCopy("voice-\(UUID().uuidString).ogg"))
+        #expect(MediaFileHelper.isDecryptedCopy("voice-\(UUID().uuidString).m4a"))
+        #expect(!MediaFileHelper.isDecryptedCopy("voice-memo.ogg"))
+    }
+
+    @Test func bridgesAreTrustedOneServerAtATime() {
+        let server = "redteam-\(UUID().uuidString).example"
+        defer { UserDefaults.standard.removeObject(forKey: ContactLinks.trustsBridgesKey + "." + server) }
+        #expect(!ContactLinks.trustsBridges(on: server))
+        ContactLinks.setTrustsBridges(true, on: server.uppercased())
+        #expect(ContactLinks.trustsBridges(on: server))
+        #expect(!ContactLinks.trustsBridges(on: "other.example"))
+        #expect(!ContactLinks.trustsBridges(on: nil))
+        #expect(ContactLinks.isBridged("@imessage_8210:\(server)", ownServer: server))
+        #expect(!ContactLinks.isBridged("@imessage_8210:evil.example", ownServer: server))
+    }
+}

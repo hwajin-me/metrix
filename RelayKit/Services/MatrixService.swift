@@ -280,7 +280,12 @@ public final class MatrixService: MatrixServiceProtocol {
     // MARK: - Login
 
     public func login(username: String, password: String, homeserver: String) async {
+        // One sign-in at a time: two would take each other's client apart.
+        guard authState != .loggingIn else { return }
         authState = .loggingIn
+        // Confirmations the last account had open are not this one's.
+        pendingDeviceDeletion = nil
+        pendingWebConfirmation = nil
         await finishSignOut()
         do {
             let (newClient, userId) = try await auth.login(
@@ -328,7 +333,11 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     private func signInWithBrowser(_ signIn: () async throws -> (ClientProxy, String)) async {
+        guard authState != .loggingIn else { return }
         authState = .loggingIn
+        // Confirmations the last account had open are not this one's.
+        pendingDeviceDeletion = nil
+        pendingWebConfirmation = nil
         await finishSignOut()
         do {
             let (newClient, userId) = try await signIn()
@@ -1711,7 +1720,7 @@ public final class MatrixService: MatrixServiceProtocol {
         )
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
 
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let (data, _) = try await URLSession.withoutRedirects.data(for: request)
         guard let ruleset = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let content = ruleset["content"] as? [[String: Any]]
         else {
@@ -1773,7 +1782,7 @@ public final class MatrixService: MatrixServiceProtocol {
         )
         request.httpBody = try JSONEncoder().encode(body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.withoutRedirects.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode)
         else {
@@ -1797,7 +1806,7 @@ public final class MatrixService: MatrixServiceProtocol {
         request.httpMethod = "DELETE"
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.withoutRedirects.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode)
         else {
@@ -2158,7 +2167,8 @@ public final class MatrixService: MatrixServiceProtocol {
                 "type": "m.login.password",
                 "identifier": ["type": "m.id.user", "user": session.userId],
                 "password": password,
-                "session": pendingDeviceDeletionSession as Any,
+                // Only the session the server opened for these same devices.
+                "session": (pendingDeviceDeletion?.ids == ids ? pendingDeviceDeletion?.session : nil) as Any,
             ]
         } else if let confirmed = pendingWebConfirmation, confirmed.ids == ids {
             // Confirmed on the server's page: the server knows by the session.
@@ -2174,7 +2184,7 @@ public final class MatrixService: MatrixServiceProtocol {
         }
         switch reply {
         case .ok:
-            pendingDeviceDeletionSession = nil
+            pendingDeviceDeletion = nil
             _activityLog.log(
                 category: .auth, severity: .info, source: "MatrixService",
                 summary: "Signed out \(ids.count) other device(s)"
@@ -2182,7 +2192,7 @@ public final class MatrixService: MatrixServiceProtocol {
             return .signedOut
         case .challenge(let challenge):
             // The server's auth session, to quote back with the password.
-            pendingDeviceDeletionSession = challenge.session
+            pendingDeviceDeletion = challenge.session.map { (ids, $0) }
             if password != nil {
                 throw RelayError.sessionsFailed("The password was not accepted.")
             }
@@ -2207,7 +2217,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     /// The user-interactive auth session of a device sign-out awaiting a
     /// password. Not a secret: an opaque server-side handle.
-    @ObservationIgnored private var pendingDeviceDeletionSession: String?
+    @ObservationIgnored private var pendingDeviceDeletion: (ids: [String], session: String)?
 
     private struct DevicesResponse: Decodable {
         struct Device: Decodable {
@@ -2236,7 +2246,7 @@ public final class MatrixService: MatrixServiceProtocol {
         var request = URLRequest(url: URL(string: "\(client.homeserver)_matrix/client/v3/devices")!)
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
 
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let (data, _) = try await URLSession.withoutRedirects.data(for: request)
         let response = try JSONDecoder().decode(DevicesResponse.self, from: data)
 
         return response.devices.map { device in

@@ -18,7 +18,7 @@ import SwiftUI
 /// Writes a poll: a question, two to twenty answers, how many answers one
 /// person may pick, and whether results show while the poll runs.
 struct PollComposerSheet: View {
-    let create: (String, [String], Int, Bool) async -> Void
+    let create: (String, [String], Int, Bool) async -> Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var question = ""
@@ -109,8 +109,12 @@ struct PollComposerSheet: View {
         let answers = trimmedAnswers
         let maxSelections = allowsMultiple ? answers.count : 1
         Task {
-            await create(question, answers, maxSelections, isDisclosed)
-            dismiss()
+            // A poll that was not sent stays here, to try again.
+            if await create(question, answers, maxSelections, isDisclosed) {
+                dismiss()
+            } else {
+                isSending = false
+            }
         }
     }
 }

@@ -31,12 +31,25 @@ enum ShareHandoff {
         }
 
         var savedFilenames: [String] = []
+        var failed = 0
         for inputItem in inputItems {
             for provider in inputItem.attachments ?? [] {
                 if let filename = await copyAttachment(provider: provider, to: pendingDir) {
                     savedFilenames.append(filename)
+                } else {
+                    failed += 1
                 }
             }
+        }
+        // All of what was chosen or none of it: a share that quietly left
+        // items out would look complete to the person who sent it.
+        guard failed == 0 else {
+            for filename in savedFilenames {
+                try? FileManager.default.removeItem(at: pendingDir.appending(path: filename))
+            }
+            throw savedFilenames.isEmpty
+                ? ShareError.noAttachments
+                : ShareError.incomplete(failed: failed, total: failed + savedFilenames.count)
         }
         guard !savedFilenames.isEmpty else { throw ShareError.noAttachments }
 
@@ -166,6 +179,8 @@ enum ShareError: Error, LocalizedError {
     case containerUnavailable
     case noAttachments
     case cancelled
+    /// Some of the items could not be read; nothing was handed over.
+    case incomplete(failed: Int, total: Int)
 
     var errorDescription: String? {
         switch self {
@@ -175,6 +190,8 @@ enum ShareError: Error, LocalizedError {
             "No attachments found to share."
         case .cancelled:
             "Share cancelled."
+        case .incomplete(let failed, let total):
+            "\(failed) of \(total) items could not be read, so nothing was shared. Try again, or share them separately."
         }
     }
 }

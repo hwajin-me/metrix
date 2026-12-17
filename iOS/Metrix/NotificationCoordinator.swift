@@ -157,7 +157,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         if room.isDirect, !watching { CallRinger.shared.start() }
 
         let content = UNMutableNotificationContent()
-        content.title = room.isDirect ? "\(room.name) is calling" : "Call in \(room.name)"
+        content.title = NotificationPreview.current.callTitle(roomName: room.name, isDirect: room.isDirect)
         content.body = "Open the room to join."
         content.sound = room.isDirect ? nil : .default
         content.threadIdentifier = room.id

@@ -723,7 +723,7 @@ final class AuthenticationService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data("{}".utf8)
         request.timeoutInterval = 10
-        _ = try? await URLSession.shared.data(for: request)
+        _ = try? await URLSession.withoutRedirects.data(for: request)
     }
     #endif
 
