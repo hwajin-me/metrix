@@ -71,9 +71,8 @@ Matrix features. It is not published by Denis Florent Media Group.
    cp Secrets.xcconfig.example Secrets.xcconfig
    ```
 
-2. Mac: open `Metrix.xcodeproj` in Xcode 27 and build the **Metrix** scheme.
-3. iPhone and iPad: `brew install xcodegen`, then
-   `cd iOS && xcodegen generate` and open `iOS/MetrixMobile.xcodeproj`.
+2. Open `Metrix.xcodeproj` in Xcode 27 and build the **Metrix** scheme for the
+   Mac (Apple silicon) or **Metrix iOS** for iPhone and iPad.
 
 The `RelayKit` and `RelayInterface` modules keep Relay's names.
 [CONTRIBUTING.md](CONTRIBUTING.md) covers the tests, a local homeserver for

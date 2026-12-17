@@ -80,15 +80,10 @@ jobs:
       - name: Create Secrets.xcconfig from the template
         run: cp Secrets.xcconfig.example Secrets.xcconfig
 
-      - name: Generate the project
-        run: |
-          brew install xcodegen
-          cd iOS && xcodegen generate --quiet
-
       - name: Build
         run: |
-          xcodebuild -project iOS/MetrixMobile.xcodeproj \
-            -scheme Metrix \
+          xcodebuild -project Metrix.xcodeproj \
+            -scheme 'Metrix iOS' \
             -destination 'generic/platform=iOS' \
             -configuration Debug \
             CODE_SIGNING_ALLOWED=NO \

@@ -36,10 +36,8 @@ version="$(tr -d '[:space:]' < VERSION)"
 build="${BUILD_NUMBER:-$(date -u +%Y%m%d%H%M%S)}"
 [[ "$build" =~ ^[0-9]+$ ]] || { echo "BUILD_NUMBER must be a number" >&2; exit 1; }
 
-command -v xcodegen >/dev/null || { echo "xcodegen is required: brew install xcodegen" >&2; exit 1; }
 out="$PWD/.release/$version-$build"
 [[ ! -e "$out" ]] || { echo "$out exists already; set another BUILD_NUMBER" >&2; exit 1; }
-(cd iOS && xcodegen generate --quiet)
 mkdir -p "$out"
 destination="export"
 ! $upload || destination="upload"
@@ -116,7 +114,7 @@ archive() { # name, then xcodebuild arguments
 
 for target in "${targets[@]}"; do
   case "$target" in
-    ios) archive ios -project iOS/MetrixMobile.xcodeproj -scheme Metrix -destination 'generic/platform=iOS' ;;
+    ios) archive ios -project Metrix.xcodeproj -scheme 'Metrix iOS' -destination 'generic/platform=iOS' ;;
     mac) archive mac -project Metrix.xcodeproj -scheme Metrix -destination 'generic/platform=macOS' ;;
   esac
 done

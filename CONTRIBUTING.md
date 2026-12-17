@@ -29,10 +29,13 @@ Metrix is a native macOS app built with SwiftUI and Xcode.
    <https://developer.apple.com/account>. `Secrets.xcconfig` is gitignored and
    will not be committed.
 
-3. Open `Metrix.xcworkspace` at the repository root in Xcode.
-4. Select **Metrix macOS** for My Mac or **Metrix iOS** for an iPhone or
-   simulator. Build with Cmd+B or run with Cmd+R. Each standalone project
-   retains its **Metrix** scheme for existing scripts.
+3. Open `Metrix.xcodeproj` in Xcode.
+4. Select **Metrix** for My Mac or **Metrix iOS** for an iPhone or simulator.
+   Build with Cmd+B or run with Cmd+R.
+
+Files in `Metrix/` belong to both apps, and those in `iOS/` to the iOS one. A
+new file in `Metrix/` that needs AppKit has to be left out of the **Metrix iOS**
+target, under Target Membership in Xcode's File inspector.
 
 Run the macOS tests with `Cmd+U`, or from the command line:
 

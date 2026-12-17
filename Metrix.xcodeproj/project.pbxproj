@@ -18,6 +18,15 @@
 		3BRK00022FC00002001F0EA1 /* RelayKit.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 3BRK00002FC00000001F0EA1 /* RelayKit.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		DF41154C2F82F7A30028241B /* LiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = 3BLK00022FD10002001F0EA1 /* LiveKit */; };
 		DFDAFCB22FA2C56400A27353 /* LiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = DFDAFCB12FA2C56400A27353 /* LiveKit */; };
+		3C105A00001D0000001F0EA1 /* MatrixRustSDK in Frameworks */ = {isa = PBXBuildFile; productRef = 3C105A00001C0000001F0EA1 /* MatrixRustSDK */; };
+		3C105A0000250000001F0EA1 /* LiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = 3C105A0000240000001F0EA1 /* LiveKit */; };
+		3C105A0000270000001F0EA1 /* MatrixRustSDK in Frameworks */ = {isa = PBXBuildFile; productRef = 3C105A0000260000001F0EA1 /* MatrixRustSDK */; };
+		3C105A0000290000001F0EA1 /* RelayInterface in Frameworks */ = {isa = PBXBuildFile; productRef = 3C105A0000280000001F0EA1 /* RelayInterface */; };
+		3C105A00002B0000001F0EA1 /* OpusCodec in Frameworks */ = {isa = PBXBuildFile; productRef = 3C105A00002A0000001F0EA1 /* OpusCodec */; };
+		3C105A00002C0000001F0EA1 /* RelayKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3BRK00002FC00000001F0EA1 /* RelayKit.framework */; };
+		3C105A0000360000001F0EA1 /* RelayKit.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 3BRK00002FC00000001F0EA1 /* RelayKit.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		3C105A0000380000001F0EA1 /* MetrixShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 3C105A0000080000001F0EA1 /* MetrixShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		3C105A0000390000001F0EA1 /* MetrixNotifications.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 3C105A0000090000001F0EA1 /* MetrixNotifications.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -41,6 +50,27 @@
 			proxyType = 1;
 			remoteGlobalIDString = 3BRK00102FC00010001F0EA1;
 			remoteInfo = RelayKit;
+		};
+		3C105A0000300000001F0EA1 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 3B4AFD812F638A35001F0EA1 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 3BRK00102FC00010001F0EA1;
+			remoteInfo = RelayKit;
+		};
+		3C105A0000320000001F0EA1 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 3B4AFD812F638A35001F0EA1 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 3C105A0000020000001F0EA1;
+			remoteInfo = MetrixShare;
+		};
+		3C105A0000340000001F0EA1 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 3B4AFD812F638A35001F0EA1 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 3C105A0000030000001F0EA1;
+			remoteInfo = MetrixNotifications;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -67,6 +97,29 @@
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		3C105A0000370000001F0EA1 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				3C105A0000360000001F0EA1 /* RelayKit.framework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3C105A00003A0000001F0EA1 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				3C105A0000380000001F0EA1 /* MetrixShare.appex in Embed Foundation Extensions */,
+				3C105A0000390000001F0EA1 /* MetrixNotifications.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -77,6 +130,9 @@
 		3BAE76A72F6A43BA000EC1E6 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		3BRK00002FC00000001F0EA1 /* RelayKit.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = RelayKit.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		3BSEC0012FEF0001001F0EA1 /* Secrets.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Secrets.xcconfig; sourceTree = "<group>"; };
+		3C105A0000070000001F0EA1 /* Metrix.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Metrix.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		3C105A0000080000001F0EA1 /* MetrixShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MetrixShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		3C105A0000090000001F0EA1 /* MetrixNotifications.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MetrixNotifications.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -101,6 +157,83 @@
 			);
 			target = 3B4AFD882F638A35001F0EA1 /* Metrix */;
 		};
+		3C105A00000A0000001F0EA1 /* Exceptions for "Metrix" folder in "Metrix iOS" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 3C105A0000010000001F0EA1 /* Metrix iOS */;
+		};
+		3C105A00000B0000001F0EA1 /* Exceptions for "MetrixShare" folder in "MetrixShare" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 3C105A0000020000001F0EA1 /* MetrixShare */;
+		};
+		3C105A00000C0000001F0EA1 /* Exceptions for "MetrixNotifications" folder in "MetrixNotifications" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 3C105A0000030000001F0EA1 /* MetrixNotifications */;
+		};
+		3C105A00000D0000001F0EA1 /* Exceptions for "Metrix" folder in "Metrix iOS" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+				MetrixMacApp.swift,
+				PrivacyInfo.xcprivacy,
+				Resources/Metrix.help,
+				Utilities/LiquidGlass.swift,
+				Views/ActivityLog/ActivityLogView.swift,
+				Views/Compose/ComposeTextView.swift,
+				Views/Compose/PasteHandler.swift,
+				Views/MainView.swift,
+				Views/Media/AnimatedImageView.swift,
+				Views/Media/MediaViewer.swift,
+				Views/Message/MessageTextContent.swift,
+				Views/Message/MessageTextView.swift,
+				Views/Settings/SettingsView.swift,
+				Views/Timeline/PreviewTimeline.swift,
+				Views/Timeline/TimelineTableView.swift,
+				Views/Timeline/TimelineTableViewRepresentable.swift,
+			);
+			target = 3C105A0000010000001F0EA1 /* Metrix iOS */;
+		};
+		3C105A00000E0000001F0EA1 /* Exceptions for "Metrix" folder in "MetrixShare" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Utilities/StableNameColor.swift,
+			);
+			target = 3C105A0000020000001F0EA1 /* MetrixShare */;
+		};
+		3C105A00000F0000001F0EA1 /* Exceptions for "Metrix" folder in "MetrixNotifications" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Models/NotificationPreview.swift,
+			);
+			target = 3C105A0000030000001F0EA1 /* MetrixNotifications */;
+		};
+		3C105A0000100000001F0EA1 /* Exceptions for "RelayKit" folder in "MetrixNotifications" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Core/AppGroup.swift,
+				Core/StoreLocation.swift,
+				Core/StoredSession.swift,
+				Core/UnreadBadge.swift,
+				Services/KeychainService.swift,
+			);
+			target = 3C105A0000030000001F0EA1 /* MetrixNotifications */;
+		};
+		3C105A0000110000001F0EA1 /* Exceptions for "MetrixShareExtension" folder in "MetrixShare" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+				ShareViewController.swift,
+			);
+			target = 3C105A0000020000001F0EA1 /* MetrixShare */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -113,6 +246,7 @@
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
 				3B3B82D62FC69C65008DCEDC /* Exceptions for "MetrixShareExtension" folder in "MetrixShareExtension" target */,
+				3C105A0000110000001F0EA1 /* Exceptions for "MetrixShareExtension" folder in "MetrixShare" target */,
 			);
 			path = MetrixShareExtension;
 			sourceTree = "<group>";
@@ -122,13 +256,43 @@
 			exceptions = (
 				3BDCC1512F6E468200BA8E23 /* Exceptions for "Metrix" folder in "Metrix" target */,
 				3B8799742FE9B96600349DE3 /* Exceptions for "Metrix" folder in "MetrixShareExtension" target */,
+				3C105A00000D0000001F0EA1 /* Exceptions for "Metrix" folder in "Metrix iOS" target */,
+				3C105A00000E0000001F0EA1 /* Exceptions for "Metrix" folder in "MetrixShare" target */,
+				3C105A00000F0000001F0EA1 /* Exceptions for "Metrix" folder in "MetrixNotifications" target */,
 			);
 			path = Metrix;
 			sourceTree = "<group>";
 		};
 		3BRK00112FC00011001F0EA1 /* RelayKit */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				3C105A0000100000001F0EA1 /* Exceptions for "RelayKit" folder in "MetrixNotifications" target */,
+			);
 			path = RelayKit;
+			sourceTree = "<group>";
+		};
+		3C105A0000040000001F0EA1 /* Metrix */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				3C105A00000A0000001F0EA1 /* Exceptions for "Metrix" folder in "Metrix iOS" target */,
+			);
+			path = Metrix;
+			sourceTree = "<group>";
+		};
+		3C105A0000050000001F0EA1 /* MetrixShare */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				3C105A00000B0000001F0EA1 /* Exceptions for "MetrixShare" folder in "MetrixShare" target */,
+			);
+			path = MetrixShare;
+			sourceTree = "<group>";
+		};
+		3C105A0000060000001F0EA1 /* MetrixNotifications */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				3C105A00000C0000001F0EA1 /* Exceptions for "MetrixNotifications" folder in "MetrixNotifications" target */,
+			);
+			path = MetrixNotifications;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -171,6 +335,33 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		3C105A0000170000001F0EA1 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3C105A00001F0000001F0EA1 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3C105A00001D0000001F0EA1 /* MatrixRustSDK in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3C105A00002E0000001F0EA1 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3C105A0000250000001F0EA1 /* LiveKit in Frameworks */,
+				3C105A0000270000001F0EA1 /* MatrixRustSDK in Frameworks */,
+				3C105A0000290000001F0EA1 /* RelayInterface in Frameworks */,
+				3C105A00002B0000001F0EA1 /* OpusCodec in Frameworks */,
+				3C105A00002C0000001F0EA1 /* RelayKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -180,6 +371,7 @@
 				3BSEC0012FEF0001001F0EA1 /* Secrets.xcconfig */,
 				3BAE76A72F6A43BA000EC1E6 /* README.md */,
 				3B4AFD8B2F638A35001F0EA1 /* Metrix */,
+				3C105A0000120000001F0EA1 /* iOS */,
 				3BRK00112FC00011001F0EA1 /* RelayKit */,
 				3B11E0892F9A3F600051F7B3 /* MetrixTests */,
 				3B3B82CF2FC69B60008DCEDC /* MetrixShareExtension */,
@@ -195,6 +387,9 @@
 				3BRK00002FC00000001F0EA1 /* RelayKit.framework */,
 				3B11E0882F9A3F600051F7B3 /* MetrixTests.xctest */,
 				3B3B82B82FC69A9F008DCEDC /* MetrixShareExtension.appex */,
+				3C105A0000070000001F0EA1 /* Metrix.app */,
+				3C105A0000080000001F0EA1 /* MetrixShare.appex */,
+				3C105A0000090000001F0EA1 /* MetrixNotifications.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -205,6 +400,16 @@
 				3B3B82D42FC69C2F008DCEDC /* Intents.framework */,
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		3C105A0000120000001F0EA1 /* iOS */ = {
+			isa = PBXGroup;
+			children = (
+				3C105A0000040000001F0EA1 /* Metrix */,
+				3C105A0000050000001F0EA1 /* MetrixShare */,
+				3C105A0000060000001F0EA1 /* MetrixNotifications */,
+			);
+			path = iOS;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -322,6 +527,84 @@
 			productReference = 3BRK00002FC00000001F0EA1 /* RelayKit.framework */;
 			productType = "com.apple.product-type.framework";
 		};
+		3C105A0000020000001F0EA1 /* MetrixShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3C105A0000150000001F0EA1 /* Build configuration list for PBXNativeTarget "MetrixShare" */;
+			buildPhases = (
+				3C105A0000160000001F0EA1 /* Sources */,
+				3C105A0000170000001F0EA1 /* Frameworks */,
+				3C105A0000180000001F0EA1 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				3C105A0000050000001F0EA1 /* MetrixShare */,
+				3B3B82CF2FC69B60008DCEDC /* MetrixShareExtension */,
+			);
+			name = MetrixShare;
+			packageProductDependencies = (
+			);
+			productName = MetrixShare;
+			productReference = 3C105A0000080000001F0EA1 /* MetrixShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		3C105A0000030000001F0EA1 /* MetrixNotifications */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3C105A00001B0000001F0EA1 /* Build configuration list for PBXNativeTarget "MetrixNotifications" */;
+			buildPhases = (
+				3C105A00001E0000001F0EA1 /* Sources */,
+				3C105A00001F0000001F0EA1 /* Frameworks */,
+				3C105A0000200000001F0EA1 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				3C105A0000060000001F0EA1 /* MetrixNotifications */,
+			);
+			name = MetrixNotifications;
+			packageProductDependencies = (
+				3C105A00001C0000001F0EA1 /* MatrixRustSDK */,
+			);
+			productName = MetrixNotifications;
+			productReference = 3C105A0000090000001F0EA1 /* MetrixNotifications.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		3C105A0000010000001F0EA1 /* Metrix iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3C105A0000230000001F0EA1 /* Build configuration list for PBXNativeTarget "Metrix iOS" */;
+			buildPhases = (
+				3C105A00002D0000001F0EA1 /* Sources */,
+				3C105A00002E0000001F0EA1 /* Frameworks */,
+				3C105A00002F0000001F0EA1 /* Resources */,
+				3C105A0000370000001F0EA1 /* Embed Frameworks */,
+				3C105A00003A0000001F0EA1 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				3C105A0000310000001F0EA1 /* PBXTargetDependency */,
+				3C105A0000330000001F0EA1 /* PBXTargetDependency */,
+				3C105A0000350000001F0EA1 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				3C105A0000040000001F0EA1 /* Metrix */,
+				3B4AFD8B2F638A35001F0EA1 /* Metrix */,
+			);
+			name = "Metrix iOS";
+			packageProductDependencies = (
+				3C105A0000240000001F0EA1 /* LiveKit */,
+				3C105A0000260000001F0EA1 /* MatrixRustSDK */,
+				3C105A0000280000001F0EA1 /* RelayInterface */,
+				3C105A00002A0000001F0EA1 /* OpusCodec */,
+			);
+			productName = "Metrix iOS";
+			productReference = 3C105A0000070000001F0EA1 /* Metrix.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -368,6 +651,9 @@
 			projectRoot = "";
 			targets = (
 				3B4AFD882F638A35001F0EA1 /* Metrix */,
+				3C105A0000010000001F0EA1 /* Metrix iOS */,
+				3C105A0000020000001F0EA1 /* MetrixShare */,
+				3C105A0000030000001F0EA1 /* MetrixNotifications */,
 				3BRK00102FC00010001F0EA1 /* RelayKit */,
 				3B11E0872F9A3F600051F7B3 /* MetrixTests */,
 				3B3B82B72FC69A9F008DCEDC /* MetrixShareExtension */,
@@ -398,6 +684,27 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		3BRK00152FC00015001F0EA1 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3C105A0000180000001F0EA1 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3C105A0000200000001F0EA1 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3C105A00002F0000001F0EA1 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -460,6 +767,27 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		3C105A0000160000001F0EA1 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3C105A00001E0000001F0EA1 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3C105A00002D0000001F0EA1 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -477,6 +805,21 @@
 			isa = PBXTargetDependency;
 			target = 3BRK00102FC00010001F0EA1 /* RelayKit */;
 			targetProxy = 3BRK00032FC00003001F0EA1 /* PBXContainerItemProxy */;
+		};
+		3C105A0000310000001F0EA1 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 3BRK00102FC00010001F0EA1 /* RelayKit */;
+			targetProxy = 3C105A0000300000001F0EA1 /* PBXContainerItemProxy */;
+		};
+		3C105A0000330000001F0EA1 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 3C105A0000020000001F0EA1 /* MetrixShare */;
+			targetProxy = 3C105A0000320000001F0EA1 /* PBXContainerItemProxy */;
+		};
+		3C105A0000350000001F0EA1 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 3C105A0000030000001F0EA1 /* MetrixNotifications */;
+			targetProxy = 3C105A0000340000001F0EA1 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -633,6 +976,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.5;
 				MARKETING_VERSION = 1.0.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
@@ -697,6 +1041,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				MACOSX_DEPLOYMENT_TARGET = 26.5;
 				MARKETING_VERSION = 1.0.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
@@ -821,14 +1166,23 @@
 					"@executable_path/../Frameworks",
 					"@loader_path/Frameworks",
 				);
+				"LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]" = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
 				MODULE_VERIFIER_SUPPORTED_LANGUAGE_STANDARDS = "gnu17 gnu++20";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).RelayKit";
 				PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";
+				SDKROOT = auto;
 				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Debug;
 		};
@@ -852,14 +1206,183 @@
 					"@executable_path/../Frameworks",
 					"@loader_path/Frameworks",
 				);
+				"LD_RUNPATH_SEARCH_PATHS[sdk=iphone*]" = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
 				MODULE_VERIFIER_SUPPORTED_LANGUAGE_STANDARDS = "gnu17 gnu++20";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).RelayKit";
 				PRODUCT_NAME = "$(TARGET_NAME:c99extidentifier)";
+				SDKROOT = auto;
 				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		3C105A0000130000001F0EA1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = iOS/MetrixShare/MetrixShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = iOS/MetrixShare/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).ShareExtension";
+				PRODUCT_NAME = MetrixShare;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		3C105A0000140000001F0EA1 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = iOS/MetrixShare/MetrixShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = iOS/MetrixShare/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).ShareExtension";
+				PRODUCT_NAME = MetrixShare;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		3C105A0000190000001F0EA1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = iOS/MetrixNotifications/MetrixNotifications.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = iOS/MetrixNotifications/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).NotificationService";
+				PRODUCT_NAME = MetrixNotifications;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		3C105A00001A0000001F0EA1 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = iOS/MetrixNotifications/MetrixNotifications.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = iOS/MetrixNotifications/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).NotificationService";
+				PRODUCT_NAME = MetrixNotifications;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		3C105A0000210000001F0EA1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = iOS/Metrix/Metrix.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = iOS/Metrix/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX)";
+				PRODUCT_MODULE_NAME = MetrixMobile;
+				PRODUCT_NAME = Metrix;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		3C105A0000220000001F0EA1 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = iOS/Metrix/Metrix.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = iOS/Metrix/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX)";
+				PRODUCT_MODULE_NAME = MetrixMobile;
+				PRODUCT_NAME = Metrix;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -907,6 +1430,33 @@
 			buildConfigurations = (
 				3BRK00212FC00021001F0EA1 /* Debug */,
 				3BRK00222FC00022001F0EA1 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		3C105A0000150000001F0EA1 /* Build configuration list for PBXNativeTarget "MetrixShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3C105A0000130000001F0EA1 /* Debug */,
+				3C105A0000140000001F0EA1 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		3C105A00001B0000001F0EA1 /* Build configuration list for PBXNativeTarget "MetrixNotifications" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3C105A0000190000001F0EA1 /* Debug */,
+				3C105A00001A0000001F0EA1 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		3C105A0000230000001F0EA1 /* Build configuration list for PBXNativeTarget "Metrix iOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3C105A0000210000001F0EA1 /* Debug */,
+				3C105A0000220000001F0EA1 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -974,6 +1524,29 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 3BLK00032FD10003001F0EA1 /* XCRemoteSwiftPackageReference "client-sdk-swift" */;
 			productName = LiveKit;
+		};
+		3C105A00001C0000001F0EA1 /* MatrixRustSDK */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 3BMRST032FB10003001F0EA1 /* XCRemoteSwiftPackageReference "matrix-rust-components-swift" */;
+			productName = MatrixRustSDK;
+		};
+		3C105A0000240000001F0EA1 /* LiveKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 3BLK00032FD10003001F0EA1 /* XCRemoteSwiftPackageReference "client-sdk-swift" */;
+			productName = LiveKit;
+		};
+		3C105A0000260000001F0EA1 /* MatrixRustSDK */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 3BMRST032FB10003001F0EA1 /* XCRemoteSwiftPackageReference "matrix-rust-components-swift" */;
+			productName = MatrixRustSDK;
+		};
+		3C105A0000280000001F0EA1 /* RelayInterface */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RelayInterface;
+		};
+		3C105A00002A0000001F0EA1 /* OpusCodec */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = OpusCodec;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

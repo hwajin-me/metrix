@@ -25,10 +25,14 @@ extension MatrixServiceProtocol {
     /// - Returns: The room's ID, as a link may name it by an alias.
     func joinAndWait(_ room: DirectoryRoom) async throws -> String {
         let id = try await joinRoom(idOrAlias: room.alias ?? room.roomId, via: room.via)
-        for _ in 0..<50 where knownRoom(id) == nil && !Task.isCancelled {
+        await waitForRoom(id, seconds: 5)
+        return id
+    }
+
+    func waitForRoom(_ id: String, seconds: Int) async {
+        for _ in 0..<(seconds * 10) where knownRoom(id) == nil && !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        return id
     }
 }
 
@@ -37,6 +41,14 @@ extension DirectoryRoom {
     init(link: MatrixURI) {
         let name = link.identifier
         self.init(roomId: name, alias: name.hasPrefix("#") ? name : nil, via: link.via)
+    }
+}
+
+extension MatrixURI {
+    /// The same link once its room is joined, and known by `roomId`.
+    func joined(as roomId: String) -> MatrixURI {
+        if case .event(_, let eventId, _) = self { return .event(roomId: roomId, eventId: eventId, via: []) }
+        return .roomId(id: roomId, via: [])
     }
 }
 
