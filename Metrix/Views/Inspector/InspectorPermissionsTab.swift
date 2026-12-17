@@ -29,6 +29,7 @@ struct InspectorPermissionsTab: View {
 
     @State private var settings: RoomPowerLevelSettings?
     @State private var isSaving = false
+    @State private var saveFailure: String?
     @State private var hasPopulated = false
 
     var body: some View {
@@ -41,6 +42,11 @@ struct InspectorPermissionsTab: View {
             }
         }
         .disabled(isSaving)
+        .alert("Couldn't Save", isPresented: Binding(get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(saveFailure ?? "")
+        }
         .onChange(of: viewModel.isLoading) {
             populateFromDetails()
         }
@@ -257,7 +263,13 @@ struct InspectorPermissionsTab: View {
         isSaving = true
         Task {
             defer { isSaving = false }
-            try? await viewModel.updatePowerLevelSettings(updated)
+            do {
+                try await viewModel.updatePowerLevelSettings(updated)
+            } catch {
+                // Not applied: the room has what it had.
+                if settings == updated { settings = current }
+                saveFailure = error.readableDescription
+            }
         }
     }
 }

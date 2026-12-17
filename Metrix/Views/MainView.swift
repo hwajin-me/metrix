@@ -83,6 +83,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
     }
 
     @State private var showQuickSwitch = false
+    @State private var quickSwitchShowsRecent = false
 
     var body: some View {
         navigationContent
@@ -94,8 +95,19 @@ struct MainView: View { // swiftlint:disable:this type_body_length
         .onChange(of: appActions.showQuickSwitch) { _, shouldShow in
             if shouldShow {
                 appActions.showQuickSwitch = false
+                quickSwitchShowsRecent = false
                 showQuickSwitch = true
             }
+        }
+        .onChange(of: appActions.showRecentRooms) { _, shouldShow in
+            // Open already, the switcher takes this itself, as a step on.
+            guard shouldShow, !showQuickSwitch else { return }
+            appActions.showRecentRooms = false
+            quickSwitchShowsRecent = true
+            showQuickSwitch = true
+        }
+        .onChange(of: selectedRoomId, initial: true) { _, roomId in
+            if let roomId { RecentRooms.note(roomId, account: matrixService.userId()) }
         }
         // Also on appearing: a share or a notification can ask for a room
         // before this window is there.
@@ -116,7 +128,8 @@ struct MainView: View { // swiftlint:disable:this type_body_length
             VStack {
                 QuickRoomSwitchView(
                     selectedRoomId: $selectedRoomId,
-                    isPresented: $showQuickSwitch
+                    isPresented: $showQuickSwitch,
+                    showsRecent: quickSwitchShowsRecent
                 )
                 .padding(.top, 80)
                 Spacer()
@@ -316,11 +329,14 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                     selectedRoomId: $selectedRoomId,
                     onLoadMoreMessages: loadMoreMessageResults,
                     onMessageSelected: { roomId, eventId in
+                        // Going to the result, not back to where the search began.
+                        searchModel.previousSelectedRoomId = nil
                         searchModel.dismiss()
                         isSearchFocused = false
                         selectedRoomId = roomId
                         Task {
                             try? await Task.sleep(for: .milliseconds(300))
+                            guard selectedRoomId == roomId else { return }
                             focusedMessageId = eventId
                         }
                     }
@@ -333,6 +349,9 @@ struct MainView: View { // swiftlint:disable:this type_body_length
             }
         }
         .environment(\.hasSpaceRail, !matrixService.spaces.isEmpty)
+        // A row swiped aside slides out of the list's own column: without
+        // this it would show through between the spaces.
+        .clipShape(LeadingInset(inset: matrixService.spaces.isEmpty ? 0 : SpaceRail.width))
         .safeAreaInset(edge: .leading, spacing: 0) {
             if !matrixService.spaces.isEmpty {
                 spaceRailView
@@ -389,6 +408,8 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                         self.openThreadRootId = nil
                         showingInspector = false
                     }
+                    // Another thread is another panel: its timeline starts over.
+                    .id(openThreadRootId)
                     .inspectorColumnWidth(min: 320, ideal: 420, max: 600)
                 } else {
                     inspectorPanel(roomId: selectedRoomId)
@@ -942,6 +963,15 @@ private struct ToolbarRoomLabel: View {
             }
         }
         .contentShape(.capsule)
+    }
+}
+
+/// A rectangle without a strip along its leading edge.
+nonisolated private struct LeadingInset: Shape {
+    let inset: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX + inset, y: rect.minY, width: max(0, rect.width - inset), height: rect.height))
     }
 }
 

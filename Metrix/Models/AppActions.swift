@@ -33,6 +33,9 @@ final class AppActions {
     /// takes it and clears it.
     var pendingRoomId: String?
     var showQuickSwitch = false
+    /// Opens the switcher on the conversations opened last (⌘E). Set again
+    /// while it is open, it moves on to the next one.
+    var showRecentRooms = false
     /// Requests to move the selection in the sidebar: incremented for the
     /// next conversation, decremented for the previous one.
     var roomStep = 0

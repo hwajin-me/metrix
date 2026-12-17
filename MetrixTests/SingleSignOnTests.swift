@@ -102,7 +102,7 @@ struct RedTeamFixTests {
     }
 
     @Test func bridgesAreTrustedOneServerAtATime() {
-        let server = "redteam-\(UUID().uuidString).example"
+        let server = "redteam-\(UUID().uuidString.lowercased()).example"
         defer { UserDefaults.standard.removeObject(forKey: ContactLinks.trustsBridgesKey + "." + server) }
         #expect(!ContactLinks.trustsBridges(on: server))
         ContactLinks.setTrustsBridges(true, on: server.uppercased())
@@ -111,5 +111,31 @@ struct RedTeamFixTests {
         #expect(!ContactLinks.trustsBridges(on: nil))
         #expect(ContactLinks.isBridged("@imessage_8210:\(server)", ownServer: server))
         #expect(!ContactLinks.isBridged("@imessage_8210:evil.example", ownServer: server))
+    }
+}
+
+@MainActor
+struct RoomShortcutTests {
+    @Test func theLastOpenedConversationComesFirst() {
+        #expect(RecentRooms.moved("b", toFrontOf: ["a", "b", "c"]) == ["b", "a", "c"])
+        #expect(RecentRooms.moved("d", toFrontOf: []) == ["d"])
+        let many = (0..<40).map(String.init)
+        #expect(RecentRooms.moved("x", toFrontOf: many).count == RecentRooms.limit)
+    }
+
+    @Test func recentAndHiddenRoomsBelongToTheirAccount() throws {
+        let defaults = try #require(UserDefaults(suiteName: "RoomShortcutTests-\(UUID().uuidString)"))
+        RecentRooms.note("!a", account: "@one:x", defaults: defaults)
+        RecentRooms.note("!b", account: "@one:x", defaults: defaults)
+        #expect(RecentRooms.ids(account: "@one:x", defaults: defaults) == ["!b", "!a"])
+        #expect(RecentRooms.ids(account: "@two:x", defaults: defaults).isEmpty)
+        #expect(RecentRooms.ids(account: nil, defaults: defaults).isEmpty)
+
+        let hidden = HiddenRooms(defaults: defaults)
+        hidden.set("!a", hidden: true, account: "@one:x")
+        #expect(hidden.isHidden("!a", account: "@one:x"))
+        #expect(!hidden.isHidden("!a", account: "@two:x"))
+        hidden.set("!a", hidden: false, account: "@one:x")
+        #expect(!hidden.isHidden("!a", account: "@one:x"))
     }
 }

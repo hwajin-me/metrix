@@ -65,6 +65,8 @@ final class RoomListManager {
 
     /// Internal room entries that wrap SDK `Room` objects and manage `subscribeToRoomInfoUpdates`.
     private var roomEntries: [RoomEntry] = []
+    /// Rooms just left, and until when each is kept out of the list.
+    @ObservationIgnored private var departedRooms: [String: Date] = [:]
 
     /// Debounce task for re-sorting after room info updates.
     private var resortTask: Task<Void, Never>?
@@ -223,6 +225,7 @@ final class RoomListManager {
         serviceStateHandle = nil
         roomListService = nil
         roomEntries = []
+        departedRooms = [:]
         rooms = []
         hasLoadedRooms = false
         roomListServiceState = nil
@@ -250,17 +253,31 @@ final class RoomListManager {
         }
     }
 
+    private func hasDeparted(_ roomId: String) -> Bool {
+        departedRooms[roomId].map { $0 > .now } ?? false
+    }
+
     private func makeEntry(room: Room) -> RoomEntry {
-        RoomEntry(
+        let entry = RoomEntry(
             room: room,
             activityLog: activityLog,
             onInfoUpdated: { [weak self] in self?.scheduleResort() },
-            onNotificationEvent: { [weak self] event in self?.onNotificationEvent?(event) },
-            onCallStarted: { [weak self] roomId in self?.onCallStarted?(roomId) },
+            // A room just left is still in the list the SDK keeps, and may
+            // still report: neither its messages nor its calls are announced.
+            onNotificationEvent: { [weak self] event in
+                guard let self, !self.hasDeparted(event.roomId) else { return }
+                self.onNotificationEvent?(event)
+            },
+            onCallStarted: { [weak self] roomId in
+                guard let self, !self.hasDeparted(roomId) else { return }
+                self.onCallStarted?(roomId)
+            },
             highlightContextProvider: { [weak self] in
                 (userId: self?.currentUserId, keywords: self?.notificationKeywords ?? [])
             }
         )
+        entry.onReturned = { [weak self] in self?.roomJoined(id: $0) }
+        return entry
     }
 
     // swiftlint:disable:next function_body_length cyclomatic_complexity
@@ -396,7 +413,14 @@ final class RoomListManager {
         // lastMessageTimestamp when available, but this baseline order
         // ensures rooms without cached event data still appear in a
         // sensible position rather than being pushed to the bottom.
-        rooms = roomEntries.map(\.summary)
+        // Rooms just left are kept out until the SDK takes them out itself.
+        // Its diffs name positions in `roomEntries`, so that array is never
+        // changed from here: a room removed by hand would shift every
+        // position after it, and the SDK's own removal would then take the
+        // wrong room.
+        let present = Set(roomEntries.map(\.id))
+        departedRooms = departedRooms.filter { present.contains($0.key) && $0.value > .now }
+        rooms = roomEntries.filter { departedRooms[$0.id] == nil }.map(\.summary)
         let roomCount = rooms.count
         PerformanceSignposts.roomList.endInterval(
             PerformanceSignposts.RoomListName.rebuildSummaries,
@@ -414,8 +438,16 @@ final class RoomListManager {
     ///
     /// The SDK will eventually deliver a diff that removes these rooms, but
     /// calling this immediately after `Room.leave()` avoids a visible delay.
+    /// Shows a room again that was left moments ago and is joined anew.
+    func roomJoined(id: String) {
+        guard departedRooms.removeValue(forKey: id) != nil else { return }
+        rebuildRoomSummaries()
+    }
+
     func removeRooms(ids: Set<String>) {
-        roomEntries.removeAll { ids.contains($0.summary.id) }
+        // Not for good: if the leave did not take after all, the room shows again.
+        let until = Date.now.addingTimeInterval(30)
+        for id in ids { departedRooms[id] = until }
         rebuildRoomSummaries()
     }
 }
@@ -440,14 +472,33 @@ private final class RoomEntry: Identifiable {
 
     @ObservationIgnored private var onNotificationEvent: ((RoomNotificationEvent) -> Void)?
     @ObservationIgnored private var onCallStarted: ((String) -> Void)?
+    /// Told when a room that had been left has the user in it again.
+    @ObservationIgnored var onReturned: ((String) -> Void)?
+    @ObservationIgnored private var hasBeenOut = false
     @ObservationIgnored private var highlightContextProvider: (() -> (userId: String?, keywords: [String]))?
     /// The timestamp (ms) of the last event we fired a notification for.
     @ObservationIgnored private var lastNotifiedEventTimestamp: UInt64 = 0
     @ObservationIgnored private var hasReceivedInitialInfo = false
+    /// Counts the room references this entry has had.
+    @ObservationIgnored private var roomGeneration = 0
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    /// Counts the fetches of the latest event, so that one overtaken by a
+    /// later fetch does not put its older answer back.
+    @ObservationIgnored private var latestEventGeneration = 0
+    /// Whether a fetch of the latest event that has not applied its answer
+    /// yet was to check it for a notification.
+    @ObservationIgnored private var owesNotificationCheck = false
+    /// Whether a fetch has set what the latest event was, be it none.
+    @ObservationIgnored private var hasLatestEventBaseline = false
+    /// The events seen so far at ``lastNotifiedEventTimestamp``: more than
+    /// one may carry it, and an earlier of them shows again as the latest
+    /// when a later one is removed.
+    @ObservationIgnored private var eventKeysAtLastTimestamp: Set<String> = []
 
     deinit {
         roomInfoHandle?.cancel()
         listenerTask?.cancel()
+        refreshTask?.cancel()
     }
 
     init(
@@ -470,10 +521,13 @@ private final class RoomEntry: Identifiable {
             name: room.displayName() ?? room.id()
         )
 
-        // Fetch initial room info and start listening
-        Task { [weak self] in
+        // Fetch initial room info and start listening. Tracked like every
+        // later refresh, so that one for a newer reference replaces it.
+        let generation = roomGeneration
+        refreshTask = Task { [weak self] in
             guard let self else { return }
-            await self.fetchAndApplyRoomInfo()
+            await self.fetchAndApplyRoomInfo(generation: generation)
+            guard generation == self.roomGeneration, !Task.isCancelled else { return }
             self.listenToRoomInfo()
         }
     }
@@ -484,22 +538,29 @@ private final class RoomEntry: Identifiable {
         room = newRoom
         listenerTask?.cancel()
         roomInfoHandle = nil
+        // An earlier refresh still under way is for a reference now replaced.
+        refreshTask?.cancel()
+        roomGeneration &+= 1
+        let generation = roomGeneration
 
         // The SDK hands over a new reference when the room changes, a new
         // message included. Once the entry has its baseline, that message
         // must be checked for a notification, not taken as the baseline.
-        let hasBaseline = hasReceivedInitialInfo
+        let hasBaseline = hasLatestEventBaseline
 
         // Re-fetch info and re-subscribe on the new room reference
-        Task { [weak self] in
+        refreshTask = Task { [weak self] in
             guard let self else { return }
-            await self.fetchAndApplyRoomInfo(checkNotification: hasBaseline)
+            await self.fetchAndApplyRoomInfo(checkNotification: hasBaseline, generation: generation)
+            guard generation == self.roomGeneration, !Task.isCancelled else { return }
             self.listenToRoomInfo()
         }
     }
 
-    private func fetchAndApplyRoomInfo(checkNotification: Bool = false) async {
+    private func fetchAndApplyRoomInfo(checkNotification: Bool = false, generation: Int? = nil) async {
         guard let info = try? await room.roomInfo() else { return }
+        // Answered for a reference since replaced: its counts are older.
+        if let generation, generation != roomGeneration { return }
         applyRoomInfo(info, isInitialFetch: true)
         // Await the latest event inline so the timestamp and preview are
         // populated before we trigger the first resort.  This avoids the
@@ -509,6 +570,10 @@ private final class RoomEntry: Identifiable {
     }
 
     private func listenToRoomInfo() {
+        // One subscription at a time: an earlier one would go on applying
+        // what an old reference reports.
+        listenerTask?.cancel()
+        roomInfoHandle?.cancel()
         let (stream, continuation) = AsyncStream<RoomInfo>.makeStream()
         let listener = SDKListener<RoomInfo> { info in
             continuation.yield(info)
@@ -527,6 +592,14 @@ private final class RoomEntry: Identifiable {
     @ObservationIgnored private var confirmedClearing: Date?
 
     private func applyRoomInfo(_ info: RoomInfo, isInitialFetch: Bool = false) {
+        // Left, then in again by another device or the server: told apart
+        // from a report made before the leave took effect by having been out.
+        if info.membership == .left || info.membership == .banned {
+            hasBeenOut = true
+        } else if hasBeenOut {
+            hasBeenOut = false
+            onReturned?(id)
+        }
         let previousNotifications = summary.notificationCount
         summary.name = info.displayName ?? room.displayName() ?? id
         summary.topic = info.topic
@@ -693,6 +766,14 @@ private final class RoomEntry: Identifiable {
     /// is available before the first sort) and from a detached Task during
     /// live room info updates.
     private func fetchAndApplyLatestEvent(checkNotification: Bool) async {
+        latestEventGeneration &+= 1
+        let generation = latestEventGeneration
+        // A fetch that overtakes one still under way answers for it too:
+        // what that one was to check for a notification, this one checks.
+        // Before any fetch has set what the latest event was, there is
+        // nothing to tell a new message by: an old one would be announced.
+        let checkNotification = hasLatestEventBaseline && (checkNotification || owesNotificationCheck)
+        owesNotificationCheck = checkNotification
         var latest = await room.latestEvent()
         var eventInfo = Self.extractEventInfo(from: latest)
 
@@ -723,6 +804,11 @@ private final class RoomEntry: Identifiable {
             author = name
         }
 
+        // A fetch begun after this one has the newer answer, or will have.
+        guard generation == latestEventGeneration else { return }
+        owesNotificationCheck = false
+        hasLatestEventBaseline = true
+
         // Update message preview for the room list.
         summary.lastAuthor = author
         summary.lastMessage = preview.text
@@ -732,14 +818,24 @@ private final class RoomEntry: Identifiable {
         guard let eventInfo else { return }
 
         // On the first info fetch, just record the baseline.
+        // Two messages may carry the same millisecond: then who sent what
+        // tells them apart.
+        let eventKey = "\(eventInfo.senderId ?? "")|\(eventInfo.body ?? "")"
         guard checkNotification else {
             lastNotifiedEventTimestamp = eventInfo.timestamp
+            eventKeysAtLastTimestamp = [eventKey]
             return
         }
 
-        // Only process events we haven't seen before.
-        guard eventInfo.timestamp > lastNotifiedEventTimestamp else { return }
+        // Only process events we haven't seen before. One with an earlier
+        // timestamp is not taken for new: it is what shows again when the
+        // latest message is removed.
+        guard eventInfo.timestamp > lastNotifiedEventTimestamp
+            || (eventInfo.timestamp == lastNotifiedEventTimestamp && !eventKeysAtLastTimestamp.contains(eventKey))
+        else { return }
+        if eventInfo.timestamp > lastNotifiedEventTimestamp { eventKeysAtLastTimestamp = [] }
         lastNotifiedEventTimestamp = eventInfo.timestamp
+        eventKeysAtLastTimestamp.insert(eventKey)
 
         // Only notify for actual messages, not state events
         // (joins, name changes, topic changes, etc.).

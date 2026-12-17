@@ -251,3 +251,65 @@ struct ContactSuggestionsSection: View {
         }
     }
 }
+
+/// Chooses the contact a conversation belongs to by hand, whatever its
+/// name looks like.
+struct ContactPickerSheet: View {
+    let room: RoomSummary
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.matrixService) private var matrixService
+    @State private var query = ""
+
+    var body: some View {
+        let people = ContactsDirectory.shared.people()
+        let term = query.trimmingCharacters(in: .whitespaces)
+        let matching = term.isEmpty ? people : people.filter { $0.name.localizedStandardContains(term) }
+        let current = ContactLinks.person(for: room, ownServer: matrixService.ownServer)
+        NavigationStack {
+            List {
+                if current != nil {
+                    Section {
+                        Button("Don't Show a Contact", systemImage: "person.crop.circle.badge.minus", role: .destructive) {
+                            ContactLinks.unlink(room)
+                            dismiss()
+                        }
+                    }
+                }
+                Section {
+                    ForEach(matching) { person in
+                        Button {
+                            ContactLinks.link(room, to: person)
+                            dismiss()
+                        } label: {
+                            HStack {
+                                Text(person.name).foregroundStyle(.primary)
+                                Spacer()
+                                if person.id == current?.id {
+                                    Image(systemName: "checkmark").foregroundStyle(.tint)
+                                        .accessibilityLabel("Chosen")
+                                }
+                            }
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } footer: {
+                    Text("\(room.name) will show this contact's name and photo, and share a row with their other conversations.")
+                }
+            }
+            .overlay {
+                if people.isEmpty {
+                    ContentUnavailableView("No Contacts", systemImage: "person.crop.circle.badge.questionmark")
+                } else if matching.isEmpty {
+                    ContentUnavailableView.search(text: term)
+                }
+            }
+            .searchable(text: $query, prompt: "Search contacts")
+            .navigationTitle("Choose Contact")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+        }
+        .sheetFrame(width: 420, height: 520)
+    }
+}

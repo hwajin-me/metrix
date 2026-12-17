@@ -126,6 +126,8 @@ struct NewMessageSheet: View {
 
     private func scheduleSearch() {
         searchTask?.cancel()
+        // What was found belongs to what was typed before.
+        results = []
         let term = trimmedQuery
         guard term.count >= 2 else {
             results = []
@@ -146,7 +148,7 @@ struct NewMessageSheet: View {
     private func openFirst() {
         if let typedUserId {
             open(userId: typedUserId)
-        } else if let first = results.first {
+        } else if !isSearching, let first = results.first {
             open(userId: first.userId)
         }
     }

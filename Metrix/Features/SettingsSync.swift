@@ -231,7 +231,11 @@ final class SettingsSync {
 enum OverlayAccountData {
     static func removeAll() {
         SettingsSync.shared.end()
-        if let account = ContactLinks.account { ContactLinks.forget(account: account) }
+        if let account = ContactLinks.account {
+            ContactLinks.forget(account: account)
+            RecentRooms.forget(account: account)
+            HiddenRooms.forget(account: account)
+        }
         ContactLinks.account = nil
         UserDefaults.standard.removeObject(forKey: PinnedOrder.storageKey)
     }

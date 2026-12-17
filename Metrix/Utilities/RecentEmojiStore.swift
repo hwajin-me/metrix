@@ -17,7 +17,7 @@ import SwiftUI
 
 /// Tracks recently and frequently used emoji for the reaction picker.
 ///
-/// Persists up to 10 entries in `UserDefaults` as JSON. Entries are sorted
+/// Persists up to 8 entries in `UserDefaults` as JSON. Entries are sorted
 /// by usage count (descending), with recency as a tiebreaker. When the store
 /// is empty, a sensible default set is returned.
 @Observable

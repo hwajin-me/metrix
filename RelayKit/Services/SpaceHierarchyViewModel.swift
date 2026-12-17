@@ -40,6 +40,8 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
     private let spaceId: String
     private let client: any ClientProxyProtocol
     private let errorReporter: ErrorReporter
+    /// Told of every room joined here.
+    private let onJoined: (String) -> Void
 
     private var spaceRoomList: SpaceRoomList?
     private var spaceRooms: [SpaceRoom] = []
@@ -59,8 +61,10 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
         spaceId: String,
         spaceName: String,
         client: any ClientProxyProtocol,
-        errorReporter: ErrorReporter
+        errorReporter: ErrorReporter,
+        onJoined: @escaping (String) -> Void = { _ in }
     ) {
+        self.onJoined = onJoined
         self.spaceId = spaceId
         self.spaceName = spaceName
         self.client = client
@@ -168,6 +172,7 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
 
     func joinRoom(roomId: String) async throws {
         _ = try await client.joinRoom(id: roomId)
+        onJoined(roomId)
         // If the user joined the space itself, update membership state
         if roomId == spaceId {
             isJoined = true

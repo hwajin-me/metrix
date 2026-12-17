@@ -560,6 +560,11 @@ struct QuickSwitchCommand: Commands {
                 appActions.showQuickSwitch = true
             }
             .keyboardShortcut("k", modifiers: .command)
+            // ⌘E, which macOS otherwise gives to "Use Selection for Find".
+            Button("Recent Conversations") {
+                appActions.showRecentRooms = true
+            }
+            .keyboardShortcut("e", modifiers: .command)
         }
     }
 }

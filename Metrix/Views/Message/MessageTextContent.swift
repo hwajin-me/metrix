@@ -193,6 +193,7 @@ final class MessageTextContent: NSTextView {
         guard let baseMenu = super.menu(for: event)?.copy() as? NSMenu else {
             return super.menu(for: event)
         }
+        Self.removeEditingItems(from: baseMenu)
 
         guard let message = contextMessage, onMessageContextAction != nil else {
             return baseMenu
@@ -286,6 +287,48 @@ final class MessageTextContent: NSTextView {
         }
 
         return baseMenu
+    }
+
+    /// What a text view's menu offers for writing, which a message that
+    /// can only be read has no use for.
+    private static let editingActions: Set<String> = [
+        "cut:", "paste:", "pasteAsPlainText:", "pasteAsRichText:", "delete:",
+        "orderFrontFontPanel:", "showGuessPanel:", "checkSpelling:", "toggleContinuousSpellChecking:",
+        "orderFrontSubstitutionsPanel:", "toggleSmartInsertDelete:", "toggleAutomaticQuoteSubstitution:",
+        "startSpeaking:", "stopSpeaking:", "uppercaseWord:", "makeBaseWritingDirectionNatural:",
+        "changeLayoutOrientation:", "showWritingTools:",
+    ]
+
+    /// Takes the items for writing out of a text view's own menu (Cut and
+    /// Paste, Font, Spelling and Grammar, Substitutions, Transformations,
+    /// Speech, Writing Tools and the like) and keeps other apps' services
+    /// out of it. Look Up, Translate, Search, Copy and Share stay.
+    static func removeEditingItems(from menu: NSMenu) {
+        menu.allowsContextMenuPlugIns = false
+        for item in menu.items where isForEditing(item) {
+            menu.removeItem(item)
+        }
+        // What is left may begin, end or double up on separators.
+        var lastWasSeparator = true
+        for item in menu.items {
+            if item.isSeparatorItem, lastWasSeparator { menu.removeItem(item) }
+            lastWasSeparator = item.isSeparatorItem
+        }
+        if let last = menu.items.last, last.isSeparatorItem { menu.removeItem(last) }
+    }
+
+    private static func isForEditing(_ item: NSMenuItem) -> Bool {
+        if let action = item.action {
+            let name = NSStringFromSelector(action)
+            if editingActions.contains(name) { return true }
+            let lowered = name.lowercased()
+            if lowered.contains("writingtools") || lowered.contains("summar") { return true }
+        }
+        // A submenu goes when all it holds is for writing.
+        if let submenu = item.submenu, !submenu.items.isEmpty {
+            return submenu.items.allSatisfy { $0.isSeparatorItem || isForEditing($0) }
+        }
+        return false
     }
 
     private func menuItem(title: String, symbol: String, action: Selector) -> NSMenuItem {

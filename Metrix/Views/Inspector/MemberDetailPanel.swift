@@ -90,7 +90,9 @@ struct MemberDetailPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .disabled(isPerformingAction || isLoadingAvatar)
-        .task {
+        .task(id: profile.userId) {
+            // Another person: not the one before's answer meanwhile.
+            isIgnored = false
             isIgnored = (try? await matrixService.isUserIgnored(userId: profile.userId)) ?? false
         }
         .confirmationDialog(

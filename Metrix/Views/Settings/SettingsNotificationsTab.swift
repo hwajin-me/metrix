@@ -39,18 +39,28 @@ final class NotificationSettingsViewModel {
     @MainActor
     func load(service: any MatrixServiceProtocol) async {
         matrixService = service
-        do {
-            directMessagesMode = try await service.getDefaultNotificationMode(isOneToOne: true)
-            groupRoomsMode = try await service.getDefaultNotificationMode(isOneToOne: false)
-            callsEnabled = try await service.isCallNotificationEnabled()
-            invitesEnabled = try await service.isInviteNotificationEnabled()
-            roomMentionsEnabled = try await service.isRoomMentionEnabled()
-            userMentionsEnabled = try await service.isUserMentionEnabled()
-            keywords = try await service.getNotificationKeywords()
-            hasConfigurationMismatch = try await !service.hasConsistentNotificationSettings()
-            roomsWithCustomSettings = try await service.roomsWithCustomNotificationSettings()
-        } catch {
-            errorReporter?.report(.notificationSettingsFailed(error.readableDescription))
+        // Each by itself: one that cannot be read must not leave the ones
+        // after it showing a default as though it were the account's.
+        var failure: Error?
+        func read<T>(_ value: () async throws -> T) async -> T? {
+            do { return try await value() } catch {
+                failure = failure ?? error
+                return nil
+            }
+        }
+        if let mode = await read({ try await service.getDefaultNotificationMode(isOneToOne: true) }) { directMessagesMode = mode }
+        if let mode = await read({ try await service.getDefaultNotificationMode(isOneToOne: false) }) { groupRoomsMode = mode }
+        if let on = await read({ try await service.isCallNotificationEnabled() }) { callsEnabled = on }
+        if let on = await read({ try await service.isInviteNotificationEnabled() }) { invitesEnabled = on }
+        if let on = await read({ try await service.isRoomMentionEnabled() }) { roomMentionsEnabled = on }
+        if let on = await read({ try await service.isUserMentionEnabled() }) { userMentionsEnabled = on }
+        if let words = await read({ try await service.getNotificationKeywords() }) { keywords = words }
+        if let consistent = await read({ try await service.hasConsistentNotificationSettings() }) {
+            hasConfigurationMismatch = !consistent
+        }
+        if let rooms = await read({ try await service.roomsWithCustomNotificationSettings() }) { roomsWithCustomSettings = rooms }
+        if let failure {
+            errorReporter?.report(.notificationSettingsFailed(failure.readableDescription))
         }
 
         // Check system notification authorization

@@ -88,6 +88,15 @@ final class ContactsDirectory {
         return ContactPerson(id: id, name: record.displayName, hasImage: record.hasImage)
     }
 
+    /// Everyone in Contacts, by name, for choosing one by hand.
+    func people() -> [ContactPerson] {
+        _ = revision
+        guard enabled, isAuthorized else { return [] }
+        return records.values
+            .map { ContactPerson(id: $0.id, name: $0.displayName, hasImage: $0.hasImage) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
     /// Tells the views that which conversation shows which contact changed.
     func touch() { revision &+= 1 }
 

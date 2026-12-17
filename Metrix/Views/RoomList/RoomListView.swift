@@ -31,6 +31,11 @@ struct RoomListView: View {
     @AppStorage("roomSortDirection") private var sortDirection: RoomSortDirection = .descending
     @AppStorage("roomTypeFilter") private var typeFilter: RoomTypeFilter = .all
     @AppStorage("showArchivedRooms") private var showArchivedRooms = false
+    /// Lists the hidden conversations in place of the others. Not kept:
+    /// the list opens on what is not hidden.
+    @State private var showsHiddenRooms = false
+    /// The conversation a contact is being chosen for.
+    @State private var contactPickerRoom: RoomSummary?
     @AppStorage(PinnedStyle.storageKey) private var pinnedStyle: PinnedStyle = .messages
     @AppStorage(PinnedOrder.storageKey) private var pinnedOrder = PinnedOrder()
     @State private var roomToLeave: RoomSummary?
@@ -108,10 +113,7 @@ struct RoomListView: View {
                         RoomListRow(room: room)
                             .tag(room.id)
                             .swipeActions(edge: .trailing) {
-                                Button("Leave", systemImage: "door.right.hand.open", role: .destructive, action: { confirmLeave(room) })
-                                #if os(iOS)
-                                muteSwipeButton(room)
-                                #endif
+                                    swipeTrailingButtons(room)
                             }
                             #if os(iOS)
                             .swipeActions(edge: .leading) { leadingSwipeButtons(room) }
@@ -192,6 +194,9 @@ struct RoomListView: View {
                 OfflineBanner()
                 SessionVerificationBanner(verificationItem: $verificationItem)
             }
+        }
+        .sheet(item: $contactPickerRoom) { room in
+            ContactPickerSheet(room: room)
         }
         .sheet(item: $verificationItem) { item in
             VerificationSheet(viewModel: item.viewModel)
@@ -289,6 +294,9 @@ struct RoomListView: View {
                 Toggle(isOn: $showArchivedRooms.animation()) {
                     Label("Archived Rooms", systemImage: "archivebox")
                 }
+                Toggle(isOn: $showsHiddenRooms.animation()) {
+                    Label("Hidden Conversations", systemImage: "eye.slash")
+                }
             }
         } label: {
             Label("Sort and Filter", systemImage: "line.3.horizontal.decrease")
@@ -300,6 +308,25 @@ struct RoomListView: View {
 // MARK: - Actions
 
 extension RoomListView {
+    /// What a swipe towards the leading edge offers. On the Mac that is
+    /// hiding alone: a swipe there shows one tall button for each action,
+    /// which a sidebar has no room for, and leaving is in the menu.
+    @ViewBuilder
+    private func swipeTrailingButtons(_ room: RoomSummary) -> some View {
+        #if os(iOS)
+        Button("Leave", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: { confirmLeave(room) })
+        muteSwipeButton(room)
+        #endif
+        let isHidden = HiddenRooms.shared.isHidden(room.id, account: matrixService.userId())
+        Button(isHidden ? "Unhide" : "Hide", systemImage: isHidden ? "eye" : "eye.slash") {
+            withAnimation {
+                HiddenRooms.shared.set(room.id, hidden: !isHidden, account: matrixService.userId())
+                if !isHidden, selectedRoomId == room.id { selectedRoomId = nil }
+            }
+        }
+        .tint(.gray)
+    }
+
     /// Linking a conversation to a contact, or taking a contact off it.
     @ViewBuilder
     private func contactMenuItems(_ room: RoomSummary) -> some View {
@@ -313,6 +340,9 @@ extension RoomListView {
                 ContactLinks.unlink(room)
             }
         }
+        if ContactsDirectory.shared.enabled, ContactsDirectory.shared.isAuthorized, !room.isSpace {
+            Button("Choose Contact\u{2026}", systemImage: "person.crop.circle") { contactPickerRoom = room }
+        }
     }
 
     /// One conversation of the main section, with its actions.
@@ -324,10 +354,7 @@ extension RoomListView {
         }
         .tag(room.id)
                         .swipeActions(edge: .trailing) {
-                            Button("Leave", systemImage: "door.right.hand.open", role: .destructive, action: { confirmLeave(room) })
-                            #if os(iOS)
-                            muteSwipeButton(room)
-                            #endif
+                            swipeTrailingButtons(room)
                         }
                         #if os(iOS)
                         .swipeActions(edge: .leading) { leadingSwipeButtons(room) }
@@ -439,6 +466,13 @@ extension RoomListView {
         } else {
             Button("Mark as Unread", systemImage: "envelope.badge") { setMarkedUnread(room, true) }
         }
+        let isHidden = HiddenRooms.shared.isHidden(room.id, account: matrixService.userId())
+        Button(isHidden ? "Unhide Conversation" : "Hide Conversation", systemImage: isHidden ? "eye" : "eye.slash") {
+            withAnimation {
+                HiddenRooms.shared.set(room.id, hidden: !isHidden, account: matrixService.userId())
+                if !isHidden, selectedRoomId == room.id { selectedRoomId = nil }
+            }
+        }
         Button(
             room.isLowPriority ? "Remove from Low Priority" : "Low Priority",
             systemImage: room.isLowPriority ? "arrow.up.circle" : "arrow.down.circle"
@@ -528,6 +562,12 @@ extension RoomListView {
         )
         var rooms = matrixService.rooms.filter { !$0.isInvited }
 
+        // Hidden conversations are listed only when asked for, and then alone.
+        let hidden = HiddenRooms.shared.ids(account: matrixService.userId())
+        if showsHiddenRooms || !hidden.isEmpty {
+            rooms = rooms.filter { hidden.contains($0.id) == showsHiddenRooms }
+        }
+
         // Apply space filter.
         if let selectedSpaceId {
             rooms = rooms.filter { $0.parentSpaceIds.contains(selectedSpaceId) }
@@ -581,11 +621,16 @@ extension RoomListView {
                     // swiftlint:disable:next identifier_name
                     case (.some(let l), .some(let r)):
                         result = l < r ? .orderedAscending : (l > r ? .orderedDescending : .orderedSame)
-                    default:
-                        // When one or both rooms lack a cached timestamp,
-                        // preserve the SDK's sliding-sync order (which is
-                        // recency-based). Swift's sort is stable, so
-                        // returning .orderedSame keeps the original position.
+                    case (.some, .none):
+                        // A room without a time yet counts as oldest. Equal to
+                        // every other room, as it was, the order had no
+                        // answer: equal to two rooms that were not equal.
+                        return true
+                    case (.none, .some):
+                        return false
+                    case (.none, .none):
+                        // Among themselves they keep the order the server
+                        // gave, which the sort leaves alone.
                         result = .orderedSame
                     }
                 }

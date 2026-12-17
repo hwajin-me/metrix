@@ -13,7 +13,10 @@ struct HomeDashboardView: View {
     @Environment(\.matrixService) private var matrixService
     @Environment(AppActions.self) private var appActions
 
-    private var rooms: [RoomSummary] { matrixService.rooms.filter { !$0.isSpace } }
+    private var rooms: [RoomSummary] {
+        let hidden = HiddenRooms.shared.ids(account: matrixService.userId())
+        return matrixService.rooms.filter { !$0.isSpace && !hidden.contains($0.id) }
+    }
 
     var body: some View {
         let rooms = rooms

@@ -37,6 +37,7 @@ struct InspectorGeneralTab: View {
     @State private var editIsPublic = false
     @State private var editHistoryVisibility = "shared"
     @State private var isSaving = false
+    @State private var saveFailure: String?
     @State private var showImagePicker = false
 
     private var permissions: RoomPermissions? { viewModel.permissions }
@@ -61,6 +62,11 @@ struct InspectorGeneralTab: View {
             }
         }
         .disabled(isSaving)
+        .alert("Couldn't Save", isPresented: Binding(get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(saveFailure ?? "")
+        }
         .fileImporter(
             isPresented: $showImagePicker,
             allowedContentTypes: [.png, .jpeg, .gif],
@@ -223,10 +229,14 @@ struct InspectorGeneralTab: View {
                 .font(.title3)
                 .bold()
 
-            if let alias = details.canonicalAlias {
+            // A readable address only: a bridge's is a row of digits, which
+            // says nothing here and is under Info in full.
+            if let alias = details.canonicalAlias, alias.count <= 40 {
                 Text(alias)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                     .textSelection(.enabled)
             }
 
@@ -366,24 +376,27 @@ struct InspectorGeneralTab: View {
 
         isSaving = true
         Task {
-            defer {
-                isSaving = false
+            defer { isSaving = false }
+            do {
+                if nameChanged {
+                    try await viewModel.setRoomName(trimmedName)
+                }
+                if topicChanged {
+                    try await viewModel.setRoomTopic(trimmedTopic)
+                }
+                if joinRuleChanged {
+                    try await viewModel.updateJoinRule(editJoinRule)
+                }
+                if visibilityChanged {
+                    try await viewModel.updateRoomVisibility(isPublic: editIsPublic)
+                }
+                if historyChanged {
+                    try await viewModel.updateHistoryVisibility(editHistoryVisibility)
+                }
                 isEditing = false
-            }
-            if nameChanged {
-                try? await viewModel.setRoomName(trimmedName)
-            }
-            if topicChanged {
-                try? await viewModel.setRoomTopic(trimmedTopic)
-            }
-            if joinRuleChanged {
-                try? await viewModel.updateJoinRule(editJoinRule)
-            }
-            if visibilityChanged {
-                try? await viewModel.updateRoomVisibility(isPublic: editIsPublic)
-            }
-            if historyChanged {
-                try? await viewModel.updateHistoryVisibility(editHistoryVisibility)
+            } catch {
+                // What was typed stays, to try again or to cancel.
+                saveFailure = error.readableDescription
             }
         }
     }
@@ -537,7 +550,7 @@ private struct InspectorAboutSection: View {
 
                 if let alias = details.canonicalAlias {
                     Divider().padding(.vertical, 4)
-                    InspectorInfoRow(label: "Alias", value: alias)
+                    InspectorInfoRow(label: "Alias", value: alias, isCopyable: true)
                 }
 
                 if !details.alternativeAliases.isEmpty {
@@ -831,10 +844,10 @@ private struct InspectorFooterSection: View {
     let roomId: String
 
     var body: some View {
-        Text(roomId)
-            .font(.caption2)
-            .foregroundStyle(.quaternary)
-            .textSelection(.enabled)
+        InspectorInfoRow(label: "Room ID", value: roomId, isCopyable: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(.fill.quinary, in: .rect(cornerRadius: 10))
             .padding(.horizontal)
             .padding(.top, 4)
     }
@@ -874,18 +887,40 @@ struct InspectorTile: View {
 struct InspectorInfoRow: View {
     let label: String
     let value: String
+    /// Offers a button that copies the value: for IDs too long to show.
+    var isCopyable = false
+    @State private var didCopy = false
 
     var body: some View {
         HStack {
             Text(label)
                 .font(.callout)
                 .foregroundStyle(.secondary)
+                .layoutPriority(1)
             Spacer()
             Text(value)
                 .font(.callout)
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
                 .lineLimit(1)
+                // An ID tells itself apart at both ends.
+                .truncationMode(.middle)
+                .help(value)
+            if isCopyable {
+                Button("Copy \(label)", systemImage: didCopy ? "checkmark" : "doc.on.doc") {
+                    PlatformActions.copy(value)
+                    didCopy = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        didCopy = false
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .help("Copy \(label)")
+            }
         }
     }
 }

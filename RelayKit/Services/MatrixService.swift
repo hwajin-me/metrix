@@ -1008,12 +1008,15 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func joinRoom(idOrAlias: String, via: [String]) async throws -> String {
         guard let client = currentClient else { throw RoomToolError.unavailable }
-        return try await client.joinRoomByIdOrAlias(roomIdOrAlias: idOrAlias, serverNames: via).id()
+        let id = try await client.joinRoomByIdOrAlias(roomIdOrAlias: idOrAlias, serverNames: via).id()
+        roomListManager.roomJoined(id: id)
+        return id
     }
 
     public func acceptInvite(roomId: String) async throws {
         guard let sdkRoom = room(id: roomId) else { return }
         try await sdkRoom.join()
+        roomListManager.roomJoined(id: roomId)
     }
 
     public func declineInvite(roomId: String) async throws {
@@ -1109,7 +1112,8 @@ public final class MatrixService: MatrixServiceProtocol {
             spaceId: spaceId,
             spaceName: spaceName,
             client: client,
-            errorReporter: errorReporter
+            errorReporter: errorReporter,
+            onJoined: { [weak self] in self?.roomListManager.roomJoined(id: $0) }
         )
     }
 

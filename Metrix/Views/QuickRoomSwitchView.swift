@@ -24,15 +24,24 @@ struct QuickRoomSwitchView: View {
     @Environment(\.matrixService) private var matrixService
     @Binding var selectedRoomId: String?
     @Binding var isPresented: Bool
+    /// Lists the conversations opened last, newest first, until something
+    /// is typed. The one before the open one is chosen to begin with, so
+    /// that ⌘E and Return go back to it.
+    var showsRecent = false
+    @Environment(AppActions.self) private var appActions
 
     @State private var filterText = ""
     @State private var highlightedIndex = 0
+    /// The room under the highlight: the list may change while it is open.
+    @State private var highlightedRoomId: String?
     @FocusState private var isTextFieldFocused: Bool
 
     private var filteredRooms: [RoomSummary] {
         let rooms = matrixService.rooms.filter { !$0.isInvited && !$0.isSpace }
         if filterText.isEmpty {
-            return rooms
+            guard showsRecent else { return rooms }
+            let byId = Dictionary(rooms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            return RecentRooms.ids(account: matrixService.userId()).compactMap { byId[$0] }
         }
         return rooms.filter { $0.name.localizedStandardContains(filterText) }
     }
@@ -52,12 +61,28 @@ struct QuickRoomSwitchView: View {
         }
         .shadow(color: .black.opacity(0.3), radius: 20, y: 10)
         .onAppear {
-            highlightedIndex = 0
+            highlightedIndex = initialIndex
             isTextFieldFocused = true
         }
         .onChange(of: filterText) {
             highlightedIndex = 0
+            // Also when the index was 0 already: the room there is another now.
+            highlightedRoomId = filteredRooms.first?.id
         }
+        // ⌘E again steps through the list, as ⌘Tab does through apps.
+        .onChange(of: appActions.showRecentRooms) { _, again in
+            guard again else { return }
+            appActions.showRecentRooms = false
+            let count = filteredRooms.count
+            if count > 0 { highlightedIndex = (highlightedIndex + 1) % count }
+        }
+    }
+
+    /// Where the highlight starts: past the open conversation, which heads
+    /// the recent ones.
+    private var initialIndex: Int {
+        let rooms = filteredRooms
+        return showsRecent && rooms.count > 1 && rooms.first?.id == selectedRoomId ? 1 : 0
     }
 
     // MARK: - Filter Field
@@ -66,7 +91,7 @@ struct QuickRoomSwitchView: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField("Quick Switch\u{2026}", text: $filterText)
+            TextField(showsRecent ? "Recent Conversations" : "Quick Switch\u{2026}", text: $filterText)
                 .textFieldStyle(.plain)
                 .font(.title2)
                 .focused($isTextFieldFocused)
@@ -85,7 +110,7 @@ struct QuickRoomSwitchView: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(filteredRooms.enumerated(), id: \.element.id) { index, room in
-                        QuickSwitchRow(room: room, isHighlighted: index == highlightedIndex)
+                        QuickSwitchRow(room: room, isHighlighted: highlightedRoomId.map { $0 == room.id } ?? (index == highlightedIndex))
                             .id(room.id)
                             .contentShape(.rect)
                             .onTapGesture { selectRoom(room) }
@@ -94,8 +119,12 @@ struct QuickRoomSwitchView: View {
                 .padding(.vertical, 4)
             }
             .scrollIndicators(.hidden)
-            .onChange(of: highlightedIndex) { _, newIndex in
-                guard newIndex >= 0, newIndex < filteredRooms.count else { return }
+            .onChange(of: highlightedIndex, initial: true) { _, newIndex in
+                guard newIndex >= 0, newIndex < filteredRooms.count else {
+                    highlightedRoomId = nil
+                    return
+                }
+                highlightedRoomId = filteredRooms[newIndex].id
                 withAnimation {
                     proxy.scrollTo(filteredRooms[newIndex].id, anchor: .center)
                 }
@@ -112,10 +141,13 @@ struct QuickRoomSwitchView: View {
     }
 
     private func confirmSelection() {
-        guard !filteredRooms.isEmpty,
-              highlightedIndex >= 0,
-              highlightedIndex < filteredRooms.count else { return }
-        selectRoom(filteredRooms[highlightedIndex])
+        let rooms = filteredRooms
+        // The room that was highlighted, wherever a sync has moved it since.
+        if let highlightedRoomId, let room = rooms.first(where: { $0.id == highlightedRoomId }) {
+            selectRoom(room)
+        } else if highlightedIndex >= 0, highlightedIndex < rooms.count {
+            selectRoom(rooms[highlightedIndex])
+        }
     }
 
     private func selectRoom(_ room: RoomSummary) {
