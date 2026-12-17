@@ -33,8 +33,18 @@ enum MediaViewer {
 
     /// Presents a viewer. Returns `false` when the content cannot be displayed.
     @discardableResult
-    static func show(_ content: Content, title: String) -> Bool {
+    static func show(_ content: Content, title: String, neighbours: MediaNeighbours? = nil) -> Bool {
         guard let presenter = UIApplication.shared.topViewController else { return false }
+        if let neighbours {
+            let host = UIHostingController(rootView: MediaPagingViewer(neighbours: neighbours, close: {
+                presenter.dismiss(animated: true)
+            }))
+            host.modalPresentationStyle = .fullScreen
+            // On black, whatever the appearance chosen for the app.
+            host.overrideUserInterfaceStyle = .dark
+            presenter.present(host, animated: true)
+            return true
+        }
         let page: ViewerPage
         switch content {
         case .image(let data):
@@ -47,6 +57,7 @@ enum MediaViewer {
         }
         let host = UIHostingController(rootView: ViewerChrome(title: title, page: page))
         host.modalPresentationStyle = .fullScreen
+        if case .pdf = content {} else { host.overrideUserInterfaceStyle = .dark }
         presenter.present(host, animated: true)
         return true
     }
@@ -120,8 +131,9 @@ private struct SharedPDF: Transferable {
 }
 
 /// An image that pinches to zoom and double-taps between fit and 2x.
-private struct ZoomingImage: UIViewRepresentable {
+struct ZoomingImage: UIViewRepresentable {
     let image: UIImage
+    var zoomed: Binding<Bool> = .constant(false)
 
     func makeUIView(context: Context) -> UIScrollView {
         let scrollView = UIScrollView()
@@ -153,10 +165,15 @@ private struct ZoomingImage: UIViewRepresentable {
 
     func updateUIView(_ scrollView: UIScrollView, context: Context) {}
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(zoomed: zoomed) }
 
     final class Coordinator: NSObject, UIScrollViewDelegate {
         weak var imageView: UIImageView?
+        let zoomed: Binding<Bool>
+        init(zoomed: Binding<Bool>) { self.zoomed = zoomed }
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            zoomed.wrappedValue = scrollView.zoomScale > 1.01
+        }
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
 

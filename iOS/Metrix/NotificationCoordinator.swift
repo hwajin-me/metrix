@@ -251,6 +251,10 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     /// session is restored here. A reply that cannot go out says so.
     private func sendReply(_ text: String, to roomId: String) async {
         guard let matrixService else { return }
+        await matrixService.withStores { await sendReply(text, to: roomId, with: matrixService) }
+    }
+
+    private func sendReply(_ text: String, to roomId: String, with matrixService: MatrixService) async {
         if matrixService.authState == .unknown {
             await matrixService.restoreSession()
         }

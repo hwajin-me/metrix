@@ -117,6 +117,7 @@ struct SettingsView: View {
         case .account: SettingsAccountTab()
         case .appearance: SettingsAppearanceTab()
         case .behavior: SettingsBehaviorTab()
+        case .contacts: SettingsContactsTab()
         case .notifications: SettingsNotificationsTab()
         case .sessions: SettingsSessionsTab()
         case .encryption: SettingsEncryptionTab()
@@ -160,6 +161,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     case account = "Account"
     case appearance = "Appearance"
     case behavior = "Behavior"
+    case contacts = "Contacts"
     case notifications = "Notifications"
     case sessions = "Sessions"
     case encryption = "Encryption"
@@ -173,6 +175,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         case .account: "person.crop.circle"
         case .appearance: "paintbrush"
         case .behavior: "gearshape"
+        case .contacts: "person.crop.circle.badge.checkmark"
         case .notifications: "bell.fill"
         case .sessions: "desktopcomputer"
         case .encryption: "lock.fill"
@@ -186,6 +189,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         case .account: .blue
         case .appearance: .purple
         case .behavior: .gray
+        case .contacts: .brown
         case .notifications: .red
         case .sessions: .indigo
         case .encryption: .green

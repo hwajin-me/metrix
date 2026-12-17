@@ -51,6 +51,9 @@ public final class RoomSummary: Identifiable {
 
     /// The room's most recent author, if available
     public var lastAuthor: String?
+
+    /// The user ID behind ``lastAuthor``.
+    public var lastSenderId: String?
     
     /// A rich text preview of the most recent message in the room.
     ///
@@ -76,6 +79,9 @@ public final class RoomSummary: Identifiable {
 
     /// Whether this room is a direct message (one-to-one) conversation.
     public var isDirect: Bool
+
+    /// A direct chat with exactly one other person in it.
+    public var isOneToOne: Bool { isDirect && directUserId != nil }
 
     /// The Matrix ID of the one other person in the room, as the server
     /// names them; nil for a room with more people or none. Unlike the

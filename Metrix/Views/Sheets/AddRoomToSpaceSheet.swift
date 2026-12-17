@@ -51,43 +51,34 @@ struct AddRoomToSpaceSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
+        NavigationStack {
+            Group {
 
-            Divider()
-
-            if availableRooms.isEmpty {
-                ContentUnavailableView(
-                    "No Rooms Available",
-                    systemImage: "tray",
-                    description: Text("All your rooms are already in this space.")
-                )
-                .frame(maxHeight: .infinity)
-            } else {
-                roomList
+                if availableRooms.isEmpty {
+                    ContentUnavailableView(
+                        "No Rooms Available",
+                        systemImage: "tray",
+                        description: Text("All your rooms are already in this space.")
+                    )
+                    .frame(maxHeight: .infinity)
+                } else {
+                    roomList
+                }
             }
+            .navigationTitle("Add Room to \(spaceName)")
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .searchable(text: $searchText, prompt: "Search rooms…")
+            .toolbar { header }
         }
         .sheetFrame(width: 400, height: 480)
     }
 
-    private var header: some View {
-        VStack(spacing: 12) {
-            HStack {
-                Text("Add Room to \(spaceName)")
-                    .font(.headline)
-
-                Spacer()
-
-                Button("Cancel") { dismiss() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-            }
-
-            TextField("Search rooms\u{2026}", text: $searchText)
-                .textFieldStyle(.roundedBorder)
-                .controlSize(.large)
+    private var header: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel", role: .close) { dismiss() }
         }
-        .padding()
     }
 
     private var roomList: some View {
@@ -98,7 +89,7 @@ struct AddRoomToSpaceSheet: View {
                 onAdd: { addRoom(room) }
             )
         }
-        .listStyle(.plain)
+        .overlay { if filteredRooms.isEmpty { ContentUnavailableView.search(text: searchText) } }
     }
 
     private func addRoom(_ room: RoomSummary) {

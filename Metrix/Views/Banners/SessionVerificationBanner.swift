@@ -27,7 +27,11 @@ import SwiftUI
 struct SessionVerificationBanner: View {
     @Environment(\.matrixService) private var matrixService
     @Binding var verificationItem: VerificationItem?
-    @State private var isDismissed = false
+    /// For as long as the app runs, also when the row scrolls out of a list.
+    private var isDismissed: Bool {
+        get { BannerDismissal.shared.isDismissed }
+        nonmutating set { BannerDismissal.shared.isDismissed = newValue }
+    }
     @AppStorage(EncryptionWarnings.storageKey) private var hidesWarnings = false
     @Environment(\.hasSpaceRail) private var hasSpaceRail
     @State private var bannerWidth: CGFloat = 0
@@ -37,8 +41,12 @@ struct SessionVerificationBanner: View {
 
     /// Whether the banner should display in compact mode.
     private var isCompact: Bool {
+        #if os(iOS)
+        return false
+        #else
         let effectiveWidth = hasSpaceRail ? bannerWidth : bannerWidth - SpaceRail.width
         return effectiveWidth < Self.compactThreshold
+        #endif
     }
 
     /// Whether the banner should be visible.
@@ -64,9 +72,9 @@ struct SessionVerificationBanner: View {
             .padding(.horizontal, 12)
             .padding(.vertical, isCompact ? 12 : 8)
             .frame(maxWidth: .infinity)
-            .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .background(.thickMaterial, in: RoundedRectangle(cornerRadius: PlatformActions.bannerRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: PlatformActions.bannerRadius, style: .continuous)
                     .fill(tintColor.opacity(0.12))
                     .allowsHitTesting(false)
             )
@@ -307,4 +315,10 @@ struct SessionVerificationBanner: View {
     SessionVerificationBanner(verificationItem: $verificationItem)
         .environment(\.matrixService, PreviewMatrixService())
         .frame(width: 280, height: 200)
+}
+
+@Observable
+final class BannerDismissal {
+    static let shared = BannerDismissal()
+    var isDismissed = false
 }

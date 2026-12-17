@@ -50,9 +50,9 @@ final class SettingsSync {
     /// Settings of the person, the same for every account.
     static let general = [
         "roomSortOrder", "roomSortDirection", "roomTypeFilter", "showArchivedRooms", PinnedStyle.storageKey,
-        EncryptionWarnings.storageKey, "appearance.mode", MessageBubbleStyle.key, ConversationGround.Depth.key,
+        EncryptionWarnings.storageKey, "appearance.mode", ListSize.key, MessageBubbleStyle.key, ConversationGround.Depth.key,
         ConversationGround.FieldDepth.key, ConversationGround.BarShadow.key, "behavior.alwaysLoadNewest",
-        "behavior.animateGIFs", "behavior.showMembershipEvents", "behavior.showStateEvents", LinkPreviewSetting.key,
+        "behavior.animateGIFs", "behavior.showMembershipEvents", "behavior.showStateEvents", LinkPreviewSetting.key, ContactGrouping.key,
         "safety.mediaPreviewMode", "safety.sendReadReceipts", "safety.sendTypingNotifications", NotificationPreview.key
     ]
     /// Settings keyed by room IDs, which belong to one account.

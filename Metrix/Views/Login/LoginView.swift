@@ -22,6 +22,34 @@ import SwiftUI
 struct LoginView: View {
     @State private var step: LoginStep = .welcome
 
+    #if os(iOS)
+    /// The pages as the system's own navigation, with its back button and
+    /// the swipe from the edge.
+    private var path: Binding<[LoginStep]> {
+        Binding(
+            get: { step == .welcome ? [] : [step] },
+            set: { step = $0.last ?? .welcome }
+        )
+    }
+
+    var body: some View {
+        NavigationStack(path: path) {
+            WelcomePage(step: $step)
+                .background { LoginBackdrop() }
+                .navigationDestination(for: LoginStep.self) { page in
+                    Group {
+                        switch page {
+                        case .welcome: EmptyView()
+                        case .pickServer: ServerPickerPage(step: $step)
+                        case .signIn: SignInPage(step: $step)
+                        }
+                    }
+                    .background { LoginBackdrop() }
+                    .navigationBarTitleDisplayMode(.inline)
+                }
+        }
+    }
+    #else
     var body: some View {
         Group {
             switch step {
@@ -39,6 +67,7 @@ struct LoginView: View {
         .animation(.default, value: step)
         .background { LoginBackdrop() }
     }
+    #endif
 }
 
 #Preview {

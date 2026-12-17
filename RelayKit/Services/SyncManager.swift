@@ -153,6 +153,10 @@ final class SyncManager {
     /// `restoreSession` + `startSync` pipeline.
     var onPendingOnlineRestore: (() async -> Void)?
 
+    /// Whether the databases are open, opening them if they may be. Asked
+    /// before the sync service is rebuilt.
+    var storesReady: (() async -> Bool)?
+
     /// Called when the sync service encounters an unrecoverable
     /// authentication error (e.g. `M_UNKNOWN_TOKEN` after a refresh
     /// token expires during sleep). ``MatrixService`` sets this to
@@ -494,6 +498,27 @@ final class SyncManager {
         }
     }
 
+    /// Whether the sync service may be running.
+    var mayBeSyncing: Bool { phase == .active || phase == .rebuilding }
+
+    /// Builds the sync service again, for one whose databases were closed
+    /// under it.
+    func rebuildFromSleep() {
+        inputContinuation?.yield(.systemWillSleep)
+        inputContinuation?.yield(.systemDidWake)
+    }
+
+    /// Builds the sync service of a sleeping app, for databases that opened
+    /// later than the app returned. Nothing happens in any other phase.
+    func wake() {
+        inputContinuation?.yield(.systemDidWake)
+    }
+
+    /// Stops the sync service, for an app started in the background.
+    func sleep() {
+        inputContinuation?.yield(.systemWillSleep)
+    }
+
     // MARK: - Actions
 
     /// Stops the sync service and publishes `.offline`. Used when the
@@ -576,6 +601,12 @@ final class SyncManager {
     /// on success. On failure, transitions to `.offline` and schedules
     /// a backoff retry.
     private func rebuildSyncService(client: any ClientProxyProtocol) async {
+        // In the background with the databases closed: the wake that follows
+        // rebuilds it.
+        if let storesReady, await !storesReady() {
+            transitionPhase(to: .sleeping)
+            return
+        }
         transitionPhase(to: .rebuilding)
 
         do {

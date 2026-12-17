@@ -1,0 +1,177 @@
+// Copyright 2026 Link Dupont
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#if os(iOS)
+import UIKit
+
+/// Closes the SDK's databases before iOS suspends the app, and opens them
+/// again when it returns.
+///
+/// They are in the app group's container, which the notification extension
+/// shares, and iOS ends an app that is suspended holding a lock on a file
+/// there (`0xdead10cc`): the user finds the app started over.
+@MainActor
+final class StoreSuspension {
+    /// The signed-in client, whose databases these are.
+    var client: () -> (any ClientProxyProtocol)? = { nil }
+    /// A call keeps the app running in the background, and its keys arrive
+    /// through the databases.
+    var keepsRunning: () -> Bool = { false }
+    /// Stops the sync that such work started.
+    var stopSync: () -> Void = {}
+    /// Told before the databases close.
+    var willPause: () -> Void = {}
+    /// Told after they open again, and whether the app is in the foreground.
+    var didResume: (_ isForeground: Bool) -> Void = { _ in }
+
+    /// How long messages on their way out may still go.
+    private static let grace: Duration = .seconds(15)
+
+    private var isBackground = false
+    /// Work in the background that needs the databases, such as a reply
+    /// typed into a notification.
+    private var holds = 0
+    private var pausedClient: (any ClientProxyProtocol)?
+    private var countdown: Task<Void, Never>?
+    /// The last pause or resume, so the next one waits for it.
+    private var last: Task<Void, Never>?
+    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+
+    init() {
+        let center = NotificationCenter.default
+        center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.enterBackground() } }
+        center.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.enterForeground() } }
+    }
+
+    /// Whether the databases may be used now, after opening them if need be.
+    func ready() async -> Bool {
+        guard !isBackground || holds > 0 || keepsRunning() else { return false }
+        await resume()
+        return pausedClient == nil
+    }
+
+    /// Runs `body` with the databases open, from a start in the background too.
+    func withStores<Value>(_ body: () async throws -> Value) async rethrows -> Value {
+        holds += 1
+        countdown?.cancel()
+        defer {
+            holds -= 1
+            if holds == 0, UIApplication.shared.applicationState == .background {
+                stopSync()
+                enterBackground()
+            }
+        }
+        await resume()
+        // Nothing else tries again in the background, so do it here. Work on
+        // databases that stay closed fails with an error of its own.
+        for _ in 0..<5 where pausedClient != nil {
+            try? await Task.sleep(for: .seconds(1))
+            await resume()
+        }
+        return try await body()
+    }
+
+    private func enterBackground() {
+        isBackground = true
+        guard holds == 0 else { return }
+        let task = beginBackgroundTask()
+        countdown?.cancel()
+        countdown = Task {
+            try? await Task.sleep(for: Self.grace)
+            while !Task.isCancelled, keepsRunning() { try? await Task.sleep(for: .seconds(1)) }
+            guard !Task.isCancelled else { return }
+            await pause()
+            endBackgroundTask(task)
+        }
+    }
+
+    private func enterForeground() {
+        isBackground = false
+        countdown?.cancel()
+        endBackgroundTask(backgroundTask)
+        Task {
+            await resume()
+            // Without its databases the client can do nothing, so keep at it.
+            while pausedClient != nil, !isBackground {
+                try? await Task.sleep(for: .seconds(1))
+                await resume()
+            }
+        }
+    }
+
+    /// iOS is about to suspend the app, sooner than the grace allows.
+    private func expire() {
+        let task = backgroundTask
+        guard !keepsRunning(), isBackground, holds == 0 else { return endBackgroundTask(task) }
+        countdown?.cancel()
+        Task {
+            await pause()
+            endBackgroundTask(task)
+        }
+    }
+
+    private func pause() async {
+        await run {
+            guard self.isBackground, self.holds == 0, self.pausedClient == nil, let client = self.client() else { return }
+            self.willPause()
+            self.pausedClient = client
+            do { try await client.pause() } catch { self.pausedClient = nil }
+        }
+    }
+
+    private func resume() async {
+        await run {
+            guard let client = self.pausedClient else { return }
+            // Signed out meanwhile: this client's databases stay closed.
+            if let current = self.client(), current === client {
+                do { try await client.resume() } catch { return }
+            }
+            self.pausedClient = nil
+            self.didResume(!self.isBackground)
+        }
+    }
+
+    /// One at a time, in the order asked for.
+    private func run(_ body: @escaping @MainActor () async -> Void) async {
+        let previous = last
+        let task = Task {
+            await previous?.value
+            await body()
+        }
+        last = task
+        await task.value
+    }
+
+    /// Goes on with the one there is, if any.
+    private func beginBackgroundTask() -> UIBackgroundTaskIdentifier {
+        guard backgroundTask == .invalid else { return backgroundTask }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Close databases") { [weak self] in
+            MainActor.assumeIsolated { self?.expire() }
+        }
+        return backgroundTask
+    }
+
+    /// Ends `task` unless it is over. A pause that finishes late, after the
+    /// app came back and left again, must not end the one begun since.
+    private func endBackgroundTask(_ task: UIBackgroundTaskIdentifier) {
+        guard task != .invalid, task == backgroundTask else { return }
+        UIApplication.shared.endBackgroundTask(task)
+        backgroundTask = .invalid
+    }
+}
+#endif

@@ -287,6 +287,13 @@ protocol ClientProxyProtocol: AnyObject, Sendable {
     /// - Parameter enable: `true` to enable send queues, `false` to disable them.
     func enableAllSendQueues(enable: Bool) async
 
+    /// Closes the databases, after the work in them is done, and stops the
+    /// send queues: before iOS suspends the app.
+    func pause() async throws
+
+    /// Opens the databases again and starts the send queues.
+    func resume() async throws
+
     // MARK: - Sync
 
     /// Creates a sync service builder for configuring sync.

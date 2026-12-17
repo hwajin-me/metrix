@@ -28,6 +28,7 @@ struct MainView: View {
     @Environment(AppActions.self) private var appActions
     @Environment(\.callManager) private var callManager
     @Environment(ConversationFocus.self) private var conversationFocus
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     @State private var selectedRoomId: String?
     @State private var selectedSpaceId: String?
@@ -64,6 +65,8 @@ struct MainView: View {
                 // buttons leave it no room; large, as on iPhone, it has a line.
                 .navigationBarTitleDisplayMode(.large)
                 .toolbar { listToolbar }
+                // On iPad, where the list is a column of its own.
+                .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 460)
         } detail: {
             NavigationStack {
                 conversation
@@ -157,7 +160,7 @@ struct MainView: View {
         if let selectedSpaceId, let space = matrixService.spaces.first(where: { $0.id == selectedSpaceId }) {
             return space.name
         }
-        return "Chats"
+        return "Messages"
     }
 
     @ToolbarContentBuilder
@@ -167,7 +170,7 @@ struct MainView: View {
                 Button("Settings", systemImage: "gearshape") { showingSettings = true }
                 if !matrixService.spaces.isEmpty {
                     Picker("Space", selection: $selectedSpaceId) {
-                        Label("All Chats", systemImage: "house").tag(String?.none)
+                        Label("All Messages", systemImage: "house").tag(String?.none)
                         ForEach(matrixService.spaces) { space in
                             Text(space.name).tag(Optional(space.id))
                         }
@@ -192,10 +195,28 @@ struct MainView: View {
                 AccountAvatar()
             }
         }
-        ToolbarItem(placement: .topBarTrailing) {
-            Button("New Message", systemImage: "square.and.pencil") {
-                appActions.showNewMessage = true
-            }
+        if sizeClass == .compact {
+            // Search and the new message within the thumb's reach, as in
+            // Messages.
+            DefaultToolbarItem(kind: .search, placement: .bottomBar)
+            ToolbarSpacer(.fixed, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) { composeButton }
+        } else {
+            ToolbarItem(placement: .topBarTrailing) { composeButton }
+        }
+    }
+
+    /// A tap writes to someone; holding it offers what else can be started.
+    private var composeButton: some View {
+        Menu {
+            Button("New Message", systemImage: "square.and.pencil") { appActions.showNewMessage = true }
+            Button("New Room", systemImage: "person.3") { appActions.showCreateRoom = true }
+            Button("Join Room", systemImage: "number") { appActions.showJoinRoom = true }
+            Button("Public Rooms", systemImage: "globe") { appActions.showRoomDirectory = true }
+        } label: {
+            Label("New Message", systemImage: "square.and.pencil")
+        } primaryAction: {
+            appActions.showNewMessage = true
         }
     }
 
@@ -215,21 +236,18 @@ struct MainView: View {
                     roomInfo = RoomInfoSelection(roomId: selectedRoomId, profile: profile)
                 },
                 onRoomTap: { link in handleRoomTap(link) },
+                isOneToOne: summary.isOneToOne,
                 onOpenThread: { rootEventId in
                     openThread = ThreadSelection(roomId: selectedRoomId, rootEventId: rootEventId)
                 }
             )
-            .id(selectedRoomId)
-            .navigationTitle(summary.name)
-            .navigationBarTitleDisplayMode(.inline)
+            .id("\(selectedRoomId) \(summary.isOneToOne)")
+            .conversationHeader(for: summary) {
+                roomInfo = RoomInfoSelection(roomId: selectedRoomId, profile: nil)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     CallMenu(roomId: selectedRoomId, hasOngoingCall: summary.hasRoomCall)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Room Info", systemImage: "info.circle") {
-                        roomInfo = RoomInfoSelection(roomId: selectedRoomId, profile: nil)
-                    }
                 }
             }
             .sheet(item: $openThread) { thread in
@@ -245,7 +263,16 @@ struct MainView: View {
                     onScrollToMessage: { eventId in
                         roomInfo = nil
                         focusedMessageId = eventId
-                    }
+                    },
+                    onOpenThread: { rootEventId in
+                        roomInfo = nil
+                        Task {
+                            // One sheet has to go before the next comes.
+                            try? await Task.sleep(for: .milliseconds(600))
+                            openThread = ThreadSelection(roomId: info.roomId, rootEventId: rootEventId)
+                        }
+                    },
+                    onLeave: { if self.selectedRoomId == info.roomId { self.selectedRoomId = nil } }
                 )
             }
         } else if let summary = currentRoom, summary.isInvited {
@@ -411,74 +438,6 @@ struct RoomInfoSelection: Identifiable {
     let roomId: String
     let profile: UserProfile?
     var id: String { roomId + (profile?.userId ?? "") }
-}
-
-/// The Mac's inspector column, as a sheet.
-private struct RoomInfoSheet: View {
-    let selection: RoomInfoSelection
-    let onMessageUser: (String) -> Void
-    let onScrollToMessage: (String) -> Void
-    @State private var selectedProfile: UserProfile?
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            TimelineInspectorView(
-                roomId: selection.roomId,
-                context: .room,
-                selectedProfile: $selectedProfile,
-                onMessageUser: onMessageUser,
-                onScrollToMessage: onScrollToMessage
-            )
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-        .onAppear { selectedProfile = selection.profile }
-    }
-}
-
-/// The Mac's settings window, as a sheet of the same tabs.
-private struct SettingsSheet: View {
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                NavigationLink { SettingsAccountTab().navigationTitle("Account") } label: {
-                    Label("Account", systemImage: "person.crop.circle")
-                }
-                NavigationLink { SettingsAppearanceTab().navigationTitle("Appearance") } label: {
-                    Label("Appearance", systemImage: "paintbrush")
-                }
-                NavigationLink { SettingsBehaviorTab().navigationTitle("Behavior") } label: {
-                    Label("Behavior", systemImage: "gearshape")
-                }
-                NavigationLink { SettingsNotificationsTab().navigationTitle("Notifications") } label: {
-                    Label("Notifications", systemImage: "bell")
-                }
-                NavigationLink { SettingsSessionsTab().navigationTitle("Sessions") } label: {
-                    Label("Sessions", systemImage: "iphone")
-                }
-                NavigationLink { SettingsEncryptionTab().navigationTitle("Encryption") } label: {
-                    Label("Encryption", systemImage: "lock.fill")
-                }
-                NavigationLink { SettingsAcknowledgementsTab().navigationTitle("Acknowledgements") } label: {
-                    Label("Acknowledgements", systemImage: "doc.text")
-                }
-                AppLockSettingsSection()
-            }
-            .navigationTitle("Settings")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-    }
 }
 
 /// The account's own photo, or its initials, on the button that opens the

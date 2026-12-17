@@ -62,7 +62,10 @@ struct InspectorGeneralTab: View {
             }
         }
         .disabled(isSaving)
-        .alert("Couldn't Save", isPresented: Binding(get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } })) {
+        .alert(
+            "Couldn't Save",
+            isPresented: Binding(get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } })
+        ) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(saveFailure ?? "")
@@ -79,122 +82,84 @@ struct InspectorGeneralTab: View {
     // MARK: - Content
 
     private func detailContent(_ details: RoomDetails) -> some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                headerSection(details)
-                if isEditing, isSpace {
-                    spaceAccessSections(details)
-                }
-                if !isEditing {
-                    InspectorAboutSection(details: details)
-                }
-                if !isEditing, canEditCanonicalAlias {
-                    InspectorAliasSection(viewModel: viewModel)
-                }
-                if context == .room, !details.pinnedEventIds.isEmpty, !isEditing {
-                    InspectorPinnedSection(
-                        details: details,
-                        onPinnedMessageTap: onPinnedMessageTap
-                    )
-                }
-                if !isEditing {
-                    InspectorFooterSection(roomId: details.id)
-                }
+        Form {
+            #if os(macOS)
+                Section { headerSection(details) }
+            #else
+                detailsSection(details)
+            #endif
+            if isEditing, isSpace {
+                spaceAccessSections(details)
             }
-            .padding(.vertical)
+            if !isEditing {
+                InspectorAboutSection(details: details)
+            }
+            if !isEditing, canEditCanonicalAlias {
+                InspectorAliasSection(viewModel: viewModel)
+            }
+            if context == .room, !details.pinnedEventIds.isEmpty, !isEditing {
+                InspectorPinnedSection(
+                    details: details,
+                    onPinnedMessageTap: onPinnedMessageTap
+                )
+            }
+            if !isEditing {
+                InspectorFooterSection(roomId: details.id)
+            }
         }
-        .overlay(alignment: .top) {
-            if isEditing {
-                editingToolbar(details)
+        .formStyle(.grouped)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                if isEditing { Button("Cancel") { isEditing = false } }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                if isEditing {
+                    Button("Done") { save(details) }
+                } else if viewModel.canEditRoomDetails {
+                    Button("Edit") { enterEditMode(details) }
+                }
             }
         }
     }
 
-    // MARK: - Editing Toolbar
-
-    private func editingToolbar(_ details: RoomDetails) -> some View {
-        HStack {
-            Button {
-                isEditing = false
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.callout)
-                    .fontWeight(.medium)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .background(.regularMaterial, in: .circle)
+    private func detailsSection(_ details: RoomDetails) -> some View {
+        Section {
+            if isEditing {
+                editingFields(details)
+                if canEditAvatar {
+                    Button("Change Picture") { showImagePicker = true }
+                    if details.avatarURL != nil {
+                        Button("Remove Picture", role: .destructive) {
+                            performUpdate { try await viewModel.removeRoomAvatar() }
+                        }
+                    }
+                }
+            } else {
+                LabeledContent("Name", value: details.name)
+                if let topic = details.topic, !topic.isEmpty { LabeledContent("Topic", value: topic) }
             }
-            .buttonStyle(.plain)
-            .help("Discard changes")
-
-            Spacer()
-
-            Button {
-                save(details)
-            } label: {
-                Image(systemName: "checkmark")
-                    .font(.callout)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .background(.tint, in: .circle)
+            LabeledContent("Encryption", value: details.isEncrypted ? "On" : "Off")
+            LabeledContent("Visibility", value: details.isPublic ? "Public" : "Private")
+            ShareLink(item: matrixToURL(for: details), preview: SharePreview(details.name)) {
+                Label("Share \(entityName)", systemImage: "square.and.arrow.up")
             }
-            .buttonStyle(.plain)
-            .help("Save changes")
+            .help("Share \(entityName)")
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 6)
     }
 
     // MARK: - Header Section
 
     private func headerSection(_ details: RoomDetails) -> some View {
         VStack(spacing: 6) {
-            // Avatar with overlay controls
             AvatarView(name: details.name, mxcURL: details.avatarURL, size: 80)
-                .shadow(color: .black.opacity(0.1), radius: 4, y: 2)
-                .overlay(alignment: .bottomTrailing) {
-                    if isEditing, canEditAvatar {
-                        // Camera overlay to change avatar
-                        Button { showImagePicker = true } label: {
-                            Image(systemName: "camera.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.white)
-                                .frame(width: 22, height: 22)
-                                .background(.tint, in: .circle)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Change avatar")
-                    } else if viewModel.canEditRoomDetails, !isEditing {
-                        // Pencil overlay to enter edit mode
-                        Button { enterEditMode(details) } label: {
-                            Image(systemName: "pencil")
-                                .font(.caption)
-                                .fontWeight(.semibold)
-                                .foregroundStyle(.white)
-                                .frame(width: 22, height: 22)
-                                .background(.tint, in: .circle)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Edit room details")
-                    }
+            if isEditing, canEditAvatar {
+                Button("Change Picture") { showImagePicker = true }.help("Change avatar")
+                if details.avatarURL != nil {
+                    Button("Remove Picture", role: .destructive) {
+                        performUpdate { try await viewModel.removeRoomAvatar() }
+                    }.help("Remove avatar")
                 }
-                .overlay(alignment: .bottomLeading) {
-                    if isEditing, canEditAvatar, details.avatarURL != nil {
-                        // Trash overlay to remove avatar
-                        Button {
-                            performUpdate { try await viewModel.removeRoomAvatar() }
-                        } label: {
-                            Image(systemName: "trash.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.white)
-                                .frame(width: 22, height: 22)
-                                .background(.red, in: .circle)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Remove avatar")
-                    }
-                }
+            }
 
             if isEditing {
                 editingFields(details)
@@ -211,14 +176,12 @@ struct InspectorGeneralTab: View {
                     preview: SharePreview(details.name)
                 ) {
                     Image(systemName: "square.and.arrow.up")
-                        .font(.callout)
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
                 .help("Share \(entityName)")
             }
         }
-        .padding(.horizontal)
     }
 
     // MARK: - Read-Only Fields
@@ -233,7 +196,6 @@ struct InspectorGeneralTab: View {
             // says nothing here and is under Info in full.
             if let alias = details.canonicalAlias, alias.count <= 40 {
                 Text(alias)
-                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -253,12 +215,11 @@ struct InspectorGeneralTab: View {
     // MARK: - Editing Fields
 
     private func editingFields(_ details: RoomDetails) -> some View {
-        VStack(spacing: 10) {
+        Group {
             // Name field
             if canEditName {
                 TextField("Name", text: $editName)
                     .textFieldStyle(.roundedBorder)
-                    .font(.callout)
                     .multilineTextAlignment(.center)
             } else {
                 Text(details.name)
@@ -270,7 +231,6 @@ struct InspectorGeneralTab: View {
             if canEditTopic {
                 TextField("Topic", text: $editTopic, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
-                    .font(.callout)
                     .lineLimit(2...4)
                     .multilineTextAlignment(.center)
             } else if let topic = details.topic, !topic.isEmpty {
@@ -280,8 +240,6 @@ struct InspectorGeneralTab: View {
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
             }
-
-
         }
     }
 
@@ -300,49 +258,10 @@ struct InspectorGeneralTab: View {
     // MARK: - Status Tiles
 
     private func statusTiles(_ details: RoomDetails) -> some View {
-        HStack(spacing: 8) {
-            switch context {
-            case .room:
-                InspectorTile(
-                    icon: details.isEncrypted ? "lock.fill" : "lock.open",
-                    title: "Encryption",
-                    status: details.isEncrypted ? "On" : "Off",
-                    color: details.isEncrypted ? .green : .secondary
-                )
-
-                InspectorTile(
-                    icon: details.isPublic ? "globe" : "lock.shield",
-                    title: "Visibility",
-                    status: details.isPublic ? "Public" : "Private",
-                    color: details.isPublic ? .blue : .secondary
-                )
-
-                if details.isDirect {
-                    InspectorTile(
-                        icon: "person.fill",
-                        title: "Type",
-                        status: "Direct",
-                        color: .orange
-                    )
-                }
-
-            case .space:
-                InspectorTile(
-                    icon: "square.stack.3d.up",
-                    title: "Type",
-                    status: "Space",
-                    color: .purple
-                )
-
-                InspectorTile(
-                    icon: details.isPublic ? "globe" : "lock.shield",
-                    title: "Visibility",
-                    status: details.isPublic ? "Public" : "Private",
-                    color: details.isPublic ? .blue : .secondary
-                )
-            }
+        Group {
+            LabeledContent("Encryption", value: details.isEncrypted ? "On" : "Off")
+            LabeledContent("Visibility", value: details.isPublic ? "Public" : "Private")
         }
-        .padding(.top, 4)
     }
 
     // MARK: - Edit Mode
@@ -363,13 +282,17 @@ struct InspectorGeneralTab: View {
         let trimmedTopic = editTopic.trimmingCharacters(in: .whitespacesAndNewlines)
         let nameChanged = canEditName && !trimmedName.isEmpty && trimmedName != details.name
         let topicChanged = canEditTopic && trimmedTopic != (details.topic ?? "")
-        let joinRuleChanged = isSpace && canEditJoinRules && editJoinRule != (details.joinRule ?? "invite")
+        let joinRuleChanged =
+            isSpace && canEditJoinRules && editJoinRule != (details.joinRule ?? "invite")
         let visibilityChanged = isSpace && canEditVisibility && editIsPublic != details.isPublic
-        let historyChanged = isSpace && canEditHistoryVisibility
+        let historyChanged =
+            isSpace && canEditHistoryVisibility
             && editHistoryVisibility != (details.historyVisibility ?? "shared")
 
-        guard nameChanged || topicChanged || joinRuleChanged
-                || visibilityChanged || historyChanged else {
+        guard
+            nameChanged || topicChanged || joinRuleChanged
+                || visibilityChanged || historyChanged
+        else {
             isEditing = false
             return
         }
@@ -409,11 +332,12 @@ struct InspectorGeneralTab: View {
         defer { url.stopAccessingSecurityScopedResource() }
         guard let data = try? Data(contentsOf: url) else { return }
         let ext = url.pathExtension.lowercased()
-        let mimeType: String = switch ext {
-        case "png": "image/png"
-        case "gif": "image/gif"
-        default: "image/jpeg"
-        }
+        let mimeType: String =
+            switch ext {
+            case "png": "image/png"
+            case "gif": "image/gif"
+            default: "image/jpeg"
+            }
         performUpdate { try await viewModel.uploadRoomAvatar(mimeType: mimeType, data: data) }
     }
 
@@ -422,7 +346,7 @@ struct InspectorGeneralTab: View {
     @ViewBuilder
     private func spaceAccessSections(_ details: RoomDetails) -> some View {
         // Join Rule
-        GroupBox {
+        Section {
             if canEditJoinRules {
                 VStack(alignment: .leading, spacing: 8) {
                     Picker("Join Rule", selection: $editJoinRule) {
@@ -431,10 +355,9 @@ struct InspectorGeneralTab: View {
                         Label("Request to Join", systemImage: "hand.raised").tag("knock")
                     }
                     .labelsHidden()
-                    .radioGroupPickerStyle()
+                    .pickerStyle(.menu)
 
                     Text(RoomAccessLabels.joinRuleDescription(editJoinRule, entityName: entityName))
-                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, 24)
@@ -450,25 +373,24 @@ struct InspectorGeneralTab: View {
                 )
                 .padding(.vertical, 2)
             }
-        } label: {
+        } header: {
             Label("Who Can Join", systemImage: "door.left.hand.open")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
 
         // Directory Visibility
-        GroupBox {
+        Section {
             if canEditVisibility {
                 Toggle(isOn: $editIsPublic) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Listed in Public Rooms Directory")
-                            .font(.callout)
-                        Text(editIsPublic
-                             ? "This \(entityName) appears in the public directory."
-                             : "This \(entityName) is hidden from the public directory.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+
+                        Text(
+                            editIsPublic
+                                ? "This \(entityName) appears in the public directory."
+                                : "This \(entityName) is hidden from the public directory."
+                        )
+                        .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -484,15 +406,13 @@ struct InspectorGeneralTab: View {
                 )
                 .padding(.vertical, 2)
             }
-        } label: {
+        } header: {
             Label("Public Directory Visibility", systemImage: "globe")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
 
         // History Visibility
-        GroupBox {
+        Section {
             if canEditHistoryVisibility {
                 VStack(alignment: .leading, spacing: 8) {
                     Picker("History Visibility", selection: $editHistoryVisibility) {
@@ -502,10 +422,9 @@ struct InspectorGeneralTab: View {
                         Label("Anyone (World Readable)", systemImage: "globe").tag("world_readable")
                     }
                     .labelsHidden()
-                    .radioGroupPickerStyle()
+                    .pickerStyle(.menu)
 
                     Text(RoomAccessLabels.historyDescription(editHistoryVisibility))
-                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, 24)
@@ -521,12 +440,10 @@ struct InspectorGeneralTab: View {
                 )
                 .padding(.vertical, 2)
             }
-        } label: {
+        } header: {
             Label("Who Can Read History", systemImage: "clock.arrow.circlepath")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 
     private func performUpdate(_ action: @escaping () async throws -> Void) {
@@ -544,30 +461,20 @@ private struct InspectorAboutSection: View {
     let details: RoomDetails
 
     var body: some View {
-        GroupBox {
-            VStack(spacing: 0) {
-                InspectorInfoRow(label: "Members", value: "\(details.memberCount)")
+        Section {
+            InspectorInfoRow(label: "Members", value: "\(details.memberCount)")
 
-                if let alias = details.canonicalAlias {
-                    Divider().padding(.vertical, 4)
-                    InspectorInfoRow(label: "Alias", value: alias, isCopyable: true)
-                }
-
-                if !details.alternativeAliases.isEmpty {
-                    Divider().padding(.vertical, 4)
-                    InspectorInfoRow(
-                        label: "Additional Aliases",
-                        value: "\(details.alternativeAliases.count)"
-                    )
-                }
+            if let alias = details.canonicalAlias {
+                InspectorInfoRow(label: "Alias", value: alias, isCopyable: true)
             }
-            .padding(.vertical, 2)
-        } label: {
+
+            ForEach(details.alternativeAliases, id: \.self) { alias in
+                InspectorInfoRow(label: "Address", value: alias, isCopyable: true)
+            }
+        } header: {
             Label("Info", systemImage: "info.circle")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 }
 
@@ -598,34 +505,23 @@ private struct InspectorAliasSection: View {
     }
 
     var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 0) {
-                if allAliases.isEmpty {
-                    Text("No aliases configured")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                } else {
-                    ForEach(Array(allAliases.enumerated()), id: \.element) { index, alias in
-                        if index > 0 {
-                            Divider().padding(.vertical, 4)
-                        }
-                        aliasRow(alias)
-                    }
-                }
-
-                if isAddingAlias {
-                    if !allAliases.isEmpty {
-                        Divider().padding(.vertical, 4)
-                    }
-                    addAliasField
+        Section {
+            if allAliases.isEmpty {
+                Text("No aliases configured")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+            } else {
+                ForEach(Array(allAliases.enumerated()), id: \.element) { index, alias in
+                    aliasRow(alias)
                 }
             }
-            .padding(.vertical, 2)
-        } label: {
+
+            if isAddingAlias {
+                addAliasField
+            }
+        } header: {
             HStack {
                 Label("Aliases", systemImage: "number")
-                    .font(.caption)
                     .foregroundStyle(.secondary)
 
                 Spacer()
@@ -637,7 +533,6 @@ private struct InspectorAliasSection: View {
                         aliasError = nil
                     } label: {
                         Image(systemName: "plus")
-                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
@@ -646,7 +541,6 @@ private struct InspectorAliasSection: View {
             }
         }
         .disabled(isProcessing)
-        .padding(.horizontal)
     }
 
     // MARK: - Alias Row
@@ -655,17 +549,14 @@ private struct InspectorAliasSection: View {
         HStack(spacing: 6) {
             if alias == canonicalAlias {
                 Image(systemName: "star.fill")
-                    .font(.caption2)
                     .foregroundStyle(.yellow)
                     .help("Primary alias")
             } else {
                 Image(systemName: "star.fill")
-                    .font(.caption2)
                     .hidden()
             }
 
             Text(alias)
-                .font(.callout)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .textSelection(.enabled)
@@ -695,7 +586,6 @@ private struct InspectorAliasSection: View {
 
                 TextField("localpart", text: $newAliasLocalPart)
                     .textFieldStyle(.roundedBorder)
-                    .font(.callout)
                     .onSubmit { addAlias() }
 
                 if let homeserver = viewModel.homeserver {
@@ -712,7 +602,6 @@ private struct InspectorAliasSection: View {
                     aliasError = nil
                 }
                 .buttonStyle(.plain)
-                .font(.caption)
                 .foregroundStyle(.secondary)
 
                 Spacer()
@@ -727,7 +616,6 @@ private struct InspectorAliasSection: View {
 
             if let error = aliasError {
                 Text(error)
-                    .font(.caption)
                     .foregroundStyle(.red)
             }
         }
@@ -822,19 +710,17 @@ private struct InspectorPinnedSection: View {
     var onPinnedMessageTap: ((String) -> Void)?
 
     var body: some View {
-        GroupBox {
+        Section {
             PinnedMessagesView(
                 roomId: details.id,
                 scrollable: false,
                 onSelectMessage: onPinnedMessageTap
             )
             .padding(.vertical, 2)
-        } label: {
+        } header: {
             Label("Pinned (\(details.pinnedEventIds.count))", systemImage: "pin.fill")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 }
 
@@ -845,11 +731,6 @@ private struct InspectorFooterSection: View {
 
     var body: some View {
         InspectorInfoRow(label: "Room ID", value: roomId, isCopyable: true)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(.fill.quinary, in: .rect(cornerRadius: 10))
-            .padding(.horizontal)
-            .padding(.top, 4)
     }
 }
 
@@ -869,11 +750,9 @@ struct InspectorTile: View {
                 .foregroundStyle(color)
 
             Text(title)
-                .font(.caption2)
                 .foregroundStyle(.secondary)
 
             Text(status)
-                .font(.caption)
                 .bold()
                 .foregroundStyle(color)
         }
@@ -883,7 +762,7 @@ struct InspectorTile: View {
     }
 }
 
-/// A horizontal key-value row used in inspector GroupBox sections.
+/// A labeled value with optional copy feedback.
 struct InspectorInfoRow: View {
     let label: String
     let value: String
@@ -892,34 +771,29 @@ struct InspectorInfoRow: View {
     @State private var didCopy = false
 
     var body: some View {
-        HStack {
-            Text(label)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .layoutPriority(1)
-            Spacer()
-            Text(value)
-                .font(.callout)
-                .foregroundStyle(.primary)
-                .textSelection(.enabled)
-                .lineLimit(1)
-                // An ID tells itself apart at both ends.
-                .truncationMode(.middle)
-                .help(value)
-            if isCopyable {
-                Button("Copy \(label)", systemImage: didCopy ? "checkmark" : "doc.on.doc") {
-                    PlatformActions.copy(value)
-                    didCopy = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
-                        didCopy = false
+        LabeledContent(label) {
+            HStack(spacing: 6) {
+                Text(value)
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .lineLimit(1)
+                    // An ID tells itself apart at both ends.
+                    .truncationMode(.middle)
+                    .help(value)
+                if isCopyable {
+                    Button("Copy \(label)", systemImage: didCopy ? "checkmark" : "doc.on.doc") {
+                        PlatformActions.copy(value)
+                        didCopy = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.5))
+                            didCopy = false
+                        }
                     }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Copy \(label)")
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .help("Copy \(label)")
             }
         }
     }

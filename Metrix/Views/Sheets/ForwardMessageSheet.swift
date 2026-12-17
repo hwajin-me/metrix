@@ -39,31 +39,7 @@ struct ForwardMessageSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Spacer()
-                Text("Forward To")
-                    .fontWeight(.semibold)
-                Spacer()
-                Button("Cancel") {}
-                    .hidden()
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            Divider()
-            HStack {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                TextField("Room", text: $query, prompt: Text("Find a room"))
-                    .textFieldStyle(.plain)
-                    .focused($isFieldFocused)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 10)
-            Divider()
+        NavigationStack {
             List(rooms) { room in
                 Button {
                     forward(to: room)
@@ -85,6 +61,18 @@ struct ForwardMessageSheet: View {
             }
             .listStyle(.inset)
             .disabled(isSending)
+            .overlay { if rooms.isEmpty { ContentUnavailableView.search(text: query) } }
+            .searchable(text: $query, prompt: "Find a room")
+            .searchFocused($isFieldFocused)
+            .navigationTitle("Forward To")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", role: .close) { dismiss() }.keyboardShortcut(.cancelAction)
+                }
+            }
         }
         .sheetFrame(width: 440, height: 460)
         .onAppear { isFieldFocused = true }

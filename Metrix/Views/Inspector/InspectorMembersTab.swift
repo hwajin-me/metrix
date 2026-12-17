@@ -71,7 +71,6 @@ struct InspectorMembersTab: View {
     @State private var displayedProfile: UserProfile?
     @State private var pendingRoleChange: PendingRoleChange?
 
-
     private var filteredMembers: [RoomMemberDetails] {
         guard !searchText.isEmpty else { return viewModel.allMembers }
         return viewModel.allMembers.filter { member in
@@ -115,41 +114,23 @@ struct InspectorMembersTab: View {
 
     var body: some View {
         Group {
-            if let profile = displayedProfile {
-                MemberDetailPanel(
-                    profile: profile,
-                    roomId: viewModel.roomId,
-                    canEditRoles: canEditRoles,
-                    canKick: canKick,
-                    canBan: canBan,
-                    onRoleChange: { powerLevel in
-                        try await viewModel.setMemberPowerLevel(
-                            userId: profile.userId,
-                            powerLevel: powerLevel
-                        )
-                        // Refresh the displayed profile with the updated role
-                        if let updated = viewModel.allMembers.first(where: { $0.userId == profile.userId }) {
-                            displayedProfile = UserProfile(member: updated)
-                        }
-                    },
-                    onMessageTap: onMessageUser.map { handler in
-                        { handler(profile.userId) }
-                    },
-                    onBack: {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            displayedProfile = nil
-                        }
-                    },
-                    onModerationAction: {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            displayedProfile = nil
-                        }
-                        Task { await viewModel.loadAllMembers() }
-                    }
-                )
-            } else {
+            #if os(macOS)
+                if let profile = displayedProfile {
+                    memberDetail(profile)
+                } else {
+                    memberList
+                }
+            #else
                 memberList
-            }
+                    .navigationDestination(
+                        isPresented: Binding(
+                            get: { displayedProfile != nil },
+                            set: { if !$0 { displayedProfile = nil } }
+                        )
+                    ) {
+                        if let profile = displayedProfile { memberDetail(profile) }
+                    }
+            #endif
         }
         .onAppear {
             consumeExternalProfile()
@@ -177,7 +158,9 @@ struct InspectorMembersTab: View {
             Button("Cancel", role: .cancel) {}
         } message: { change in
             if change.powerLevel >= 100 {
-                Text("An administrator can change the room however they like, and the change cannot be undone by anyone but another administrator.")
+                Text(
+                    "An administrator can change the room however they like, and the change cannot be undone by anyone but another administrator."
+                )
             } else {
                 Text(change.userId)
             }
@@ -186,53 +169,59 @@ struct InspectorMembersTab: View {
 
     // MARK: - Member List
 
-    private var memberList: some View {
-        VStack(spacing: 0) {
-            searchField
-
-            Divider()
-
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    if context == .space, canInvite {
-                        inviteSection
-                    }
-
-                    roleSection(
-                        title: "Administrators",
-                        icon: "crown",
-                        color: .orange,
-                        members: administrators,
-                        targetPowerLevel: 100
-                    )
-
-                    roleSection(
-                        title: "Moderators",
-                        icon: "shield.fill",
-                        color: .blue,
-                        members: moderators,
-                        targetPowerLevel: 50
-                    )
-
-                    roleSection(
-                        title: "Members",
-                        icon: "person",
-                        color: .secondary,
-                        members: regularMembers,
-                        targetPowerLevel: 0
-                    )
+    private func memberDetail(_ profile: UserProfile) -> some View {
+        MemberDetailPanel(
+            profile: profile,
+            roomId: viewModel.roomId,
+            canEditRoles: canEditRoles,
+            canKick: canKick,
+            canBan: canBan,
+            onRoleChange: { powerLevel in
+                try await viewModel.setMemberPowerLevel(
+                    userId: profile.userId,
+                    powerLevel: powerLevel
+                )
+                // Refresh the displayed profile with the updated role
+                if let updated = viewModel.allMembers.first(where: { $0.userId == profile.userId }) {
+                    displayedProfile = UserProfile(member: updated)
                 }
-                .padding(.vertical, 4)
+            },
+            onMessageTap: onMessageUser.map { handler in
+                { handler(profile.userId) }
+            },
+            onBack: {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    displayedProfile = nil
+                }
+            },
+            onModerationAction: {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    displayedProfile = nil
+                }
+                Task { await viewModel.loadAllMembers() }
             }
+        )
+    }
 
-            if viewModel.isLoadingMembers {
-                ProgressView()
-                    .padding()
+    private var memberList: some View {
+        Form {
+            if context == .space, canInvite {
+                Section("Invite to Space") { InviteUserSection(roomId: viewModel.roomId) }
             }
+            roleSection(
+                title: "Administrators", icon: "crown", color: .orange,
+                members: administrators, targetPowerLevel: 100)
+            roleSection(
+                title: "Moderators", icon: "shield.fill", color: .blue,
+                members: moderators, targetPowerLevel: 50)
+            roleSection(
+                title: "Members", icon: "person", color: .secondary,
+                members: regularMembers, targetPowerLevel: 0)
+            if viewModel.isLoadingMembers { ProgressView() }
         }
-        .task {
-            await viewModel.loadAllMembers()
-        }
+        .formStyle(.grouped)
+        .searchable(text: $searchText, prompt: "Filter members")
+        .task { await viewModel.loadAllMembers() }
     }
 
     /// Consumes an externally-set ``selectedProfile`` by moving it into the
@@ -268,26 +257,36 @@ struct InspectorMembersTab: View {
         members: [RoomMemberDetails],
         targetPowerLevel: Int64
     ) -> some View {
-        if !members.isEmpty || canEditRoles {
-            roleSectionHeader(
-                title: title,
-                icon: icon,
-                color: color,
-                count: members.count
-            )
-
-            if members.isEmpty {
-                dropPlaceholder(color: color)
-                    .dropDestination(for: MemberDragItem.self) { items, _ in
-                        handleDrop(items, powerLevel: targetPowerLevel)
-                    } isTargeted: { _ in }
-            } else {
-                memberRows(members)
-                    .dropDestination(for: MemberDragItem.self) { items, _ in
-                        handleDrop(items, powerLevel: targetPowerLevel)
-                    } isTargeted: { _ in }
+        #if os(iOS)
+            if !members.isEmpty {
+                Section(title) { memberRows(members) }
             }
-        }
+        #else
+            if !members.isEmpty || canEditRoles {
+                Section {
+                    roleSectionHeader(
+                        title: title,
+                        icon: icon,
+                        color: color,
+                        count: members.count
+                    )
+
+                    if members.isEmpty {
+                        dropPlaceholder(color: color)
+                            .dropDestination(for: MemberDragItem.self) { items, _ in
+                                handleDrop(items, powerLevel: targetPowerLevel)
+                            } isTargeted: { _ in
+                            }
+                    } else {
+                        memberRows(members)
+                            .dropDestination(for: MemberDragItem.self) { items, _ in
+                                handleDrop(items, powerLevel: targetPowerLevel)
+                            } isTargeted: { _ in
+                            }
+                    }
+                }
+            }
+        #endif
     }
 
     private func roleSectionHeader(
@@ -325,31 +324,43 @@ struct InspectorMembersTab: View {
         ForEach(
             members.enumerated(), id: \.element.id
         ) { index, member in
-            if index > 0 {
-                Divider().padding(.leading, 44)
-            }
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     displayedProfile = UserProfile(member: member)
                 }
             } label: {
                 InspectorMemberRow(member: member)
-                .padding(.horizontal)
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .draggable(MemberDragItem(userId: member.userId)) {
+            .contextMenu {
                 if canEditRoles, !isSelfMember(member), !member.isCreator {
-                    InspectorMemberRow(member: member)
+                    Button("Make Administrator") {
+                        _ = handleDrop([MemberDragItem(userId: member.userId)], powerLevel: 100)
+                    }
+                    Button("Make Moderator") {
+                        _ = handleDrop([MemberDragItem(userId: member.userId)], powerLevel: 50)
+                    }
+                    Button("Make Member") {
+                        _ = handleDrop([MemberDragItem(userId: member.userId)], powerLevel: 0)
+                    }
+                }
+            }
+            #if os(macOS)
+                .draggable(MemberDragItem(userId: member.userId)) {
+                    if canEditRoles, !isSelfMember(member), !member.isCreator {
+                        InspectorMemberRow(member: member)
                         .padding(.horizontal)
                         .padding(.vertical, 6)
                         .frame(width: 240)
                         .background(.regularMaterial, in: .rect(cornerRadius: 8))
-                } else {
-                    EmptyView()
+                    } else {
+                        EmptyView()
+                    }
                 }
-            }
+            #endif
         }
     }
 
@@ -362,13 +373,16 @@ struct InspectorMembersTab: View {
         guard canEditRoles, let item = items.first else { return false }
         // Don't allow dropping self
         guard item.userId != viewModel.currentUserId else { return false }
-        guard let member = viewModel.allMembers.first(where: { $0.userId == item.userId }) else { return false }
-        // Don't drop into the same role section
-        let currentPowerLevel: Int64 = switch member.role {
-        case .administrator: 100
-        case .moderator: 50
-        case .user: 0
+        guard let member = viewModel.allMembers.first(where: { $0.userId == item.userId }) else {
+            return false
         }
+        // Don't drop into the same role section
+        let currentPowerLevel: Int64 =
+            switch member.role {
+            case .administrator: 100
+            case .moderator: 50
+            case .user: 0
+            }
         guard currentPowerLevel != powerLevel else { return false }
         pendingRoleChange = PendingRoleChange(
             userId: item.userId,

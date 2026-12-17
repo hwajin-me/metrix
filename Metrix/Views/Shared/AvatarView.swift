@@ -76,11 +76,23 @@ struct AvatarView: View {
             shape
                 .fill(color(for: name))
 
-            Text(initials(for: name))
-                .font(.system(size: size * 0.4, weight: .medium, design: .rounded))
-                .foregroundStyle(.white)
+            if isNumber(name) {
+                // A phone number has no initials: the person Messages draws.
+                Image(systemName: "person.fill")
+                    .font(.system(size: size * 0.48))
+                    .foregroundStyle(.white)
+            } else {
+                Text(initials(for: name))
+                    .font(.system(size: size * 0.4, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white)
+            }
         }
         .frame(width: size, height: size)
+    }
+
+    private func isNumber(_ name: String) -> Bool {
+        let digits = name.filter(\.isNumber).count
+        return digits >= 3 && name.allSatisfy { $0.isNumber || "+-() .".contains($0) }
     }
 
     private func initials(for name: String) -> String {
@@ -88,6 +100,8 @@ struct AvatarView: View {
         if components.count >= 2 {
             return String(components[0].prefix(1) + components[1].prefix(1)).uppercased()
         }
+        // A Matrix ID's first letter is the one after its sign.
+        let name = name.drop { $0 == "@" || $0 == "#" || $0 == "!" }
         return String(name.prefix(2)).uppercased()
     }
 

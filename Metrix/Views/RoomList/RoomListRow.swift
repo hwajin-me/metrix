@@ -25,6 +25,10 @@ struct RoomListRow: View {
     var onToggleFolded: (() -> Void)?
 
     @Environment(\.hasSpaceRail) private var hasSpaceRail
+    @Environment(\.matrixService) private var matrixService
+    @AppStorage(ListSize.key) private var listSize = ListSize.standard
+    /// The picture grows with the text beside it.
+    @ScaledMetric(relativeTo: .headline) private var textScale: CGFloat = 1
     @State private var rowWidth: CGFloat = 0
 
     private static let compactThreshold: CGFloat = 100
@@ -67,11 +71,15 @@ struct RoomListRow: View {
 
     var body: some View {
         Group {
+            #if os(iOS)
+            phoneBody
+            #else
             if isCompact {
                 compactBody
             } else {
                 fullBody
             }
+            #endif
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
@@ -80,6 +88,80 @@ struct RoomListRow: View {
         }
         .animation(.default, value: isCompact)
     }
+
+    #if os(iOS)
+    /// The row of Messages: the unread dot, the picture, the name and time,
+    /// and two lines of the last message.
+    private var phoneBody: some View {
+        HStack(alignment: .center, spacing: 0) {
+            ZStack {
+                Color.clear
+                if showBadge {
+                    Image(systemName: room.highlightCount > 0 && !room.isDirect ? "at.circle.fill" : "circle.fill")
+                        .font(.system(size: room.highlightCount > 0 && !room.isDirect ? 14 : 10))
+                        .foregroundStyle(Color.accentColor)
+                        .accessibilityLabel(
+                            room.notificationCount > 0 ? "^[\(room.notificationCount) unread message](inflect: true)" : "Unread"
+                        )
+                }
+            }
+            .frame(width: 20, height: 20)
+
+            ContactAvatarView(room: room, size: (listSize.avatarSize * min(textScale, 1.5)).rounded())
+                .padding(.trailing, 12)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    ContactNameText(room: room)
+                        .font(.headline)
+                        .lineLimit(1)
+                    foldedButton
+                    Spacer(minLength: 8)
+                    if let time = room.lastMessageTimestamp {
+                        Text(Self.formatTimestamp(time))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                HStack(alignment: .top, spacing: 8) {
+                    Text(phonePreview)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        // The room both lines take, so the row does not grow
+                        // when the message arrives.
+                        .lineLimit(listSize.previewLines, reservesSpace: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if room.isMuted {
+                        Image(systemName: "bell.slash.fill")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .accessibilityLabel("Muted")
+                    }
+                }
+            }
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+        }
+        .padding(.vertical, listSize.rowPadding)
+        .opacity(room.successorRoomId != nil ? 0.5 : 1)
+    }
+
+    /// The last message, after its sender's name in a group.
+    private var phonePreview: AttributedString {
+        guard let message = room.lastMessage else { return AttributedString(" ") }
+        let text = message.visualizeLinksOnly()
+        if let sender = room.lastSenderId, sender == matrixService.userId() {
+            return room.isDirect ? text : AttributedString("You: ") + text
+        }
+        guard !room.isDirect, let author = room.lastAuthor else { return text }
+        return AttributedString("\(author): ") + text
+    }
+    #endif
 
     private var compactBody: some View {
         ContactAvatarView(room: room, size: 60)
@@ -101,7 +183,7 @@ struct RoomListRow: View {
 
     private var fullBody: some View {
         HStack(spacing: 10) {
-            ContactAvatarView(room: room, size: 48)
+            ContactAvatarView(room: room, size: listSize.avatarSize - 2)
                 .overlay(alignment: .topTrailing) {
                     muteIndicator
                 }
@@ -113,19 +195,7 @@ struct RoomListRow: View {
                         .fontWeight(hasVisibleUnread ? .semibold : .regular)
                         .lineLimit(1)
 
-                    if foldedCount > 0 {
-                        Button { onToggleFolded?() } label: {
-                            Text("+\(foldedCount)")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(.fill.tertiary, in: .capsule)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Show or hide the other conversations with this person")
-                        .accessibilityLabel("\(foldedCount) more conversations with this person")
-                    }
+                    foldedButton
 
                     Spacer()
 
@@ -163,8 +233,27 @@ struct RoomListRow: View {
             .padding(4)
             .transition(.opacity)
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, listSize.rowPadding)
         .opacity(room.successorRoomId != nil ? 0.5 : 1)
+    }
+
+    /// How many other conversations with this person there are, which shows
+    /// or hides them.
+    @ViewBuilder
+    private var foldedButton: some View {
+        if foldedCount > 0 {
+            Button { onToggleFolded?() } label: {
+                Text("+\(foldedCount)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(.fill.tertiary, in: .capsule)
+            }
+            .buttonStyle(.plain)
+            .help("Show or hide the other conversations with this person")
+            .accessibilityLabel("\(foldedCount) more conversations with this person")
+        }
     }
 
     /// A mute icon overlay on the avatar for muted rooms.

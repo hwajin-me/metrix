@@ -53,6 +53,7 @@ struct RoomListColumn: View {
                 RoomListView(selectedRoomId: $selectedRoomId, selectedSpaceId: $selectedSpaceId)
             }
         }
+        .listStyle(.plain)
         .searchable(text: $searchModel.searchText, isPresented: $isSearching, prompt: "Search")
         .onSubmit(of: .search) { triggerMessageSearch() }
         .onChange(of: searchModel.searchText) {

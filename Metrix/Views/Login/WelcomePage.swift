@@ -22,6 +22,28 @@ import SwiftUI
 struct WelcomePage: View {
     @Binding var step: LoginStep
 
+    #if os(iOS)
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 28) {
+                HeroSection()
+                ExplanationSection()
+            }
+            .frame(maxWidth: 420)
+            .padding(.horizontal, 32)
+            .padding(.vertical, 24)
+            .containerRelativeFrame(.horizontal)
+            .containerRelativeFrame(.vertical, alignment: .center) { height, _ in height }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .safeAreaInset(edge: .bottom) {
+            ActionSection(step: $step)
+                .frame(maxWidth: 420)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 12)
+        }
+    }
+    #else
     var body: some View {
         VStack(spacing: 0) {
             Spacer()
@@ -37,6 +59,7 @@ struct WelcomePage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+    #endif
 }
 
 // MARK: - Sections

@@ -50,10 +50,17 @@ struct RegistrationSheet: View {
             .formStyle(.grouped)
             .disabled(task != nil)
             .navigationTitle("Create an Account")
+
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .close) { dismiss() } }
             }
         }
+        #if os(iOS)
+        .presentationDetents([.medium, .large])
+        #endif
         .sheetFrame(width: 420, height: 420)
         .onDisappear { task?.cancel() }
     }

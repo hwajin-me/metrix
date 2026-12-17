@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import AVKit
 import RelayInterface
 import SwiftUI
 import UniformTypeIdentifiers
@@ -19,6 +20,7 @@ import UniformTypeIdentifiers
 /// Renders an image attachment with thumbnail loading, tap-to-reveal for hidden media,
 /// click-to-zoom preview in Metrix's own viewer, and a download/save button on hover.
 struct ImageMessageView: View {
+    @Environment(\.mediaNeighbours) private var mediaNeighbours
     @Environment(\.matrixService) private var matrixService
     @Environment(\.mediaAutoReveal) private var autoReveal
     @Environment(\.errorReporter) private var errorReporter
@@ -226,6 +228,10 @@ struct ImageMessageView: View {
 
     /// Opens the full image in Metrix's own viewer, from memory.
     private func openViewer() async {
+        if let neighbours = mediaNeighbours(message.id) {
+            MediaViewer.show(.image(Data()), title: mediaInfo.filename, neighbours: neighbours)
+            return
+        }
         guard !isLoadingFullImage else { return }
         isLoadingFullImage = true
         defer { isLoadingFullImage = false }
@@ -236,7 +242,7 @@ struct ImageMessageView: View {
             errorReporter.report(.mediaPreviewFailed(filename: mediaInfo.filename, reason: "The image could not be downloaded."))
             return
         }
-        if !MediaViewer.show(.image(data), title: mediaInfo.filename) {
+        if !MediaViewer.show(.image(data), title: mediaInfo.filename, neighbours: mediaNeighbours(message.id)) {
             errorReporter.report(.mediaPreviewFailed(filename: mediaInfo.filename, reason: "The image could not be displayed."))
         }
     }
@@ -252,3 +258,283 @@ struct ImageMessageView: View {
         }
     }
 }
+
+/// A snapshot of one conversation. Loaders retain metadata, never downloaded bytes.
+struct MediaNeighbours {
+    struct Item: Identifiable {
+        enum Kind { case image, video }
+        let id: String
+        let kind: Kind
+        let filename: String
+        let sender: String
+        let date: Date
+        let mimeType: String?
+        let load: @MainActor () async -> Data?
+
+        var title: String {
+            "\(filename) — \(sender), \(date.formatted(date: .abbreviated, time: .shortened))"
+        }
+    }
+    let items: [Item]
+    let index: Int
+
+    init?(items: [Item], selectedID: String) {
+        let ordered = items.enumerated().sorted {
+            $0.element.date == $1.element.date ? $0.offset < $1.offset : $0.element.date < $1.element.date
+        }.map(\.element)
+        var seen = Set<String>()
+        self.items = ordered.filter { seen.insert($0.id).inserted }
+        guard let index = self.items.firstIndex(where: { $0.id == selectedID }) else { return nil }
+        self.index = index
+    }
+
+    init?(messages: [TimelineMessage], selectedID: String, service: any MatrixServiceProtocol) {
+        self.init(items: messages.compactMap { message in
+            guard let info = message.mediaInfo, message.kind == .image || message.kind == .video else { return nil }
+            return Item(id: message.id, kind: message.kind == .image ? .image : .video,
+                        filename: info.filename, sender: message.displayName, date: message.timestamp,
+                        mimeType: info.mimetype, load: {
+                await service.mediaContent(mxcURL: info.mxcURL, mediaSourceJSON: info.mediaSourceJSON)
+            })
+        }, selectedID: selectedID)
+    }
+
+    func window(around index: Int, radius: Int) -> [Int] {
+        guard items.indices.contains(index), radius >= 0 else { return [] }
+        return Array(max(0, index - radius)...min(items.count - 1, index + radius))
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var mediaNeighbours: (String) -> MediaNeighbours? = { _ in nil }
+}
+
+struct MediaPagingViewer: View {
+    let neighbours: MediaNeighbours
+    var close: () -> Void
+    var titleChanged: (String) -> Void = { _ in }
+    var installNavigation: (@escaping (Int) -> Void) -> Void = { _ in }
+    @State private var index: Int
+    @State private var pages: [Int: LoadedMediaPage] = [:]
+    @State private var failures: Set<Int> = []
+    @State private var zoomed = false
+    @State private var chrome = true
+    @State private var retry = 0
+
+    init(neighbours: MediaNeighbours, close: @escaping () -> Void, titleChanged: @escaping (String) -> Void = { _ in }, installNavigation: @escaping (@escaping (Int) -> Void) -> Void = { _ in }) {
+        self.neighbours = neighbours
+        self.close = close
+        self.titleChanged = titleChanged
+        self.installNavigation = installNavigation
+        _index = State(initialValue: neighbours.index)
+    }
+
+    #if os(iOS)
+    // Several pictures are held at once, and a phone has less memory: at
+    // 4096 pixels one takes up to 64 MB.
+    private static let retainedRadius = 1
+    private static let maximumPixels: CGFloat = 4_096
+    #else
+    private static let retainedRadius = 2
+    private static let maximumPixels = MediaViewer.maximumImagePixels
+    #endif
+
+    private var title: String { neighbours.items[index].title }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                #if os(iOS)
+                GeometryReader { geometry in
+                    ScrollView(.horizontal) {
+                        LazyHStack(spacing: 0) {
+                            ForEach(neighbours.items.indices, id: \.self) { number in
+                                page(number).frame(width: geometry.size.width, height: geometry.size.height).id(number)
+                            }
+                        }.scrollTargetLayout()
+                    }
+                    .scrollIndicators(.hidden)
+                    .scrollTargetBehavior(.paging)
+                    .scrollPosition(id: Binding<Int?>(get: { index }, set: { if let value = $0 { index = value } }))
+                    .scrollDisabled(zoomed)
+                }
+                #else
+                page(index)
+                if chrome {
+                    HStack {
+                        Button { move(-1) } label: { Image(systemName: "chevron.left") }
+                            .disabled(index == 0).accessibilityLabel("Previous attachment")
+                        Spacer()
+                        Button { move(1) } label: { Image(systemName: "chevron.right") }
+                            .disabled(index == neighbours.items.count - 1).accessibilityLabel("Next attachment")
+                    }.padding()
+                }
+                #endif
+            }
+            .simultaneousGesture(TapGesture().onEnded { chrome.toggle() })
+            .simultaneousGesture(DragGesture().onEnded { value in
+                guard !zoomed else { return }
+                #if os(iOS)
+                if value.translation.height > 120, abs(value.translation.width) < 80 { close() }
+                #else
+                if abs(value.translation.width) > 80 { move(value.translation.width < 0 ? 1 : -1) }
+                #endif
+            })
+            .navigationTitle(title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .statusBarHidden(!chrome)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 0) {
+                        Text(neighbours.items[index].sender).font(.subheadline.weight(.semibold))
+                        Text(neighbours.items[index].date, format: .dateTime.month().day().hour().minute())
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                }
+            }
+            .toolbar(chrome ? .visible : .hidden, for: .navigationBar)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark", action: close) }
+                ToolbarItem(placement: .primaryAction) {
+                    if let image = pages[index]?.image {
+                        #if os(macOS)
+                        let picture = Image(nsImage: image)
+                        #else
+                        let picture = Image(uiImage: image)
+                        #endif
+                        ShareLink(item: picture, preview: SharePreview(title, image: picture))
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        // On black, whatever the app's appearance.
+        .preferredColorScheme(.dark)
+        .focusable()
+        .onAppear { installNavigation { move($0) } }
+        .onKeyPress(.leftArrow) { move(-1); return .handled }
+        .onKeyPress(.rightArrow) { move(1); return .handled }
+        #endif
+        .onDisappear {
+            #if os(iOS)
+            AudioSession.end()
+            #endif
+        }
+        .task(id: "\(index)-\(retry)") {
+            zoomed = false
+            titleChanged(title)
+            let retained = Set(neighbours.window(around: index, radius: Self.retainedRadius))
+            pages = pages.filter { retained.contains($0.key) }
+            failures = failures.intersection(retained)
+            let targets = [index] + neighbours.window(around: index, radius: 1).filter { $0 != index }
+            for target in targets {
+                guard !Task.isCancelled else { return }
+                guard pages[target] == nil, !failures.contains(target) else { continue }
+                let item = neighbours.items[target]
+                let data = await item.load()
+                guard !Task.isCancelled else { return }
+                if let data {
+                    if item.kind == .image {
+                        let image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: Self.maximumPixels)
+                        guard !Task.isCancelled else { return }
+                        if let image { pages[target] = LoadedMediaPage(image: image) }
+                        else { failures.insert(target) }
+                    } else {
+                        pages[target] = LoadedMediaPage(source: InMemoryAsset(data: data, mimeType: item.mimeType, filename: item.filename))
+                    }
+                } else { failures.insert(target) }
+            }
+        }
+    }
+
+    @ViewBuilder private func page(_ number: Int) -> some View {
+        if let page = pages[number] {
+            if let image = page.image {
+                #if os(iOS)
+                ZoomingImage(image: image, zoomed: $zoomed)
+                #else
+                MediaMacImage(image: image).id(number)
+                #endif
+            } else if let source = page.source {
+                MediaPageVideo(source: source, active: number == index)
+            }
+        } else if failures.contains(number) {
+            VStack {
+                ContentUnavailableView("Attachment Unavailable", systemImage: "exclamationmark.triangle")
+                Button("Retry") { failures.remove(number); retry += 1 }
+            }
+        } else { ProgressView().accessibilityLabel("Loading attachment") }
+    }
+
+    private func move(_ delta: Int) {
+        let next = index + delta
+        if neighbours.items.indices.contains(next) { index = next }
+    }
+}
+
+private struct LoadedMediaPage {
+    #if os(macOS)
+    var image: NSImage?
+    #else
+    var image: UIImage?
+    #endif
+    var source: InMemoryAsset?
+}
+
+private struct MediaPageVideo: View {
+    let source: InMemoryAsset
+    let active: Bool
+    @State private var player: AVPlayer?
+    private func start() {
+        #if os(iOS)
+        AudioSession.beginPlayback(.moviePlayback)
+        #endif
+        player?.play()
+    }
+    var body: some View {
+        VideoPlayer(player: player)
+            .onAppear {
+                player = AVPlayer(playerItem: AVPlayerItem(asset: source.asset))
+                if active { start() }
+            }
+            .onChange(of: active) { _, active in
+                if active { start() } else { player?.pause() }
+            }
+            .onDisappear { player?.pause(); player?.replaceCurrentItem(with: nil); player = nil }
+    }
+}
+
+#if os(macOS)
+private final class FittingMediaScrollView: NSScrollView {
+    private var fitted = false
+    override func layout() {
+        super.layout()
+        guard !fitted, bounds.width > 0, bounds.height > 0, let documentView else { return }
+        fitted = true
+        magnify(toFit: documentView.frame)
+    }
+}
+
+private struct MediaMacImage: NSViewRepresentable {
+    let image: NSImage
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = FittingMediaScrollView()
+        let view = NSImageView(frame: NSRect(origin: .zero, size: image.size))
+        view.image = image
+        view.imageScaling = .scaleProportionallyUpOrDown
+        scroll.documentView = view
+        scroll.allowsMagnification = true
+        scroll.minMagnification = 0.05
+        scroll.maxMagnification = 8
+        return scroll
+    }
+    func updateNSView(_ view: NSScrollView, context: Context) {
+        (view.documentView as? NSImageView)?.image = image
+    }
+}
+#endif

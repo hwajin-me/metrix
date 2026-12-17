@@ -70,6 +70,11 @@ final class TimelineActions: Equatable {
     /// Initiates a reply to a message (e.g. swipe-to-reply).
     var reply: (TimelineMessage) -> Void = { _ in }
 
+    /// A conversation with one other person, who needs no name or picture
+    /// beside each bubble, as in Messages.
+    var isOneToOne = false
+    /// The pictures and videos around a message, to swipe through.
+    var mediaNeighbours: (String) -> MediaNeighbours? = { _ in nil }
     /// Opens the thread rooted at a message. Parameter: the root's event ID.
     var openThread: (String) -> Void = { _ in }
 

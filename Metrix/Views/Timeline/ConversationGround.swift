@@ -55,7 +55,13 @@ struct ConversationGround: View {
         /// translucent material, and over white it has no visible edge. This
         /// lands around 86% brightness — clearly a surface the bubbles rest on,
         /// without competing with them.
+        #if os(iOS)
+        /// The iPhone's conversation is on the system's own background, as in
+        /// Messages.
+        static let standard = 0.0
+        #else
         static let standard = 0.35
+        #endif
 
         /// Zero is offered deliberately: it restores the white background this
         /// replaced, for anyone who preferred it. The top is short of the full
@@ -95,7 +101,11 @@ struct ConversationGround: View {
 
         /// Subtle but present. The bar had no shadow at all, and a control
         /// that starts at zero looks broken until the first drag.
+        #if os(iOS)
+        static let standard = 0.0
+        #else
         static let standard = 0.15
+        #endif
 
         /// The top is deliberately short of anything heavy: this is a bar
         /// resting on a page, not a sheet floating over one.

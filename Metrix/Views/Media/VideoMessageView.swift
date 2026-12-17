@@ -20,6 +20,7 @@ import UniformTypeIdentifiers
 /// Renders a video attachment with a thumbnail preview, play button overlay,
 /// download button, and a click that plays it in Metrix's own player.
 struct VideoMessageView: View {
+    @Environment(\.mediaNeighbours) private var mediaNeighbours
     @Environment(\.matrixService) private var matrixService
     @Environment(\.mediaAutoReveal) private var autoReveal
     @Environment(\.errorReporter) private var errorReporter
@@ -204,6 +205,10 @@ struct VideoMessageView: View {
 
     /// Plays the video in Metrix's own player, from memory.
     private func openPlayer() async {
+        if let neighbours = mediaNeighbours(message.id) {
+            MediaViewer.show(.image(Data()), title: mediaInfo.filename, neighbours: neighbours)
+            return
+        }
         guard !isLoadingMedia else { return }
         isLoadingMedia = true
         defer { isLoadingMedia = false }
@@ -215,7 +220,7 @@ struct VideoMessageView: View {
             return
         }
         let source = InMemoryAsset(data: data, mimeType: mediaInfo.mimetype, filename: mediaInfo.filename)
-        MediaViewer.show(.video(source), title: mediaInfo.filename)
+        MediaViewer.show(.video(source), title: mediaInfo.filename, neighbours: mediaNeighbours(message.id))
     }
 
     private func saveMedia() async {

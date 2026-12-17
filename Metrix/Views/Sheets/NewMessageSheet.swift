@@ -26,6 +26,8 @@ struct NewMessageSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.errorReporter) private var errorReporter
 
+    @Environment(AppActions.self) private var appActions
+
     @Binding var selectedRoomId: String?
 
     @State private var query = ""
@@ -49,39 +51,65 @@ struct NewMessageSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            searchField
-            Divider()
-            resultsList
+        NavigationStack {
+            List {
+                searchField
+                if trimmedQuery.isEmpty {
+                    Section {
+                        Button("New Room", systemImage: "square.and.pencil") { presentNext { appActions.showCreateRoom = true } }
+                        Button("Join Room", systemImage: "person.badge.plus") { presentNext { appActions.showJoinRoom = true } }
+                        Button("Public Rooms", systemImage: "globe") { presentNext { appActions.showRoomDirectory = true } }
+                    }
+                    let people = matrixService.rooms.filter { $0.isDirect && !$0.isInvited && !$0.isSpace }
+                    if !people.isEmpty { Section("Suggestions") {
+                        ForEach(people) { room in
+                            Button {
+                                selectedRoomId = room.id
+                                dismiss()
+                            } label: {
+                                HStack {
+                                    ContactAvatarView(room: room, size: 40)
+                                    ContactNameText(room: room)
+                                }
+                            }
+                            .tint(.primary)
+                            .accessibilityHint("Opens the conversation")
+                        }
+                    } }
+                } else {
+                    resultsList
+                }
+            }
+            .disabled(isOpening)
+            .navigationTitle("New Message")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { header }
         }
         .sheetFrame(width: 440, height: 420)
         .onAppear { isFieldFocused = true }
         .onDisappear { searchTask?.cancel() }
     }
 
-    private var header: some View {
-        HStack {
-            Button("Cancel") { dismiss() }
+    private var header: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel", role: .close) { dismiss() }
                 .keyboardShortcut(.cancelAction)
-            Spacer()
-            Text("New Message")
-                .fontWeight(.semibold)
-            Spacer()
-            // Balances the Cancel button so the title stays centred.
-            Button("Cancel") {}
-                .hidden()
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+    }
+
+    private func presentNext(_ action: @escaping @MainActor () -> Void) {
+        dismiss()
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            action()
+        }
     }
 
     private var searchField: some View {
         HStack {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
+            Text("To:").foregroundStyle(.secondary)
             TextField("Name or Matrix ID", text: $query, prompt: Text("Name or @user:server"))
                 .textFieldStyle(.plain)
                 .focused($isFieldFocused)
@@ -92,24 +120,17 @@ struct NewMessageSheet: View {
                     .controlSize(.small)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 10)
         .onChange(of: query) { scheduleSearch() }
     }
 
     @ViewBuilder
     private var resultsList: some View {
         if results.isEmpty && typedUserId == nil {
-            ContentUnavailableView {
-                Label(trimmedQuery.isEmpty ? "Find Someone" : "No One Found", systemImage: "person.crop.circle")
-            } description: {
-                Text(trimmedQuery.isEmpty
-                     ? "Type a name to search your server's directory, or a full Matrix ID."
-                     : "No one by that name in the directory. A full ID, like @name:server, reaches them anyway.")
+            if !isSearching {
+                ContentUnavailableView.search(text: trimmedQuery)
             }
-            .frame(maxHeight: .infinity)
         } else {
-            List {
+            Group {
                 if let typedUserId {
                     UserResultRow(user: UserSearchResult(userId: typedUserId, displayName: nil, avatarURL: nil)) {
                         open(userId: typedUserId)
@@ -119,7 +140,6 @@ struct NewMessageSheet: View {
                     UserResultRow(user: user) { open(userId: user.userId) }
                 }
             }
-            .listStyle(.inset)
             .disabled(isOpening)
         }
     }

@@ -33,30 +33,31 @@ struct InspectorSecurityTab: View {
     private var canEditHistoryVisibility: Bool { viewModel.canEditHistoryVisibility }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                if let details = viewModel.details {
+        Group {
+            if let details = viewModel.details {
+                RoomToolsForm(roomId: details.id, isEncrypted: details.isEncrypted) {
                     encryptionSection(details)
                     visibilitySection(details)
                     joinRuleSection(details)
                     historySection(details)
-                    RoomToolsSection(roomId: details.id, isEncrypted: details.isEncrypted)
-                        .id(details.id)
-                } else {
+                }
+                .id(details.id)
+            } else {
+                Form {
                     ProgressView()
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 40)
                 }
+                .formStyle(.grouped)
             }
-            .padding(.vertical)
-            .disabled(isSaving)
         }
+        .disabled(isSaving)
     }
 
     // MARK: - Encryption
 
     private func encryptionSection(_ details: RoomDetails) -> some View {
-        GroupBox {
+        Section {
             SecurityStatusRow(
                 icon: details.isEncrypted ? "lock.fill" : "lock.open",
                 color: details.isEncrypted ? .green : (hidesEncryptionWarnings ? .secondary : .orange),
@@ -68,33 +69,34 @@ struct InspectorSecurityTab: View {
                         : "Messages are not encrypted and may be visible to the server."
             )
             .padding(.vertical, 2)
-        } label: {
+        } header: {
             Label("Encryption", systemImage: "lock.shield")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 
     // MARK: - Directory Visibility
 
     private func visibilitySection(_ details: RoomDetails) -> some View {
-        GroupBox {
+        Section {
             if canEditVisibility {
-                Toggle(isOn: Binding(
-                    get: { details.isPublic },
-                    set: { newValue in
-                        performUpdate { try await viewModel.updateRoomVisibility(isPublic: newValue) }
-                    }
-                )) {
+                Toggle(
+                    isOn: Binding(
+                        get: { details.isPublic },
+                        set: { newValue in
+                            performUpdate { try await viewModel.updateRoomVisibility(isPublic: newValue) }
+                        }
+                    )
+                ) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Listed in Public Rooms Directory")
-                            .font(.callout)
-                        Text(details.isPublic
-                             ? "This room appears in the public directory."
-                             : "This room is hidden from the public directory.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+
+                        Text(
+                            details.isPublic
+                                ? "This room appears in the public directory."
+                                : "This room is hidden from the public directory."
+                        )
+                        .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -110,41 +112,31 @@ struct InspectorSecurityTab: View {
                 )
                 .padding(.vertical, 2)
             }
-        } label: {
+        } header: {
             Label("Public Directory Visibility", systemImage: "globe")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 
     // MARK: - Join Rule
 
     private func joinRuleSection(_ details: RoomDetails) -> some View {
-        GroupBox {
+        Section {
             if canEditJoinRules {
-                VStack(alignment: .leading, spacing: 8) {
-                    Picker("Join Rule", selection: Binding(
+                Picker(
+                    "Join Rule",
+                    selection: Binding(
                         get: { details.joinRule ?? "invite" },
                         set: { newValue in
                             performUpdate { try await viewModel.updateJoinRule(newValue) }
                         }
-                    )) {
-                        Label("Anyone Can Join", systemImage: "globe").tag("public")
-                        Label("Invite Only", systemImage: "envelope").tag("invite")
-                        Label("Request to Join", systemImage: "hand.raised").tag("knock")
-                    }
-                    .labelsHidden()
-                    .radioGroupPickerStyle()
-
-                    Text(RoomAccessLabels.joinRuleDescription(details.joinRule))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 24)
+                    )
+                ) {
+                    Label("Anyone Can Join", systemImage: "globe").tag("public")
+                    Label("Invite Only", systemImage: "envelope").tag("invite")
+                    Label("Request to Join", systemImage: "hand.raised").tag("knock")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 2)
+                .pickerStyle(.menu)
             } else {
                 SecurityStatusRow(
                     icon: RoomAccessLabels.joinRuleIcon(details.joinRule),
@@ -154,42 +146,34 @@ struct InspectorSecurityTab: View {
                 )
                 .padding(.vertical, 2)
             }
-        } label: {
+        } header: {
             Label("Who Can Join", systemImage: "door.left.hand.open")
-                .font(.caption)
                 .foregroundStyle(.secondary)
+        } footer: {
+            if canEditJoinRules { Text(RoomAccessLabels.joinRuleDescription(details.joinRule)) }
         }
-        .padding(.horizontal)
     }
 
     // MARK: - History Visibility
 
     private func historySection(_ details: RoomDetails) -> some View {
-        GroupBox {
+        Section {
             if canEditHistoryVisibility {
-                VStack(alignment: .leading, spacing: 8) {
-                    Picker("History Visibility", selection: Binding(
+                Picker(
+                    "History Visibility",
+                    selection: Binding(
                         get: { details.historyVisibility ?? "shared" },
                         set: { newValue in
                             performUpdate { try await viewModel.updateHistoryVisibility(newValue) }
                         }
-                    )) {
-                        Label("Since Joined", systemImage: "person.badge.key").tag("joined")
-                        Label("Since Invited", systemImage: "envelope").tag("invited")
-                        Label("Full History", systemImage: "person.2").tag("shared")
-                        Label("Anyone (World Readable)", systemImage: "globe").tag("world_readable")
-                    }
-                    .labelsHidden()
-                    .radioGroupPickerStyle()
-
-                    Text(RoomAccessLabels.historyDescription(details.historyVisibility))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 24)
+                    )
+                ) {
+                    Label("Since Joined", systemImage: "person.badge.key").tag("joined")
+                    Label("Since Invited", systemImage: "envelope").tag("invited")
+                    Label("Full History", systemImage: "person.2").tag("shared")
+                    Label("Anyone (World Readable)", systemImage: "globe").tag("world_readable")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 2)
+                .pickerStyle(.menu)
             } else {
                 SecurityStatusRow(
                     icon: RoomAccessLabels.historyIcon(details.historyVisibility),
@@ -199,12 +183,12 @@ struct InspectorSecurityTab: View {
                 )
                 .padding(.vertical, 2)
             }
-        } label: {
+        } header: {
             Label("Who Can Read History", systemImage: "clock.arrow.circlepath")
-                .font(.caption)
                 .foregroundStyle(.secondary)
+        } footer: {
+            if canEditHistoryVisibility { Text(RoomAccessLabels.historyDescription(details.historyVisibility)) }
         }
-        .padding(.horizontal)
     }
 
     // MARK: - Actions
@@ -216,7 +200,6 @@ struct InspectorSecurityTab: View {
             try? await action()
         }
     }
-
 }
 
 // MARK: - Security Status Row
@@ -238,9 +221,8 @@ struct SecurityStatusRow: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.callout)
+
                 Text(detail)
-                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -260,4 +242,3 @@ struct SecurityStatusRow: View {
         .environment(\.matrixService, PreviewMatrixService())
         .frame(width: 280, height: 600)
 }
-

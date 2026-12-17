@@ -27,9 +27,7 @@ struct InviteToSpaceSheet: View {
     let spaceName: String
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
+        NavigationStack {
             Form {
                 Section {
                     InviteUserSection(roomId: spaceId)
@@ -40,23 +38,24 @@ struct InviteToSpaceSheet: View {
                 }
             }
             .formStyle(.grouped)
+            .navigationTitle("Invite to \(spaceName)")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { header }
         }
+        #if os(iOS)
+        .presentationDetents([.medium, .large])
+        #endif
         .sheetFrame(width: 400, height: 360)
     }
 
-    private var header: some View {
-        HStack {
-            Text("Invite to \(spaceName)")
-                .font(.headline)
-
-            Spacer()
-
-            Button("Done") { dismiss() }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+    private var header: some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) {
+            Button("Done", role: .confirm) { dismiss() }
         }
-        .padding()
     }
+
 }
 
 // MARK: - Previews

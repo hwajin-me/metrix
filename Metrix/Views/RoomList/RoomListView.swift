@@ -72,6 +72,11 @@ struct RoomListView: View {
         )
 
         List(selection: $selectedRoomId) {
+            #if os(iOS)
+            statusBanners
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+            #endif
             if !invites.isEmpty {
                 Section {
                     ForEach(invites) { invite in
@@ -111,6 +116,7 @@ struct RoomListView: View {
                 Section {
                     ForEach(pinned) { room in
                         RoomListRow(room: room)
+                            .phoneRowInsets()
                             .tag(room.id)
                             .swipeActions(edge: .trailing) {
                                     swipeTrailingButtons(room)
@@ -155,6 +161,9 @@ struct RoomListView: View {
                 }
             }
         }
+        #if os(iOS)
+        .listStyle(.plain)
+        #endif
         .animation(listAnimation, value: pinned.map(\.id))
         .animation(listAnimation, value: unpinned.map(\.id))
         #if os(iOS)
@@ -168,10 +177,14 @@ struct RoomListView: View {
         .focusSectionOnMac()
         .syncsSettings()
         .toolbar {
+            #if os(iOS)
+            ToolbarItem(placement: .topBarTrailing) { sortMenu }
+            #else
             ToolbarItemGroup(placement: .automatic) {
                 roomDirectoryButton
                 sortMenu
             }
+            #endif
         }
         .overlay {
             if matrixService.rooms.isEmpty {
@@ -189,12 +202,9 @@ struct RoomListView: View {
         .onChange(of: appActions.roomStep) { oldValue, newValue in
             stepSelection(by: newValue - oldValue)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                OfflineBanner()
-                SessionVerificationBanner(verificationItem: $verificationItem)
-            }
-        }
+        #if os(macOS)
+        .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 0) { statusBanners } }
+        #endif
         .sheet(item: $contactPickerRoom) { room in
             ContactPickerSheet(room: room)
         }
@@ -215,6 +225,13 @@ struct RoomListView: View {
         }
     }
 
+    /// Above the rows on iOS, where the search field has the bottom.
+    @ViewBuilder
+    private var statusBanners: some View {
+        OfflineBanner()
+        SessionVerificationBanner(verificationItem: $verificationItem)
+    }
+
     // MARK: - Public Rooms Directory
 
     private var roomDirectoryButton: some View {
@@ -229,7 +246,7 @@ struct RoomListView: View {
                 appActions.showJoinRoom = true
             }
             Divider()
-            Button("Public Rooms Directory\u{2026}") {
+            Button("Public Rooms\u{2026}") {
                 appActions.showRoomDirectory = true
             }
         } label: {
@@ -288,7 +305,10 @@ struct RoomListView: View {
                 }
             }
 
-            Section { PinnedStylePicker() }
+            Section {
+                PinnedStylePicker()
+                ListSizePicker().pickerStyle(.menu)
+            }
 
             Section {
                 Toggle(isOn: $showArchivedRooms.animation()) {
@@ -352,6 +372,7 @@ extension RoomListView {
                 if expandedPeople.remove(room.id) == nil { expandedPeople.insert(room.id) }
             }
         }
+        .phoneRowInsets()
         .tag(room.id)
                         .swipeActions(edge: .trailing) {
                             swipeTrailingButtons(room)
@@ -520,6 +541,18 @@ extension RoomListView {
                 errorReporter.report(.roomLeaveFailed(error.readableDescription))
             }
         }
+    }
+}
+
+private extension View {
+    /// The unread dot stands in the margin, as in Messages.
+    @ViewBuilder
+    func phoneRowInsets() -> some View {
+        #if os(iOS)
+        listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 16))
+        #else
+        self
+        #endif
     }
 }
 

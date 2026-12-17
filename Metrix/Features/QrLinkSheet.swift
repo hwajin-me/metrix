@@ -28,16 +28,23 @@ struct QrLinkSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
+            Form {
                 content
             }
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding()
+            .formStyle(.grouped)
+            .safeAreaInset(edge: .bottom) {
+                if failure == nil && !isScanning && step == nil {
+                    startActions.padding().frame(maxWidth: .infinity).background(.bar)
+                }
+            }
             .navigationTitle(side == .signingIn ? "Sign In with QR Code" : "Link a Device")
+
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(isDone ? "Done" : "Cancel") { dismiss() }
+                    Button(isDone ? "Done" : "Cancel", role: .close) { dismiss() }
                 }
             }
         }
@@ -50,11 +57,12 @@ struct QrLinkSheet: View {
     @ViewBuilder
     private var content: some View {
         if let failure {
-            ContentUnavailableView("That Did Not Work", systemImage: "exclamationmark.triangle", description: Text(failure))
+            ContentUnavailableView(
+                "That Did Not Work", systemImage: "exclamationmark.triangle", description: Text(failure))
             Button("Start Again", action: restart).buttonStyle(.borderedProminent)
         } else if isScanning {
             Text("Point the camera at the QR code on your other device.")
-            QrScanner(onCode: scanned)
+            QrScanner(onCode: scanned).frame(minHeight: 260)
         } else if let step {
             progress(step)
         } else {
@@ -66,31 +74,42 @@ struct QrLinkSheet: View {
     private var start: some View {
         Image(systemName: "qrcode").font(.system(size: 64)).foregroundStyle(.tint).accessibilityHidden(true)
         if side == .signingIn {
-            Text("Use a device where you are signed in already. In Metrix, open Settings, then Sessions, then Link a Device.")
+            Text(
+                "Use a device where you are signed in already. In Metrix, open Settings, then Sessions, then Link a Device."
+            )
             TextField("Homeserver", text: $homeserver)
-                .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
                 #if os(iOS)
-                .textInputAutocapitalization(.never)
-                .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
                 #endif
-                .frame(maxWidth: 280)
+
         } else {
             Text("Link only your own device. It will be able to read your messages and act as you.")
         }
-        Button("Scan a Code") { isScanning = true }.buttonStyle(.borderedProminent)
-        Button("Show a Code") {
-            run { service, onStep in
-                if side == .signingIn {
-                    try await service.signInShowingQrCode(
-                        homeserver: homeserver.trimmingCharacters(in: .whitespacesAndNewlines), onStep: onStep
-                    )
-                } else {
-                    try await service.linkDeviceShowingQrCode(onStep: onStep)
+    }
+
+    private var startActions: some View {
+        VStack(spacing: 12) {
+            Button {
+                isScanning = true
+            } label: {
+                Text("Scan a Code").frame(maxWidth: .infinity)
+            }.buttonStyle(.glassProminent)
+            Button("Show a Code") {
+                run { service, onStep in
+                    if side == .signingIn {
+                        try await service.signInShowingQrCode(
+                            homeserver: homeserver.trimmingCharacters(in: .whitespacesAndNewlines), onStep: onStep
+                        )
+                    } else {
+                        try await service.linkDeviceShowingQrCode(onStep: onStep)
+                    }
                 }
             }
+            .buttonStyle(.glass)
+            .disabled(side == .signingIn && homeserver.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .disabled(side == .signingIn && homeserver.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     @ViewBuilder
@@ -104,12 +123,10 @@ struct QrLinkSheet: View {
         case .enterDigits(let send):
             Text("Enter the two digits your other device shows.")
             TextField("00", text: $digits)
-                .textFieldStyle(.roundedBorder)
                 .font(.largeTitle.monospacedDigit())
                 .multilineTextAlignment(.center)
-                .frame(width: 110)
                 #if os(iOS)
-                .keyboardType(.numberPad)
+                    .keyboardType(.numberPad)
                 #endif
             Button("Continue") {
                 guard let code = number else { return }
@@ -221,9 +238,10 @@ struct LinkDeviceSection: View {
                 .sheet(isPresented: $isShowing) { QrLinkSheet(side: .signedIn) }
                 .task { isOffered = await (matrixService as? MatrixService)?.canLinkDevices() ?? false }
         } footer: {
-            Text(isOffered
-                 ? "Sign in on another device with a QR code. It is verified right away."
-                 : "Your server does not offer signing in with a QR code.")
+            Text(
+                isOffered
+                    ? "Sign in on another device with a QR code. It is verified right away."
+                    : "Your server does not offer signing in with a QR code.")
         }
     }
 }

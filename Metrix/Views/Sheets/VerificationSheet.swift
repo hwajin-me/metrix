@@ -31,42 +31,50 @@ struct VerificationSheet: View {
     @State private var recoveryKeyInput = ""
 
     var body: some View {
-        VStack(spacing: 0) {
-            switch viewModel.state {
-            case .idle:
-                idleView
-            case .requesting, .waitingForOtherDevice, .sasStarted:
-                waitingView
-            case .waitingForApproval:
-                approvingView
-            case .showingEmojis:
-                emojiView
-            case .enteringRecoveryKey:
-                recoveryKeyView
-            case .recoveringWithKey:
-                recoveringView
-            case .verified:
-                resultView(
-                    icon: "checkmark.circle.fill",
-                    color: .green,
-                    title: "Verified!",
-                    detail: "This session has been successfully verified."
-                )
-            case .cancelled:
-                resultView(
-                    icon: "xmark.circle.fill",
-                    color: .secondary,
-                    title: "Cancelled",
-                    detail: "Verification was cancelled."
-                )
-            case .failed(let message):
-                resultView(
-                    icon: "exclamationmark.triangle.fill",
-                    color: .red,
-                    title: "Verification Failed",
-                    detail: message
-                )
+        NavigationStack {
+            ScrollView {
+                switch viewModel.state {
+                case .idle:
+                    idleView
+                case .requesting, .waitingForOtherDevice, .sasStarted:
+                    waitingView
+                case .waitingForApproval:
+                    approvingView
+                case .showingEmojis:
+                    emojiView
+                case .enteringRecoveryKey:
+                    recoveryKeyView
+                case .recoveringWithKey:
+                    recoveringView
+                case .verified:
+                    resultView(
+                        icon: "checkmark.circle.fill",
+                        color: .green,
+                        title: "Verified!",
+                        detail: "This session has been successfully verified."
+                    )
+                case .cancelled:
+                    resultView(
+                        icon: "xmark.circle.fill",
+                        color: .secondary,
+                        title: "Cancelled",
+                        detail: "Verification was cancelled."
+                    )
+                case .failed(let message):
+                    resultView(
+                        icon: "exclamationmark.triangle.fill",
+                        color: .red,
+                        title: "Verification Failed",
+                        detail: message
+                    )
+                }
             }
+            .contentMargins(24, for: .scrollContent)
+            .scrollBounceBehavior(.basedOnSize)
+            .navigationTitle("Verify Session")
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
         }
         .sheetFrame(width: 380, height: 340)
     }
@@ -74,8 +82,7 @@ struct VerificationSheet: View {
     // MARK: - Idle
 
     private var idleView: some View {
-        VStack(spacing: 16) {
-            Spacer()
+        VStack(spacing: 14) {
             Image(systemName: "checkmark.shield")
                 .font(.system(size: 48))
                 .foregroundStyle(.tint)
@@ -88,21 +95,19 @@ struct VerificationSheet: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 32)
             } else {
                 Text("Enter your security key to verify this session.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 32)
             }
-
-            Spacer()
-            HStack {
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Spacer()
-
+        }
+        .frame(maxWidth: .infinity)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel", role: .close) { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            ToolbarItemGroup(placement: .confirmationAction) {
                 if viewModel.hasOtherDevices {
                     Button("Use Security Key") {
                         viewModel.startRecoveryKeyEntry()
@@ -121,15 +126,13 @@ struct VerificationSheet: View {
                     .keyboardShortcut(.defaultAction)
                 }
             }
-            .padding()
         }
     }
 
     // MARK: - Waiting
 
     private var waitingView: some View {
-        VStack(spacing: 16) {
-            Spacer()
+        VStack(spacing: 14) {
             ProgressView()
                 .controlSize(.large)
             Text("Waiting for Other Device")
@@ -139,23 +142,22 @@ struct VerificationSheet: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-            Spacer()
-            HStack {
-                Spacer()
+        }
+        .frame(maxWidth: .infinity)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+
                 Button("Cancel") {
                     Task { await viewModel.cancelVerification() }
                 }
             }
-            .padding()
         }
     }
 
     // MARK: - Approving
 
     private var approvingView: some View {
-        VStack(spacing: 16) {
-            Spacer()
+        VStack(spacing: 14) {
             ProgressView()
                 .controlSize(.large)
             Text("Completing Verification")
@@ -165,16 +167,14 @@ struct VerificationSheet: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-            Spacer()
         }
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: - Recovery Key Entry
 
     private var recoveryKeyView: some View {
-        VStack(spacing: 16) {
-            Spacer()
+        VStack(spacing: 14) {
             Image(systemName: "key.fill")
                 .font(.system(size: 48))
                 .foregroundStyle(.tint)
@@ -185,39 +185,38 @@ struct VerificationSheet: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
 
             SecureField("Security Key", text: $recoveryKeyInput)
-                .textFieldStyle(.roundedBorder)
                 .font(.system(.body, design: .monospaced))
-                .padding(.horizontal, 32)
+                .textFieldStyle(.roundedBorder)
                 .onSubmit {
                     guard !recoveryKeyInput.isEmpty else { return }
                     Task { await viewModel.submitRecoveryKey(recoveryKeyInput) }
                 }
+        }
+        .frame(maxWidth: .infinity)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
 
-            Spacer()
-            HStack {
                 Button("Back") {
                     recoveryKeyInput = ""
                     viewModel.resetToIdle()
                 }
-                Spacer()
-                Button("Verify") {
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Verify", role: .confirm) {
                     Task { await viewModel.submitRecoveryKey(recoveryKeyInput) }
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(recoveryKeyInput.isEmpty)
             }
-            .padding()
         }
     }
 
     // MARK: - Recovering with Key
 
     private var recoveringView: some View {
-        VStack(spacing: 16) {
-            Spacer()
+        VStack(spacing: 14) {
             ProgressView()
                 .controlSize(.large)
             Text("Verifying with Security Key")
@@ -227,16 +226,14 @@ struct VerificationSheet: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-            Spacer()
         }
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: - Emoji Comparison
 
     private var emojiView: some View {
-        VStack(spacing: 16) {
-            Spacer()
+        VStack(spacing: 14) {
             Text("Compare Emoji")
                 .font(.title2)
                 .fontWeight(.semibold)
@@ -264,19 +261,21 @@ struct VerificationSheet: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
+        }
+        .frame(maxWidth: .infinity)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
 
-            Spacer()
-            HStack {
                 Button("They Don\u{2019}t Match", role: .destructive) {
                     Task { await viewModel.declineVerification() }
                 }
-                Spacer()
-                Button("They Match") {
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("They Match", role: .confirm) {
                     Task { await viewModel.approveVerification() }
                 }
                 .keyboardShortcut(.defaultAction)
             }
-            .padding()
         }
     }
 
@@ -290,13 +289,13 @@ struct VerificationSheet: View {
                 .lineLimit(2)
                 .minimumScaleFactor(0.8)
         }
+
     }
 
     // MARK: - Result
 
     private func resultView(icon: String, color: Color, title: String, detail: String) -> some View {
-        VStack(spacing: 16) {
-            Spacer()
+        VStack(spacing: 14) {
             Image(systemName: icon)
                 .font(.system(size: 48))
                 .foregroundStyle(color)
@@ -307,14 +306,14 @@ struct VerificationSheet: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-            Spacer()
-            HStack {
-                Spacer()
-                Button("Done") { dismiss() }
+        }
+        .frame(maxWidth: .infinity)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+
+                Button("Done", role: .confirm) { dismiss() }
                     .keyboardShortcut(.defaultAction)
             }
-            .padding()
         }
     }
 

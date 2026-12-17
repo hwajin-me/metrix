@@ -42,39 +42,34 @@ struct JoinRoomSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
+        NavigationStack {
             formContent
+            .navigationTitle("Join Room")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { header }
         }
+        #if os(iOS)
+        .presentationDetents([.medium, .large])
+        #endif
         .sheetFrame(width: 420, height: 220)
         .onAppear { isFieldFocused = true }
     }
 
     // MARK: - Header
 
-    private var header: some View {
-        HStack {
-            Button("Cancel") {
-                dismiss()
-            }
-            .keyboardShortcut(.cancelAction)
-
-            Spacer()
-
-            Text("Join Room")
-                .fontWeight(.semibold)
-
-            Spacer()
-
-            Button("Join") {
-                joinRoom()
-            }
-            .keyboardShortcut(.defaultAction)
-            .disabled(!isValid || isJoining)
+    @ToolbarContentBuilder
+    private var header: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel", role: .close) { dismiss() }
+                .keyboardShortcut(.cancelAction)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        ToolbarItem(placement: .confirmationAction) {
+            Button("Join", role: .confirm) { joinRoom() }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!isValid || isJoining)
+        }
     }
 
     // MARK: - Form

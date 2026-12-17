@@ -127,13 +127,26 @@ struct MetrixMacApp: App {
         if case .loggedIn = matrixService.authState { true } else { false }
     }
 
+    /// Development builds can be started on sample data, to look at the
+    /// windows without an account.
+    private var shownService: any MatrixServiceProtocol {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["METRIX_TEST_SAMPLE_DATA"] == "1" { return Self.sampleService }
+        #endif
+        return matrixService
+    }
+
+    #if DEBUG
+    private static let sampleService = PreviewMatrixService()
+    #endif
+
     @ViewBuilder private var contentView: some View {
         if Self.isPreview {
             ContentView()
                 .preferredColorScheme(appearanceMode.colorScheme)
         } else {
             ContentView()
-                .environment(\.matrixService, matrixService)
+                .environment(\.matrixService, shownService)
                 .environment(\.callManager, callManager)
                 .environment(\.errorReporter, matrixService.errorReporter)
                 .environment(\.composeDraftStore, composeDraftStore)
@@ -465,7 +478,7 @@ struct FileMenuCommands: Commands {
             }
             .keyboardShortcut("j", modifiers: .command)
 
-            Button("Public Rooms Directory") {
+            Button("Public Rooms") {
                 appActions.showRoomDirectory = true
             }
             .keyboardShortcut("d", modifiers: [.command, .shift])

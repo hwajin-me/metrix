@@ -32,7 +32,7 @@ struct MetrixCommands: Commands {
             Divider()
             Button("Join Room\u{2026}") { appActions.showJoinRoom = true }
                 .keyboardShortcut("j", modifiers: .command)
-            Button("Public Rooms Directory") { appActions.showRoomDirectory = true }
+            Button("Public Rooms") { appActions.showRoomDirectory = true }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
         }
 

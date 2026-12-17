@@ -1,0 +1,110 @@
+// Copyright 2026 Link Dupont
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import RelayInterface
+import SwiftUI
+
+/// The settings, laid out as the system's own: the account first, then the
+/// pages behind coloured icons.
+struct SettingsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.matrixService) private var matrixService
+    @State private var name = ""
+    @State private var avatarURL: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    NavigationLink { page(SettingsAccountTab(), "Account") } label: { account }
+                }
+                Section {
+                    link("Notifications", "bell.badge.fill", .red) { SettingsNotificationsTab() }
+                    link("Appearance", "paintbrush.fill", .blue) { SettingsAppearanceTab() }
+                    link("Behavior", "gearshape.fill", .gray) { SettingsBehaviorTab() }
+                    link("Contacts", "person.crop.circle.fill", .brown) { SettingsContactsTab() }
+                }
+                Section {
+                    link("Sessions", "iphone", .green) { SettingsSessionsTab() }
+                    link("Encryption", "lock.fill", .indigo) { SettingsEncryptionTab() }
+                }
+                AppLockSettingsSection()
+                Section {
+                    link("Acknowledgements", "doc.text.fill", .gray) { SettingsAcknowledgementsTab() }
+                    LabeledContent("Version", value: Self.version)
+                }
+            }
+            .navigationTitle("Settings")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
+            }
+            .task {
+                name = await matrixService.userDisplayName() ?? ""
+                avatarURL = await matrixService.userAvatarURL()
+            }
+        }
+    }
+
+    private var account: some View {
+        let userId = matrixService.userId() ?? ""
+        return HStack(spacing: 14) {
+            AvatarView(name: name.isEmpty ? userId : name, mxcURL: avatarURL, size: 60, colorID: userId)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name.isEmpty ? userId : name).font(.title3.weight(.medium)).lineLimit(1)
+                Text(name.isEmpty ? "Account and security" : userId)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func page(_ content: some View, _ title: LocalizedStringKey) -> some View {
+        content.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func link(
+        _ title: LocalizedStringKey, _ symbol: String, _ color: Color, @ViewBuilder content: @escaping () -> some View
+    ) -> some View {
+        NavigationLink { page(content(), title) } label: { SettingsRowLabel(title: title, symbol: symbol, color: color) }
+    }
+
+    private static let version: String = {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? ""
+        return "\(version) (\(info?["CFBundleVersion"] as? String ?? ""))"
+    }()
+}
+
+/// A title after a white symbol on a coloured tile, as in the system's
+/// settings.
+struct SettingsRowLabel: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    let color: Color
+
+    var body: some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: symbol)
+                .font(.system(size: 15))
+                .foregroundStyle(.white)
+                .frame(width: 29, height: 29)
+                .background(color.gradient, in: .rect(cornerRadius: 7, style: .continuous))
+        }
+    }
+}

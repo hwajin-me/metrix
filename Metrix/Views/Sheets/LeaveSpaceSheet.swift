@@ -43,14 +43,17 @@ struct LeaveSpaceSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            selectButtons
-            Divider()
-            childList
-            Divider()
-            footer
+        NavigationStack {
+            List {
+                header
+                selectButtons
+                childList
+            }
+            .navigationTitle("Leave Space")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { footer }
         }
         .sheetFrame(
             width: 400,
@@ -97,7 +100,7 @@ struct LeaveSpaceSheet: View {
     // MARK: - Child List
 
     private var childList: some View {
-        List(children) { child in
+        ForEach(children) { child in
             LeaveSpaceChildRow(
                 child: child,
                 isSelected: selectedRoomIds.contains(child.roomId),
@@ -114,22 +117,16 @@ struct LeaveSpaceSheet: View {
 
     // MARK: - Footer
 
-    private var footer: some View {
-        HStack {
-            Button("Cancel", role: .cancel) {
-                dismiss()
-            }
-            .keyboardShortcut(.cancelAction)
-
-            Spacer()
-
-            Button("Leave Space", role: .destructive) {
-                performLeave()
-            }
-            .keyboardShortcut(.defaultAction)
-            .disabled(isLeaving)
+    @ToolbarContentBuilder
+    private var footer: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel", role: .close) { dismiss() }.keyboardShortcut(.cancelAction)
         }
-        .padding()
+        ToolbarItem(placement: .confirmationAction) {
+            Button("Leave Space", role: .destructive) { performLeave() }
+                .keyboardShortcut(.defaultAction)
+                .disabled(isLeaving)
+        }
     }
 
     // MARK: - Actions

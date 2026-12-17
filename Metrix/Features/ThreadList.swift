@@ -28,13 +28,20 @@ private struct ThreadListModifier: ViewModifier {
     func body(content: Content) -> some View {
         if let onOpen {
             content
+                #if os(macOS)
+                // On iOS they are in the conversation's info.
                 .toolbar {
-                    ToolbarItemGroup(placement: .secondaryAction) {
-                        Button("Threads", systemImage: "bubble.left.and.text.bubble.right") { sheet = .threads }
-                        Button("Media", systemImage: "photo.on.rectangle.angled") { sheet = .media }
-                        Button("Widgets", systemImage: "square.grid.2x2") { sheet = .widgets }
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu("More", systemImage: "ellipsis") {
+                            Button("Threads", systemImage: "bubble.left.and.text.bubble.right") { sheet = .threads }
+                            Button("Photos and Videos", systemImage: "photo.on.rectangle.angled") { sheet = .media }
+                            Button("Widgets", systemImage: "square.grid.2x2") { sheet = .widgets }
+                        }
+                        .menuIndicator(.hidden)
+                        .help("Threads, photos and widgets")
                     }
                 }
+                #endif
                 .sheet(item: $sheet) {
                     // The thread opens in a sheet of its own on iPhone, which
                     // has to wait until this one has gone.
@@ -57,7 +64,7 @@ private struct ThreadListModifier: ViewModifier {
     }
 }
 
-private struct ThreadListSheet: View {
+struct ThreadListSheet: View {
     let roomId: String
     let onSelect: (String) -> Void
 

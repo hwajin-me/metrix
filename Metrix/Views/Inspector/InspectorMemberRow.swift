@@ -33,7 +33,7 @@ struct InspectorMemberRow: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 4) {
                     Text(member.displayName ?? member.userId)
-                        .font(.callout)
+                        .font(.body)
                         .lineLimit(1)
 
                     if member.isCreator {
@@ -45,7 +45,7 @@ struct InspectorMemberRow: View {
 
                 if member.displayName != nil {
                     Text(member.userId)
-                        .font(.caption2)
+                        .font(.subheadline)
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                 }
@@ -78,7 +78,7 @@ struct MemberRoleBadge: View {
             }
             Text(label)
         }
-        .font(.caption2)
+        .font(.subheadline)
         .foregroundStyle(color)
         .padding(.horizontal, 6)
         .padding(.vertical, 2)

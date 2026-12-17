@@ -22,21 +22,20 @@ struct InspectorBehaviorTab: View {
 
     @State private var overrides: RoomBehaviorOverrides = .init()
     @AppStorage("behavior.animateGIFs") private var globalAnimateGIFs = GIFAnimationMode.onHover
-    @AppStorage(LinkPreviewSetting.key) private var globalShowURLPreviews = LinkPreviewSetting.standard
+    @AppStorage(LinkPreviewSetting.key) private var globalShowURLPreviews = LinkPreviewSetting
+        .standard
     @AppStorage("behavior.showMembershipEvents") private var globalShowMembershipEvents = true
     @AppStorage("behavior.showStateEvents") private var globalShowStateEvents = true
 
     private let store = RoomBehaviorStore.shared
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                mediaSection
-                timelineEventsSection
-                resetSection
-            }
-            .padding(.vertical)
+        Form {
+            mediaSection
+            timelineEventsSection
+            resetSection
         }
+        .formStyle(.grouped)
         .onAppear {
             overrides = store.overrides(for: roomId)
         }
@@ -45,85 +44,69 @@ struct InspectorBehaviorTab: View {
     // MARK: - Media
 
     private var mediaSection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                BehaviorOverrideToggle(
-                    label: "Show Media Previews",
-                    icon: "photo",
-                    override: $overrides.showMediaPreviews,
-                    globalDefault: true,
-                    globalLabel: "Default"
-                )
-                .padding(.leading, 8)
-                .onChange(of: overrides.showMediaPreviews) { persist() }
+        Section {
+            BehaviorOverrideToggle(
+                label: "Show Media Previews",
+                icon: "photo",
+                override: $overrides.showMediaPreviews,
+                globalDefault: true,
+                globalLabel: "Default"
+            )
+            .padding(.leading, 8)
+            .onChange(of: overrides.showMediaPreviews) { persist() }
 
-                Divider()
+            BehaviorOverridePicker(
+                label: "Animate GIFs",
+                icon: "play.circle",
+                override: $overrides.animateGIFs,
+                globalDefault: globalAnimateGIFs.rawValue,
+                options: GIFAnimationMode.allCases.map { ($0.rawValue, $0.label) }
+            )
+            .padding(.leading, 8)
+            .onChange(of: overrides.animateGIFs) { persist() }
 
-                BehaviorOverridePicker(
-                    label: "Animate GIFs",
-                    icon: "play.circle",
-                    override: $overrides.animateGIFs,
-                    globalDefault: globalAnimateGIFs.rawValue,
-                    options: GIFAnimationMode.allCases.map { ($0.rawValue, $0.label) }
-                )
-                .padding(.leading, 8)
-                .onChange(of: overrides.animateGIFs) { persist() }
-
-                Divider()
-
-                BehaviorOverrideToggle(
-                    label: "Show URL Previews",
-                    icon: "link",
-                    override: $overrides.showURLPreviews,
-                    globalDefault: globalShowURLPreviews,
-                    globalLabel: globalShowURLPreviews ? "On" : "Off"
-                )
-                .padding(.leading, 8)
-                .onChange(of: overrides.showURLPreviews) { persist() }
-            }
-            .padding(.vertical, 4)
-        } label: {
+            BehaviorOverrideToggle(
+                label: "Show URL Previews",
+                icon: "link",
+                override: $overrides.showURLPreviews,
+                globalDefault: globalShowURLPreviews,
+                globalLabel: globalShowURLPreviews ? "On" : "Off"
+            )
+            .padding(.leading, 8)
+            .onChange(of: overrides.showURLPreviews) { persist() }
+        } header: {
             Label("Media & Links", systemImage: "photo.on.rectangle")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 
     // MARK: - Timeline Events
 
     private var timelineEventsSection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                BehaviorOverrideToggle(
-                    label: "Show Join & Part Events",
-                    icon: "person.badge.plus",
-                    override: $overrides.showMembershipEvents,
-                    globalDefault: globalShowMembershipEvents,
-                    globalLabel: globalShowMembershipEvents ? "Shown" : "Hidden"
-                )
-                .padding(.leading, 8)
-                .onChange(of: overrides.showMembershipEvents) { persist() }
+        Section {
+            BehaviorOverrideToggle(
+                label: "Show Join & Part Events",
+                icon: "person.badge.plus",
+                override: $overrides.showMembershipEvents,
+                globalDefault: globalShowMembershipEvents,
+                globalLabel: globalShowMembershipEvents ? "Shown" : "Hidden"
+            )
+            .padding(.leading, 8)
+            .onChange(of: overrides.showMembershipEvents) { persist() }
 
-                Divider()
-
-                BehaviorOverrideToggle(
-                    label: "Show Name Changes",
-                    icon: "textformat.alt",
-                    override: $overrides.showStateEvents,
-                    globalDefault: globalShowStateEvents,
-                    globalLabel: globalShowStateEvents ? "Shown" : "Hidden"
-                )
-                .padding(.leading, 8)
-                .onChange(of: overrides.showStateEvents) { persist() }
-            }
-            .padding(.vertical, 4)
-        } label: {
+            BehaviorOverrideToggle(
+                label: "Show Name Changes",
+                icon: "textformat.alt",
+                override: $overrides.showStateEvents,
+                globalDefault: globalShowStateEvents,
+                globalLabel: globalShowStateEvents ? "Shown" : "Hidden"
+            )
+            .padding(.leading, 8)
+            .onChange(of: overrides.showStateEvents) { persist() }
+        } header: {
             Label("Timeline Events", systemImage: "list.bullet")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 
     // MARK: - Reset
@@ -167,29 +150,28 @@ private struct BehaviorOverrideToggle: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Toggle(isOn: Binding(
-                get: { effectiveValue },
-                set: { override = $0 }
-            )) {
+            Toggle(
+                isOn: Binding(
+                    get: { effectiveValue },
+                    set: { override = $0 }
+                )
+            ) {
                 Label(label, systemImage: icon)
-                    .font(.callout)
             }
+            .pickerStyle(.menu)
 
             HStack(spacing: 4) {
                 if override != nil {
                     Text("Overridden")
-                        .font(.caption2)
                         .foregroundStyle(.tint)
 
                     Button("Reset") {
                         override = nil
                     }
-                    .font(.caption2)
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
                 } else {
                     Text("Using default (\(globalLabel))")
-                        .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
             }
@@ -217,33 +199,32 @@ private struct BehaviorOverridePicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Picker(selection: Binding(
-                get: { effectiveValue },
-                set: { override = $0 }
-            )) {
+            Picker(
+                selection: Binding(
+                    get: { effectiveValue },
+                    set: { override = $0 }
+                )
+            ) {
                 ForEach(options, id: \.value) { option in
                     Text(option.label).tag(option.value)
                 }
             } label: {
                 Label(label, systemImage: icon)
-                    .font(.callout)
             }
+            .pickerStyle(.menu)
 
             HStack(spacing: 4) {
                 if override != nil {
                     Text("Overridden")
-                        .font(.caption2)
                         .foregroundStyle(.tint)
 
                     Button("Reset") {
                         override = nil
                     }
-                    .font(.caption2)
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
                 } else {
                     Text("Using default (\(globalLabel))")
-                        .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
             }

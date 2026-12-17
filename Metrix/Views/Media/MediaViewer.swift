@@ -17,6 +17,7 @@ import AppKit
 #else
 import UIKit
 #endif
+import SwiftUI
 import AVKit
 import PDFKit
 import RelayInterface
@@ -46,7 +47,7 @@ enum MediaViewer {
 
     /// Opens a viewer. Returns `false` when the content cannot be displayed.
     @discardableResult
-    static func show(_ content: Content, title: String) -> Bool {
+    static func show(_ content: Content, title: String, neighbours: MediaNeighbours? = nil) -> Bool {
         let window = ViewerWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -58,6 +59,19 @@ enum MediaViewer {
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.collectionBehavior.insert(.fullScreenPrimary)
+
+        if let neighbours {
+            window.contentView = NSHostingView(rootView: MediaPagingViewer(neighbours: neighbours,
+                close: { [weak window] in window?.close() },
+                titleChanged: { [weak window] in window?.title = $0 },
+                installNavigation: { [weak window] in window?.navigate = $0 }))
+            let id = ObjectIdentifier(window)
+            windows[id] = window
+            window.onCloseCleanup = { windows[id] = nil }
+            window.center()
+            window.makeKeyAndOrderFront(nil)
+            return true
+        }
 
         switch content {
         case .image(let data):
@@ -118,6 +132,13 @@ enum MediaViewer {
 final class ViewerWindow: NSWindow {
     /// Whatever must live as long as the window — the in-memory video source,
     /// whose resource loader only holds it weakly.
+    var navigate: ((Int) -> Void)?
+
+    override func swipe(with event: NSEvent) {
+        if event.deltaX != 0 { navigate?(event.deltaX > 0 ? -1 : 1) }
+        else { super.swipe(with: event) }
+    }
+
     var retained: AnyObject?
     var onClose: (() -> Void)?
     fileprivate var onCloseCleanup: (() -> Void)?
@@ -127,6 +148,7 @@ final class ViewerWindow: NSWindow {
     }
 
     override func close() {
+        navigate = nil
         onClose?()
         onClose = nil
         retained = nil

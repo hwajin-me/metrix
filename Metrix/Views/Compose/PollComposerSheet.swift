@@ -37,21 +37,7 @@ struct PollComposerSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Spacer()
-                Text("New Poll")
-                    .fontWeight(.semibold)
-                Spacer()
-                Button("Create", action: submit)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!canCreate)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            Divider()
+        NavigationStack {
             Form {
                 Section("Question") {
                     TextField("Question", text: $question, prompt: Text("What do you want to ask?"), axis: .vertical)
@@ -91,8 +77,22 @@ struct PollComposerSheet: View {
                 }
             }
             .formStyle(.grouped)
+            .navigationTitle("New Poll")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", role: .close) { dismiss() }.keyboardShortcut(.cancelAction)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Create", role: .confirm, action: submit)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(!canCreate)
+                }
+            }
         }
-        .frame(width: 460, height: 480)
+        .sheetFrame(width: 460, height: 480)
     }
 
     private func addAnswerIfLast(after index: Int) {

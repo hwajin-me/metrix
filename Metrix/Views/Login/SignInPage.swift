@@ -39,7 +39,11 @@ struct SignInPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            #if os(iOS)
+            Spacer(minLength: 0).frame(maxHeight: 40)
+            #else
             Spacer()
+            #endif
 
             VStack(spacing: 24) {
                 SignInHeader()
@@ -295,6 +299,7 @@ private struct SignInHeader: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

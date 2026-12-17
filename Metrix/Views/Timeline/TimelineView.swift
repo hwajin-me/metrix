@@ -29,6 +29,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @Environment(\.errorReporter) private var errorReporter
     @Environment(\.composeDraftStore) private var composeDraftStore
     @Environment(\.scrollAnchorStore) private var scrollAnchorStore
+    /// What floats over the conversation's top, below the title bar.
+    @Environment(\.timelineTopInset) private var topInset
 
     /// The Matrix room identifier for the displayed room.
     let roomId: String
@@ -96,7 +98,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var memberRefreshTask: Task<Void, Never>?
     @State private var cachedMessageRows: [MessageRow]
     @State private var isTimelineDropTargeted = false
-    @State private var timelineActionsRef = TimelineActions()
+    @State private var timelineActionsRef: TimelineActions
     @State private var successorRoomId: String?
     @State private var reactionPickerMessageId: String?
     @State private var reactionPickerBubbleFrame: CGRect = .zero
@@ -110,9 +112,13 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         onUserTap: ((UserProfile) -> Void)? = nil,
         onRoomTap: ((MatrixURI) -> Void)? = nil,
         readOnly: Bool = false,
+        isOneToOne: Bool = false,
         threadRootEventId: String? = nil,
         onOpenThread: ((String) -> Void)? = nil
     ) {
+        let actions = TimelineActions()
+        actions.isOneToOne = isOneToOne
+        _timelineActionsRef = State(wrappedValue: actions)
         self.roomId = roomId
         self.roomName = roomName
         self.roomAvatarURL = roomAvatarURL
@@ -178,7 +184,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         identityBannerHeight = height
         if !timelineUseLazyVStack {
             tableProxy.setContentInsets(NSEdgeInsets(
-                top: height, left: 0, bottom: composeBarHeight + 4, right: 0
+                top: height + topInset, left: 0, bottom: composeBarHeight + 4, right: 0
             ))
         }
     }
@@ -205,7 +211,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             // translucent against, so the field it contains had no visible
             // edge at all.
             //
-            .background { ConversationGround(depth: conversationGroundDepth) }
+            .background { ConversationGround(depth: conversationGroundDepth).ignoresSafeAreaOnPhone() }
             .opacity(successorRoomId != nil ? 0.5 : 1)
             .threadList(roomId: roomId, isThread: threadRootEventId != nil, onOpenThread: onOpenThread)
             .environment(\.mediaAutoReveal, shouldAutoRevealMedia)
@@ -224,7 +230,14 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                     } action: { height in
                         updateIdentityBannerHeight(height)
                     }
+                    .padding(.top, topInset)
                 }
+            }
+            .onChange(of: topInset, initial: true) {
+                guard !timelineUseLazyVStack else { return }
+                tableProxy.setContentInsets(NSEdgeInsets(
+                    top: identityBannerHeight + topInset, left: 0, bottom: composeBarHeight + 4, right: 0
+                ))
             }
             .onChange(of: appActions.showCreatePoll) {
             guard appActions.showCreatePoll, !readOnly, threadRootEventId == nil else { return }
@@ -279,7 +292,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                             composeBarHeight = height
                             if !timelineUseLazyVStack {
                                 tableProxy.setContentInsets(NSEdgeInsets(
-                                    top: identityBannerHeight, left: 0, bottom: height + 4, right: 0
+                                    top: identityBannerHeight + topInset, left: 0, bottom: height + 4, right: 0
                                 ))
                             }
                             // Only scroll to bottom when the bar grows
@@ -675,6 +688,9 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             self.onUserTap?(profile)
         }
         actions.roomTap = onRoomTap
+        actions.mediaNeighbours = { id in
+            MediaNeighbours(messages: self.viewModel.messages, selectedID: id, service: self.matrixService)
+        }
         actions.openThread = { rootEventId in
             onOpenThread?(rootEventId)
         }
@@ -1073,4 +1089,19 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
 }
 
+extension EnvironmentValues {
+    /// The height of what floats over the top of a conversation.
+    @Entry var timelineTopInset: CGFloat = 0
+}
 
+private extension View {
+    /// The iPhone's conversation runs to the edges of the screen.
+    @ViewBuilder
+    func ignoresSafeAreaOnPhone() -> some View {
+        #if os(iOS)
+        ignoresSafeArea()
+        #else
+        self
+        #endif
+    }
+}

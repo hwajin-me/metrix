@@ -138,7 +138,42 @@ public final class MatrixService: MatrixServiceProtocol {
         syncManager = SyncManager(networkMonitor: networkMonitor, activityLog: _activityLog)
         networkMonitor.activityLog = _activityLog
         roomListManager.activityLog = _activityLog
+        #if os(iOS)
+        storeSuspension.client = { [weak self] in self?.client }
+        storeSuspension.stopSync = { [weak self] in self?.syncManager.sleep() }
+        storeSuspension.willPause = { [weak self] in
+            guard let self else { return }
+            pausedUnderSync = syncManager.mayBeSyncing
+        }
+        storeSuspension.didResume = { [weak self] isForeground in
+            guard let self else { return }
+            if pausedUnderSync {
+                pausedUnderSync = false
+                syncManager.rebuildFromSleep()
+            } else if isForeground {
+                syncManager.wake()
+            }
+        }
+        syncManager.storesReady = { [weak self] in await self?.storeSuspension.ready() ?? true }
+        #endif
     }
+
+    #if os(iOS)
+    @ObservationIgnored private let storeSuspension = StoreSuspension()
+    /// The databases were closed while the sync service still ran.
+    @ObservationIgnored private var pausedUnderSync = false
+
+    /// Says whether a call is on, which keeps the app and its databases
+    /// going in the background.
+    public func keepStoresOpen(while isNeeded: @escaping () -> Bool) {
+        storeSuspension.keepsRunning = isNeeded
+    }
+
+    /// Runs `body` with the databases open, in the background too.
+    public func withStores<Value>(_ body: () async throws -> Value) async rethrows -> Value {
+        try await storeSuspension.withStores(body)
+    }
+    #endif
 
     // MARK: - Session Restore
 

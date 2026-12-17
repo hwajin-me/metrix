@@ -274,6 +274,14 @@ public final class ClientProxy: ClientProxyProtocol, @unchecked Sendable {
         await client.enableAllSendQueues(enable: enable)
     }
 
+    public func pause() async throws {
+        try await client.pause()
+    }
+
+    public func resume() async throws {
+        try await client.resume()
+    }
+
     public func syncService() -> SyncServiceBuilder {
         client.syncService()
     }

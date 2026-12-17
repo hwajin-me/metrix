@@ -42,7 +42,10 @@ struct InspectorPermissionsTab: View {
             }
         }
         .disabled(isSaving)
-        .alert("Couldn't Save", isPresented: Binding(get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } })) {
+        .alert(
+            "Couldn't Save",
+            isPresented: Binding(get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } })
+        ) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(saveFailure ?? "")
@@ -58,134 +61,113 @@ struct InspectorPermissionsTab: View {
     // MARK: - Content
 
     private func permissionsContent(_ current: RoomPowerLevelSettings) -> some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                roomDetailsGroup(current)
-                membershipGroup(current)
-                messagesGroup(current)
-                advancedGroup(current)
-            }
-            .padding(.vertical)
+        Form {
+            roomDetailsGroup(current)
+            membershipGroup(current)
+            messagesGroup(current)
+            advancedGroup(current)
         }
+        .formStyle(.grouped)
     }
 
     // MARK: - Room Details Group
 
     private func roomDetailsGroup(_ current: RoomPowerLevelSettings) -> some View {
-        GroupBox {
-            VStack(spacing: 0) {
-                powerLevelRow(
-                    label: "Change name",
-                    value: current.roomName,
-                    onChange: { save(current, roomName: $0) }
-                )
-                Divider().padding(.vertical, 4)
-                powerLevelRow(
-                    label: "Change topic",
-                    value: current.roomTopic,
-                    onChange: { save(current, roomTopic: $0) }
-                )
-                Divider().padding(.vertical, 4)
-                powerLevelRow(
-                    label: "Change avatar",
-                    value: current.roomAvatar,
-                    onChange: { save(current, roomAvatar: $0) }
-                )
-            }
-            .padding(.vertical, 2)
-        } label: {
+        Section {
+            powerLevelRow(
+                label: "Change name",
+                value: current.roomName,
+                onChange: { save(current, roomName: $0) }
+            )
+
+            powerLevelRow(
+                label: "Change topic",
+                value: current.roomTopic,
+                onChange: { save(current, roomTopic: $0) }
+            )
+
+            powerLevelRow(
+                label: "Change avatar",
+                value: current.roomAvatar,
+                onChange: { save(current, roomAvatar: $0) }
+            )
+        } header: {
             Label("Room Details", systemImage: "info.circle")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 
     // MARK: - Membership Group
 
     private func membershipGroup(_ current: RoomPowerLevelSettings) -> some View {
-        GroupBox {
-            VStack(spacing: 0) {
-                powerLevelRow(
-                    label: "Invite users",
-                    value: current.invite,
-                    onChange: { save(current, invite: $0) }
-                )
-                Divider().padding(.vertical, 4)
-                powerLevelRow(
-                    label: "Remove users",
-                    value: current.kick,
-                    onChange: { save(current, kick: $0) }
-                )
-                Divider().padding(.vertical, 4)
-                powerLevelRow(
-                    label: "Ban users",
-                    value: current.ban,
-                    onChange: { save(current, ban: $0) }
-                )
-            }
-            .padding(.vertical, 2)
-        } label: {
+        Section {
+            powerLevelRow(
+                label: "Invite users",
+                value: current.invite,
+                onChange: { save(current, invite: $0) }
+            )
+
+            powerLevelRow(
+                label: "Remove users",
+                value: current.kick,
+                onChange: { save(current, kick: $0) }
+            )
+
+            powerLevelRow(
+                label: "Ban users",
+                value: current.ban,
+                onChange: { save(current, ban: $0) }
+            )
+        } header: {
             Label("Membership", systemImage: "person.2")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 
     // MARK: - Messages Group
 
     private func messagesGroup(_ current: RoomPowerLevelSettings) -> some View {
-        GroupBox {
-            VStack(spacing: 0) {
-                powerLevelRow(
-                    label: "Send messages",
-                    value: current.eventsDefault,
-                    onChange: { save(current, eventsDefault: $0) }
-                )
-                Divider().padding(.vertical, 4)
-                powerLevelRow(
-                    label: "Delete messages",
-                    info: "The power level required to delete another user's message.",
-                    value: current.redact,
-                    onChange: { save(current, redact: $0) }
-                )
-            }
-            .padding(.vertical, 2)
-        } label: {
+        Section {
+            powerLevelRow(
+                label: "Send messages",
+                value: current.eventsDefault,
+                onChange: { save(current, eventsDefault: $0) }
+            )
+
+            powerLevelRow(
+                label: "Delete messages",
+                info: "The power level required to delete another user's message.",
+                value: current.redact,
+                onChange: { save(current, redact: $0) }
+            )
+        } header: {
             Label("Messages", systemImage: "text.bubble")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 
     // MARK: - Advanced Group
 
     private func advancedGroup(_ current: RoomPowerLevelSettings) -> some View {
-        GroupBox {
-            VStack(spacing: 0) {
-                powerLevelRow(
-                    label: "New members",
-                    info: "The power level automatically assigned to users when they join this room.",
-                    value: current.usersDefault,
-                    onChange: { save(current, usersDefault: $0) }
-                )
-                Divider().padding(.vertical, 4)
-                powerLevelRow(
-                    label: "Change settings",
-                    info: "The default power level required to send state events (e.g. room settings) that don't have a specific override above.",
-                    value: current.stateDefault,
-                    onChange: { save(current, stateDefault: $0) }
-                )
-            }
-            .padding(.vertical, 2)
-        } label: {
+        Section {
+            powerLevelRow(
+                label: "New members",
+                info: "The power level automatically assigned to users when they join this room.",
+                value: current.usersDefault,
+                onChange: { save(current, usersDefault: $0) }
+            )
+
+            powerLevelRow(
+                label: "Change settings",
+                info:
+                    "The default power level required to send state events (e.g. room settings) that don't have a specific override above.",
+                value: current.stateDefault,
+                onChange: { save(current, stateDefault: $0) }
+            )
+        } header: {
             Label("Advanced", systemImage: "slider.horizontal.3")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 
     // MARK: - Power Level Row
@@ -198,17 +180,19 @@ struct InspectorPermissionsTab: View {
     ) -> some View {
         HStack {
             Text(label)
-                .font(.callout)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             if let info {
                 InfoPopoverButton(text: info)
             }
 
-            Picker(label, selection: Binding(
-                get: { value },
-                set: { onChange($0) }
-            )) {
+            Picker(
+                label,
+                selection: Binding(
+                    get: { value },
+                    set: { onChange($0) }
+                )
+            ) {
                 Text("Everyone").tag(Int64(0))
                 Text("Moderator").tag(Int64(50))
                 Text("Admin").tag(Int64(100))
@@ -287,14 +271,12 @@ private struct InfoPopoverButton: View {
             isPresented.toggle()
         } label: {
             Image(systemName: "info.circle")
-                .font(.caption)
                 .foregroundStyle(.tertiary)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("More Information")
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
             Text(text)
-                .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.leading)
                 .frame(width: 200)

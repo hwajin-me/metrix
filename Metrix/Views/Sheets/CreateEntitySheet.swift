@@ -136,52 +136,41 @@ struct CreateEntitySheet: View {
     // MARK: - Body
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
+        NavigationStack {
             formContent
+            .navigationTitle(title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { header }
         }
+        #if os(iOS)
+        .presentationDetents([.medium, .large])
+        #endif
         .sheetFrame(width: 420, height: frameHeight)
         .onAppear { focusedField = .name }
     }
 
     // MARK: - Header
 
-    private var header: some View {
-        HStack {
-            Button("Cancel") {
-                dismiss()
-            }
-            .keyboardShortcut(.cancelAction)
-
-            Spacer()
-
-            VStack(spacing: 2) {
-                Text(title)
-                    .fontWeight(.semibold)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Spacer()
-
-            Button("Create") {
-                create()
-            }
-            .keyboardShortcut(.defaultAction)
-            .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || isCreating)
+    @ToolbarContentBuilder
+    private var header: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel", role: .close) { dismiss() }
+                .keyboardShortcut(.cancelAction)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
+        ToolbarItem(placement: .confirmationAction) {
+            Button("Create", role: .confirm) { create() }
+                .keyboardShortcut(.defaultAction)
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || isCreating)
+        }
     }
 
     // MARK: - Form
 
     private var formContent: some View {
         Form {
+            if let subtitle { Section { Text(subtitle) } }
             Section("Details") {
                 TextField("Name", text: $name, prompt: Text(namePlaceholder))
                     .focused($focusedField, equals: .name)

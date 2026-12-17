@@ -90,7 +90,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate {
         tableView.selfSizingInvalidation = .enabledIncludingConstraints
         // The system blurs what scrolls under the bars from the table's own
         // edges, which upside down puts the blur over the conversation. The
-        // table starts below the title bar instead, so nothing passes under.
+        // conversation fades out under the title bar itself.
         tableView.topEdgeEffect.isHidden = true
         tableView.bottomEdgeEffect.isHidden = true
         tableView.delegate = self
@@ -104,7 +104,13 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate {
         dataSource?.defaultRowAnimation = .none
         let container = UIView()
         container.clipsToBounds = true
-        container.addSubview(tableView)
+        // The table runs under both bars, with insets of its own. UIKit would
+        // add the safe areas to its rows as if it were the right way up, and
+        // pad the row at the top of the screen for the home indicator: in a
+        // controller that takes them back, the rows have none.
+        tableHost.view.addSubview(tableView)
+        addChild(tableHost)
+        container.addSubview(tableHost.view)
         // Follows the keyboard, so the container lays out again whenever the
         // keyboard moves, and the latest messages rise with the compose bar.
         keyboardMarker.isUserInteractionEnabled = false
@@ -117,22 +123,23 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate {
             keyboardMarker.bottomAnchor.constraint(equalTo: container.keyboardLayoutGuide.topAnchor),
         ])
         view = container
+        tableHost.didMove(toParent: self)
     }
 
+    private let tableHost = UIViewController()
     private let keyboardMarker = UIView()
     private var keyboardOverlap: CGFloat = 0
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         // Turned upside down, the table is placed by bounds and centre: its
-        // frame is undefined under a transform. It stays clear of both safe
-        // areas: UIKit measures a row's overlap with them as if the table
-        // were the right way up, and would pad the row at the top of the
-        // screen with the home indicator's area.
-        let top = view.safeAreaInsets.top
-        let bottom = view.safeAreaInsets.bottom
-        let size = CGSize(width: view.bounds.width, height: max(0, view.bounds.height - top - bottom))
-        let center = CGPoint(x: size.width / 2, y: top + size.height / 2)
+        // frame is undefined under a transform.
+        let insets = view.safeAreaInsets
+        tableHost.view.frame = view.bounds
+        let cancelled = UIEdgeInsets(top: -insets.top, left: -insets.left, bottom: -insets.bottom, right: -insets.right)
+        if tableHost.additionalSafeAreaInsets != cancelled { tableHost.additionalSafeAreaInsets = cancelled }
+        let size = CGSize(width: view.bounds.width - insets.left - insets.right, height: view.bounds.height)
+        let center = CGPoint(x: insets.left + size.width / 2, y: size.height / 2)
         let overlap = max(0, view.bounds.maxY - keyboardMarker.frame.maxY)
         if tableView.bounds.size != size || tableView.center != center || overlap != keyboardOverlap {
             tableView.bounds.size = size
@@ -219,8 +226,10 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate {
     }
 
     func topVisibleEventId() -> String? {
-        // Upside down, the top of the screen is the highest row on it.
-        guard let last = tableView.indexPathsForVisibleRows?.max(),
+        // Upside down, the top of the screen is the highest row on it, less
+        // those behind the bar.
+        let edge = tableView.contentOffset.y + tableView.bounds.height - tableView.contentInset.bottom
+        guard let last = tableView.indexPathsForVisibleRows?.filter({ tableView.rectForRow(at: $0).minY < edge }).max(),
               let id = dataSource?.itemIdentifier(for: last) else { return nil }
         return rowsByID[id]?.message.eventID
     }
@@ -228,14 +237,12 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate {
     /// The table is upside down, so the space below the conversation on
     /// screen is the content's top inset, and the space above it the bottom.
     private func applyInsets() {
-        // The table ends above the bottom safe area, which the keyboard,
-        // when up, covers too.
+        // The keyboard, when up, covers the bottom safe area too.
         // The last message stands as far above the compose bar as it
         // stands below the message before it.
-        let below = max(0, keyboardOverlap - view.safeAreaInsets.bottom) + barInsets.bottom
+        let below = max(keyboardOverlap, view.safeAreaInsets.bottom) + barInsets.bottom
             + (typingIndicatorShown ? 44 : 0) + 7
-        // The table starts below the title bar: only the banner is above.
-        let above = barInsets.top
+        let above = view.safeAreaInsets.top + barInsets.top
         let wasAtBottom = isNearBottom
         tableView.contentInset = UIEdgeInsets(top: below, left: 0, bottom: above, right: 0)
         tableView.verticalScrollIndicatorInsets = UIEdgeInsets(top: below, left: 0, bottom: above, right: 0)

@@ -7,9 +7,12 @@ import RelayInterface
 import RelayKit
 import SwiftUI
 
-struct RoomToolsSection: View {
+/// A form that ends with them. It holds the whole form, since a form gives what
+/// is put on a part of it to each of that part's rows.
+struct RoomToolsForm<Content: View>: View {
     let roomId: String
     let isEncrypted: Bool
+    @ViewBuilder let content: Content
 
     @Environment(\.matrixService) private var matrixService
     @AppStorage(EncryptionWarnings.storageKey) private var hidesEncryptionWarnings = false
@@ -28,9 +31,12 @@ struct RoomToolsSection: View {
     private var service: MatrixService? { matrixService as? MatrixService }
 
     var body: some View {
-        VStack(spacing: 20) {
-            if permissions.canEnableEncryption, !hidesEncryptionWarnings, !isEncrypted, !turnedOnEncryption {
-                box("Turn On Encryption", systemImage: "lock.badge.plus") {
+        Form {
+            content
+            if permissions.canEnableEncryption, !hidesEncryptionWarnings, !isEncrypted,
+                !turnedOnEncryption
+            {
+                box("Turn On Encryption", systemImage: "lock") {
                     Button("Encrypt This Room…") { confirmsEncryption = true }
                 }
             }
@@ -75,11 +81,19 @@ struct RoomToolsSection: View {
                     Text("This room is version \(upgrade.current). Your server suggests \(upgrade.target).")
                         .font(.callout)
                     Button("Upgrade Room…") { confirmsUpgrade = true }
-                        .confirmationDialog("Upgrade this room?", isPresented: $confirmsUpgrade, titleVisibility: .visible) {
-                            Button("Upgrade and Invite Everyone", role: .destructive) { upgradeRoom(to: upgrade, inviting: true) }
-                            Button("Upgrade Only", role: .destructive) { upgradeRoom(to: upgrade, inviting: false) }
+                        .confirmationDialog(
+                            "Upgrade this room?", isPresented: $confirmsUpgrade, titleVisibility: .visible
+                        ) {
+                            Button("Upgrade and Invite Everyone", role: .destructive) {
+                                upgradeRoom(to: upgrade, inviting: true)
+                            }
+                            Button("Upgrade Only", role: .destructive) {
+                                upgradeRoom(to: upgrade, inviting: false)
+                            }
                         } message: {
-                            Text("A new room takes this one's place. Nobody can write here afterwards, and everyone has to join the new room. This cannot be undone.")
+                            Text(
+                                "A new room takes this one's place. Nobody can write here afterwards, and everyone has to join the new room. This cannot be undone."
+                            )
                         }
                 }
             }
@@ -87,9 +101,12 @@ struct RoomToolsSection: View {
                 Button("Report Room…", role: .destructive) { isReporting = true }
             }
         }
+        .formStyle(.grouped)
         .disabled(isWorking)
         .task(id: roomId) { await load() }
-        .confirmationDialog("Encrypt this room?", isPresented: $confirmsEncryption, titleVisibility: .visible) {
+        .confirmationDialog(
+            "Encrypt this room?", isPresented: $confirmsEncryption, titleVisibility: .visible
+        ) {
             Button("Turn On Encryption") {
                 perform {
                     guard let service else { throw RoomToolError.unavailable }
@@ -98,7 +115,9 @@ struct RoomToolsSection: View {
                 }
             }
         } message: {
-            Text("This cannot be undone. Bots and bridges may stop working, and new members cannot read earlier messages.")
+            Text(
+                "This cannot be undone. Bots and bridges may stop working, and new members cannot read earlier messages."
+            )
         }
         .alert("Report Room", isPresented: $isReporting) {
             TextField("Reason", text: $reportReason)
@@ -124,20 +143,20 @@ struct RoomToolsSection: View {
     private func box(
         _ title: LocalizedStringKey, systemImage: String, @ViewBuilder content: () -> some View
     ) -> some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 10, content: content)
+        Section {
+            Group(content: content)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 2)
-        } label: {
+        } header: {
             Label(title, systemImage: systemImage)
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 
     private func load() async {
-        guard let service, let allowed = try? await service.roomToolPermissions(roomId: roomId) else { return }
+        guard let service, let allowed = try? await service.roomToolPermissions(roomId: roomId) else {
+            return
+        }
         permissions = allowed
         if allowed.canBan { await loadBanned() }
         upgrade = try? await service.roomUpgradeOffer(roomId: roomId)
@@ -150,9 +169,11 @@ struct RoomToolsSection: View {
     private func upgradeRoom(to offer: RoomUpgradeOffer, inviting: Bool) {
         perform {
             guard let service else { throw RoomToolError.unavailable }
-            let result = try await service.upgradeRoom(roomId: roomId, to: offer.target, invitingMembers: inviting)
+            let result = try await service.upgradeRoom(
+                roomId: roomId, to: offer.target, invitingMembers: inviting)
             upgrade = nil
-            notice = result.notInvited.isEmpty
+            notice =
+                result.notInvited.isEmpty
                 ? "The room was upgraded. The conversation goes on in the new one."
                 : "The room was upgraded, but these people could not be invited: \(result.notInvited.joined(separator: ", "))"
         }
@@ -181,7 +202,8 @@ private struct PersonRow<Actions: View>: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(person.name).lineLimit(1)
                 // The name is the person's own choice; the ID is not.
-                Text(person.id).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Text(person.id).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(
+                    .middle)
                 if let reason = person.reason, !reason.isEmpty {
                     Text(reason).font(.caption).lineLimit(3)
                 }

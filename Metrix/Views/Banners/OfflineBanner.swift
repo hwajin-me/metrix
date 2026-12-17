@@ -30,8 +30,12 @@ struct OfflineBanner: View {
     private static let compactThreshold: CGFloat = 140
 
     private var isCompact: Bool {
+        #if os(iOS)
+        return false
+        #else
         let effectiveWidth = hasSpaceRail ? bannerWidth : bannerWidth - SpaceRail.width
         return effectiveWidth < Self.compactThreshold
+        #endif
     }
 
     /// When the radio is off (`NWPathMonitor` reports no path) we say
@@ -83,9 +87,9 @@ struct OfflineBanner: View {
             .padding(.horizontal, 12)
             .padding(.vertical, isCompact ? 12 : 8)
             .frame(maxWidth: .infinity)
-            .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 8))
+            .background(.thickMaterial, in: RoundedRectangle(cornerRadius: PlatformActions.bannerRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: PlatformActions.bannerRadius, style: .continuous)
                     .fill(Color.secondary.opacity(0.12))
                     .allowsHitTesting(false)
             )

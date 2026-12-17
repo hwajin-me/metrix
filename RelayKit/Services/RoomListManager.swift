@@ -811,6 +811,7 @@ private final class RoomEntry: Identifiable {
 
         // Update message preview for the room list.
         summary.lastAuthor = author
+        summary.lastSenderId = eventInfo?.senderId
         summary.lastMessage = preview.text
         summary.lastMessageTimestamp = preview.date
         onInfoUpdated?()

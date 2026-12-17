@@ -9,8 +9,8 @@
 #                                              or the App Store
 #
 # The version is the VERSION file. Each run takes the build number after the one
-# in BUILD_NUMBER and writes it back there, so no number is reused. BUILD_NUMBER=n
-# overrides it: not lower than the last; equal retries one platform under the same number.
+# in BUILD_NUMBER and writes it back there; a new VERSION starts again at 1.
+# BUILD_NUMBER=n overrides it: not lower than the last; equal retries one platform under the same number.
 # DEVELOPMENT_TEAM comes from the environment or Secrets.xcconfig. Signing is
 # automatic: Xcode, signed in to the team's account, makes the certificates
 # and profiles it needs. Uploading needs the app record in App Store Connect
@@ -39,6 +39,17 @@ last_file=BUILD_NUMBER
 last="$(tr -d '[:space:]' < "$last_file")"
 [[ "$last" =~ ^[0-9]+$ ]] || { echo "BUILD_NUMBER file must hold digits only, not '$last'" >&2; exit 1; }
 last=$((10#$last))
+# Apple restarts the numbers of an iOS app with each version, but a Mac app's
+# must grow for ever. So the Mac's are <base>.<build>, and the base goes up by
+# one with each version. MAC_BUILD_BASE holds it and the version it is for.
+read -r mac_base base_version < MAC_BUILD_BASE || true
+[[ "$mac_base" =~ ^[0-9]+$ && -n "$base_version" ]] || { echo "MAC_BUILD_BASE must hold a number and a version" >&2; exit 1; }
+new_version=false
+if [[ "$base_version" != "$version" ]]; then
+  new_version=true
+  mac_base=$((mac_base + 1))
+  last=0
+fi
 if [[ -n "${BUILD_NUMBER:-}" ]]; then
   build="$BUILD_NUMBER"
   [[ "$build" =~ ^[0-9]+$ ]] || { echo "BUILD_NUMBER must be a number" >&2; exit 1; }
@@ -110,12 +121,13 @@ symbolize() { # archive
 }
 
 archive() { # name, then xcodebuild arguments
-  local name="$1" log="$out/$1.log"
+  local name="$1" log="$out/$1.log" number="$build"
   shift
-  echo "==> $name $version ($build)"
+  [[ "$name" != mac ]] || number="$mac_base.$build"
+  echo "==> $name $version ($number)"
   xcodebuild archive "$@" -configuration Release -archivePath "$out/$name.xcarchive" \
     -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" \
-    MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build" > "$log" 2>&1 \
+    MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$number" > "$log" 2>&1 \
     || { grep -E ': error: |^error: ' "$log" | sort -u | tail -20 >&2 || true; echo "the log is $log" >&2; exit 1; }
   symbolize "$out/$name.xcarchive"
   # The system's tools first: packaging runs /usr/bin/rsync, which fails when
@@ -133,6 +145,10 @@ if [[ "$build" != "$last" ]]; then
   mv "BUILD_NUMBER.$$.tmp" "$last_file"
   changed=true
 fi
+if $new_version; then
+  printf '%s %s\n' "$mac_base" "$version" > "MAC_BUILD_BASE.$$.tmp"
+  mv "MAC_BUILD_BASE.$$.tmp" MAC_BUILD_BASE
+fi
 
 for target in "${targets[@]}"; do
   case "$target" in
@@ -141,4 +157,4 @@ for target in "${targets[@]}"; do
   esac
 done
 
-if $changed; then echo "BUILD_NUMBER changed to $build: commit it with this release"; fi
+if $changed; then echo "build number $build used: commit BUILD_NUMBER and MAC_BUILD_BASE with this release"; fi

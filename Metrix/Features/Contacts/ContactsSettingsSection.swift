@@ -13,7 +13,7 @@ struct ContactsSettingsSection: View {
     init(directory: ContactsDirectory = .shared) { self.directory = directory }
 
     var body: some View {
-        Section("Apple Contacts") {
+        Section {
             Toggle("Use Apple Contacts", isOn: $directory.enabled)
                 .onChange(of: directory.enabled) { _, enabled in
                     if enabled { Task { await directory.requestAccess() } }
@@ -35,6 +35,10 @@ struct ContactsSettingsSection: View {
                     Text(error).font(.caption).foregroundStyle(.secondary)
                 }
             }
+        } header: {
+            Text("Apple Contacts")
+        } footer: {
+            Text("Conversations with someone in your contacts show the contact\u{2019}s name and photo. Contacts stay on this device.")
         }
     }
 

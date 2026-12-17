@@ -75,6 +75,9 @@ struct MediaGallery: View {
                 }
             }
         }
+        .environment(\.mediaNeighbours) { id in
+            MediaNeighbours(messages: viewModel?.messages ?? [], selectedID: id, service: matrixService)
+        }
         .sheetFrame(width: 560, height: 600)
         .task {
             guard viewModel == nil, let made = (matrixService as? MatrixService)?.makeMediaTimeline(roomId: roomId) else { return }
@@ -104,6 +107,7 @@ struct MediaGallery: View {
 }
 
 private struct GalleryTile: View {
+    @Environment(\.mediaNeighbours) private var mediaNeighbours
     let message: TimelineMessage
 
     @Environment(\.matrixService) private var matrixService
@@ -146,13 +150,17 @@ private struct GalleryTile: View {
             return
         }
         guard let info = message.mediaInfo, !isOpening else { return }
+        if let neighbours = mediaNeighbours(message.id) {
+            MediaViewer.show(.image(Data()), title: info.filename, neighbours: neighbours)
+            return
+        }
         isOpening = true
         Task {
             defer { isOpening = false }
             guard let data = await matrixService.mediaContent(
                 mxcURL: info.mxcURL, mediaSourceJSON: info.mediaSourceJSON
             ) else { return }
-            _ = MediaViewer.show(.image(data), title: info.filename)
+            _ = MediaViewer.show(.image(data), title: info.filename, neighbours: mediaNeighbours(message.id))
         }
     }
 }

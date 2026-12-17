@@ -27,6 +27,8 @@ struct SettingsAppearanceTab: View {
     @AppStorage(ConversationGround.BarShadow.key)
     private var barShadow = ConversationGround.BarShadow.standard
 
+    @AppStorage(MessageTextScale.userDefaultsKey) private var textScale = Double(MessageTextScale.defaultScale)
+
     var body: some View {
         Form {
             Section {
@@ -45,6 +47,24 @@ struct SettingsAppearanceTab: View {
                 .padding(.vertical, 4)
             } header: {
                 Text("Appearance")
+            }
+
+            Section {
+                ListSizePicker()
+                Stepper {
+                    LabeledContent("Message Text") {
+                        Text(Double(textScale), format: .percent.precision(.fractionLength(0)))
+                            .monospacedDigit()
+                    }
+                } onIncrement: {
+                    MessageTextScale.increase()
+                } onDecrement: {
+                    MessageTextScale.decrease()
+                }
+            } header: {
+                Text("Size")
+            } footer: {
+                Text("List Size sets the pictures and the preview in the conversation list.")
             }
 
             Section {

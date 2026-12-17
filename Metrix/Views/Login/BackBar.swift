@@ -20,6 +20,10 @@ struct BackBar: View {
     let action: () -> Void
 
     var body: some View {
+        #if os(iOS)
+        // The navigation bar has the back button.
+        EmptyView()
+        #else
         HStack {
             Button(label, systemImage: "chevron.left", action: action)
                 .labelStyle(.iconOnly)
@@ -32,5 +36,6 @@ struct BackBar: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
+        #endif
     }
 }

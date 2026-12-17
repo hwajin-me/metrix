@@ -104,7 +104,7 @@ struct MessageView: View {
     private var bubbleContent: some View {
         VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 2) {
             HStack(alignment: .bottom, spacing: 6) {
-                if !message.isOutgoing {
+                if !message.isOutgoing, !actions.isOneToOne {
                     if isLastInGroup {
                         AvatarView(
                             name: message.displayName,
@@ -140,7 +140,7 @@ struct MessageView: View {
                         }
                     }
 
-                    if showSenderName && !message.isOutgoing {
+                    if showSenderName && !message.isOutgoing && !actions.isOneToOne {
                         Text(message.displayName)
                             .scaledChromeFont(.caption1, weight: .medium)
                             .foregroundStyle(.secondary)

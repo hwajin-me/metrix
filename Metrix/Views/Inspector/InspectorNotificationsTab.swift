@@ -20,18 +20,16 @@ struct InspectorNotificationsTab: View {
     let viewModel: TimelineInspectorViewModel
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                if viewModel.isLoadingNotifications {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 40)
-                } else {
-                    notificationContent
-                }
+        Form {
+            if viewModel.isLoadingNotifications {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 40)
+            } else {
+                notificationContent
             }
-            .padding(.vertical)
         }
+        .formStyle(.grouped)
         .task {
             await viewModel.loadNotificationSettings()
         }
@@ -40,7 +38,7 @@ struct InspectorNotificationsTab: View {
     // MARK: - Content
 
     private var notificationContent: some View {
-        VStack(spacing: 20) {
+        Group {
             modeSection
             defaultSection
         }
@@ -49,61 +47,46 @@ struct InspectorNotificationsTab: View {
     // MARK: - Mode Selection
 
     private var modeSection: some View {
-        GroupBox {
-            VStack(spacing: 0) {
-                ForEach(
-                    RoomNotificationMode.allCases.enumerated(),
-                    id: \.element
-                ) { index, mode in
-                    if index > 0 {
-                        Divider().padding(.vertical, 4)
-                    }
-                    NotificationModeRow(
-                        mode: mode,
-                        isSelected: viewModel.roomNotificationMode == mode,
-                        action: { viewModel.setNotificationMode(mode) }
-                    )
-                }
+        Section {
+            ForEach(
+                RoomNotificationMode.allCases.enumerated(),
+                id: \.element
+            ) { index, mode in
+                NotificationModeRow(
+                    mode: mode,
+                    isSelected: viewModel.roomNotificationMode == mode,
+                    action: { viewModel.setNotificationMode(mode) }
+                )
             }
-            .padding(.vertical, 2)
-        } label: {
+        } header: {
             Label("Notification Level", systemImage: "bell")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 
     // MARK: - Default Section
 
     private var defaultSection: some View {
-        GroupBox {
-            VStack(spacing: 8) {
-                if viewModel.isNotificationDefault {
-                    Label("Using default settings", systemImage: "checkmark.circle")
-                        .font(.callout)
+        Section {
+            if viewModel.isNotificationDefault {
+                Label("Using default settings", systemImage: "checkmark.circle")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack {
+                    Text("Custom override active")
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    HStack {
-                        Text("Custom override active")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Restore Default") {
-                            viewModel.restoreDefaultNotifications()
-                        }
-                        .controlSize(.small)
+                    Spacer()
+                    Button("Restore Default") {
+                        viewModel.restoreDefaultNotifications()
                     }
+                    .controlSize(.small)
                 }
             }
-            .padding(.vertical, 2)
-        } label: {
+        } header: {
             Label("Default", systemImage: "arrow.uturn.backward.circle")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 }
 
@@ -123,9 +106,8 @@ private struct NotificationModeRow: View {
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(mode.label)
-                        .font(.callout)
+
                     Text(mode.description)
-                        .font(.caption)
                         .foregroundStyle(.tertiary)
                 }
 
@@ -142,8 +124,8 @@ private struct NotificationModeRow: View {
     }
 }
 
-private extension RoomNotificationMode {
-    var description: String {
+extension RoomNotificationMode {
+    fileprivate var description: String {
         switch self {
         case .allMessages: "Get notified for every message"
         case .mentionsAndKeywordsOnly: "Only when you are mentioned"

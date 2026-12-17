@@ -107,3 +107,35 @@ struct MediaViewerTests {
         #expect(window(titled: title) == nil)
     }
 }
+
+@MainActor
+struct MediaNeighboursTests {
+    private func item(_ id: String, _ time: TimeInterval) -> MediaNeighbours.Item {
+        .init(id: id, kind: .image, filename: id, sender: "Sender",
+              date: Date(timeIntervalSince1970: time), mimeType: "image/png", load: { nil })
+    }
+
+    @Test func ordersOldestFirstAndResolvesSelection() throws {
+        let source = try #require(MediaNeighbours(items: [item("new", 3), item("old", 1), item("middle", 2)], selectedID: "middle"))
+        #expect(source.items.map(\.id) == ["old", "middle", "new"])
+        #expect(source.index == 1)
+    }
+
+    @Test func tiesKeepTimelineOrderAndIDsAreUnique() throws {
+        let source = try #require(MediaNeighbours(items: [item("b", 1), item("a", 1), item("b", 1)], selectedID: "a"))
+        #expect(source.items.map(\.id) == ["b", "a"])
+        #expect(source.index == 1)
+        #expect(MediaNeighbours(items: [], selectedID: "absent") == nil)
+        #expect(MediaNeighbours(items: [item("a", 1)], selectedID: "absent") == nil)
+    }
+
+    @Test func preloadAndRetentionWindowsStayBounded() throws {
+        let source = try #require(MediaNeighbours(items: (0..<9).map { item(String($0), Double($0)) }, selectedID: "4"))
+        #expect(source.window(around: 4, radius: 1) == [3, 4, 5])
+        #expect(source.window(around: 4, radius: 2) == [2, 3, 4, 5, 6])
+        #expect(source.window(around: 0, radius: 2) == [0, 1, 2])
+        #expect(source.window(around: 8, radius: 1) == [7, 8])
+        #expect(source.window(around: -1, radius: 2).isEmpty)
+        #expect(source.window(around: 4, radius: -1).isEmpty)
+    }
+}

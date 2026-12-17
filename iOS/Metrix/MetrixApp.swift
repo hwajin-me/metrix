@@ -58,6 +58,7 @@ struct MetrixApp: App {
             callManager: callManager,
             push: PushRegistration.shared
         )
+        matrixService.keepStoresOpen { [weak callManager] in callManager?.hasActiveCall ?? false }
         _matrixService = State(initialValue: matrixService)
         _appActions = State(initialValue: appActions)
         _callManager = State(initialValue: callManager)

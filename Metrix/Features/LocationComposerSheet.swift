@@ -22,16 +22,17 @@ struct LocationComposerSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
+            Form {
                 if let location {
                     Map(initialPosition: .region(MKCoordinateRegion(
                         center: location.coordinate, latitudinalMeters: 600, longitudinalMeters: 600
                     ))) {
                         Marker("You", coordinate: location.coordinate)
                     }
-                    .clipShape(.rect(cornerRadius: 16))
+                    .frame(height: 240)
+                    .listRowInsets(EdgeInsets())
                     TextField("Add a description", text: $caption)
-                        .textFieldStyle(.roundedBorder)
+
                 } else if failure == nil {
                     ProgressView("Finding where you are…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -40,15 +41,22 @@ struct LocationComposerSheet: View {
                     ContentUnavailableView("Location", systemImage: "location.slash", description: Text(failure))
                 }
             }
-            .padding()
+            .formStyle(.grouped)
             .navigationTitle("Send Location")
+
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .close) { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Send", action: send).disabled(location == nil || isSending)
+                    Button("Send", role: .confirm, action: send).disabled(location == nil || isSending)
                 }
             }
         }
+        #if os(iOS)
+        .presentationDetents([.medium, .large])
+        #endif
         .sheetFrame(width: 340, height: 420)
         .task { await locate() }
     }

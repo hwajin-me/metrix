@@ -67,15 +67,12 @@ struct ComposeBar: View {
                     recordingStrip
                 } else {
                     #if os(iOS)
-                    // Attachments on the left, so the send button on the
-                    // right has room to be the largest thing in the bar.
                     ComposeAttachButton(compose: compose)
-                        // On the same axis as the senders' avatars above,
-                        // which are narrower and start at the same margin.
-                        .padding(.leading, -6)
-                    #endif
+                    composeContent
+                    #else
                     composeContent
                     actionButtons
+                    #endif
                 }
             }
         }
@@ -172,7 +169,12 @@ struct ComposeBar: View {
             compose: compose,
             mentionSuggestionsHeight: $mentionSuggestionsHeight,
             onSend: onSend
-        )
+        ) {
+            #if os(iOS)
+            // In the field, as in Messages.
+            actionButtons
+            #endif
+        }
     }
 
     // MARK: - Action Buttons
@@ -346,13 +348,15 @@ struct ComposeBar: View {
 }
 
 /// The main content area of the compose bar (text field, banners, attachments, mention suggestions).
-private struct ComposeBarContent: View {
+private struct ComposeBarContent<Accessory: View>: View {
     @Bindable var compose: ComposeViewModel
     @Binding var mentionSuggestionsHeight: CGFloat
     @State private var textViewHeight: CGFloat = MessageTextScale.baseFontSize * 1.2 + 20
     @AppStorage(ConversationGround.FieldDepth.key)
     private var fieldGroundDepth = ConversationGround.FieldDepth.standard
     var onSend: () async -> Void
+    /// What stands in the field's trailing end.
+    @ViewBuilder var accessory: Accessory
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -382,49 +386,52 @@ private struct ComposeBarContent: View {
                 }
             }
 
-            ComposeTextView(
-                text: $compose.text,
-                mentionQuery: $compose.mentionQuery,
-                insertMentionHandler: $compose.insertMentionHandler,
-                insertTextHandler: $compose.insertTextHandler,
-                focusHandler: $compose.focusHandler,
-                onSubmit: {
-                    if compose.hasContent {
-                        Task { await onSend() }
-                    }
-                },
-                onCancel: compose.editingMessage != nil || compose.replyingTo != nil ? {
-                    withAnimation(.spring(duration: 0.35, bounce: 0.15)) {
-                        if compose.editingMessage != nil {
-                            compose.cancelEdit()
-                        } else {
-                            compose.cancelReply()
+            HStack(alignment: .bottom, spacing: 0) {
+                ComposeTextView(
+                    text: $compose.text,
+                    mentionQuery: $compose.mentionQuery,
+                    insertMentionHandler: $compose.insertMentionHandler,
+                    insertTextHandler: $compose.insertTextHandler,
+                    focusHandler: $compose.focusHandler,
+                    onSubmit: {
+                        if compose.hasContent {
+                            Task { await onSend() }
                         }
+                    },
+                    onCancel: compose.editingMessage != nil || compose.replyingTo != nil ? {
+                        withAnimation(.spring(duration: 0.35, bounce: 0.15)) {
+                            if compose.editingMessage != nil {
+                                compose.cancelEdit()
+                            } else {
+                                compose.cancelReply()
+                            }
+                        }
+                    } : nil,
+                    onHeightChange: { textViewHeight = $0 },
+                    onMentionNavigateUp: {
+                        compose.mentionSelectedIndex = max(
+                            0, compose.mentionSelectedIndex - 1
+                        )
+                    },
+                    onMentionNavigateDown: {
+                        compose.mentionSelectedIndex += 1
+                    },
+                    onMentionConfirm: {
+                        return compose.confirmSelectedMention()
                     }
-                } : nil,
-                onHeightChange: { textViewHeight = $0 },
-                onMentionNavigateUp: {
-                    compose.mentionSelectedIndex = max(
-                        0, compose.mentionSelectedIndex - 1
-                    )
-                },
-                onMentionNavigateDown: {
-                    compose.mentionSelectedIndex += 1
-                },
-                onMentionConfirm: {
-                    return compose.confirmSelectedMention()
+                )
+                #if os(macOS)
+                .onInputReady { [weak compose] in compose?.inputView = $0 }
+                #endif
+                .frame(height: textViewHeight)
+                // Starting a reply or an edit means typing next.
+                .onChange(of: compose.replyingTo?.eventID) { _, eventID in
+                    if eventID != nil { compose.focusHandler?() }
                 }
-            )
-            #if os(macOS)
-            .onInputReady { [weak compose] in compose?.inputView = $0 }
-            #endif
-            .frame(height: textViewHeight)
-            // Starting a reply or an edit means typing next.
-            .onChange(of: compose.replyingTo?.eventID) { _, eventID in
-                if eventID != nil { compose.focusHandler?() }
-            }
-            .onChange(of: compose.editingMessage?.eventID) { _, eventID in
-                if eventID != nil { compose.focusHandler?() }
+                .onChange(of: compose.editingMessage?.eventID) { _, eventID in
+                    if eventID != nil { compose.focusHandler?() }
+                }
+                accessory
             }
             // Snapping between line counts reads as a glitch. A spring with no
             // bounce settles quickly without drawing attention to itself —
@@ -452,6 +459,7 @@ private struct ComposeBarContent: View {
         // A hairline so the field reads as somewhere to type. The glass
         // material alone gives no edge, and against a light conversation it
         // was indistinguishable from the bar around it.
+        #if os(macOS)
         .overlay(
             RoundedRectangle(
                 cornerRadius: !compose.attachments.isEmpty ? 16 : 20,
@@ -459,6 +467,7 @@ private struct ComposeBarContent: View {
             )
             .strokeBorder(.separator, lineWidth: 1)
         )
+        #endif
         .overlay(
             RoundedRectangle(
                 cornerRadius: !compose.attachments.isEmpty ? 18 : 22,
@@ -498,52 +507,48 @@ private struct ComposeBarActions: View {
     /// Called when the user presses the microphone button.
     var onStartRecording: () -> Void
 
-    #if os(iOS)
-    /// Larger than the bar, so the button a thumb reaches for most is the
-    /// easiest one to hit. Both states take the same room, so the bar keeps
-    /// its height as the first letter is typed.
-    private static let sendSize: CGFloat = 56
-    #endif
-
     private var recordButton: some View {
         Button(action: onStartRecording) {
+            #if os(iOS)
+            Image(systemName: "mic")
+                .font(.system(size: 18))
+                .foregroundStyle(.secondary)
+                .frame(width: 44, height: 40)
+                .contentShape(Rectangle())
+            #else
             Image(systemName: "mic.fill")
-                #if os(iOS)
-                .font(.system(size: 22, weight: .regular))
-                .frame(width: Self.sendSize, height: Self.sendSize)
-                #else
                 .font(.system(size: 15, weight: .regular))
                 .frame(width: 36, height: 36)
-                #endif
                 .contentShape(Circle())
+            #endif
         }
         .buttonStyle(.plain)
+        #if os(macOS)
         .glassEffect(in: .circle)
+        #endif
         .help("Record a voice message")
         .accessibilityLabel("Record a voice message")
     }
 
     var body: some View {
         #if os(iOS)
-        Group {
-            if compose.hasContent {
-                // In the microphone's place while there is something to send, as in Messages.
-                Button(action: onSend) {
-                    Label("Send", systemImage: "arrow.up")
-                        .labelStyle(.iconOnly)
-                        .font(.system(size: 24, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: Self.sendSize, height: Self.sendSize)
-                        .background(Color.accentColor, in: .circle)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-            } else {
-                recordButton
+        if compose.hasContent {
+            // In the microphone's place while there is something to send.
+            Button(action: onSend) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 30)
+                    .background(Color.accentColor, in: .capsule)
+                    .frame(width: 48, height: 40)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Send")
+            .transition(.scale.combined(with: .opacity))
+        } else {
+            recordButton
         }
-        // Centred on a one-line field, standing out of the bar above and below.
-        .alignmentGuide(.bottom) { $0[.bottom] - 8 }
         #else
         ComposeAttachButton(compose: compose)
         recordButton
@@ -576,7 +581,7 @@ private struct ComposeAttachButton: View {
         #if os(iOS)
         // As tall as a one-line field beside it.
         Image(systemName: "plus")
-            .font(.system(size: 18, weight: .medium))
+            .font(.system(size: 20, weight: .medium))
             .frame(width: 40, height: 40)
             .contentShape(Circle())
         #else

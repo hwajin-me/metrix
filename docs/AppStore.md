@@ -25,8 +25,10 @@ scripts/release.sh --upload        # and upload to App Store Connect
 ```
 
 Each run takes the build number after the one in `BUILD_NUMBER` and writes
-it back there before archiving, so numbers are never reused; commit
-`BUILD_NUMBER` after a release. To retry one platform under the same number
+it back there before archiving. A new `VERSION` starts again at 1. Apple lets
+only iOS do that: a Mac app's numbers must keep growing across versions, so
+the Mac build is `<base>.<number>`, and the script raises the base in
+`MAC_BUILD_BASE` by one with each version. Commit both files after a release. To retry one platform under the same number
 (say iOS uploaded and Mac failed), delete its failed
 `.release/<version>-<number>/<platform>.xcarchive` if present, then run
 `BUILD_NUMBER=<number> scripts/release.sh mac --upload`.

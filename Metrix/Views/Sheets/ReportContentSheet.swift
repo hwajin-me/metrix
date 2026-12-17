@@ -40,92 +40,53 @@ struct ReportContentSheet: View {
     @State private var isSending = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    reasonField
-                    blockToggle
-                }
-                .padding(20)
+        NavigationStack {
+            Form {
+                reasonField
+                blockToggle
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .formStyle(.grouped)
+            .navigationTitle("Report Content")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { header }
         }
+        #if os(iOS)
+        .presentationDetents([.medium, .large])
+        #endif
         .sheetFrame(width: 420, height: 380)
-        .background(.regularMaterial)
+
     }
 
     // MARK: - Sections
 
-    private var header: some View {
-        HStack {
-            Button("Cancel") { dismiss() }
-                .disabled(isSending)
-
-            Spacer()
-
-            Text("Report Content")
-                .font(.headline)
-
-            Spacer()
-
-            Button("Send") {
-                Task { await send() }
-            }
-            .buttonStyle(.borderedProminent)
-            // A report with no reason tells a moderator nothing they can act
-            // on, and in an encrypted room it is all they will ever have.
-            .disabled(isSending || reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    @ToolbarContentBuilder
+    private var header: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel", role: .close) { dismiss() }.disabled(isSending)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .overlay {
-            if isSending {
-                ProgressView().controlSize(.small)
-            }
+        ToolbarItem(placement: .confirmationAction) {
+            Button("Send", role: .confirm) { Task { await send() } }
+                .disabled(isSending || reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .overlay { if isSending { ProgressView().controlSize(.small) } }
         }
     }
 
     private var reasonField: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            TextEditor(text: $reason)
-                .font(.body)
-                .scrollContentBackground(.hidden)
-                .padding(8)
-                .frame(height: 110)
-                .background(.quinary, in: .rect(cornerRadius: 8))
-                .overlay(alignment: .topLeading) {
-                    if reason.isEmpty {
-                        Text("Reason for reporting this content")
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 13)
-                            .padding(.vertical, 16)
-                            .allowsHitTesting(false)
-                    }
-                }
-
-            Text(
-                "This message will be reported to your homeserver's administrator. "
-                    + "They will not be able to read any encrypted message."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+        Section {
+            TextField("Reason for reporting this content", text: $reason, axis: .vertical)
+                .lineLimit(4...8)
+        } footer: {
+            Text("This message will be reported to your homeserver's administrator. They will not be able to read any encrypted message.")
         }
     }
 
     private var blockToggle: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        Section {
             Toggle("Block user", isOn: $blockSender)
-                .toggleStyle(.switch)
-
+        } footer: {
             Text("Check if you would like to hide all current and future messages from this user.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

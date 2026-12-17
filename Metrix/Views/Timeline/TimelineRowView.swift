@@ -115,6 +115,9 @@ struct TimelineRowView: View, Equatable {
         }
         .padding(.horizontal, 16)
         .environment(\.timelineActions, injectedActions ?? environmentActions)
+        // Asked when a picture is opened: the first rows are drawn before the
+        // conversation has set it.
+        .environment(\.mediaNeighbours) { [actions] id in actions.mediaNeighbours(id) }
         .environment(\.swipeOffset, swipeOffset)
         .environment(\.swipeIsLocked, swipeIsLocked)
         .opacity(shouldAnimate ? 0 : 1)
@@ -195,7 +198,7 @@ struct TimelineRowView: View, Equatable {
                     // different-URL message gets fresh state instead of bleeding
                     // the previous URL's cached aspect ratio.
                     .id(url)
-                    .padding(.leading, message.isOutgoing ? 0 : 34)
+                    .padding(.leading, message.isOutgoing || actions.isOneToOne ? 0 : 34)
                     .frame(maxWidth: .infinity, alignment: message.isOutgoing ? .trailing : .leading)
             }
         }

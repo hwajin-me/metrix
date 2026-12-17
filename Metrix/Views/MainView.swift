@@ -361,7 +361,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
         .environment(\.hasSpaceRail, !matrixService.spaces.isEmpty)
         // A row swiped aside slides out of the list's own column: without
         // this it would show through between the spaces.
-        .clipShape(LeadingInset(inset: matrixService.spaces.isEmpty ? 0 : SpaceRail.width))
+        .clipShape(LeadingEdge())
         .safeAreaInset(edge: .leading, spacing: 0) {
             if !matrixService.spaces.isEmpty {
                 spaceRailView
@@ -406,12 +406,13 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 focusedMessageId: $focusedMessageId,
                 onUserTap: { profile in showUserProfile(profile) },
                 onRoomTap: { link in handleRoomTap(link) },
+                isOneToOne: summary.isOneToOne,
                 onOpenThread: { rootEventId in
                     openThreadRootId = rootEventId
                     showingInspector = true
                 }
             )
-            .id(selectedRoomId)
+            .id("\(selectedRoomId) \(summary.isOneToOne)")
             .inspector(isPresented: $showingInspector) {
                 if let openThreadRootId {
                     ThreadPanel(roomId: selectedRoomId, rootEventId: openThreadRootId) {
@@ -489,13 +490,20 @@ struct MainView: View { // swiftlint:disable:this type_body_length
             ToolbarItem(placement: .secondaryAction) {
                 inviteToolbarCapsule(for: room)
             }
-        } else if let selectedRoomId, currentRoom != nil {
-            ToolbarItem(placement: .secondaryAction) {
-                toolbarTitleCapsule
+        } else if selectedRoomId != nil, currentRoom != nil {
+            ToolbarItem(placement: .principal) {
+                toolbarTitle
             }
 
+            ToolbarItemGroup(placement: .primaryAction) {
+                callButtons
+            }
+            ToolbarSpacer(.fixed, placement: .primaryAction)
             ToolbarItem(placement: .primaryAction) {
-                startCallButton(roomId: selectedRoomId)
+                Button(showingInspector ? "Hide Inspector" : "Show Inspector", systemImage: "info.circle") {
+                    showingInspector.toggle()
+                }
+                .help(showingInspector ? "Hide Inspector" : "Show Inspector")
             }
         }
     }
@@ -504,23 +512,21 @@ struct MainView: View { // swiftlint:disable:this type_body_length
     ///
     /// One button that always published video meant no way to place a voice
     /// call, which is the common case on a laptop.
-    private func startCallButton(roomId: String) -> some View {
+    @ViewBuilder
+    private var callButtons: some View {
         let hasOngoingCall = currentRoom?.hasRoomCall ?? false
-
-        return HStack(spacing: 2) {
-            callButton(
-                label: hasOngoingCall ? "Join Call" : "Voice Call",
-                systemImage: "phone.fill",
-                video: false,
-                highlighted: hasOngoingCall
-            )
-            callButton(
-                label: hasOngoingCall ? "Join with Video" : "Video Call",
-                systemImage: "video.fill",
-                video: true,
-                highlighted: hasOngoingCall
-            )
-        }
+        callButton(
+            label: hasOngoingCall ? "Join Call" : "Voice Call",
+            systemImage: "phone",
+            video: false,
+            highlighted: hasOngoingCall
+        )
+        callButton(
+            label: hasOngoingCall ? "Join with Video" : "Video Call",
+            systemImage: "video",
+            video: true,
+            highlighted: hasOngoingCall
+        )
     }
 
     /// One of the two call buttons.
@@ -556,19 +562,26 @@ struct MainView: View { // swiftlint:disable:this type_body_length
         .disabled(callManager.isBusy)
     }
 
-    private var toolbarTitleCapsule: some View {
-        GlassEffectContainer {
-            HStack(spacing: 8) {
-                Button {
-                    showingInspector.toggle()
-                } label: {
-                    ToolbarRoomLabel(
-                        room: currentRoom,
-                        showingInspector: showingInspector
-                    )
+    /// Who the conversation is with; a click opens the inspector, as the name
+    /// does in Messages.
+    @ViewBuilder
+    private var toolbarTitle: some View {
+        if let room = currentRoom {
+            Button {
+                showingInspector.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    ContactAvatarView(room: room, size: 26)
+                    ContactNameText(room: room)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 260)
+                        .fixedSize()
                 }
-                .help(showingInspector ? "Hide Inspector" : "Show Inspector")
+                .padding(.trailing, 4)
             }
+            .help(showingInspector ? "Hide Inspector" : "Show Inspector")
         }
     }
 
@@ -938,50 +951,10 @@ private struct SheetModifiers: ViewModifier {
     }
 }
 
-/// The label content for the room title toolbar capsule.
-///
-/// Reads `controlSize` from the environment to shrink the avatar when
-/// rendered inside the toolbar overflow menu.
-private struct ToolbarRoomLabel: View {
-    let room: RoomSummary?
-    let showingInspector: Bool
-
-    @Environment(\.controlSize) private var controlSize
-
-    private var avatarSize: CGFloat {
-        controlSize == .regular ? 28 : 16
-    }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            if let room {
-                AvatarView(name: room.name,
-                           mxcURL: room.avatarURL,
-                           size: avatarSize)
-                .fixedSize()
-                Text(room.name)
-                    .font(.title3)
-                    .fontWeight(.semibold)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: 100)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 4)
-
-                Image(systemName: showingInspector ? "xmark" : "chevron.right")
-                    .font(.system(size: 12, weight: showingInspector ? .bold : .semibold))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .contentShape(.capsule)
-    }
-}
-
-/// A rectangle without a strip along its leading edge.
-nonisolated private struct LeadingInset: Shape {
-    let inset: CGFloat
-
+/// Cuts off what is left of the leading edge, and nothing else.
+nonisolated private struct LeadingEdge: Shape {
     func path(in rect: CGRect) -> Path {
-        Path(CGRect(x: rect.minX + inset, y: rect.minY, width: max(0, rect.width - inset), height: rect.height))
+        Path(CGRect(x: rect.minX, y: rect.minY - 1_000, width: rect.width + 1_000, height: rect.height + 2_000))
     }
 }
 

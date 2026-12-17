@@ -60,34 +60,22 @@ struct MemberDetailPanel: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            backHeader
-
-            Divider()
-
-            ScrollView {
-                VStack(spacing: 20) {
-                    headerSection
-
-                    if !isSelf, let onMessageTap {
-                        Button("Message", systemImage: "bubble.left.fill", action: onMessageTap)
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.large)
-                            .frame(maxWidth: .infinity)
-                            .padding(.horizontal)
-                    }
-
-                    infoSection
-
-                    if !isSelf {
-                        MemberTrustSection(userId: profile.userId, name: name)
-                            .id(profile.userId)
-                        actionsSection
-                    }
-                }
-                .padding(.vertical)
+        Form {
+            Section { headerSection.frame(maxWidth: .infinity) }
+                .listRowBackground(Color.clear)
+            if !isSelf, let onMessageTap {
+                Section { Button("Message", systemImage: "bubble.left.fill", action: onMessageTap) }
+            }
+            infoSection
+            if !isSelf {
+                MemberTrustSection(userId: profile.userId, name: name).id(profile.userId)
+                actionsSection
             }
         }
+        .formStyle(.grouped)
+        #if os(macOS)
+            .safeAreaInset(edge: .top) { backHeader }
+        #endif
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .disabled(isPerformingAction || isLoadingAvatar)
         .task(id: profile.userId) {
@@ -129,7 +117,6 @@ struct MemberDetailPanel: View {
         HStack {
             Button(action: onBack) {
                 Label("Members", systemImage: "chevron.left")
-                    .font(.callout)
             }
             .buttonStyle(.plain)
             .foregroundStyle(.tint)
@@ -152,7 +139,6 @@ struct MemberDetailPanel: View {
                         }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.plain)
-                        .font(.caption2)
                         .foregroundStyle(.white)
                         .frame(width: 24, height: 24)
                         .background(.gray, in: .circle)
@@ -164,7 +150,6 @@ struct MemberDetailPanel: View {
                 .bold()
 
             Text(profile.userId)
-                .font(.caption)
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
 
@@ -176,7 +161,6 @@ struct MemberDetailPanel: View {
                         HStack(spacing: 4) {
                             MemberRoleBadge(role: role, isCreator: profile.isCreator)
                             Image(systemName: "chevron.up.chevron.down")
-                                .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -194,13 +178,11 @@ struct MemberDetailPanel: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text("Member")
-                            .font(.caption2)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(.secondary.opacity(0.1), in: Capsule())
                         Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -208,82 +190,54 @@ struct MemberDetailPanel: View {
                 .padding(.top, 4)
             }
         }
-        .padding(.horizontal)
     }
 
     // MARK: - Info
 
     private var infoSection: some View {
-        GroupBox {
-            VStack(spacing: 0) {
-                InspectorInfoRow(label: "Matrix ID", value: profile.userId)
+        Section {
+            InspectorInfoRow(label: "Matrix ID", value: profile.userId)
 
-                if let displayName = profile.displayName {
-                    Divider().padding(.vertical, 4)
-                    InspectorInfoRow(label: "Display Name", value: displayName)
-                }
-
-                if let powerLevel = profile.powerLevel {
-                    Divider().padding(.vertical, 4)
-                    InspectorInfoRow(
-                        label: "Power Level",
-                        value: profile.isCreator ? "∞" : "\(powerLevel)"
-                    )
-                }
+            if let displayName = profile.displayName {
+                InspectorInfoRow(label: "Display Name", value: displayName)
             }
-            .padding(.vertical, 2)
-        } label: {
+
+            if let powerLevel = profile.powerLevel {
+                InspectorInfoRow(
+                    label: "Power Level",
+                    value: profile.isCreator ? "∞" : "\(powerLevel)"
+                )
+            }
+        } header: {
             Label("Info", systemImage: "person.circle")
-                .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 
     // MARK: - Actions
 
+    @ViewBuilder
     private var actionsSection: some View {
-        GroupBox {
-            VStack(spacing: 0) {
-                ModerationButton(
-                    label: isIgnored ? "Unignore User" : "Ignore User",
-                    icon: isIgnored ? "eye" : "eye.slash",
-                    color: .secondary
-                ) {
-                    confirmationAction = isIgnored ? .unignore : .ignore
-                }
-
+        Section("Actions") {
+            ModerationButton(
+                label: isIgnored ? "Unignore User" : "Ignore User",
+                icon: isIgnored ? "eye" : "eye.slash", color: .secondary
+            ) { confirmationAction = isIgnored ? .unignore : .ignore }
+        }
+        if canKick || canBan {
+            Section {
                 if canKick {
-                    Divider().padding(.vertical, 4)
-
-                    ModerationButton(
-                        label: "Kick from Room",
-                        icon: "door.left.hand.open",
-                        color: .orange
-                    ) {
+                    Button("Kick from Room", systemImage: "door.left.hand.open", role: .destructive) {
                         confirmationAction = .kick
                     }
                 }
-
                 if canBan {
-                    Divider().padding(.vertical, 4)
-
-                    ModerationButton(
-                        label: "Ban from Room",
-                        icon: "xmark.shield",
-                        color: .red
-                    ) {
+                    Button("Ban from Room", systemImage: "xmark.shield", role: .destructive) {
                         confirmationAction = .ban
                     }
                 }
             }
-            .padding(.vertical, 2)
-        } label: {
-            Label("Actions", systemImage: "ellipsis.circle")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
-        .padding(.horizontal)
     }
 
     // MARK: - Avatar Viewer
@@ -293,9 +247,11 @@ struct MemberDetailPanel: View {
         isLoadingAvatar = true
         defer { isLoadingAvatar = false }
 
-        guard let data = await matrixService.mediaContent(
-            mxcURL: mxcURL, mediaSourceJSON: nil
-        ) else { return }
+        guard
+            let data = await matrixService.mediaContent(
+                mxcURL: mxcURL, mediaSourceJSON: nil
+            )
+        else { return }
         MediaViewer.show(.image(data), title: profile.displayName ?? profile.userId)
     }
 
@@ -400,7 +356,7 @@ private struct ModerationButton: View {
                     .foregroundStyle(color)
                     .frame(width: 20)
                 Text(label)
-                    .font(.callout)
+
                 Spacer()
             }
             .contentShape(Rectangle())

@@ -35,18 +35,29 @@ struct RoomDirectoryView: View {
     @State private var joiningRoomId: String?
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            searchField
-            Divider()
-            // Every branch of directoryContent has to fill the space under the
-            // header, or the VStack centres itself in the fixed 500-point frame
-            // and pushes the header down the sheet. Applying it here rather
-            // than per-branch means a future empty state cannot reintroduce it.
-            directoryContent
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .frame(width: 540, height: 500)
+        #if os(macOS)
+        NavigationStack { page }
+            .frame(width: 540, height: 500)
+        #else
+        page
+        #endif
+    }
+
+    private var page: some View {
+        directoryContent
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle("Public Rooms")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .searchable(text: $query, prompt: "Name or alias")
+            .onSubmit(of: .search) { performSearch() }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
         .onChange(of: query) { _, newValue in
             debounceSearch(newValue)
         }
@@ -58,65 +69,6 @@ struct RoomDirectoryView: View {
                 await viewModel?.search(query: nil)
             }
         }
-    }
-
-    // MARK: - Header
-
-    private var header: some View {
-        HStack {
-            Button("Cancel") { dismiss() }
-                .keyboardShortcut(.cancelAction)
-
-            Spacer()
-
-            Text("Public Rooms Directory")
-                .fontWeight(.semibold)
-
-            Spacer()
-
-            // Invisible spacer button to balance the header layout.
-            Button("Cancel") {}
-                .hidden()
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-    }
-
-    // MARK: - Search Field
-
-    /// The directory's search box.
-    ///
-    /// An explicit field rather than `.searchable`, which on macOS needs a
-    /// navigation container to place its box — this sheet has none, so the
-    /// modifier rendered nothing and the directory could not be searched at
-    /// all. It also lived on the room list, so it would have been absent
-    /// exactly when a server has no rooms to browse and searching is the only
-    /// thing left to do.
-    private var searchField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-
-            TextField("Search public rooms by name or alias", text: $query)
-                .textFieldStyle(.plain)
-                .onSubmit { performSearch() }
-
-            if !query.isEmpty {
-                Button {
-                    query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(.quaternary, in: .rect(cornerRadius: 6))
-        .padding(.horizontal, 20)
-        .padding(.bottom, 12)
     }
 
     // MARK: - Directory Content
@@ -247,15 +199,14 @@ private struct DirectoryRoomRow: View {
                     .lineLimit(1)
 
                 subtitle
+                if room.memberCount > 0 {
+                    Text("^[\(room.memberCount) member](inflect: true)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
-
-            Spacer()
-
-            if room.memberCount > 0 {
-                Label("\(room.memberCount)", systemImage: "person.2")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
 
             joinButton
         }
@@ -308,7 +259,7 @@ private struct DirectoryRoomRow: View {
 
 // MARK: - Previews
 
-#Preview("Public Rooms Directory") {
+#Preview("Public Rooms") {
     @Previewable @State var selected: String?
 
     RoomDirectoryView(selectedRoomId: $selected)
