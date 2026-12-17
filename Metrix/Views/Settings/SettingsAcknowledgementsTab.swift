@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import Foundation
 import SwiftUI
 
 /// Shows the licences of everything Metrix ships.
@@ -57,37 +58,8 @@ struct SettingsAcknowledgementsTab: View {
 
 #if os(macOS)
     var body: some View {
-        HSplitView {
-            List(Self.documents, selection: $selection) { document in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(document.title)
-                        .font(.body)
-                    Text(document.subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 2)
-                .tag(document)
-            }
-            .frame(minWidth: 220, idealWidth: 240)
-
-            ScrollView {
-                Text(text.isEmpty ? "Select a licence." : text)
-                    .font(.system(.caption, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-            }
-            .frame(minWidth: 380)
-        }
-        .task(id: selection) {
-            text = Self.load(selection) ?? ""
-        }
-        .onAppear {
-            if selection == nil { selection = Self.documents.first }
-        }
-        .safeAreaInset(edge: .top) {
-            VStack(alignment: .leading, spacing: 4) {
+        Form {
+            Section {
                 Text("Metrix is built on open source.")
                     .font(.headline)
                 Text(
@@ -96,12 +68,32 @@ struct SettingsAcknowledgementsTab: View {
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(.bar)
+            Section("Licences") {
+                Picker("Document", selection: $selection) {
+                    ForEach(Self.documents) { document in
+                        Text(document.title).tag(Optional(document))
+                    }
+                }
+                if let selection {
+                    Text(selection.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Text(text.isEmpty ? "Select a licence." : text)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
+        .formStyle(.grouped)
+        .task(id: selection) {
+            text = Self.load(selection) ?? ""
+        }
+        .onAppear {
+            if selection == nil { selection = Self.documents.first }
+        }
+
     }
 
 #else

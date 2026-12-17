@@ -123,6 +123,10 @@ struct MetrixMacApp: App {
 
     /// The root content view, configured with real services at runtime or
     /// bare (using environment-key defaults) during Xcode previews.
+    private var isSignedIn: Bool {
+        if case .loggedIn = matrixService.authState { true } else { false }
+    }
+
     @ViewBuilder private var contentView: some View {
         if Self.isPreview {
             ContentView()
@@ -141,7 +145,10 @@ struct MetrixMacApp: App {
                             .allowsHitTesting(false)
                     }
                 }
-                .background(GlassWindowConfigurator(usesGlass: appearanceMode.usesGlass))
+                .background(GlassWindowConfigurator(
+                    usesGlass: appearanceMode.usesGlass,
+                    hidesTitleBar: !isSignedIn
+                ))
                 .onChange(of: callManager.hasActiveCall) { _, active in
                     if active { CallRinger.shared.stop() }
                 }

@@ -77,6 +77,8 @@ enum MainWindow {
 /// for the other appearances.
 struct GlassWindowConfigurator: NSViewRepresentable {
     var usesGlass: Bool
+    /// For the pages before sign-in, which have no toolbar of their own.
+    var hidesTitleBar = false
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
@@ -93,5 +95,10 @@ struct GlassWindowConfigurator: NSViewRepresentable {
         MainWindow.window = window
         window.isOpaque = !usesGlass
         window.backgroundColor = usesGlass ? .clear : .windowBackgroundColor
+        window.titleVisibility = hidesTitleBar ? .hidden : .visible
+        window.titlebarAppearsTransparent = hidesTitleBar
+        if hidesTitleBar {
+            window.styleMask.insert(.fullSizeContentView)
+        }
     }
 }

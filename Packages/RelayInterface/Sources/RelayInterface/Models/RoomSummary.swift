@@ -77,6 +77,11 @@ public final class RoomSummary: Identifiable {
     /// Whether this room is a direct message (one-to-one) conversation.
     public var isDirect: Bool
 
+    /// The Matrix ID of the one other person in the room, as the server
+    /// names them; nil for a room with more people or none. Unlike the
+    /// room's name, nobody in the room can set this to someone else's.
+    public var directUserId: String?
+
     /// The canonical alias for the room (e.g. `"#swift:matrix.org"`), if one exists.
     public var canonicalAlias: String?
 

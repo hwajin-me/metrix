@@ -40,6 +40,11 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
         let messages: [TimelineMessage]
         /// Event IDs of messages with unresolved reply details that need fetching.
         let unresolvedReplyEventIds: Set<String>
+        /// The messages by ID, for the next incremental pass. Built where the
+        /// mapping ran, so the main thread need not walk the timeline for it.
+        var cache: [String: TimelineMessage] = [:]
+        /// Whether `messages` differs from what the timeline showed before.
+        var changed = true
     }
 
     /// The result of mapping a single timeline item to a message.
@@ -509,69 +514,87 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
         _ items: [TimelineItem],
         itemIDs: [String?],
         changedIndices: IndexSet?,
-        existingMessages: [String: TimelineMessage]
+        existingMessages: [String: TimelineMessage],
+        current: [TimelineMessage] = []
     ) async -> MappingResult {
         let mapState = PerformanceSignposts.messageMapper.beginInterval(
             PerformanceSignposts.MessageMapperName.mapIncrementally,
             "\(items.count) items, \(changedIndices?.count ?? -1) changed"
         )
 
-        var result: [TimelineMessage] = []
-        result.reserveCapacity(items.count)
-        var pendingReplyFetchIds: Set<String> = []
-        var cacheHits = 0
+        // What can be reused is reused: an unchanged item is found by its
+        // pre-extracted ID, without a call into the SDK.
+        var slots = [SingleItemResult?](repeating: nil, count: items.count)
+        var toMap: [Int] = []
         var cacheMisses = 0
-        var ffiLookups = 0
-
         for index in items.indices {
-            let item = items[index]
-
-            // If we have a known set of changed indices and this index isn't
-            // in it, reuse the cached message via the pre-extracted ID — no
-            // FFI call needed.
             if let changedIndices, !changedIndices.contains(index) {
-                if let itemID = itemIDs[index],
-                   let cached = existingMessages[itemID] {
-                    cacheHits += 1
-                    result.append(cached)
+                if let itemID = itemIDs[index], let cached = existingMessages[itemID] {
+                    slots[index] = SingleItemResult(message: cached, hasUnresolvedReply: false)
                     continue
                 }
                 cacheMisses += 1
             }
+            toMap.append(index)
+        }
 
-            // Map the item from scratch (involves FFI calls).
-            ffiLookups += 1
-            let itemState = PerformanceSignposts.messageMapper.beginInterval(
-                PerformanceSignposts.MessageMapperName.mapSingleItem
-            )
-            if let mapped = mapItem(item) {
-                if mapped.hasUnresolvedReply {
-                    pendingReplyFetchIds.insert(mapped.message.eventID)
-                }
-                result.append(mapped.message)
-                PerformanceSignposts.messageMapper.endInterval(
-                    PerformanceSignposts.MessageMapperName.mapSingleItem,
-                    itemState,
-                    "mapped"
-                )
-            } else {
-                PerformanceSignposts.messageMapper.endInterval(
-                    PerformanceSignposts.MessageMapperName.mapSingleItem,
-                    itemState,
-                    "skipped"
-                )
-            }
+        // The rest is mapped from scratch, each item several calls into the
+        // SDK. A long history arrives as thousands of them at once, so those
+        // are shared out over the cores.
+        for (index, mapped) in await mapInParallel(toMap, of: items) {
+            slots[index] = mapped
+        }
+
+        var result: [TimelineMessage] = []
+        result.reserveCapacity(items.count)
+        var pendingReplyFetchIds: Set<String> = []
+        for case let slot? in slots {
+            if slot.hasUnresolvedReply { pendingReplyFetchIds.insert(slot.message.eventID) }
+            result.append(slot.message)
         }
 
         PerformanceSignposts.messageMapper.endInterval(
             PerformanceSignposts.MessageMapperName.mapIncrementally,
             mapState,
-            "\(result.count) mapped, \(cacheHits) hits, \(cacheMisses) misses, \(ffiLookups) FFI lookups"
+            "\(result.count) mapped, \(items.count - toMap.count) hits, \(cacheMisses) misses, \(toMap.count) FFI lookups"
         )
         // As in the full mapping: a call's leave event would otherwise show
         // as a second "started a call" once the timeline updates live.
         result = Self.deduplicateCallEvents(result)
-        return MappingResult(messages: result, unresolvedReplyEventIds: pendingReplyFetchIds)
+
+        var cache: [String: TimelineMessage] = [:]
+        cache.reserveCapacity(result.count)
+        for message in result { cache[message.id] = message }
+        return MappingResult(
+            messages: result, unresolvedReplyEventIds: pendingReplyFetchIds,
+            cache: cache, changed: result != current
+        )
+    }
+
+    /// Below this many items one core is quicker than sharing the work out.
+    nonisolated static let parallelThreshold = 256
+
+    /// Maps the items at `indices`, on several cores when there are many.
+    private nonisolated func mapInParallel(
+        _ indices: [Int], of items: [TimelineItem]
+    ) async -> [(Int, SingleItemResult?)] {
+        guard indices.count >= Self.parallelThreshold else {
+            return indices.map { ($0, mapItem(items[$0])) }
+        }
+        let cores = max(2, ProcessInfo.processInfo.activeProcessorCount - 1)
+        let size = max(64, (indices.count + cores - 1) / cores)
+        return await withTaskGroup(of: [(Int, SingleItemResult?)].self) { group in
+            for start in stride(from: 0, to: indices.count, by: size) {
+                let chunk = indices[start..<min(start + size, indices.count)]
+                group.addTask(priority: .userInitiated) {
+                    chunk.map { ($0, mapItem(items[$0])) }
+                }
+            }
+            var all: [(Int, SingleItemResult?)] = []
+            all.reserveCapacity(indices.count)
+            for await part in group { all.append(contentsOf: part) }
+            return all
+        }
     }
 
     /// Maps a single `EventTimelineItem` into a ``TimelineMessage``, if it is a supported event.

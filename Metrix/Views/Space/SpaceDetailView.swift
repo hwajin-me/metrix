@@ -194,66 +194,73 @@ struct SpaceDetailView: View {
     // MARK: - Header
 
     private var spaceHeader: some View {
-        VStack(spacing: 8) {
+        let name = viewModel?.spaceName ?? currentDisplayName
+        return VStack(spacing: 12) {
             AvatarView(
                 name: viewModel?.spaceName ?? spaceSummary.name,
                 mxcURL: viewModel?.spaceAvatarURL ?? spaceSummary.avatarURL,
-                size: 64
+                size: 88,
+                shape: AnyShape(.rect(cornerRadius: 88 * 0.28, style: .continuous))
             )
+            .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
 
-            Text(viewModel?.spaceName ?? currentDisplayName)
-                .font(.title)
-                .bold()
+            VStack(spacing: 4) {
+                Text(name)
+                    .font(.title2)
+                    .bold()
+                    .multilineTextAlignment(.center)
+
+                Text(spaceFacts)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
 
             if let topic = viewModel?.spaceTopic ?? spaceSummary.topic, !topic.isEmpty {
                 Text(topic)
-                    .font(.subheadline)
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
             }
 
-            HStack(spacing: 16) {
-                if let memberCount = viewModel?.spaceMemberCount, memberCount > 0 {
-                    Label("\(memberCount)", systemImage: "person.2")
-                }
-                if let childCount = viewModel?.children.count, childCount > 0 {
-                    Label("\(childCount) rooms", systemImage: "number")
-                }
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-
             if let viewModel {
-                HStack(spacing: 8) {
-                    if let onOpenSettings {
-                        Button("Settings", systemImage: "gearshape") {
-                            onOpenSettings()
+                // One glass, so the buttons blend as they come near.
+                GlassEffectContainer(spacing: 12) {
+                    HStack(spacing: 12) {
+                        if let onOpenSettings {
+                            Button("Settings", systemImage: "gearshape", action: onOpenSettings)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        if viewModel.isJoined {
+                            Button("Leave", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                                leaveCurrentSpace()
+                            }
+                        } else {
+                            Button("Join", systemImage: "plus", action: joinCurrentSpace)
+                                .buttonStyle(.glassProminent)
+                        }
                     }
-                    
-                    if viewModel.isJoined {
-                        Button("Leave Space", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                            leaveCurrentSpace()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    } else {
-                        Button("Join Space", systemImage: "plus.circle") {
-                            joinCurrentSpace()
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(.accentColor)
-                        .controlSize(.small)
-                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
                 }
                 .padding(.top, 4)
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        .padding(.vertical, 12)
+        .listRowBackground(Color.clear)
+    }
+
+    /// How many members and rooms, as one line.
+    private var spaceFacts: String {
+        var facts: [String] = []
+        if let members = viewModel?.spaceMemberCount, members > 0 {
+            facts.append(members == 1 ? "1 member" : "\(members) members")
+        }
+        if let rooms = viewModel?.children.count, rooms > 0 {
+            facts.append(rooms == 1 ? "1 room" : "\(rooms) rooms")
+        }
+        return facts.isEmpty ? "Space" : facts.joined(separator: " · ")
     }
 
     /// The display name for the current level.

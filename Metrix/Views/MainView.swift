@@ -50,6 +50,8 @@ struct MainView: View { // swiftlint:disable:this type_body_length
     @State private var incomingVerificationItem: VerificationItem?
     @State private var previewingLinkedRoom: DirectoryRoom?
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+    @State private var lastListedRoom: RoomSummary?
+    @State private var roomGoneTask: Task<Void, Never>?
     @State private var isJoiningLinkedRoom = false
     @State private var deepLinkTask: Task<Void, Never>?
     /// The link behind the room preview, to follow once the room is joined.
@@ -126,9 +128,9 @@ struct MainView: View { // swiftlint:disable:this type_body_length
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebarColumn
                 .navigationSplitViewColumnWidth(
-                    min: 110 + spaceRailInset,
-                    ideal: 250 + spaceRailInset,
-                    max: 310 + spaceRailInset
+                    min: 240 + spaceRailInset,
+                    ideal: 300 + spaceRailInset,
+                    max: 520 + spaceRailInset
                 )
         } detail: {
             detailContent
@@ -142,6 +144,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
         }
         .navigationTitle("")
         .toolbar { windowToolbarContent }
+        .onChange(of: listedRoom?.id, initial: true) { rememberListedRoom(listedRoom) }
         .onChange(of: searchModel.searchText) {
             if searchModel.isActive {
                 triggerMessageSearch()
@@ -410,23 +413,36 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                     .inspectorColumnWidth(min: 240, ideal: 260, max: 320)
             }
         } else {
-            ContentUnavailableView(
-                "No Conversation Selected",
-                systemImage: "bubble.left.and.bubble.right",
-                description: Text("Pick a room from the sidebar to start chatting.")
-            )
+            HomeDashboardView(selectedRoomId: $selectedRoomId)
         }
     }
 
     // MARK: - Toolbar
 
+    /// The open room as the room list has it now.
+    private var listedRoom: RoomSummary? {
+        guard let selectedRoomId else { return nil }
+        return matrixService.rooms.first { $0.id == selectedRoomId }
+    }
+
+    /// The open room. While the room list is rebuilt, as it is when a long
+    /// history loads, the room is briefly not in it: the last known summary
+    /// stands in, or the toolbar and the conversation would blink away and
+    /// back.
     private var currentRoom: RoomSummary? {
-        if selectedRoomId != nil, let room = matrixService.rooms.first(
-            where: { $0.id == selectedRoomId
-            }) {
-            room
-        } else {
-            nil
+        listedRoom ?? (lastListedRoom?.id == selectedRoomId ? lastListedRoom : nil)
+    }
+
+    /// Keeps ``currentRoom`` steady; gives a room up once it stays gone.
+    private func rememberListedRoom(_ room: RoomSummary?) {
+        roomGoneTask?.cancel()
+        if let room {
+            lastListedRoom = room
+        } else if lastListedRoom != nil {
+            roomGoneTask = Task {
+                try? await Task.sleep(for: .seconds(3))
+                if !Task.isCancelled, listedRoom == nil { lastListedRoom = nil }
+            }
         }
     }
 

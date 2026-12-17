@@ -12,19 +12,70 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import Foundation
 import RelayInterface
 import SwiftUI
 
 // MARK: - Settings View
 
-/// The settings window, organized into tabs for account profile, appearance,
-/// behavior, notifications, session management, encryption status, and labs.
+/// Account and application preferences.
 struct SettingsView: View {
     @Environment(\.matrixService) private var matrixService
+
+#if os(macOS)
+    @AppStorage("settings.selectedPane") private var selectedPane = SettingsPane.account.rawValue
+    @State private var searchText = ""
+
+    private var pane: SettingsPane { SettingsPane(rawValue: selectedPane) ?? .account }
+
+    private var selection: Binding<SettingsPane?> {
+        Binding(get: { pane }, set: { if let value = $0 { selectedPane = value.rawValue } })
+    }
+
+    private var matchingPanes: [SettingsPane] {
+        SettingsPane.allCases.filter {
+            searchText.isEmpty || $0.rawValue.localizedStandardContains(searchText)
+        }
+    }
+#endif
 
     var body: some View {
         Group {
             if matrixService.userId() != nil {
+#if os(macOS)
+                NavigationSplitView {
+                    List(selection: selection) {
+                        ForEach(matchingPanes) { item in
+                            Label {
+                                Text(item.rawValue)
+                            } icon: {
+                                Image(systemName: item.symbol)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 26, height: 26)
+                                    .background(item.color, in: RoundedRectangle(cornerRadius: 6))
+                            }
+                            .tag(item)
+                        }
+                    }
+                    .listStyle(.sidebar)
+                    .overlay {
+                        if matchingPanes.isEmpty {
+                            ContentUnavailableView.search(text: searchText)
+                        }
+                    }
+                    .searchable(text: $searchText, placement: .sidebar, prompt: "Search Settings")
+                    .navigationSplitViewColumnWidth(min: 190, ideal: 230, max: 300)
+                } detail: {
+                    paneContent
+                        .id(pane)
+                        .frame(maxWidth: 720)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(.background)
+                        .navigationTitle(pane.rawValue)
+                }
+                .navigationSplitViewStyle(.balanced)
+#else
                 TabView {
                     SettingsAccountTab()
                         .tabItem { Label("Account", systemImage: "person.crop.circle") }
@@ -43,6 +94,7 @@ struct SettingsView: View {
                     SettingsAcknowledgementsTab()
                         .tabItem { Label("Acknowledgements", systemImage: "doc.text") }
                 }
+#endif
             } else {
                 ContentUnavailableView(
                     "Not Signed In",
@@ -51,8 +103,28 @@ struct SettingsView: View {
                 )
             }
         }
+#if os(macOS)
+        .frame(minWidth: 720, minHeight: 480)
+#else
         .frame(width: 480)
+#endif
     }
+
+#if os(macOS)
+    @ViewBuilder
+    private var paneContent: some View {
+        switch pane {
+        case .account: SettingsAccountTab()
+        case .appearance: SettingsAppearanceTab()
+        case .behavior: SettingsBehaviorTab()
+        case .notifications: SettingsNotificationsTab()
+        case .sessions: SettingsSessionsTab()
+        case .encryption: SettingsEncryptionTab()
+        case .labs: SettingsLabsTab()
+        case .acknowledgements: SettingsAcknowledgementsTab()
+        }
+    }
+#endif
 }
 
 // MARK: - Previews
@@ -82,3 +154,44 @@ struct SettingsView: View {
 #Preview("Verification — Recovery Key") {
     VerificationSheet(viewModel: PreviewSessionVerificationViewModel(state: .enteringRecoveryKey))
 }
+
+#if os(macOS)
+private enum SettingsPane: String, CaseIterable, Identifiable {
+    case account = "Account"
+    case appearance = "Appearance"
+    case behavior = "Behavior"
+    case notifications = "Notifications"
+    case sessions = "Sessions"
+    case encryption = "Encryption"
+    case labs = "Labs"
+    case acknowledgements = "Acknowledgements"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .account: "person.crop.circle"
+        case .appearance: "paintbrush"
+        case .behavior: "gearshape"
+        case .notifications: "bell.fill"
+        case .sessions: "desktopcomputer"
+        case .encryption: "lock.fill"
+        case .labs: "flask.fill"
+        case .acknowledgements: "doc.text.fill"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .account: .blue
+        case .appearance: .purple
+        case .behavior: .gray
+        case .notifications: .red
+        case .sessions: .indigo
+        case .encryption: .green
+        case .labs: .orange
+        case .acknowledgements: .teal
+        }
+    }
+}
+#endif

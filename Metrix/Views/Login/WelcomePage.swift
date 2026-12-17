@@ -31,8 +31,7 @@ struct WelcomePage: View {
                 ExplanationSection()
                 ActionSection(step: $step)
             }
-            .frame(maxWidth: 400)
-            .padding(.horizontal)
+            .loginCard()
 
             Spacer()
         }
@@ -91,14 +90,13 @@ private struct ActionSection: View {
                 Text("Get Started")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .loginPrimaryButton()
 
             Button(action: signIn) {
                 Text("I Already Have an Account")
                     .frame(maxWidth: .infinity)
             }
-            .controlSize(.large)
+            .loginSecondaryButton()
 
             MoreWaysInButtons()
         }

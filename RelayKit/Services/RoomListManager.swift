@@ -581,6 +581,7 @@ private final class RoomEntry: Identifiable {
             summary.highlightCount = sdkHighlights
         }
         summary.isDirect = info.isDirect
+        summary.directUserId = info.heroes.count == 1 ? info.heroes.first?.userId : nil
         summary.canonicalAlias = info.canonicalAlias
         summary.pinnedEventIds = info.pinnedEventIds
         summary.isFavourite = info.isFavourite

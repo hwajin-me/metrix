@@ -37,6 +37,7 @@ struct SpaceSettingsSheet: View {
     @State private var historyVisibility: String
     @State private var isSaving = false
     @State private var showImagePicker = false
+    @State private var showIconPicker = false
     @State private var notificationMode: RoomNotificationMode?
     @State private var isLoadingNotificationMode = true
 
@@ -196,11 +197,24 @@ struct SpaceSettingsSheet: View {
             )
 
             VStack(alignment: .leading, spacing: 4) {
-                Button("Change Avatar\u{2026}", systemImage: "photo") {
+                Button("Choose Image\u{2026}", systemImage: "photo") {
                     showImagePicker = true
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+
+                Button("Choose Icon\u{2026}", systemImage: "square.grid.2x2") {
+                    showIconPicker = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .sheet(isPresented: $showIconPicker) {
+                    SpaceIconPicker { data in
+                        performUpdate {
+                            try await matrixService.uploadRoomAvatar(roomId: spaceId, mimeType: "image/png", data: data)
+                        }
+                    }
+                }
 
                 if initialDetails.avatarURL != nil {
                     Button("Remove Avatar", systemImage: "trash", role: .destructive) {

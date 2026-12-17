@@ -3,6 +3,7 @@
 // The administration tuwunel-ext adds, inside ServerAdminView. Shown only on a
 // server that has it.
 
+import Foundation
 import RelayInterface
 import RelayKit
 import SwiftUI
@@ -425,7 +426,6 @@ private struct TuwunelMembers: View {
     var body: some View {
         List {
             if let problem = task.problem { Text(problem).foregroundStyle(.red) }
-            TextField("Search members", text: $search).textFieldStyle(.roundedBorder).autocorrectionDisabled()
             ForEach((members ?? []).filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }, id: \.self) { member in
                 HStack {
                     Text(member).lineLimit(1)
@@ -451,6 +451,7 @@ private struct TuwunelMembers: View {
         }
         .overlay { if members == nil, task.problem == nil { ProgressView() } }
         .disabled(task.isWorking)
+        .searchable(text: $search, prompt: "Search members")
         .navigationTitle("Members")
         .task { task.run { members = try await service.adminMembers(roomId: roomId).sorted() } }
         .alert(
@@ -520,7 +521,7 @@ private struct TuwunelEvents: View {
             } else if let next {
                 Button("Show More") { read(from: next) }
             } else if hasLoaded, events.isEmpty {
-                Text("Nothing found.").foregroundStyle(.secondary)
+                ContentUnavailableView("No Messages", systemImage: "bubble.left", description: Text("No messages match this request."))
             }
             if skipped > 0 { Text("\(skipped) encrypted messages are not shown.").font(.caption).foregroundStyle(.secondary) }
         }
@@ -564,6 +565,8 @@ struct TuwunelServerPane: View {
     @State private var query = ""
     @State private var searched: String?
     @State private var asksProvision = false
+    @State private var isLoading = true
+    @State private var endingSession: ImpersonationSession?
     @State private var notice: String?
     @State private var task = AdminTask()
 
@@ -571,6 +574,7 @@ struct TuwunelServerPane: View {
         Form {
             if let problem = task.problem { Text(problem).foregroundStyle(.red) }
             if let notice { Text(notice) }
+            if isLoading { ProgressView("Loading server information…") }
             if let search {
                 Section("Search in All Rooms") {
                     if search.isConfigured {
@@ -617,12 +621,7 @@ struct TuwunelServerPane: View {
                                 Text(session.name ?? session.deviceId).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("End", role: .destructive) {
-                                task.run {
-                                    try await service.adminClose(session)
-                                    sessions = try await service.adminImpersonations()
-                                }
-                            }
+                            Button("End", role: .destructive) { endingSession = session }
                         }
                     }
                 } header: {
@@ -637,7 +636,19 @@ struct TuwunelServerPane: View {
         .navigationDestination(item: $searched) { words in
             TuwunelEvents(service: service, roomId: nil, title: words) { try await service.adminSearch(words, from: $0) }
         }
+        .confirmationDialog("End this administrator session?", isPresented: Binding(
+            get: { endingSession != nil }, set: { if !$0 { endingSession = nil } }
+        ), titleVisibility: .visible, presenting: endingSession) { session in
+            Button("End Session", role: .destructive) {
+                task.run {
+                    try await service.adminClose(session)
+                    sessions = try await service.adminImpersonations()
+                }
+            }
+        }
         .task {
+            defer { isLoading = false }
+            // Each is an extension a server may not have: then it is left out.
             search = try? await service.adminSearchStatus()
             managesEncryption = (try? await service.adminManagesEncryption()) ?? false
             sessions = (try? await service.adminImpersonations()) ?? []

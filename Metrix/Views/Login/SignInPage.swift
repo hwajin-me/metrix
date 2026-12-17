@@ -52,13 +52,13 @@ struct SignInPage: View {
                     )
                     if takesPassword {
                         SecureField("Password", text: $password)
-                            .textFieldStyle(.roundedBorder)
+                            .loginField()
                             .onSubmit(signIn)
                     }
 
                     DisclosureGroup(isExpanded: $advancedExpanded) {
                         TextField("Homeserver URL (optional)", text: $customHomeserver)
-                            .textFieldStyle(.roundedBorder)
+                            .loginField()
                             .textContentType(.URL)
                             .autocorrectionDisabled()
                             .padding(.top, 8)
@@ -90,8 +90,7 @@ struct SignInPage: View {
                             Text("Sign in")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
+                        .loginPrimaryButton()
                         .disabled(!matrixID.isValid || password.isEmpty)
 
                         if offersBrowser { OrDivider() }
@@ -102,7 +101,7 @@ struct SignInPage: View {
                             Label("Sign in with Browser", systemImage: "globe")
                                 .frame(maxWidth: .infinity)
                         }
-                        .controlSize(.large)
+                        .loginSecondaryButton()
                         .disabled(server == nil)
                     }
                     if let serverOptions, serverOptions.sso {
@@ -123,8 +122,10 @@ struct SignInPage: View {
                 .task(id: server) { await askServer() }
 
                 Button("Don't have an account? Get started", action: goToPickServer)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.tint)
             }
-            .frame(maxWidth: 320)
+            .loginCard(maxWidth: 340)
 
             Spacer()
         }
@@ -195,7 +196,7 @@ struct SignInPage: View {
                 .lineLimit(1)
                 .frame(maxWidth: .infinity)
         }
-        .controlSize(.large)
+        .loginSecondaryButton()
     }
 
     // MARK: - Validation
@@ -309,7 +310,7 @@ private struct MatrixIDField: View {
 
     var body: some View {
         TextField("@user:home.server", text: $text)
-            .textFieldStyle(.roundedBorder)
+            .loginField()
             .focused(isFocused)
             .autocorrectionDisabled()
             .overlay(alignment: .trailing) {

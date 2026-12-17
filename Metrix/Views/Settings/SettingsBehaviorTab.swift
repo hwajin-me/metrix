@@ -17,6 +17,7 @@ import SwiftUI
 /// The Behavior tab of the Settings window, providing toggles and pickers for
 /// privacy, timeline display, and media preferences.
 struct SettingsBehaviorTab: View {
+    @AppStorage(ContactGrouping.key) private var groupsByContact = true
     @AppStorage("safety.sendReadReceipts") private var sendReadReceipts = true
     @AppStorage("safety.sendTypingNotifications") private var sendTypingNotifications = true
     @AppStorage("safety.mediaPreviewMode") private var mediaPreviewMode = MediaPreviewMode.privateOnly
@@ -29,6 +30,16 @@ struct SettingsBehaviorTab: View {
     var body: some View {
         Form {
             SettingsSyncSection()
+
+            ContactsSettingsSection()
+            if ContactsDirectory.shared.enabled { ContactSuggestionsSection() }
+            if ContactsDirectory.shared.enabled {
+                Section {
+                    Toggle("Keep One Row per Person", isOn: $groupsByContact)
+                } footer: {
+                    Text("Conversations with the same person, such as their messages over different bridges, share a row in the list. The others are in its context menu.")
+                }
+            }
 
             Section("Privacy") {
                 Toggle("Send Read Receipts", isOn: $sendReadReceipts)

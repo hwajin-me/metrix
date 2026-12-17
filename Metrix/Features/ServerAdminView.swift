@@ -4,6 +4,7 @@
 // administrators. Opened from the Account settings, where the entry shows only
 // when the server grants it.
 
+import Foundation
 import RelayInterface
 import RelayKit
 import SwiftUI
@@ -44,46 +45,74 @@ final class AdminTask {
 private struct ServerAdminView: View {
     private enum Pane: String, CaseIterable {
         case users = "Users", rooms = "Rooms", tokens = "Invitations", media = "Files", server = "Server"
+
+        var symbol: String {
+            switch self {
+            case .users: "person.2"
+            case .rooms: "bubble.left.and.bubble.right"
+            case .tokens: "ticket"
+            case .media: "photo.on.rectangle"
+            case .server: "server.rack"
+            }
+        }
     }
 
     let service: MatrixService
     @Environment(\.dismiss) private var dismiss
-    @State private var pane = Pane.users
+    @State private var pane: Pane? = .users
     /// Whether the server is a Tuwunel with tuwunel-ext.
     @State private var isExtended = false
     @State private var version: String?
 
+    private var sections: [Pane] {
+        Pane.allCases.filter { isExtended || ![.media, .server].contains($0) }
+    }
+
     var body: some View {
-        NavigationStack {
-            Group {
-                switch pane {
-                case .users: AdminUsers(service: service)
-                case .rooms: AdminRooms(service: service)
-                case .tokens: AdminTokens(service: service)
-                case .media: TuwunelMedia(service: service)
-                case .server: TuwunelServerPane(service: service)
+        Group {
+            #if os(macOS)
+            NavigationSplitView {
+                List(sections, id: \.self, selection: $pane) { section in
+                    Label(section.rawValue, systemImage: section.symbol).tag(section)
                 }
+                .navigationTitle("Administration")
+                .navigationSplitViewColumnWidth(min: 180, ideal: 210)
+            } detail: {
+                NavigationStack { content(pane ?? .users).navigationTitle((pane ?? .users).rawValue) }
+                    .id(pane)
             }
-            .safeAreaInset(edge: .top) {
-                Picker("Show", selection: $pane) {
-                    ForEach(Pane.allCases.filter { isExtended || ![.media, .server].contains($0) }, id: \.self) { Text($0.rawValue).tag($0) }
+            .frame(minWidth: 820, idealWidth: 980, minHeight: 560, idealHeight: 720)
+            #else
+            NavigationStack {
+                List(sections, id: \.self) { section in
+                    NavigationLink {
+                        content(section).navigationTitle(section.rawValue)
+                    } label: {
+                        Label(section.rawValue, systemImage: section.symbol)
+                    }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .padding(.horizontal)
-                .padding(.vertical, 8)
+                .navigationTitle("Administration")
             }
-            .safeAreaInset(edge: .bottom) {
-                if let version { Text(version).font(.caption).foregroundStyle(.secondary).padding(6) }
-            }
-            .navigationTitle("Server")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            #endif
         }
-        .sheetFrame(width: 600, height: 640)
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+        .safeAreaInset(edge: .bottom) {
+            if let version { Text(version).font(.caption).foregroundStyle(.secondary).padding(6) }
+        }
         .environment(\.isTuwunelExtended, isExtended)
         .task {
             isExtended = await service.hasAdminExtensions()
             version = await service.adminServerVersion()
+        }
+    }
+
+    @ViewBuilder private func content(_ pane: Pane) -> some View {
+        switch pane {
+        case .users: AdminUsers(service: service)
+        case .rooms: AdminRooms(service: service)
+        case .tokens: AdminTokens(service: service)
+        case .media: TuwunelMedia(service: service)
+        case .server: TuwunelServerPane(service: service)
         }
     }
 }
@@ -98,6 +127,7 @@ struct AdminList<Item: Identifiable & Sendable, Row: View>: View {
     /// Changes when the list has to be read again.
     let revision: Int
     let load: (_ search: String, _ from: String?) async throws -> AdminPage<Item>
+    var includes: (Item) -> Bool = { _ in true }
     @ViewBuilder let row: (Item) -> Row
 
     @State private var search = ""
@@ -111,23 +141,23 @@ struct AdminList<Item: Identifiable & Sendable, Row: View>: View {
 
     var body: some View {
         List {
-            TextField(prompt, text: $search)
-                .textFieldStyle(.roundedBorder)
-                .autocorrectionDisabled()
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                #endif
             if let problem { Text(problem).foregroundStyle(.red) }
-            ForEach(items, content: row)
+            Section {
+                ForEach(items.filter(includes), content: row)
+            } header: {
+                Text(total.map { "\($0.formatted()) results · \(items.filter(includes).count) shown" }
+                    ?? "\(items.filter(includes).count) shown")
+            }
             if isLoading {
                 ProgressView().frame(maxWidth: .infinity)
             } else if let next {
                 Button("Show More") { Task { await read(from: next) } }
-            } else if items.isEmpty, problem == nil {
-                Text("Nothing found.").foregroundStyle(.secondary)
+            } else if items.filter(includes).isEmpty, problem == nil {
+                ContentUnavailableView.search(text: search)
             }
-            if let total { Text("\(total) in all").font(.caption).foregroundStyle(.secondary) }
+
         }
+        .searchable(text: $search, prompt: prompt)
         .task(id: "\(revision) \(search)") {
             try? await Task.sleep(for: .milliseconds(search.isEmpty ? 0 : 300))
             guard !Task.isCancelled else { return }
@@ -164,20 +194,51 @@ private struct AdminUsers: View {
     let service: MatrixService
     @State private var revision = 0
     @State private var isCreating = false
+    @State private var filter = UserFilter.all
+
+    private enum UserFilter: String, CaseIterable {
+        case all = "All", active = "Active", deactivated = "Deactivated", admins = "Admins"
+        func includes(_ user: AdminUser) -> Bool {
+            switch self {
+            case .all: true
+            case .active: !user.isDeactivated
+            case .deactivated: user.isDeactivated
+            case .admins: user.isAdmin
+            }
+        }
+    }
 
     var body: some View {
-        AdminList(prompt: "Search users", revision: revision) {
+        AdminList(prompt: "Search users", revision: revision, load: {
             try await service.adminUsers(search: $0, from: $1)
-        } row: { user in
+        }, includes: { filter.includes($0) }) { user in
             NavigationLink { AdminUserPage(service: service, userId: user.id) { revision += 1 } } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(user.displayName ?? user.id).lineLimit(1)
-                    Text(user.id).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    if !user.marks.isEmpty {
-                        Text(user.marks.joined(separator: ", ")).font(.caption).foregroundStyle(.orange)
+                HStack(spacing: 12) {
+                    AdminAvatar(title: user.title, symbol: "person")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(user.title).font(.headline).lineLimit(1)
+                        if user.id != user.title {
+                            Text(user.id).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        if !user.marks.isEmpty {
+                            ViewThatFits(in: .horizontal) {
+                                HStack { ForEach(user.marks, id: \.self) { AdminBadge(title: $0) } }
+                                Text(user.marks.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
+                .padding(.vertical, 4)
+                .opacity(user.isDeactivated ? 0.55 : 1)
+
             }
+        }
+        .safeAreaInset(edge: .top) {
+            Picker("User status", selection: $filter) {
+                ForEach(UserFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .padding()
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -189,9 +250,14 @@ private struct AdminUsers: View {
 }
 
 private extension AdminUser {
+    var title: String {
+        if let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { return name }
+        return String(id.drop(while: { $0 == "@" }).prefix(while: { $0 != ":" }))
+    }
+
     var marks: [String] {
         var marks: [String] = []
-        if isAdmin { marks.append("Administrator") }
+        if isAdmin { marks.append("Admin") }
         if isDeactivated { marks.append("Deactivated") }
         if isLocked { marks.append("Locked") }
         if isSuspended { marks.append("Suspended") }
@@ -256,6 +322,7 @@ private struct AdminUserPage: View {
 
     @State private var user: AdminUser?
     @State private var devices: [AdminDevice] = []
+    @State private var signingOut: AdminDevice?
     @Environment(\.isTuwunelExtended) private var isExtended
     @State private var task = AdminTask()
     @State private var question: Question?
@@ -282,7 +349,7 @@ private struct AdminUserPage: View {
                     actions(user)
                 }
                 if !devices.isEmpty {
-                    Section("Sessions") { ForEach(devices, content: deviceRow) }
+                    Section("Sessions (\(devices.count))") { ForEach(devices, content: deviceRow) }
                 }
                 if isExtended {
                     TuwunelUserSections(service: service, userId: userId) {
@@ -296,8 +363,15 @@ private struct AdminUserPage: View {
         }
         .formStyle(.grouped)
         .disabled(task.isWorking)
-        .navigationTitle(user?.displayName ?? userId)
+        .navigationTitle(user?.title ?? userId)
         .task { await load() }
+        .confirmationDialog("Sign out this session?", isPresented: Binding(
+            get: { signingOut != nil }, set: { if !$0 { signingOut = nil } }
+        ), titleVisibility: .visible, presenting: signingOut) { device in
+            Button("Sign Out", role: .destructive) {
+                change { try await service.adminSignOut(userId, device: device.id) }
+            }
+        }
         .alert("Reset Password", isPresented: $isResetting) {
             SecureField("New Password", text: $password)
             Button("Reset and Sign Out Everywhere", role: .destructive) {
@@ -354,6 +428,8 @@ private struct AdminUserPage: View {
             Toggle("Locked", isOn: Binding(get: { user.isLocked }, set: { value in
                 change { try await service.adminSet(userId, isLocked: value) }
             }))
+        } header: {
+            Text("Account Actions")
         } footer: {
             Text("A suspended user can read but not write. A locked one can do neither until you unlock them.")
         }
@@ -376,7 +452,7 @@ private struct AdminUserPage: View {
             if !isSelf {
                 Spacer()
                 Button("Sign Out", role: .destructive) {
-                    change { try await service.adminSignOut(userId, device: device.id) }
+                    signingOut = device
                 }
             }
         }
@@ -415,12 +491,24 @@ private struct AdminRooms: View {
             try await service.adminRooms(search: $0, from: $1)
         } row: { room in
             NavigationLink { AdminRoomPage(service: service, room: room) { revision += 1 } } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(room.name ?? room.alias ?? room.id).lineLimit(1)
-                    Text("\(direct.contains(room.id) ? "Direct chat, " : "")\(room.members) members, \(room.localMembers) local")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    AdminAvatar(title: room.name ?? room.alias ?? "", symbol: "bubble.left.and.bubble.right")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(room.name ?? room.alias ?? room.id).font(.headline).lineLimit(1)
+                        if room.name != nil || room.alias != nil {
+                            Text(room.alias ?? room.id).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Text("\(room.members) members · \(room.localMembers) local")
+                            .font(.caption).foregroundStyle(.secondary)
+                        HStack {
+                            if room.isEncrypted { AdminBadge(title: "Encrypted") }
+                            if room.isPublic { AdminBadge(title: "Public") }
+                            if direct.contains(room.id) { AdminBadge(title: "Direct chat") }
+                        }
+                    }
                 }
+                .padding(.vertical, 4)
+
             }
         }
         .task(id: isExtended) { if isExtended { direct = (try? await service.adminDirectRooms()) ?? [] } }
@@ -509,29 +597,29 @@ private struct AdminRoomPage: View {
 private struct AdminTokens: View {
     let service: MatrixService
     @State private var tokens: [AdminToken]?
+    @State private var deleting: AdminToken?
     @State private var task = AdminTask()
     @State private var isCreating = false
 
     var body: some View {
         List {
             if let problem = task.problem { Text(problem).foregroundStyle(.red) }
-            ForEach(tokens ?? []) { token in
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(token.id).font(.body.monospaced()).textSelection(.enabled)
-                        Text(token.summary).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    ShareLink(item: token.id).labelStyle(.iconOnly)
-                    Button("Delete", systemImage: "trash", role: .destructive) {
-                        task.run {
-                            try await service.adminDelete(token: token.id)
-                            tokens = try await service.adminTokens()
+            Section("Registration Tokens (\((tokens ?? []).count))") {
+                ForEach(tokens ?? []) { token in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(token.id).font(.body.monospaced()).textSelection(.enabled)
+                            Text(token.summary).font(.caption).foregroundStyle(.secondary)
                         }
+                        Spacer()
+                        ShareLink(item: token.id).labelStyle(.iconOnly)
+                        Button("Delete", systemImage: "trash", role: .destructive) {
+                            deleting = token
+                        }
+                        .labelStyle(.iconOnly)
                     }
-                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
                 }
-                .buttonStyle(.borderless)
             }
         }
         .overlay {
@@ -549,6 +637,18 @@ private struct AdminTokens: View {
             ToolbarItem(placement: .primaryAction) {
                 Button("New Token", systemImage: "plus") { isCreating = true }.disabled(tokens == nil)
             }
+        }
+        .confirmationDialog("Delete registration token?", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), titleVisibility: .visible, presenting: deleting) { token in
+            Button("Delete", role: .destructive) {
+                task.run {
+                    try await service.adminDelete(token: token.id)
+                    tokens = try await service.adminTokens()
+                }
+            }
+        } message: { _ in
+            Text("People with this token will no longer be able to register using it.")
         }
         .confirmationDialog("New registration token", isPresented: $isCreating, titleVisibility: .visible) {
             Button("For One Person, 7 Days") { create(uses: 1, days: 7) }

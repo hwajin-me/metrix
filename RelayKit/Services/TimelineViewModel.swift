@@ -1726,6 +1726,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         let changedIndices = pendingChangedIndices
         let cache = messageCache
         let mapper = messageMapper
+        let current = messages
 
         // Bump the generation so we can discard stale results from
         // a superseded background task.
@@ -1740,7 +1741,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             items,
             itemIDs: itemIDs,
             changedIndices: changedIndices,
-            existingMessages: cache
+            existingMessages: cache,
+            current: current
         )
 
         // Discard the result if a newer rebuild was started while we
@@ -1775,13 +1777,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             "\(mapping.messages.count) messages"
         )
 
-        // Update the cache with the freshly mapped messages.
-        var newCache: [String: TimelineMessage] = [:]
-        newCache.reserveCapacity(mapping.messages.count)
-        for message in mapping.messages {
-            newCache[message.id] = message
-        }
-        messageCache = newCache
+        // The cache and the comparison below were made where the mapping
+        // ran: with a long history either walks tens of thousands of messages.
+        messageCache = mapping.cache
 
         // Suppress the @Observable notification when the mapped messages
         // haven't actually changed. Without this guard, every diff batch
@@ -1794,7 +1792,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             PerformanceSignposts.TimelineName.equalityCheck,
             "\(mapping.messages.count) vs \(currentCount)"
         )
-        let changed = mapping.messages != messages
+        // The count too: the timeline may have been emptied meanwhile.
+        let changed = mapping.changed || mapping.messages.count != messages.count
         PerformanceSignposts.timeline.endInterval(
             PerformanceSignposts.TimelineName.equalityCheck,
             eqState,

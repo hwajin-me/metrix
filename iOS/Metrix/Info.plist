@@ -46,6 +46,8 @@
 	<string>public.app-category.social-networking</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Metrix uses the camera to scan sign-in codes, for video calls and to take photos you send.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Metrix shows the names and photos of your contacts for conversations with their phone numbers, e-mail addresses or Matrix IDs. Contacts stay on this device.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Metrix can ask for Face ID before opening your conversations.</string>
 	<key>NSHumanReadableCopyright</key>

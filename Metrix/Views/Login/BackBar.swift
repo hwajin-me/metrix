@@ -22,9 +22,11 @@ struct BackBar: View {
     var body: some View {
         HStack {
             Button(label, systemImage: "chevron.left", action: action)
-                .buttonStyle(.plain)
-                .foregroundStyle(.tint)
-                .font(.headline)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .controlSize(.large)
+                .help(label)
 
             Spacer()
         }

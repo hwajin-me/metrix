@@ -100,8 +100,39 @@ final class MediaService {
     /// Writes data to the on-disk cache. Errors are silently ignored.
     @concurrent
     private func writeDiskCache(key: String, data: Data) async {
+        // A server decides what it sends as a thumbnail. One too large to be
+        // one is shown but not kept, and the folder as a whole has a ceiling.
+        guard data.count <= Self.diskCacheItemLimit else { return }
         let path = diskCacheURL.appending(path: diskFileName(for: key))
         try? data.write(to: path, options: .atomic)
+        if Int.random(in: 0..<Self.diskCacheTrimInterval) == 0 {
+            Self.trimDiskCache(at: diskCacheURL, to: Self.diskCacheLimit)
+        }
+    }
+
+    nonisolated static let diskCacheItemLimit = 2 * 1024 * 1024
+    nonisolated static let diskCacheLimit = 256 * 1024 * 1024
+    /// One write in this many checks the folder's size.
+    nonisolated static let diskCacheTrimInterval = 64
+
+    /// Removes the files used longest ago until the folder holds at most
+    /// `limit` bytes.
+    nonisolated static func trimDiskCache(at directory: URL, to limit: Int) {
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles
+        ) else { return }
+        var files: [(url: URL, size: Int, date: Date)] = urls.compactMap { url in
+            guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true else { return nil }
+            return (url, values.fileSize ?? 0, values.contentModificationDate ?? .distantPast)
+        }
+        var total = files.reduce(0) { $0 + $1.size }
+        guard total > limit else { return }
+        files.sort { $0.date < $1.date }
+        for file in files where total > limit {
+            try? FileManager.default.removeItem(at: file.url)
+            total -= file.size
+        }
     }
 
     /// Returns cached avatar image data from the on-disk cache, if available.

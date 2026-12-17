@@ -58,7 +58,7 @@ struct SpaceRail: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 homeButton
 
                 if !matrixService.spaces.isEmpty {
@@ -92,10 +92,11 @@ struct SpaceRail: View {
                         .font(.system(size: 16, weight: .medium))
                         .foregroundStyle(.secondary)
                         .frame(width: 36, height: 36)
-                        .background(.fill.tertiary, in: .rect(cornerRadius: 10))
+                        .background(.fill.quaternary, in: .rect(cornerRadius: 36 * 0.28, style: .continuous))
                         .contentShape(.rect(cornerRadius: 10))
                 }
                 .buttonStyle(.plain)
+                .help("Create Space")
                 .accessibilityLabel("Create Space")
             }
             // Top inset is larger than the bottom on purpose: it drops the home
@@ -127,7 +128,7 @@ struct SpaceRail: View {
                 .frame(width: 36, height: 36)
                 .background(
                     selectedSpaceId == nil ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary),
-                    in: .rect(cornerRadius: 10)
+                    in: .rect(cornerRadius: 36 * 0.28, style: .continuous)
                 )
                 .animation(.easeInOut(duration: 0.15), value: selectedSpaceId == nil)
         }
@@ -141,7 +142,7 @@ struct SpaceRail: View {
             onSpaceTapped?()
             selectedSpaceId = space.id
         } label: {
-            AvatarView(name: space.name, mxcURL: space.avatarURL, size: 36, shape: AnyShape(.rect(cornerRadius: 36 * 0.22)))
+            AvatarView(name: space.name, mxcURL: space.avatarURL, size: 36, shape: AnyShape(.rect(cornerRadius: 36 * 0.28, style: .continuous)))
         }
         .overlay(alignment: .topTrailing) {
             spaceUnreadBadge(for: space)
@@ -163,12 +164,12 @@ struct SpaceRail: View {
 
     private func subSpaceButton(_ space: RoomSummary) -> some View {
         SpaceRailButton(
-            isSelected: selectedSpaceId == space.id
+            isSelected: selectedSpaceId == space.id, size: 26
         ) {
             onSpaceTapped?()
             selectedSpaceId = space.id
         } label: {
-            AvatarView(name: space.name, mxcURL: space.avatarURL, size: 26, shape: AnyShape(.rect(cornerRadius: 26 * 0.22)))
+            AvatarView(name: space.name, mxcURL: space.avatarURL, size: 26, shape: AnyShape(.rect(cornerRadius: 26 * 0.28, style: .continuous)))
         }
         .overlay(alignment: .topTrailing) {
             spaceUnreadBadge(for: space)
@@ -224,34 +225,40 @@ struct SpaceRail: View {
     }
 }
 
-/// A single button in the space rail with selection indicator and unread badge.
+/// A single button in the space rail. The selected one wears a ring, as a
+/// chosen picture does elsewhere on the system.
 struct SpaceRailButton<Label: View>: View {
     let isSelected: Bool
+    var size: CGFloat = 36
     let action: () -> Void
     @ViewBuilder let label: Label
+    @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
             label
-                .scaleEffect(isSelected ? 1.08 : 1.0)
                 .padding(4)
-                .background {
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(isSelected ? AnyShapeStyle(.tint.opacity(0.5)) : AnyShapeStyle(.clear))
+                .overlay {
+                    RoundedRectangle(cornerRadius: (size + 8) * 0.28, style: .continuous)
+                        .strokeBorder(.tint, lineWidth: 2)
+                        .opacity(isSelected ? 1 : 0)
                 }
-                .animation(.easeInOut(duration: 0.15), value: isSelected)
+                .brightness(isHovered && !isSelected ? 0.06 : 0)
+                .animation(.snappy(duration: 0.18), value: isSelected)
         }
         .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
-/// A short horizontal line separating the Home button from space icons.
+/// A hairline separating the Home button from space icons.
 struct SpaceRailDivider: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: 1)
-            .fill(.quaternary)
-            .frame(width: 24, height: 2)
+        Capsule()
+            .fill(.separator)
+            .frame(width: 20, height: 1)
+            .padding(.vertical, 2)
     }
 }
 

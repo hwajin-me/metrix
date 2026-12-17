@@ -35,8 +35,14 @@ struct SettingsAccountTab: View {
 
     private var userId: String? { matrixService.userId() }
 
+    private var localpart: String {
+        guard let userId else { return "?" }
+        let name = userId.hasPrefix("@") ? userId.dropFirst() : userId[...]
+        return String(name.split(separator: ":", maxSplits: 1).first ?? name)
+    }
+
     private var resolvedDisplayName: String {
-        displayName.isEmpty ? (userId ?? "?") : displayName
+        displayName.isEmpty ? localpart : displayName
     }
 
     /// Links out to the homeserver's own account pages, including deletion.
@@ -111,7 +117,7 @@ struct SettingsAccountTab: View {
                     }
 
                     VStack(spacing: 2) {
-                        Text(displayName.isEmpty ? "Not set" : displayName)
+                        Text(resolvedDisplayName)
                             .font(.title2)
                             .bold()
 
@@ -145,7 +151,7 @@ struct SettingsAccountTab: View {
                         }
                     } else {
                         HStack(spacing: 6) {
-                            Text(displayName.isEmpty ? "Not set" : displayName)
+                            Text(resolvedDisplayName)
                                 .foregroundStyle(displayName.isEmpty ? .secondary : .primary)
 
                             Button("Edit Display Name", systemImage: "pencil") {

@@ -28,12 +28,14 @@
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Metrix reads your location only when you choose to send it.</string>
-	<key>NSLocationUsageDescription</key>
-	<string>Metrix reads your location only when you choose to send it.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Metrix uses the camera to scan sign-in codes, for video calls.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Metrix shows the names and photos of your contacts for conversations with their phone numbers, e-mail addresses or Matrix IDs. Contacts stay on this device.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Metrix reads your location only when you choose to send it.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Metrix reads your location only when you choose to send it.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Metrix uses the microphone for voice messages and calls.</string>
 	<key>NSUserActivityTypes</key>

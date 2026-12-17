@@ -19,6 +19,10 @@ import SwiftUI
 /// unread indicator, and notification mode state.
 struct RoomListRow: View {
     let room: RoomSummary
+    /// How many other conversations with the same person are folded into this row.
+    var foldedCount = 0
+    /// Shows or hides those conversations under this row.
+    var onToggleFolded: (() -> Void)?
 
     @Environment(\.hasSpaceRail) private var hasSpaceRail
     @State private var rowWidth: CGFloat = 0
@@ -78,7 +82,7 @@ struct RoomListRow: View {
     }
 
     private var compactBody: some View {
-        AvatarView(name: room.name, mxcURL: room.avatarURL, size: 60)
+        ContactAvatarView(room: room, size: 60)
             .overlay(alignment: .topTrailing) {
                 if showBadge {
                     Circle()
@@ -97,17 +101,31 @@ struct RoomListRow: View {
 
     private var fullBody: some View {
         HStack(spacing: 10) {
-            AvatarView(name: room.name, mxcURL: room.avatarURL, size: 48)
+            ContactAvatarView(room: room, size: 48)
                 .overlay(alignment: .topTrailing) {
                     muteIndicator
                 }
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(room.name)
+                    ContactNameText(room: room)
                         .font(.headline)
                         .fontWeight(hasVisibleUnread ? .semibold : .regular)
                         .lineLimit(1)
+
+                    if foldedCount > 0 {
+                        Button { onToggleFolded?() } label: {
+                            Text("+\(foldedCount)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(.fill.tertiary, in: .capsule)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Show or hide the other conversations with this person")
+                        .accessibilityLabel("\(foldedCount) more conversations with this person")
+                    }
 
                     Spacer()
 

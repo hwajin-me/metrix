@@ -25,6 +25,8 @@ struct RoomListView: View {
     @Environment(AppActions.self) private var appActions
     @Binding var selectedRoomId: String?
     @Binding var selectedSpaceId: String?
+    /// The people whose other conversations are shown under their row.
+    @State private var expandedPeople: Set<String> = []
     @AppStorage("roomSortOrder") private var sortOrder: RoomSortOrder = .lastMessage
     @AppStorage("roomSortDirection") private var sortDirection: RoomSortDirection = .descending
     @AppStorage("roomTypeFilter") private var typeFilter: RoomTypeFilter = .all
@@ -57,8 +59,12 @@ struct RoomListView: View {
         let filtered = filteredRooms
         let pinned = arrangePinned(filtered.filter(\.isFavourite))
         // Low-priority rooms keep their order among themselves, after the rest.
-        let unpinned = filtered.filter { !$0.isFavourite && !$0.isLowPriority }
-            + filtered.filter { !$0.isFavourite && $0.isLowPriority }
+        // Conversations with one person from Contacts share a row.
+        let (unpinned, folded) = ContactGrouping.group(
+            filtered.filter { !$0.isFavourite && !$0.isLowPriority }
+                + filtered.filter { !$0.isFavourite && $0.isLowPriority },
+            ownServer: matrixService.ownServer
+        )
 
         List(selection: $selectedRoomId) {
             if !invites.isEmpty {
@@ -128,27 +134,18 @@ struct RoomListView: View {
 
             Section {
                 ForEach(unpinned) { room in
-                    RoomListRow(room: room)
-                        .tag(room.id)
-                        .swipeActions(edge: .trailing) {
-                            Button("Leave", systemImage: "door.right.hand.open", role: .destructive, action: { confirmLeave(room) })
-                            #if os(iOS)
-                            muteSwipeButton(room)
-                            #endif
+                    unpinnedRow(room, folded: folded)
+                    // The others with this person: shown on request, and
+                    // always while one of them is unread or open, so nothing
+                    // new hides behind the first.
+                    if let others = folded[room.id],
+                       expandedPeople.contains(room.id)
+                        || others.contains(where: { $0.notificationCount > 0 || $0.isMarkedUnread || $0.id == selectedRoomId }) {
+                        ForEach(others) { other in
+                            unpinnedRow(other, folded: [:])
+                                .padding(.leading, 16)
                         }
-                        #if os(iOS)
-                        .swipeActions(edge: .leading) { leadingSwipeButtons(room) }
-                        #endif
-                        .contextMenu {
-                            Button(
-                                room.isFavourite ? "Unpin" : "Pin",
-                                systemImage: room.isFavourite ? "pin.slash" : "pin",
-                                action: { toggleFavourite(room) }
-                            )
-                            roomFlagMenuItems(room)
-                            Divider()
-                            Button("Leave", systemImage: "door.right.hand.open", role: .destructive, action: { confirmLeave(room) })
-                        }
+                    }
                 }
             } header: {
                 if !invites.isEmpty || !pinned.isEmpty {
@@ -303,6 +300,58 @@ struct RoomListView: View {
 // MARK: - Actions
 
 extension RoomListView {
+    /// Linking a conversation to a contact, or taking a contact off it.
+    @ViewBuilder
+    private func contactMenuItems(_ room: RoomSummary) -> some View {
+        let ownServer = matrixService.ownServer
+        if let person = ContactLinks.suggestion(for: room, ownServer: ownServer) {
+            Button("Link to \(person.name)", systemImage: "person.crop.circle.badge.plus") {
+                ContactLinks.link(room, to: person)
+            }
+        } else if ContactLinks.person(for: room, ownServer: ownServer) != nil {
+            Button("Don't Show Contact", systemImage: "person.crop.circle.badge.minus") {
+                ContactLinks.unlink(room)
+            }
+        }
+    }
+
+    /// One conversation of the main section, with its actions.
+    private func unpinnedRow(_ room: RoomSummary, folded: [String: [RoomSummary]]) -> some View {
+        RoomListRow(room: room, foldedCount: folded[room.id]?.count ?? 0) {
+            withAnimation {
+                if expandedPeople.remove(room.id) == nil { expandedPeople.insert(room.id) }
+            }
+        }
+        .tag(room.id)
+                        .swipeActions(edge: .trailing) {
+                            Button("Leave", systemImage: "door.right.hand.open", role: .destructive, action: { confirmLeave(room) })
+                            #if os(iOS)
+                            muteSwipeButton(room)
+                            #endif
+                        }
+                        #if os(iOS)
+                        .swipeActions(edge: .leading) { leadingSwipeButtons(room) }
+                        #endif
+                        .contextMenu {
+                            if let others = folded[room.id] {
+                                Section("Other Conversations with This Person") {
+                                    ForEach(others) { other in
+                                        Button(other.name) { selectedRoomId = other.id }
+                                    }
+                                }
+                            }
+                            contactMenuItems(room)
+                            Button(
+                                room.isFavourite ? "Unpin" : "Pin",
+                                systemImage: room.isFavourite ? "pin.slash" : "pin",
+                                action: { toggleFavourite(room) }
+                            )
+                            roomFlagMenuItems(room)
+                            Divider()
+                            Button("Leave", systemImage: "door.right.hand.open", role: .destructive, action: { confirmLeave(room) })
+                        }
+    }
+
     private func confirmLeave(_ room: RoomSummary) {
         roomToLeave = room
         showLeaveConfirmation = true

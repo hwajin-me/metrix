@@ -67,3 +67,22 @@ struct SingleSignOnTests {
         }
     }
 }
+
+@MainActor
+struct MediaDiskCacheTests {
+    @Test func trimsTheOldestFilesFirst() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "FailedSendTests-trim-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for (index, name) in ["old", "middle", "new"].enumerated() {
+            let url = directory.appending(path: name)
+            try Data(count: 1000).write(to: url)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: TimeInterval(1000 + index))], ofItemAtPath: url.path
+            )
+        }
+        MediaService.trimDiskCache(at: directory, to: 2000)
+        let left = try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+        #expect(left == ["middle", "new"])
+    }
+}

@@ -37,6 +37,7 @@ struct LoginView: View {
             }
         }
         .animation(.default, value: step)
+        .background { LoginBackdrop() }
     }
 }
 

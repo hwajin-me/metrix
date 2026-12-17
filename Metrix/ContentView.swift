@@ -30,14 +30,20 @@ struct ContentView: View {
                 // One login view across the attempt, so a failed or
                 // cancelled sign-in returns to the page it started from
                 // instead of the welcome page.
+                // Hidden and disabled while signing in, not covered: a
+                // field's focus ring shows through whatever lies over it.
                 LoginView()
+                    .opacity(matrixService.authState == .loggingIn ? 0 : 1)
+                    .disabled(matrixService.authState == .loggingIn)
                     .overlay {
                         if matrixService.authState == .loggingIn {
                             ProgressView("Signing in…")
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(.background)
+                                .controlSize(.large)
+                                .padding(32)
+                                .glassEffect(.regular, in: .rect(cornerRadius: 28))
                         }
                     }
+                    .background { LoginBackdrop() }
             case .loggedIn:
                 switch matrixService.syncState {
                 case .idle:
