@@ -3,6 +3,10 @@
 #
 #   scripts/release.sh [ios] [mac]             archive and export (default: both)
 #   scripts/release.sh [ios] [mac] --upload    and send them to App Store Connect
+#   scripts/release.sh [ios] [mac] --internal  upload for TestFlight internal
+#                                              testing only: no review, and
+#                                              never usable for external testers
+#                                              or the App Store
 #
 # The version is the VERSION file; each run numbers its build with the time
 # (UTC, to the second), so every upload is newer than the last. BUILD_NUMBER overrides it.
@@ -13,12 +17,13 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-upload=false targets=()
+upload=false internal=false targets=()
 for arg in "$@"; do
   case "$arg" in
     --upload) upload=true ;;
+    --internal) upload=true internal=true ;;
     ios|mac) targets+=("$arg") ;;
-    *) sed -n '2,13p' "${BASH_SOURCE[0]}"; exit 2 ;;
+    *) sed -n '2,16p' "${BASH_SOURCE[0]}"; exit 2 ;;
   esac
 done
 [[ ${#targets[@]} -gt 0 ]] || targets=(ios mac)
@@ -49,6 +54,7 @@ cat > "$out/ExportOptions.plist" <<PLIST
   <key>signingStyle</key><string>automatic</string>
   <key>manageAppVersionAndBuildNumber</key><false/>
   <key>uploadSymbols</key><true/>
+  <key>testFlightInternalTestingOnly</key><$internal/>
 </dict>
 </plist>
 PLIST

@@ -27,6 +27,25 @@ scripts/release.sh --upload        # and upload to App Store Connect
 Every build gets the time as its number; the `VERSION` file is the
 version people see. Raise it for each release that goes to review.
 
+## Private beta (TestFlight, no review)
+
+```
+scripts/release.sh --internal      # upload for internal testing only
+```
+
+TestFlight's internal testing needs no Beta App Review: builds reach testers
+as soon as App Store Connect has processed them. Internal testers are members
+of the App Store Connect team (up to 100), added under Users and Access with
+any role. `--internal` marks the builds internal-only, so they can never go to
+external testers or the App Store by mistake; external testing would need a
+review, and an App Store release needs a build uploaded with `--upload`.
+
+Once, in App Store Connect > TestFlight: create an internal group (such as
+*Beta*), add the testers, and turn on *Automatically distribute builds*, so
+each `--internal` upload reaches them without another step. The export
+compliance question does not come up: the app declares
+`ITSAppUsesNonExemptEncryption` NO.
+
 ## Answers for App Store Connect
 
 **App Privacy.** Data collection: *No, we do not collect data from this app.*
