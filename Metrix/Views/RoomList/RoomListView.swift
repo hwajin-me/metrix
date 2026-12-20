@@ -134,28 +134,8 @@ struct RoomListView: View {
                 }
             }
 
-            Section {
-                // One view for each element: with a number that varies, the
-                // list makes every row to learn how many there are.
-                ForEach(rows) { row in
-                    unpinnedRow(row, folded: row.isChild ? [] : folded[row.id] ?? [], space: spaces.space(of: row.room))
-                }
-                if rows.count < allRows.count {
-                    // Drawn as the list nears its end: the next rooms join it.
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(maxWidth: .infinity)
-                        .listRowSeparator(.hidden)
-                        .onAppear { rowLimit = rows.count + RoomListSections.windowStep }
-                }
-            } header: {
-                if !invites.isEmpty || !pinned.isEmpty {
-                    Text("Rooms")
-                }
-            }
-            #if os(iOS)
-            .listSectionSeparator(.hidden)
-            #endif
+            roomsSection(rows: rows, total: allRows.count, folded: folded, spaces: spaces,
+                         titled: !invites.isEmpty || !pinned.isEmpty)
         }
         .overlay {
             if matrixService.rooms.isEmpty {
@@ -248,6 +228,34 @@ struct RoomListView: View {
         GlassEffectContainer {
             VStack(spacing: 0) { statusNotices }
         }
+    }
+
+    /// The rooms not pinned. Its own view: Xcode 26 cannot type-check the
+    /// whole list in time.
+    private func roomsSection(rows: [RoomListSections.Row], total: Int, folded: [String: [RoomSummary]], spaces: SpaceMarks,
+                              titled: Bool) -> some View {
+        Section {
+            // One view for each element: with a number that varies, the
+            // list makes every row to learn how many there are.
+            ForEach(rows) { row in
+                unpinnedRow(row, folded: row.isChild ? [] : folded[row.id] ?? [], space: spaces.space(of: row.room))
+            }
+            if rows.count < total {
+                // Drawn as the list nears its end: the next rooms join it.
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                    .listRowSeparator(.hidden)
+                    .onAppear { rowLimit = rows.count + RoomListSections.windowStep }
+            }
+        } header: {
+            if titled {
+                Text("Rooms")
+            }
+        }
+        #if os(iOS)
+        .listSectionSeparator(.hidden)
+        #endif
     }
 
     @ViewBuilder
