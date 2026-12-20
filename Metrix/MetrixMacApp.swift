@@ -88,9 +88,15 @@ struct MetrixMacApp: App {
             }
             CommandGroup(after: .help) {
                 Divider()
-                Button(appActions.demo == nil ? "Try the Demo" : "Exit Demo", systemImage: "sparkles") {
+                Button {
                     if appActions.demo == nil { appActions.startDemo() } else { appActions.endDemo() }
                     MainWindow.show { openWindow(id: "main") }
+                } label: {
+                    Label {
+                        appActions.demo == nil ? Text("Try the Demo") : Text("Exit Demo")
+                    } icon: {
+                        Image(systemName: "sparkles")
+                    }
                 }
             }
         }

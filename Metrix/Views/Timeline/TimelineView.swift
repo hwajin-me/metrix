@@ -341,15 +341,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             }
             .onDrop(
                 of: ComposeViewModel.dropTypes,
-                isTargeted: Binding(
-                    get: { isTimelineDropTargeted },
-                    set: { targeted in
-                        guard !readOnly else { return }
-                        withAnimation(.easeOut(duration: 0.15)) {
-                            isTimelineDropTargeted = targeted
-                        }
-                    }
-                )
+                isTargeted: dropTargeting
             ) { providers in
                 guard !readOnly else { return false }
                 guard !providers.isEmpty else { return false }
@@ -545,10 +537,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 }
             }
         }
-        .alert("Delete Message", isPresented: Binding(
-            get: { messageToDelete != nil },
-            set: { if !$0 { messageToDelete = nil } }
-        )) {
+        .alert("Delete Message", isPresented: isDeleteAlertShown) {
             Button("Delete", role: .destructive) {
                 if let message = messageToDelete {
                     Task { await viewModel.redact(messageId: message.eventID, reason: nil) }
@@ -573,6 +562,27 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             ReportContentSheet(message: message, roomId: roomId)
         }
         .focusedValue(\.editLastMessage, editLastMessageAction)
+    }
+
+    // Kept out of `body`, which Xcode 26 cannot type-check in time with
+    // them inline.
+    private var isDeleteAlertShown: Binding<Bool> {
+        Binding(
+            get: { messageToDelete != nil },
+            set: { if !$0 { messageToDelete = nil } }
+        )
+    }
+
+    private var dropTargeting: Binding<Bool> {
+        Binding(
+            get: { isTimelineDropTargeted },
+            set: { targeted in
+                guard !readOnly else { return }
+                withAnimation(.easeOut(duration: 0.15)) {
+                    isTimelineDropTargeted = targeted
+                }
+            }
+        )
     }
 
     // MARK: - Message List
