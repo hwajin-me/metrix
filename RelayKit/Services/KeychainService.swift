@@ -39,18 +39,17 @@ nonisolated enum KeychainService: Sendable {
     /// When the session and the store key can be read. Both classes are
     /// `ThisDeviceOnly`: excluded from backups, never moved to another device.
     ///
-    /// On the Mac, only while it is unlocked. On iPhone and iPad, from the
-    /// first unlock after a restart: the notification service extension must
-    /// decrypt a message that arrives while the device is locked. Before that
-    /// first unlock nothing is readable, and a user who wants no message text
-    /// on a locked screen turns previews off, which stops the extension from
-    /// opening the session at all.
+    /// From the first unlock after a restart, on every platform. Sync goes
+    /// on while the screen is locked, and the server's single-use refresh
+    /// token is replaced then too: a Keychain that refused the new one would
+    /// leave only the spent one, and the next launch signed out. On iPhone
+    /// and iPad the notification service extension also decrypts messages
+    /// that arrive while the device is locked. Before that first unlock
+    /// nothing is readable, and a user who wants no message text on a locked
+    /// screen turns previews off, which stops the extension from opening the
+    /// session at all.
     private static var accessibility: CFString {
-        #if os(iOS)
         kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        #else
-        kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        #endif
     }
 
     // MARK: - Local store encryption key
@@ -211,9 +210,8 @@ nonisolated enum KeychainService: Sendable {
 
     /// Saves session data to the keychain, replacing any previously stored value.
     ///
-    /// The item is written with the ``accessibility`` class: on the Mac it is
-    /// readable only while unlocked, and in every case it is excluded from
-    /// backups and never migrates to another machine. A Matrix session token grants full account access, so it
+    /// The item is written with the ``accessibility`` class: excluded from
+    /// backups and never migrated to another machine. A Matrix session token grants full account access, so it
     /// should not survive a restore onto hardware the user no longer controls.
     ///
     /// - Parameter data: The encoded session data to persist.

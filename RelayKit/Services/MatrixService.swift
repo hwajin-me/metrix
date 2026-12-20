@@ -135,6 +135,7 @@ public final class MatrixService: MatrixServiceProtocol {
     private let media = MediaService()
     private let intentDonation = IntentDonationService()
     private let _activityLog = ActivityLog()
+    @ObservationIgnored private var keychainRetryObservers: [any NSObjectProtocol] = []
 
     public var activityLog: any ActivityLogProtocol { _activityLog }
 
@@ -147,6 +148,24 @@ public final class MatrixService: MatrixServiceProtocol {
         networkMonitor.activityLog = _activityLog
         roomListManager.activityLog = _activityLog
         media.errorReporter = errorReporter
+        // Tokens refreshed while the Keychain was out of reach are written
+        // as soon as the app is back in front.
+        #if os(macOS)
+        let activeName = NSApplication.didBecomeActiveNotification
+        #else
+        let activeName = UIApplication.didBecomeActiveNotification
+        #endif
+        #if os(macOS)
+        let leavingName = NSApplication.willResignActiveNotification
+        #else
+        let leavingName = UIApplication.willResignActiveNotification
+        #endif
+        // And again on leaving it, before the app may be quit or suspended.
+        keychainRetryObservers = [activeName, leavingName].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { () -> Void in self?.auth.saveUnsavedSession() }
+            }
+        }
         #if os(iOS)
         storeSuspension.client = { [weak self] in self?.client }
         storeSuspension.stopSync = { [weak self] in self?.syncManager.sleep() }
@@ -608,6 +627,22 @@ public final class MatrixService: MatrixServiceProtocol {
     /// Sync starts that failed in a row, for the wait before the next.
     private var syncFailures = 0
 
+    /// The rooms and messages kept on disk, while sync cannot start: what
+    /// was received stays readable until signing in again or going online.
+    private func showRoomsKeptOnDisk(of client: ClientProxy) async {
+        guard currentClient === client, roomListManager.roomListService == nil,
+              let service = await syncManager.roomListSource(client: client),
+              currentClient === client, roomListManager.roomListService == nil else { return }
+        do {
+            try await roomListManager.start(syncService: service)
+        } catch {
+            _activityLog.log(
+                category: .sync, severity: .warning, source: "MatrixService",
+                summary: "Rooms kept on disk could not be shown", detail: error.localizedDescription
+            )
+        }
+    }
+
     private func performSync(generation: UInt) async {
         guard let client = currentClient else { return }
 
@@ -692,8 +727,14 @@ public final class MatrixService: MatrixServiceProtocol {
                 observeVerificationController()
             }
             observeVerificationState(client: client)
-            if let syncService = syncManager.syncService {
-                try await roomListManager.start(syncService: syncService)
+            // Offline, the rooms kept on disk.
+            if let syncService = await syncManager.roomListSource(client: client) {
+                // Shown from disk after an earlier attempt: moved over.
+                if roomListManager.roomListService != nil {
+                    try await roomListManager.restart(syncService: syncService)
+                } else {
+                    try await roomListManager.start(syncService: syncService)
+                }
                 try checkStillSignedIn()
                 _activityLog.log(
                     category: .sync, severity: .info, source: "MatrixService",
@@ -734,8 +775,10 @@ public final class MatrixService: MatrixServiceProtocol {
             guard !NetworkErrorClassifier.isAuthenticationError(error) else {
                 await syncManager.stop()
                 errorReporter.report(.sessionExpired)
+                await showRoomsKeptOnDisk(of: client)
                 return
             }
+            await showRoomsKeptOnDisk(of: client)
             syncFailures += 1
             let wait = min(5 * (1 << min(syncFailures - 1, 4)), 60)
             try? await Task.sleep(for: .seconds(wait))

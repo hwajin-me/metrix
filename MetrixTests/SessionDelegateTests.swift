@@ -34,7 +34,7 @@ struct SessionDelegateTests {
     @Test("A refresh from a live client is saved")
     func liveClientSaves() {
         let writes = OSAllocatedUnfairLock(initialState: 0)
-        let delegate = KeychainSessionDelegate(write: { _ in writes.withLock { $0 += 1 } })
+        let delegate = KeychainSessionDelegate(write: { _ in writes.withLock { $0 += 1 }; return true }, read: { nil })
 
         delegate.saveSessionInKeychain(session: session)
 
@@ -44,7 +44,7 @@ struct SessionDelegateTests {
     @Test("After invalidation, a stale client's refresh never reaches the Keychain")
     func invalidatedClientWritesNothing() {
         let writes = OSAllocatedUnfairLock(initialState: 0)
-        let delegate = KeychainSessionDelegate(write: { _ in writes.withLock { $0 += 1 } })
+        let delegate = KeychainSessionDelegate(write: { _ in writes.withLock { $0 += 1 }; return true }, read: { nil })
 
         delegate.invalidate()
         delegate.saveSessionInKeychain(session: session)
@@ -60,7 +60,8 @@ struct SessionDelegateTests {
         let state = OSAllocatedUnfairLock(initialState: (invalidated: false, lateWrites: 0))
         let delegate = KeychainSessionDelegate(write: { _ in
             state.withLock { if $0.invalidated { $0.lateWrites += 1 } }
-        })
+            return true
+        }, read: { nil })
         let session = self.session
 
         await withTaskGroup(of: Void.self) { group in
@@ -74,5 +75,24 @@ struct SessionDelegateTests {
         }
 
         #expect(state.withLock { $0.lateWrites } == 0)
+    }
+
+    @Test("Tokens the Keychain refused are handed out and written again")
+    func refusedWriteIsKept() throws {
+        let accepts = OSAllocatedUnfairLock(initialState: false)
+        let writes = OSAllocatedUnfairLock(initialState: 0)
+        let delegate = KeychainSessionDelegate(write: { _ in
+            writes.withLock { $0 += 1 }
+            return accepts.withLock { $0 }
+        }, read: { nil })
+
+        delegate.saveSessionInKeychain(session: session)
+        // The SDK asks for the session it last saved, not the spent one.
+        #expect(try delegate.retrieveSessionFromKeychain(userId: "@me:example.org").accessToken == "access")
+
+        accepts.withLock { $0 = true }
+        delegate.saveUnsaved()
+        delegate.saveUnsaved()
+        #expect(writes.withLock { $0 } == 2)
     }
 }

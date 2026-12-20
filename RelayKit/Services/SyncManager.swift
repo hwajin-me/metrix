@@ -172,6 +172,27 @@ final class SyncManager {
     /// (e.g. `RoomListManager`) can obtain their own handles from it.
     private(set) var syncService: SyncService?
 
+    /// Built, never started, while sync cannot run: offline, the server out
+    /// of reach, or the session turned away. Its room list reads what is
+    /// kept on disk, so the rooms and their messages stay in view.
+    private var standbyService: SyncService?
+
+    /// The service whose room list to show: the running one, or else one
+    /// that only reads what is kept on disk.
+    func roomListSource(client: any ClientProxyProtocol) async -> SyncService? {
+        if let syncService { return syncService }
+        if let standbyService { return standbyService }
+        let session = stops
+        guard let service = try? await client.syncService()
+            .withRoomListTimelineLimit(limit: Self.messagesPerRoom)
+            .withOfflineMode()
+            .finish(),
+            session == stops else { return nil }
+        if let syncService { return syncService }
+        standbyService = service
+        return service
+    }
+
     /// Called when the sync service is rebuilt after a connectivity
     /// restoration. ``MatrixService`` sets this to re-wire
     /// ``RoomListManager`` to the new sync service.
@@ -353,6 +374,7 @@ final class SyncManager {
             await syncService.stop()
         }
         syncService = nil
+        standbyService = nil
         client = nil
         reconnectAttempt = 0
         onSyncServiceRestarted = nil
@@ -856,6 +878,7 @@ final class SyncManager {
             throw CancellationError()
         }
         syncService = service
+        standbyService = nil
     }
 
     /// Subscribes to the SDK sync service's state changes.

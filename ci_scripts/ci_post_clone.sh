@@ -3,18 +3,18 @@ set -eu
 # Xcode Cloud shows only the exit code: say where it stopped.
 TRAPZERR() { echo "ci_post_clone.sh: command failed near line ${funcfiletrace[1]##*:}" >&2 }
 cd "${CI_PRIMARY_REPOSITORY_PATH:?Missing checkout path}"
-# Each command in the build log, so a failure shows where it was.
-set -x
 echo "ci_post_clone.sh: in $PWD, zsh $ZSH_VERSION, $(sw_vers -productVersion 2>/dev/null || echo 'macOS ?')"
-: "${CI_TEAM_ID:?Missing Xcode Cloud team}"
-[[ "$CI_TEAM_ID" =~ ^[A-Za-z0-9]+$ ]] || {
-  echo 'CI_TEAM_ID is not a team identifier' >&2
-  exit 1
-}
+# CI_TEAM_ID holds App Store Connect's team UUID, not the ten-character
+# Developer team ID that DEVELOPMENT_TEAM takes. A workflow variable,
+# DEVELOPMENT_TEAM_ID, names it; without one Xcode Cloud signs with its own.
+team="${DEVELOPMENT_TEAM_ID:-${CI_TEAM_ID:-}}"
 if [[ -e Secrets.xcconfig ]]; then
   echo 'Keeping existing Secrets.xcconfig'
+elif [[ "$team" =~ ^[A-Z0-9]{10}$ ]]; then
+  sed "s/your_team_id_here/$team/" Secrets.xcconfig.example > Secrets.xcconfig
 else
-  sed "s/your_team_id_here/$CI_TEAM_ID/" Secrets.xcconfig.example > Secrets.xcconfig
+  echo 'ci_post_clone.sh: no Developer team ID; leaving DEVELOPMENT_TEAM to Xcode Cloud'
+  grep -v '^DEVELOPMENT_TEAM' Secrets.xcconfig.example > Secrets.xcconfig || true
 fi
 
 # The local release script passes these values to xcodebuild. Cloud invokes

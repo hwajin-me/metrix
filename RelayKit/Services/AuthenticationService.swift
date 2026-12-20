@@ -303,6 +303,11 @@ final class AuthenticationService {
     /// - Throws: ``KeychainUnavailableError`` when the Keychain will not supply
     ///   the store key. There is no unencrypted fallback: a store anyone with
     ///   the disk could read is the one outcome worse than not starting.
+    /// Writes refreshed tokens the Keychain refused before.
+    func saveUnsavedSession() {
+        sessionDelegate.saveUnsaved()
+    }
+
     func makeBuilder() throws -> ClientBuilderProxy {
         guard let key = storeKey() else {
             activityLog?.log(
@@ -314,8 +319,10 @@ final class AuthenticationService {
 
         // Invalidate the previous delegate so any lingering SDK callbacks
         // from an old client are silently dropped.
+        sessionDelegate.saveUnsaved()
+        let unsaved = sessionDelegate.unsaved
         sessionDelegate.invalidate()
-        sessionDelegate = KeychainSessionDelegate()
+        sessionDelegate = KeychainSessionDelegate(carrying: unsaved)
         sessionDelegate.activityLog = activityLog
 
         let builder = ClientBuilderProxy()
@@ -369,7 +376,10 @@ final class AuthenticationService {
     /// cache-only state. See ``RestoreOutcome``.
     func restoreSession() async -> RestoreOutcome {
         let data: Data
-        switch KeychainService.lookUpSession() {
+        // Tokens this process was issued and the Keychain refused: the saved
+        // ones were spent getting them.
+        sessionDelegate.saveUnsaved()
+        switch sessionDelegate.unsaved.map({ KeychainService.Lookup.found($0.data) }) ?? KeychainService.lookUpSession() {
         case .found(let saved):
             data = saved
         case .notFound:
@@ -416,21 +426,6 @@ final class AuthenticationService {
         }
         #endif
 
-        // If the radio is off, don't even try `buildClient()` — well-known
-        // discovery would just fail. Skip straight to offline-restore so
-        // the user sees their cached data instead of the login screen.
-        guard networkMonitor.isConnected else {
-            activityLog?.log(
-                category: .auth, severity: .info, source: "AuthenticationService",
-                summary: "Restoring session offline",
-                metadata: ["userId": stored.userId]
-            )
-            return .offlineWithSavedSession(
-                userId: stored.userId,
-                homeserverUrl: stored.homeserverUrl
-            )
-        }
-
         // Data on disk with no key to open it. Checked before building,
         // because building would mint a fresh key and then fail deep inside
         // the SDK with a message about SQLite that means nothing to anyone.
@@ -465,8 +460,14 @@ final class AuthenticationService {
                 metadata: ["userId": stored.userId]
             )
 
-            let client = try await makeBuilder()
-                .serverNameOrHomeserverUrl(stored.homeserverUrl)
+            // The homeserver and sync version the session already knows:
+            // nothing to discover, so the client opens without a network,
+            // and the rooms and messages kept on disk show while offline.
+            // A session saved with only a server name is looked up as before.
+            let hasURL = URL(string: stored.homeserverUrl)?.scheme != nil
+            let client = try await (hasURL
+                ? makeBuilder().homeserverUrl(stored.homeserverUrl).slidingSyncVersionBuilder(.native)
+                : makeBuilder().serverNameOrHomeserverUrl(stored.homeserverUrl))
                 .buildClient()
 
             let session = Session(
@@ -793,14 +794,39 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
     /// flag, a refresh from the old client could pass the check, then land
     /// after the new session was saved — storing revoked tokens, and signing
     /// the user out on the next launch.
-    private let validity = Mutex(true)
+    private let state = Mutex(State())
+
+    private struct State {
+        var isValid = true
+        /// Tokens the server issued that the Keychain has not taken yet. The
+        /// server has already spent the ones before them: they are kept, given
+        /// to the SDK when it asks, and written again until one write holds.
+        var unsaved: Data?
+        /// What the Keychain held when it refused them. Changed since, it was
+        /// written by another process, such as the notification service
+        /// extension, with newer tokens still: those are kept instead.
+        var refusedOver: Data?
+    }
 
     /// Where refreshed sessions are written. The Keychain in the app; a probe
     /// in tests, which must never touch the live session.
-    private let write: @Sendable (Data) -> Void
+    private let write: @Sendable (Data) -> Bool
+    private let read: @Sendable () -> Data?
 
-    init(write: @escaping @Sendable (Data) -> Void = { _ = KeychainService.save($0) }) {
+    init(
+        write: @escaping @Sendable (Data) -> Bool = { KeychainService.save($0) },
+        read: @escaping @Sendable () -> Data? = { KeychainService.load() },
+        carrying unsaved: (data: Data, over: Data?)? = nil
+    ) {
         self.write = write
+        self.read = read
+        if let unsaved { state.withLock { $0.unsaved = unsaved.data; $0.refusedOver = unsaved.over } }
+    }
+
+    /// Tokens still to be written, and what the Keychain held when they were
+    /// refused, for the delegate of the next client.
+    var unsaved: (data: Data, over: Data?)? {
+        state.withLock { state in state.unsaved.map { ($0, state.refusedOver) } }
     }
 
     /// Activity log reference for reporting keychain operations.
@@ -812,11 +838,25 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
 
     /// Marks this delegate as invalid so all future callbacks are ignored.
     func invalidate() {
-        validity.withLock { $0 = false }
+        state.withLock { $0 = State(isValid: false) }
+    }
+
+    /// Writes tokens the Keychain refused before, if any.
+    func saveUnsaved() {
+        let write = self.write, read = self.read
+        state.withLock { state in
+            guard state.isValid, let data = state.unsaved else { return }
+            if read() != state.refusedOver {
+                state.unsaved = nil
+            } else if write(data) {
+                state.unsaved = nil
+            }
+        }
     }
 
     func retrieveSessionFromKeychain(userId: String) throws -> Session {
-        guard validity.withLock({ $0 }) else {
+        let (isValid, unsaved) = state.withLock { ($0.isValid, $0.unsaved) }
+        guard isValid else {
             Task { @MainActor [activityLog] in
                 activityLog?.log(
                     category: .auth, severity: .debug, source: "KeychainSessionDelegate",
@@ -825,7 +865,8 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
             }
             throw KeychainSessionError.sessionNotFound
         }
-        guard let data = KeychainService.load() else {
+        // The newest tokens, when the Keychain has not taken them yet.
+        guard let data = unsaved ?? KeychainService.load() else {
             Task { @MainActor [activityLog] in
                 activityLog?.log(
                     category: .auth, severity: .warning, source: "KeychainSessionDelegate",
@@ -877,15 +918,20 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
             // Checked and written under one lock, so invalidate() cannot slip
             // between them.
             let write = self.write
-            let saved = validity.withLock { isValid -> Bool in
-                guard isValid else { return false }
-                write(data)
-                return true
+            let outcome = state.withLock { state -> String in
+                guard state.isValid else { return "Stale session save callback ignored" }
+                if write(data) {
+                    state.unsaved = nil
+                    return "Token refresh saved to keychain"
+                }
+                if state.unsaved == nil { state.refusedOver = read() }
+                state.unsaved = data
+                return "Keychain refused the refreshed session — kept to write again"
             }
             Task { @MainActor [activityLog] in
                 activityLog?.log(
                     category: .auth, severity: .debug, source: "KeychainSessionDelegate",
-                    summary: saved ? "Token refresh saved to keychain" : "Stale session save callback ignored"
+                    summary: outcome
                 )
             }
         } else {
