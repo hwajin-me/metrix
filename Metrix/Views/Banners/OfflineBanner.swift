@@ -48,8 +48,14 @@ struct OfflineBanner: View {
         !matrixService.isNetworkConnected
     }
 
+    /// A reconnect under way is not a server found down.
+    private var isReconnecting: Bool {
+        !isNetworkOffline && matrixService.isReconnecting
+    }
+
     private var titleText: String {
-        isNetworkOffline ? "Network Offline" : "Server Unreachable"
+        if isNetworkOffline { return "Network Offline" }
+        return isReconnecting ? "Reconnecting\u{2026}" : "Server Unreachable"
     }
 
     /// Status icon. For "Network Offline" we use the standard
@@ -63,6 +69,10 @@ struct OfflineBanner: View {
             Image(systemName: "wifi.slash")
                 .font(.system(size: size))
                 .foregroundStyle(.secondary)
+        } else if isReconnecting {
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: size, height: size)
         } else {
             Image(systemName: "xserve")
                 .font(.system(size: size))
@@ -104,7 +114,7 @@ struct OfflineBanner: View {
     @ViewBuilder
     private var retryButton: some View {
         if !isNetworkOffline {
-            Button(retrying ? "Retrying…" : "Retry", systemImage: "arrow.clockwise") {
+            Button(retrying || isReconnecting ? "Retrying…" : "Retry", systemImage: "arrow.clockwise") {
                 retrying = true
                 matrixService.startSyncIfNeeded()
             }
@@ -112,7 +122,7 @@ struct OfflineBanner: View {
             .buttonStyle(.bordered)
             .buttonBorderShape(.capsule)
             .controlSize(PlatformActions.noticeControlSize)
-            .disabled(retrying)
+            .disabled(retrying || isReconnecting)
             .fixedSize()
             .accessibilityIdentifier("offline.retry")
         }

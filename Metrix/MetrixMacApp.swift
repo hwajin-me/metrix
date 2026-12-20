@@ -285,7 +285,7 @@ struct MetrixMacApp: App {
         content.body = "Open the room to join."
         content.sound = room.isDirect ? nil : .default
         content.threadIdentifier = room.id
-        content.userInfo = ["roomId": room.id]
+        content.userInfo = ["roomId": room.id, "userId": matrixService.userId() ?? ""]
         content.categoryIdentifier = NotificationDelegate.roomMessageCategoryIdentifier
         content.interruptionLevel = isWatching ? .passive : .timeSensitive
         let request = UNNotificationRequest(
@@ -337,7 +337,7 @@ struct MetrixMacApp: App {
         content.body = banner.body
         content.sound = .default
         content.threadIdentifier = event.roomId
-        content.userInfo = ["roomId": event.roomId]
+        content.userInfo = ["roomId": event.roomId, "userId": matrixService.userId() ?? ""]
         content.categoryIdentifier = NotificationDelegate.roomMessageCategoryIdentifier
 
         // Suppress the banner when the user is actively viewing this room,
@@ -662,6 +662,10 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         }
 
         if content.categoryIdentifier == Self.roomMessageCategoryIdentifier {
+            // A banner left from an account signed out since opens nothing here.
+            let owner = content.userInfo["userId"] as? String ?? ""
+            let currentUser = await MainActor.run { matrixService?.userId() }
+            guard owner.isEmpty || owner == currentUser else { return }
             let roomId = content.userInfo["roomId"] as? String
 
             // Typed into the banner: sent without bringing the window up.

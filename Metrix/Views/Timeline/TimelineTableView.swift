@@ -230,9 +230,9 @@ final class TimelineTableViewController: NSViewController {
         var onPaginateForward: () -> Void = {}
         var onMessageAppeared: (MessageRow) -> Void = { _ in }
         var onSwipeReply: (MessageRow) -> Void = { _ in }
-        var makeRowView: (MessageRow, _ isNewlyAppended: Bool, _ swipeOffset: CGFloat, _ swipeIsLocked: Bool) -> TimelineRowView = { _, _, _, _ in
-            fatalError("makeRowView not configured")
-        }
+        /// Nil until the SwiftUI side has set it; rows asked for before then
+        /// are left empty, not a crash.
+        var makeRowView: ((MessageRow, _ isNewlyAppended: Bool, _ swipeOffset: CGFloat, _ swipeIsLocked: Bool) -> TimelineRowView)?
     }
 
     // MARK: - Properties
@@ -552,14 +552,15 @@ final class TimelineTableViewController: NSViewController {
         dataSource = .init(tableView: tableView) { [weak self] tableView, _, _, identifier in
             // By its ID: while rows are inserted, the table's numbers are not
             // those of `rows` yet.
-            guard let self, let messageIndex = self.rows.index(for: identifier) else { return NSView() }
+            guard let self, let messageIndex = self.rows.index(for: identifier),
+                  let makeRowView = self.callbacks.makeRowView else { return NSView() }
 
             let messageRow = self.rows[messageIndex]
             let isNew = self.newlyAppendedMessageIDs.contains(messageRow.id)
             if isNew { self.consumeNewlyAppended(messageRow.id) }
             let swipeOffset: CGFloat = self.swipeState.swipingMessageId == messageRow.id ? self.swipeState.offset : 0
             let swipeIsLocked = self.swipeState.swipingMessageId == messageRow.id && self.swipeState.isLocked
-            let rowView = self.callbacks.makeRowView(messageRow, isNew, swipeOffset, swipeIsLocked)
+            let rowView = makeRowView(messageRow, isNew, swipeOffset, swipeIsLocked)
             let reuseID = NSUserInterfaceItemIdentifier(messageRow.message.isSystemEvent ? "system" : "message")
 
             let hostView: NSHostingView<TimelineRowView>
@@ -1402,6 +1403,7 @@ extension TimelineTableViewController: NSTableViewDelegate {
 
         // 2. Fall back to the measurement host for rows without a cached
         //    value (initial load, pagination, first resize at a new width).
+        guard let makeRowView = callbacks.makeRowView else { return tableView.rowHeight }
         let measureState = Self.perfSignposter.beginInterval(
             "heightOfRow" as StaticString,
             "cache miss: \(messageRow.id.prefix(8))"
@@ -1413,7 +1415,7 @@ extension TimelineTableViewController: NSTableViewDelegate {
         // lines and under-measures the height, clipping the live (more-wrapped)
         // text's last line and the "edited" label.
         let rowView = AnyView(
-            callbacks.makeRowView(messageRow, false, 0, false)
+            makeRowView(messageRow, false, 0, false)
                 .frame(width: targetWidth)
         )
         if let host = measurementHost {

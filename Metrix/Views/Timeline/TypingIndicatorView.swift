@@ -100,7 +100,8 @@ struct BreathingColorBackground: View {
                 let breatheDuration = 3.0
                 let cycleDuration = breatheDuration * Double(colors.count)
                 let progress = (elapsed.truncatingRemainder(dividingBy: cycleDuration)) / cycleDuration
-                let userIndex = min(Int(progress * Double(colors.count)), colors.count - 1)
+                // A clock set back makes the time negative; the index stays in range.
+                let userIndex = max(0, min(Int(max(0, progress) * Double(colors.count)), colors.count - 1))
                 let userProgress = (progress * Double(colors.count))
                     .truncatingRemainder(dividingBy: 1)
 
@@ -126,7 +127,7 @@ struct TypingBubble: View {
             let breatheDuration = 3.0
             let cycleDuration = breatheDuration * Double(max(colors.count, 1))
             let progress = (elapsed.truncatingRemainder(dividingBy: cycleDuration)) / cycleDuration
-            let userIndex = min(Int(progress * Double(max(colors.count, 1))), max(colors.count - 1, 0))
+            let userIndex = max(0, min(Int(max(0, progress) * Double(max(colors.count, 1))), max(colors.count - 1, 0)))
             let dotColor = colors.isEmpty ? Color.secondary : colors[userIndex]
 
             HStack(spacing: 5) {

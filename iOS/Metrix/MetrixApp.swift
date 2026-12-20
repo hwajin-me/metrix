@@ -131,6 +131,10 @@ struct MetrixApp: App {
                 .onChange(of: appLock.isLocked || (requireAuthentication && scenePhase != .active), initial: true) { _, cover in
                     if cover { appLockWindows.show(appLock) } else { appLockWindows.hide() }
                 }
+                // A window opened while locked is covered as well.
+                .onReceive(NotificationCenter.default.publisher(for: UIScene.willEnterForegroundNotification)) { _ in
+                    if appLock.isLocked || requireAuthentication { appLockWindows.show(appLock) }
+                }
                 .task { await appLock.unlock() }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
@@ -202,8 +206,9 @@ struct MetrixApp: App {
                 }
                 // With previews turned off, the system's share suggestions
                 // must not learn conversation names either.
-                .onChange(of: notificationPreview, initial: true) {
-                    matrixService.allowsShareSuggestions = notificationPreview != .nothing
+                .onChange(of: [notificationPreview.rawValue, String(requireAuthentication)], initial: true) {
+                    // Nor while the app is locked: the share sheet shows them to anyone holding the phone.
+                    matrixService.allowsShareSuggestions = notificationPreview != .nothing && !requireAuthentication
                     // The notification service extension writes the banners
                     // of pushed messages, under the same setting.
                     UserDefaults(suiteName: AppGroup.identifier)?

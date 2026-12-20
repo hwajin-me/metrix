@@ -295,10 +295,8 @@ struct InspectorGeneralTab: View {
     /// canonical alias (human-readable) and falling back to the room ID.
     private func matrixToURL(for details: RoomDetails) -> URL {
         let identifier = details.canonicalAlias ?? details.id
-        let encoded = identifier.addingPercentEncoding(
-            withAllowedCharacters: .urlFragmentAllowed
-        )!
-        return URL(string: "https://matrix.to/#/\(encoded)")!
+        let encoded = identifier.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? ""
+        return URL(string: "https://matrix.to/#/\(encoded)") ?? URL(string: "https://matrix.to/")!
     }
 
     // MARK: - Edit Mode

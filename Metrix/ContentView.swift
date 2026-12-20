@@ -43,6 +43,20 @@ struct ContentView: View {
 private struct AccountContent: View {
     @Environment(AppActions.self) private var actions: AppActions?
     @Environment(\.matrixService) private var matrixService
+    @Environment(\.scenePhase) private var scenePhase
+
+    private struct NearbyRun: Equatable {
+        let service: ObjectIdentifier
+        let isActive: Bool
+    }
+
+    private var isActive: Bool {
+        #if os(iOS)
+        scenePhase == .active
+        #else
+        true
+        #endif
+    }
 
     var body: some View {
         Group {
@@ -94,6 +108,12 @@ private struct AccountContent: View {
             case .keychainUnavailable:
                 KeychainUnavailableView()
             }
+        }
+        // Devices of the person nearby, signed in or not; on iOS only while
+        // in front, as the app closes its stores behind.
+        .task(id: NearbyRun(service: ObjectIdentifier(matrixService), isActive: isActive)) {
+            guard isActive else { return }
+            await NearbyDevices.shared.run(service: matrixService)
         }
     }
 }

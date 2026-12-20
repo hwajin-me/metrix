@@ -101,8 +101,28 @@ final class MessageTextContent: NSTextView {
         // Rendering already strips disallowed links; this catches any path that
         // adds one afterwards. Anything refused here would otherwise reach
         // NSWorkspace, which opens whatever macOS has a handler for.
-        guard let url = LinkPolicy.url(from: link), LinkPolicy.isOpenable(url) else { return }
+        // A Matrix link Metrix could not read goes nowhere: the system would hand it back.
+        guard let url = LinkPolicy.url(from: link), LinkPolicy.opensOutside(url) else { return }
+        if LinkPolicy.needsConfirmation(url, shownText: linkText(at: charIndex)) {
+            let alert = NSAlert()
+            alert.messageText = String(localized: "Open this link?")
+            alert.informativeText = String(localized: "The link opens \(url.absoluteString), not what its text shows.")
+            if url.scheme?.lowercased() == "magnet" {
+                alert.informativeText = String(localized: "This torrent link opens in another app: \(url.absoluteString)")
+            }
+            alert.addButton(withTitle: String(localized: "Open"))
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
         super.clicked(onLink: link, at: charIndex)
+    }
+
+    /// The words a link is written on.
+    private func linkText(at index: Int) -> String {
+        guard let storage = textStorage, index < storage.length else { return "" }
+        var range = NSRange(location: 0, length: 0)
+        guard storage.attribute(.link, at: index, effectiveRange: &range) != nil else { return "" }
+        return (storage.string as NSString).substring(with: range)
     }
 
     override func setFrameSize(_ newSize: NSSize) {

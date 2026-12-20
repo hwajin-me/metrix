@@ -30,6 +30,8 @@ struct SettingsBehaviorTab: View {
     var body: some View {
         Form {
             SettingsSyncSection()
+            DeviceApprovalSection()
+            NearbyDevicesSection()
 
             Section("Privacy") {
                 Toggle("Send Read Receipts", isOn: $sendReadReceipts)

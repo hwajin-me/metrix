@@ -52,6 +52,12 @@
 	<string>Metrix can ask for Face ID before opening your conversations.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 the Metrix contributors. Portions copyright © 2026 Denis Florent Media Group SRL and the Relay contributors, licensed under Apache 2.0.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_metrix-nearby._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Metrix finds your other devices on this network to show new messages sooner, when you turn on Share with Nearby Devices.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Metrix reads your location only when you choose to send it.</string>
 	<key>NSMicrophoneUsageDescription</key>

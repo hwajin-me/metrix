@@ -34,6 +34,12 @@
 	<string>Metrix shows the names and photos of your contacts for conversations with their phone numbers, e-mail addresses or Matrix IDs. Contacts stay on this device.</string>
 	<key>NSLocationUsageDescription</key>
 	<string>Metrix reads your location only when you choose to send it.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_metrix-nearby._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Metrix finds your other devices on this network to show new messages sooner, when you turn on Share with Nearby Devices.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Metrix reads your location only when you choose to send it.</string>
 	<key>NSMicrophoneUsageDescription</key>

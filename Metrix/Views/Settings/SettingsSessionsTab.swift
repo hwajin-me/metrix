@@ -189,10 +189,10 @@ struct SettingsSessionsTab: View {
                 case .passwordRequired:
                     passwordRequest = request
                 case .webConfirmationRequired(let url):
-                    PlatformActions.open(url)
+                    PlatformActions.openWebPage(url)
                     webRequest = request
                 case .managedElsewhere(let url):
-                    if let url = URL(string: url) { PlatformActions.open(url) }
+                    if let url = URL(string: url) { PlatformActions.openWebPage(url) }
                 }
             } catch {
                 errorReporter.report(.sessionsFailed(error.readableDescription))

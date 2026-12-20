@@ -48,6 +48,13 @@ enum PlatformActions {
         #endif
     }
 
+    /// Opens a page a server or a message named, in the browser; anything but
+    /// a web address is not opened, as another app could act on it unseen.
+    static func openWebPage(_ url: URL) {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return }
+        open(url)
+    }
+
     /// Hands a URL to the system, which opens it in the app registered for it.
     static func open(_ url: URL) {
         #if os(macOS)

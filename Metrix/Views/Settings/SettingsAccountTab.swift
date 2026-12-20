@@ -448,6 +448,7 @@ struct SignInAgainButton: View {
         }
             .accessibilityIdentifier("account.signInAgain")
             .disabled(accountID == nil)
+            .help(accountID == nil ? String(localized: "Your account is still loading.") : "")
             .alert("Sign in again?", isPresented: $confirming) {
                 Button("Cancel", role: .cancel) {}
                 Button("Log Out and Sign In Again", role: .destructive) {

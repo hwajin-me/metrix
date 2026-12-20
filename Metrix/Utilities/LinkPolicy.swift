@@ -50,6 +50,31 @@ enum LinkPolicy {
     }
 
     /// The link attribute's value as a URL, whichever form it was stored in.
+    /// Whether opening `url` needs a yes first: a torrent link, which starts
+    /// another app's download, or a link whose text names another site than
+    /// the one it opens — `<a href="https://evil.example">https://bank.example</a>`.
+    static func needsConfirmation(_ url: URL, shownText: String) -> Bool {
+        if url.scheme?.lowercased() == "magnet" { return true }
+        guard let shownHost = host(namedIn: shownText) else { return false }
+        return shownHost != normalizedHost(url.host)
+    }
+
+    /// The site a link's text names, if the text is an address.
+    static func host(namedIn text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains(" "), trimmed.contains(".") else { return nil }
+        let candidate = trimmed.contains("://") ? trimmed : "https://" + trimmed
+        guard let components = URLComponents(string: candidate), let host = components.host, host.contains(".") else { return nil }
+        return normalizedHost(host)
+    }
+
+    private static func normalizedHost(_ host: String?) -> String? {
+        guard var host = host?.lowercased() else { return nil }
+        if host.hasPrefix("www.") { host.removeFirst(4) }
+        if host.hasSuffix(".") { host.removeLast() }
+        return host
+    }
+
     static func url(from linkValue: Any) -> URL? {
         switch linkValue {
         case let url as URL: url

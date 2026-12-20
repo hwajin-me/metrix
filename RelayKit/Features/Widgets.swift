@@ -124,7 +124,8 @@ extension MatrixService {
             for (name, value) in content["data"] as? [String: Any] ?? [:] {
                 guard name.wholeMatch(of: /[A-Za-z0-9_]+/) != nil, value is String || value is NSNumber else { continue }
                 let text = "\(value)".addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-                url = url.replacing(try! Regex("\\$\(name)(?![A-Za-z0-9_])"), with: { _ in text }) // swiftlint:disable:this force_try
+                guard let pattern = try? Regex("\\$\(name)(?![A-Za-z0-9_])") else { continue }
+                url = url.replacing(pattern, with: { _ in text })
             }
             return RoomWidget(
                 id: key, name: content["name"] as? String ?? kind, type: kind, url: url, addedBy: sender, eventType: type

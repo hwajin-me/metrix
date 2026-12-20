@@ -34,6 +34,7 @@ class PreviewMatrixService: MatrixServiceProtocol {
     var isSyncing: Bool { false }
     var hasLoadedRooms: Bool = true
     var isNetworkConnected: Bool = true
+    var isReconnecting: Bool = false
     var isSessionVerified: Bool = true
     var hasCheckedVerificationState: Bool = true
     var pendingVerificationRequest: IncomingVerificationRequest?

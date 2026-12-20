@@ -126,7 +126,8 @@ struct SettingsEncryptionTab: View {
             }
             .disabled(isWorking)
         case .unknown:
-            EmptyView()
+            ProgressView()
+                .controlSize(.small)
         }
     }
 

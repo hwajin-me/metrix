@@ -178,6 +178,12 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// the homeserver itself is unreachable.
     var isNetworkConnected: Bool { get }
 
+    /// Whether a reconnect is under way right now: the session is being
+    /// restored, or the sync service rebuilt. While it is, the homeserver is
+    /// not known to be down, only not reached yet; the offline banner says so
+    /// rather than "unreachable".
+    var isReconnecting: Bool { get }
+
     /// Attempts to restore a previously saved session from the keychain.
     func restoreSession() async
 
@@ -1002,6 +1008,7 @@ private final class PlaceholderMatrixService: MatrixServiceProtocol {
     var isSyncing: Bool { false }
     var hasLoadedRooms: Bool = false
     var isNetworkConnected: Bool = true
+    var isReconnecting: Bool = false
     var isSessionVerified: Bool = false
     var hasCheckedVerificationState: Bool = false
     var pendingVerificationRequest: IncomingVerificationRequest?

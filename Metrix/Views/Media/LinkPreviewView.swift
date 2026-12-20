@@ -208,10 +208,10 @@ struct LinkPreviewView: View {
                 .strokeBorder(.quaternary, lineWidth: 0.5)
         )
         .contentShape(.rect(cornerRadius: 12))
-        .onTapGesture { PlatformActions.open(url) }
+        .onTapGesture { PlatformActions.openWebPage(url) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isLink)
-        .accessibilityAction { PlatformActions.open(url) }
+        .accessibilityAction { PlatformActions.openWebPage(url) }
     }
 
     @ViewBuilder

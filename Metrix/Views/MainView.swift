@@ -63,6 +63,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
     @State private var inspectorInitialTab: InspectorTab?
     @State private var isPreparingCall = false
     @State private var showCallConfirmation = false
+    @State private var pendingCallRoomId: String?
     /// Whether the call awaiting confirmation will publish video. Set by
     /// whichever of the two toolbar buttons was pressed.
     @State private var pendingCallIsVideo = true
@@ -236,6 +237,8 @@ struct MainView: View { // swiftlint:disable:this type_body_length
         }
         .onChange(of: selectedRoomId) { oldRoomId, newRoomId in
             persistedRoomId = newRoomId
+            // A question about calling the last room no longer applies.
+            showCallConfirmation = false
             // A thread belongs to its room, and so does what is listed.
             openThreadRootId = nil
             appActions.roomPanel = nil
@@ -252,6 +255,14 @@ struct MainView: View { // swiftlint:disable:this type_body_length
             guard !isShowing else { return }
             openThreadRootId = nil
             appActions.roomPanel = nil
+        }
+        .onChange(of: matrixService.rooms.map(\.id)) { old, new in
+            // A room left or lost elsewhere is no longer open here. Only one
+            // that was listed and went: a room just joined or made is not
+            // listed yet.
+            if let selectedRoomId, old.contains(selectedRoomId), !new.contains(selectedRoomId), !new.isEmpty {
+                self.selectedRoomId = nil
+            }
         }
         .onChange(of: matrixService.spaces.map(\.id)) {
             if let selectedSpaceId, !matrixService.spaces.contains(where: { $0.id == selectedSpaceId }) {
@@ -289,7 +300,8 @@ struct MainView: View { // swiftlint:disable:this type_body_length
             isPresented: $showCallConfirmation
         ) {
             Button(hasOngoingCall ? "Join" : "Call") {
-                if let roomId = selectedRoomId {
+                // The room the question was asked about, even if another was opened since.
+                if let roomId = pendingCallRoomId, roomId == selectedRoomId {
                     startCall(roomId: roomId, video: pendingCallIsVideo)
                 }
             }
@@ -612,6 +624,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
     ) -> some View {
         Button {
             pendingCallIsVideo = video
+            pendingCallRoomId = selectedRoomId
             showCallConfirmation = true
         } label: {
             if highlighted {
@@ -622,7 +635,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 Label(label, systemImage: systemImage)
             }
         }
-        .help(label)
+        .help(callManager.isBusy ? String(localized: "Finish the current call first") : label)
         .accessibilityLabel(label)
         .disabled(callManager.isBusy)
     }

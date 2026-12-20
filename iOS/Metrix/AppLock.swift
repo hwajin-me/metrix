@@ -81,9 +81,11 @@ final class AppLock {
 final class AppLockWindows {
     private var windows: [UIWindow] = []
 
+    /// Covers every window of the app, a new one opened while locked too.
     func show(_ appLock: AppLock) {
-        guard windows.isEmpty else { return }
-        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+        let covered = Set(windows.compactMap { $0.windowScene.map(ObjectIdentifier.init) })
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+        where !covered.contains(ObjectIdentifier(scene)) {
             let window = UIWindow(windowScene: scene)
             window.windowLevel = .alert + 1
             let host = UIHostingController(rootView: AppLockCover(appLock: appLock))

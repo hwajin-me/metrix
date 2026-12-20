@@ -318,7 +318,7 @@ final class RoomListManager {
     @concurrent private static func loadOwnMember(of room: Room) async {
         guard room.membership() == .joined, let known = try? await room.membersNoSync() else { return }
         let userId = room.ownUserId()
-        while let members = known.nextChunk(chunkSize: 200), !members.isEmpty {
+        while !Task.isCancelled, let members = known.nextChunk(chunkSize: 200), !members.isEmpty {
             if members.contains(where: { $0.userId == userId }) { return }
         }
         guard !Task.isCancelled else { return }
@@ -364,6 +364,9 @@ final class RoomListManager {
         // an immediate rebuild — the debounced scheduleResort() path
         // handles those once the room info and latest event are updated.
         var structurallyChanged = false
+        // An update at a place the list does not have: the SDK's list and this
+        // one differ, and every later update by position would hit the wrong room.
+        var isOutOfStep = false
         // The SDK represents a move as removal + insertion. Reuse the entry
         // within this ordered batch so its preview and notification baseline
         // do not disappear while the new room reference is being refreshed.
@@ -405,6 +408,8 @@ final class RoomListManager {
                 if i <= roomEntries.count {
                     roomEntries.insert(entry(for: value), at: i)
                     structurallyChanged = true
+                } else {
+                    isOutOfStep = true
                 }
             case .set(let index, let value):
                 // swiftlint:disable:next identifier_name
@@ -420,6 +425,8 @@ final class RoomListManager {
                         roomEntries[i] = entry(for: value)
                         structurallyChanged = true
                     }
+                } else {
+                    isOutOfStep = true
                 }
             case .remove(let index):
                 // swiftlint:disable:next identifier_name
@@ -427,6 +434,8 @@ final class RoomListManager {
                 if i < roomEntries.count {
                     remember(roomEntries.remove(at: i))
                     structurallyChanged = true
+                } else {
+                    isOutOfStep = true
                 }
             case .truncate(let length):
                 let len = Int(length)
@@ -442,6 +451,15 @@ final class RoomListManager {
                 // A same-size reset may be a move, including rooms with no timestamps.
                 if !roomEntries.lazy.map(\.id).elementsEqual(previousOrder) { structurallyChanged = true }
             }
+        }
+
+        if isOutOfStep, let entriesHandle {
+            // Setting the filter again has the SDK send the whole list anew.
+            activityLog?.log(
+                category: .roomList, severity: .warning, source: "RoomListManager",
+                summary: "Room list out of step with the SDK; asking for it again"
+            )
+            _ = entriesHandle.controller().setFilter(kind: .all(filters: [.nonLeft, .nonSpace]))
         }
 
         let entryCountAfter = roomEntries.count
@@ -797,16 +815,18 @@ private final class RoomEntry: Identifiable {
         if !isInitialFetch { hasReceivedLiveInfo = true }
 
         // Map SDK membership to RelayInterface type
-        switch info.membership {
-        case .invited: summary.membership = .invited
-        case .joined: summary.membership = .joined
-        case .left: summary.membership = .left
-        case .banned: summary.membership = .banned
-        case .knocked: summary.membership = .joined
+        let membership: RelayInterface.RoomMembership = switch info.membership {
+        case .invited: .invited
+        case .joined: .joined
+        case .left: .left
+        case .banned: .banned
+        case .knocked: .joined
         }
+        // Unchanged values are not set: each set redraws the row.
+        if summary.membership != membership { summary.membership = membership }
 
-        // Fetch inviter details for invited rooms
-        if info.membership == .invited {
+        // Fetch inviter details for invited rooms, once.
+        if info.membership == .invited, summary.inviterName == nil {
             Task { [weak self] in
                 guard let self else { return }
                 if let inviter = try? await self.room.inviter() {
@@ -818,11 +838,12 @@ private final class RoomEntry: Identifiable {
 
         // Map SDK notification mode to RelayInterface type
         if let sdkMode = info.cachedUserDefinedNotificationMode {
-            switch sdkMode {
-            case .allMessages: summary.notificationMode = .allMessages
-            case .mentionsAndKeywordsOnly: summary.notificationMode = .mentionsAndKeywordsOnly
-            case .mute: summary.notificationMode = .mute
+            let mode: RelayInterface.RoomNotificationMode = switch sdkMode {
+            case .allMessages: .allMessages
+            case .mentionsAndKeywordsOnly: .mentionsAndKeywordsOnly
+            case .mute: .mute
             }
+            if summary.notificationMode != mode { summary.notificationMode = mode }
         } else {
             if summary.notificationMode != nil { summary.notificationMode = nil }
         }
@@ -961,9 +982,10 @@ private final class RoomEntry: Identifiable {
         guard let eventInfo else { return }
 
         // On the first info fetch, just record the baseline.
-        // Two messages may carry the same millisecond: then who sent what
-        // tells them apart.
-        let eventKey = "\(eventInfo.senderId ?? "")|\(eventInfo.body ?? "")"
+        // Two messages may carry the same millisecond: then who sent them
+        // tells them apart. Not what they say: an edit keeps its message's
+        // time and sender, and is not a new message to announce.
+        let eventKey = eventInfo.senderId ?? ""
         let timing = RelayInterface.RoomNotificationTiming.classify(
             timestampMilliseconds: eventInfo.timestamp, sessionStarted: sessionStarted,
             hasEarlierEvent: hadEarlierEvent

@@ -259,7 +259,11 @@ extension NSAttributedString {
 /// Uses a lightweight scanner to tokenize HTML into tags and text segments,
 /// then maps the limited Matrix tag set directly to AppKit attributes. No
 /// external dependencies — just Swift string processing and AppKit types.
-private struct MatrixHTMLParser { // swiftlint:disable:this type_body_length
+private struct MatrixHTMLParser {
+    /// Lists and quotes nested deeper than this are indented no further, so a
+    /// message cannot push its text out of sight.
+    static let deepestIndent = 8
+ // swiftlint:disable:this type_body_length
 
     private let html: String
 
@@ -507,7 +511,7 @@ private struct MatrixHTMLParser { // swiftlint:disable:this type_body_length
                         let markerWidth = (marker as NSString)
                             .size(withAttributes: [.font: baseFont]).width
                         let basePad: CGFloat = 6.0
-                        let leadingPad: CGFloat = basePad + CGFloat(depth - 1) * 12.0
+                        let leadingPad: CGFloat = basePad + CGFloat(min(depth, Self.deepestIndent) - 1) * 12.0
                         let contentIndent = leadingPad + markerWidth
                         let paraStyle = NSMutableParagraphStyle()
                         paraStyle.firstLineHeadIndent = leadingPad
@@ -654,7 +658,7 @@ private struct MatrixHTMLParser { // swiftlint:disable:this type_body_length
                             length: result.length - deferred.startIndex
                         )
                         if range.length > 0 {
-                            let level = Int(String(tag.last!))!
+                            let level = max(1, Int(String(tag.last ?? "6")) ?? 6)
                             let scales: [CGFloat] = [1.5, 1.35, 1.2, 1.1, 1.05, 1.0]
                             let scale = scales[min(level - 1, scales.count - 1)]
                             let headingSize = MessageTextScale.baseFontSize * scale
@@ -691,7 +695,7 @@ private struct MatrixHTMLParser { // swiftlint:disable:this type_body_length
                                 let markerWidth = (sampleMarker as NSString)
                                     .size(withAttributes: [.font: baseFont]).width
                                 let basePad: CGFloat = 6.0
-                                let leadingPad = basePad + CGFloat(depth - 1) * 12.0
+                                let leadingPad = basePad + CGFloat(min(depth, Self.deepestIndent) - 1) * 12.0
                                 let contentIndent = leadingPad + markerWidth
                                 let style = NSMutableParagraphStyle()
                                 style.firstLineHeadIndent = leadingPad

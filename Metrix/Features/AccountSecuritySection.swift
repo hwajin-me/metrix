@@ -118,7 +118,7 @@ private struct DeleteAccountSheet: View {
                 pending = try await service.deleteAccount(password: password, confirmed: pending)
                 if let pending {
                     if wasPending { failure = "The server has not seen your confirmation yet." }
-                    PlatformActions.open(pending.page)
+                    PlatformActions.openWebPage(pending.page)
                     return
                 }
                 password = ""

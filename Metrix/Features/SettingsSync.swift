@@ -256,6 +256,8 @@ private struct SyncsSettings: ViewModifier {
             guard let service = matrixService as? MatrixService, let account = service.knownAccount() else { return }
             SettingsSync.shared.begin(account: KnownAccount(userId: account.userId, homeserver: account.homeserver))
         }
+        // Approves this account's new devices, and asks while this one is not.
+        .task { await DeviceApproval.shared.run(service: matrixService) }
     }
 }
 

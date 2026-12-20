@@ -46,7 +46,7 @@ nonisolated enum PinnedStyle: String, CaseIterable {
         case .one, .list: 1
         }
         // The Mac's sidebar can be narrower than any phone.
-        return max(1, min(wanted, Int(width / 56)))
+        return width.isFinite ? max(1, min(wanted, Int(width / 56))) : wanted
     }
 
     /// How many there are before the next page.

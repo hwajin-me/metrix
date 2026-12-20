@@ -48,16 +48,12 @@ struct WaveformView: View {
             let spacing: CGFloat = 2
             let barWidth = max(1, (geometry.size.width - spacing * CGFloat(count - 1)) / CGFloat(count))
 
-            HStack(alignment: .center, spacing: spacing) {
-                ForEach(Array(amplitudes.enumerated()), id: \.offset) { index, amplitude in
-                    let fraction = CGFloat(amplitude) / CGFloat(WaveformExtractor.maximumAmplitude)
-                    let height = max(minimumBarFraction, fraction) * geometry.size.height
-                    let isPlayed = Double(index) / Double(count) < progress
-
-                    Capsule()
-                        .fill(isPlayed ? playedColor : pendingColor)
-                        .frame(width: barWidth, height: height)
-                }
+            // One drawing, not a view per bar: it redraws on every tick of playback.
+            Canvas { context, size in
+                let played = Path { path in addBars(to: &path, in: size, barWidth: barWidth, spacing: spacing, count: count, played: true) }
+                let pending = Path { path in addBars(to: &path, in: size, barWidth: barWidth, spacing: spacing, count: count, played: false) }
+                context.fill(played, with: .color(playedColor))
+                context.fill(pending, with: .color(pendingColor))
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .contentShape(Rectangle())
@@ -79,6 +75,18 @@ struct WaveformView: View {
             @unknown default: break
             }
         }
-        .accessibilityValue("\(Int(progress * 100)) percent played")
+        .accessibilityValue("\(Int(progress.isFinite ? progress * 100 : 0)) percent played")
+    }
+
+    /// Adds the bars on one side of the playhead.
+    private func addBars(to path: inout Path, in size: CGSize, barWidth: CGFloat, spacing: CGFloat, count: Int, played: Bool) {
+        for (index, amplitude) in amplitudes.enumerated() where (Double(index) / Double(count) < progress) == played {
+            let fraction = CGFloat(amplitude) / CGFloat(WaveformExtractor.maximumAmplitude)
+            let height = max(minimumBarFraction, fraction) * size.height
+            let rect = CGRect(
+                x: CGFloat(index) * (barWidth + spacing), y: (size.height - height) / 2,
+                width: barWidth, height: height)
+            path.addRoundedRect(in: rect, cornerSize: CGSize(width: barWidth / 2, height: barWidth / 2))
+        }
     }
 }

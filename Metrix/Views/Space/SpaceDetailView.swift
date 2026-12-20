@@ -196,6 +196,8 @@ struct SpaceDetailView: View {
         }
     }
 
+    @ScaledMetric(relativeTo: .body) private var actionLabelHeight: CGFloat = 20
+
     private func actions(_ viewModel: any SpaceHierarchyViewModelProtocol) -> some View {
         // One glass, so the buttons blend as they come near.
         GlassEffectContainer(spacing: 10) {
@@ -205,20 +207,23 @@ struct SpaceDetailView: View {
                     if viewModel.canManageChildren {
                         Menu("Add", systemImage: "plus") { addActions }
                             .menuIndicator(.hidden)
-                            .fixedSize()
                     }
                     if path.isEmpty {
                         if let onOpenPanel {
                             Button("Settings", systemImage: "gearshape") { onOpenPanel(.general) }
                         }
-                        Menu("More", systemImage: "ellipsis") {
+                        Menu {
                             Button("Leave Space\u{2026}", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                                 leaveCurrentSpace()
                             }
+                        } label: {
+                            // As tall as the text buttons beside it: a menu takes
+                            // the height of its glyph unless its label is as tall.
+                            Image(systemName: "ellipsis")
+                                .frame(minHeight: actionLabelHeight)
+                                .accessibilityLabel("More")
                         }
-                        .labelStyle(.iconOnly)
                         .menuIndicator(.hidden)
-                        .fixedSize()
                     }
                 } else {
                     Button("Join", systemImage: "plus", action: joinCurrentSpace)

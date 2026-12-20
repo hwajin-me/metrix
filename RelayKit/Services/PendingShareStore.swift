@@ -113,9 +113,10 @@ public enum PendingShareStore: Sendable {
         // Clean up the shared files.
         guard let dir = pendingSharesDirectoryURL else { return }
         for filename in share.filenames {
-            let fileURL = dir.appending(path: filename)
+            guard let fileURL = fileURL(for: filename) else { continue }
             try? FileManager.default.removeItem(at: fileURL)
         }
+        _ = dir
     }
 
     /// The share the extension handed over last, if it is still waiting.
@@ -149,8 +150,12 @@ public enum PendingShareStore: Sendable {
     }
 
     /// Returns the full file URL for a pending share's file within the container.
+    /// Nil for a name that is not a plain file name: the manifest is shared
+    /// with another process, and nothing outside the folder may be reached.
     public static func fileURL(for filename: String) -> URL? {
-        pendingSharesDirectoryURL?.appending(path: filename)
+        let name = (filename as NSString).lastPathComponent
+        guard name == filename, !name.isEmpty, name != ".", name != "..", !name.contains("/") else { return nil }
+        return pendingSharesDirectoryURL?.appending(path: name)
     }
 
     /// The app and the share extension both rewrite the manifest; one at a

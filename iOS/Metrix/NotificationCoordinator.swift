@@ -149,7 +149,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         content.body = banner.body
         content.sound = .default
         content.threadIdentifier = event.roomId
-        content.userInfo = ["roomId": event.roomId]
+        content.userInfo = ["roomId": event.roomId, "userId": matrixService?.userId() ?? ""]
         content.categoryIdentifier = Self.roomMessageCategory
         if isWatching(event.roomId) { content.interruptionLevel = .passive }
 
@@ -178,7 +178,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         content.body = "Open the room to join."
         content.sound = room.isDirect ? nil : .default
         content.threadIdentifier = room.id
-        content.userInfo = ["roomId": room.id]
+        content.userInfo = ["roomId": room.id, "userId": matrixService.userId() ?? ""]
         content.categoryIdentifier = Self.roomMessageCategory
         content.interruptionLevel = watching ? .passive : .timeSensitive
 
@@ -236,7 +236,10 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     ) async {
         let content = response.notification.request.content
         let category = content.categoryIdentifier
-        let roomId = content.userInfo["roomId"] as? String
+        // A banner left from an account signed out since opens nothing here.
+        let owner = content.userInfo["userId"] as? String ?? ""
+        let isOwnAccount = owner.isEmpty || owner == matrixService?.userId()
+        let roomId = isOwnAccount ? content.userInfo["roomId"] as? String : nil
         let replyText = (response as? UNTextInputNotificationResponse)
             .flatMap { response.actionIdentifier == Self.replyAction ? $0.userText : nil }?
             .trimmingCharacters(in: .whitespacesAndNewlines)

@@ -79,12 +79,14 @@ final class RoomDirectorySearchProxy: RoomDirectorySearchProxyProtocol, @uncheck
                     if !_storage.isEmpty { _storage.removeFirst() }
                 case .popBack:
                     if !_storage.isEmpty { _storage.removeLast() }
+                // A place the list does not have is skipped, not a crash: the
+                // next search or reset brings the list back in step.
                 case .insert(let index, let value):
-                    _storage.insert(value, at: Int(index))
+                    if Int(index) <= _storage.count { _storage.insert(value, at: Int(index)) }
                 case .set(let index, let value):
-                    _storage[Int(index)] = value
+                    if Int(index) < _storage.count { _storage[Int(index)] = value }
                 case .remove(let index):
-                    _storage.remove(at: Int(index))
+                    if Int(index) < _storage.count { _storage.remove(at: Int(index)) }
                 case .truncate(let length):
                     _storage = Array(_storage.prefix(Int(length)))
                 case .reset(let values):

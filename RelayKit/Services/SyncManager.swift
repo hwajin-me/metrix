@@ -143,6 +143,31 @@ final class SyncManager {
         }
     }
 
+    /// Whether a reconnect is under way: a deferred session restore running,
+    /// or the sync service being rebuilt. ``syncState`` stays `.offline`
+    /// meanwhile, which alone reads as a homeserver that is down.
+    @ObservationIgnored private var _isReconnecting = false
+    private(set) var isReconnecting: Bool {
+        get {
+            access(keyPath: \.isReconnecting)
+            return _isReconnecting
+        }
+        set {
+            guard newValue != _isReconnecting else { return }
+            withMutation(keyPath: \.isReconnecting) {
+                _isReconnecting = newValue
+            }
+        }
+    }
+
+    private var isRestoring = false {
+        didSet { refreshReconnecting() }
+    }
+
+    private func refreshReconnecting() {
+        isReconnecting = phase == .rebuilding || isRestoring
+    }
+
     /// The underlying SDK sync service, exposed so that sub-services
     /// (e.g. `RoomListManager`) can obtain their own handles from it.
     private(set) var syncService: SyncService?
@@ -569,6 +594,8 @@ final class SyncManager {
                 category: .sync, severity: .info, source: "SyncManager",
                 summary: "Retrying deferred session restore"
             )
+            isRestoring = true
+            defer { isRestoring = false }
             await onPendingOnlineRestore?()
         }
     }
@@ -885,6 +912,7 @@ final class SyncManager {
     private func transitionPhase(to newPhase: LifecyclePhase) {
         let oldPhase = phase
         phase = newPhase
+        refreshReconnecting()
         if oldPhase != newPhase {
             activityLog.log(
                 category: .sync, severity: .debug, source: "SyncManager",
@@ -904,15 +932,24 @@ final class SyncManager {
         configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = 5
-        configuration.timeoutIntervalForResource = 7
+        configuration.timeoutIntervalForRequest = 8
+        configuration.timeoutIntervalForResource = 10
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
-        do {
-            let (_, response) = try await session.bytes(from: url.appending(path: "_matrix/client/versions"))
-            guard let http = response as? HTTPURLResponse else { return false }
-            return acceptsResponse(http.statusCode)
-        } catch { return false }
+        // Twice: the first request after a wake or a network change often
+        // fails on a cold connection to a server that is up.
+        for attempt in 0..<2 {
+            if attempt > 0 {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return false }
+            }
+            do {
+                let (_, response) = try await session.bytes(from: url.appending(path: "_matrix/client/versions"))
+                if let http = response as? HTTPURLResponse, acceptsResponse(http.statusCode) { return true }
+            } catch is CancellationError {
+                return false
+            } catch {}
+        }
+        return false
     }
 
     nonisolated static func acceptsResponse(_ status: Int) -> Bool {

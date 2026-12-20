@@ -41,6 +41,7 @@ public final class MatrixService: MatrixServiceProtocol {
     public var isSyncing: Bool { syncState == .syncing || syncState == .running }
     public var hasLoadedRooms: Bool { roomListManager.hasLoadedRooms }
     public var isNetworkConnected: Bool { networkMonitor.isConnected }
+    public var isReconnecting: Bool { syncManager.isReconnecting }
 
     public private(set) var isSessionVerified: Bool = false
     public private(set) var hasCheckedVerificationState: Bool = false
@@ -925,7 +926,7 @@ public final class MatrixService: MatrixServiceProtocol {
         // swiftlint:disable:next identifier_name
         let vm = TimelineViewModel(
             room: room, currentUserId: userId(),
-            unreadCount: Int(unreadCount),
+            unreadCount: Int(clamping: unreadCount),
             notificationKeywords: cachedNotificationKeywords,
             errorReporter: errorReporter,
             activityLog: _activityLog,
@@ -1829,12 +1830,28 @@ public final class MatrixService: MatrixServiceProtocol {
 
     // MARK: - Keyword Notification Settings
 
+    /// An address on the account's server. A server address that makes no
+    /// URL fails the one request, not the app.
+    static func endpoint(of client: any ClientProxyProtocol, _ path: String) throws -> URL {
+        let base = client.homeserver.hasSuffix("/") ? client.homeserver : client.homeserver + "/"
+        guard let url = URL(string: base + path) else { throw URLError(.badURL) }
+        return url
+    }
+
+    /// Text as one segment of a path: a keyword with a slash or a question
+    /// mark in it cannot reach another address with the account's token.
+    nonisolated static func pathSegment(_ text: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return text.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+    }
+
     public func getNotificationKeywords() async throws -> [String] {
         let client = try requireClient()
         let session = try client.session()
 
         var request = URLRequest(
-            url: URL(string: "\(client.homeserver)_matrix/client/v3/pushrules/global/")!
+            url: try Self.endpoint(of: client, "_matrix/client/v3/pushrules/global/")
         )
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
 
@@ -1887,8 +1904,7 @@ public final class MatrixService: MatrixServiceProtocol {
         let client = try requireClient()
         let session = try client.session()
 
-        let encodedKeyword = keyword.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? keyword
-        let url = URL(string: "\(client.homeserver)_matrix/client/v3/pushrules/global/content/\(encodedKeyword)")!
+        let url = try Self.endpoint(of: client, "_matrix/client/v3/pushrules/global/content/\(Self.pathSegment(keyword))")
         var request = URLRequest(url: url)
         request.httpMethod = "PUT"
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
@@ -1918,8 +1934,7 @@ public final class MatrixService: MatrixServiceProtocol {
         let client = try requireClient()
         let session = try client.session()
 
-        let encodedKeyword = keyword.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? keyword
-        let url = URL(string: "\(client.homeserver)_matrix/client/v3/pushrules/global/content/\(encodedKeyword)")!
+        let url = try Self.endpoint(of: client, "_matrix/client/v3/pushrules/global/content/\(Self.pathSegment(keyword))")
         var request = URLRequest(url: url)
         request.httpMethod = "DELETE"
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
@@ -2361,7 +2376,7 @@ public final class MatrixService: MatrixServiceProtocol {
         let currentDeviceId = client.deviceID
         let session = try client.session()
 
-        var request = URLRequest(url: URL(string: "\(client.homeserver)_matrix/client/v3/devices")!)
+        var request = URLRequest(url: try Self.endpoint(of: client, "_matrix/client/v3/devices"))
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
 
         let (data, _) = try await URLSession.withoutRedirects.data(for: request)

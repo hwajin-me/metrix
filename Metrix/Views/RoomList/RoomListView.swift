@@ -450,7 +450,8 @@ extension RoomListView {
     }
 
     private func leaveRoom(_ room: RoomSummary) {
-        if selectedRoomId == room.id {
+        let wasSelected = selectedRoomId == room.id
+        if wasSelected {
             selectedRoomId = nil
         }
         Task {
@@ -458,6 +459,8 @@ extension RoomListView {
                 try await matrixService.leaveRoom(id: room.id)
             } catch {
                 errorReporter.report(.roomLeaveFailed(error.readableDescription))
+                // Still a member: back to the conversation, unless another was opened.
+                if wasSelected, selectedRoomId == nil { selectedRoomId = room.id }
             }
         }
     }
@@ -466,12 +469,17 @@ extension RoomListView {
     /// Join button awaits this, so returning early would clear its spinner
     /// before the join finished.
     private func acceptInvite(_ invite: RoomSummary) async {
+        let before = selectedRoomId
         do {
             try await matrixService.acceptInvite(roomId: invite.id)
-            // Wait briefly for the room list to sync, then select the room.
-            try? await Task.sleep(for: .milliseconds(500))
-            if let joined = matrixService.rooms.first(where: { $0.id == invite.id }) {
-                selectedRoomId = joined.id
+            // Opens the room once the list has it, unless another was opened meanwhile.
+            for _ in 0..<50 {
+                guard selectedRoomId == before || selectedRoomId == invite.id else { return }
+                if matrixService.rooms.contains(where: { $0.id == invite.id && $0.membership == .joined }) {
+                    selectedRoomId = invite.id
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(200))
             }
         } catch {
             errorReporter.report(.roomJoinFailed(error.readableDescription))

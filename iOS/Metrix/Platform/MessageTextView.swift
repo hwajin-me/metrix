@@ -123,7 +123,25 @@ struct MessageTextView: UIViewRepresentable {
                 }
             }
             guard LinkPolicy.opensOutside(url) else { return nil }
-            return defaultAction
+            let shown = (textView.text as NSString?).map { text in
+                textItem.range.location + textItem.range.length <= text.length ? text.substring(with: textItem.range) : ""
+            } ?? ""
+            guard LinkPolicy.needsConfirmation(url, shownText: shown) else { return defaultAction }
+            return UIAction { [weak textView] _ in
+                let alert = UIAlertController(
+                    title: String(localized: "Open this link?"),
+                    message: url.scheme?.lowercased() == "magnet"
+                        ? String(localized: "This torrent link opens in another app: \(url.absoluteString)")
+                        : String(localized: "The link opens \(url.absoluteString), not what its text shows."),
+                    preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+                alert.addAction(UIAlertAction(title: String(localized: "Open"), style: .default) { _ in
+                    UIApplication.shared.open(url)
+                })
+                var presenter = textView?.window?.rootViewController
+                while let next = presenter?.presentedViewController { presenter = next }
+                presenter?.present(alert, animated: true)
+            }
         }
     }
 

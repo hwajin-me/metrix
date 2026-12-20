@@ -305,7 +305,7 @@ struct ComposeBar: View {
         .glassEffect(in: .rect(cornerRadius: 20))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Encoding voice message")
-        .accessibilityValue("\(Int(recorder.encodingProgress * 100)) percent")
+        .accessibilityValue("\(Int(recorder.encodingProgress.isFinite ? recorder.encodingProgress * 100 : 0)) percent")
     }
 
     /// Replaces the whole compose row while a voice message is being recorded.

@@ -216,18 +216,29 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         isLoading = true
         do {
             try await setupTimeline(focus: .thread(rootEventId: rootEventId))
+            let generation = setupGeneration
             timelineFocus = .live
             hasReachedEnd = true
 
             // Thread timelines don't deliver initial diffs automatically —
             // we must paginate to fetch the thread content from the server.
-            guard let sdkTimeline else { return }
+            guard let sdkTimeline else {
+                isLoading = false
+                return
+            }
+            // The first page counts as loading more, so scrolling up meanwhile
+            // does not ask for the same page again.
+            isLoadingMore = true
+            defer { if generation == setupGeneration { isLoadingMore = false } }
             let hitStart = try await sdkTimeline.paginateBackwards(numEvents: 100)
+            // Another timeline took over while this one loaded: it is not this one's to finish.
+            guard generation == setupGeneration else { return }
             hasReachedStart = hitStart
 
             // Wait for the diff observer to process the paginated items,
             // then rebuild messages and clear the loading flag.
             await waitForInitialDiffs()
+            guard generation == setupGeneration else { return }
             await rebuildMessages()
             isLoading = false
         } catch is CancellationError {
@@ -262,7 +273,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 summary: "Failed to load earlier messages in \(roomLabel)",
                 detail: error.localizedDescription, roomId: roomId
             )
-            errorReporter.report(.messageLoadFailed(error.localizedDescription))
+            // Not in a room opened since.
+            if generation == setupGeneration {
+                errorReporter.report(.messageLoadFailed(error.localizedDescription))
+            }
         }
     }
 
@@ -272,7 +286,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         guard let sdkTimeline, !hasReachedEnd, !isLoadingFuture else { return }
         let generation = setupGeneration
         isLoadingFuture = true
-        defer { isLoadingFuture = false }
+        defer { if generation == setupGeneration { isLoadingFuture = false } }
         do {
             let hitEnd = try await sdkTimeline.paginateForwards(numEvents: 40)
             // Still focused on the event: this timeline gets no new messages.
@@ -305,6 +319,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                     summary: "Failed to send fully-read receipt in \(roomLabel)",
                     detail: error.localizedDescription, roomId: roomId
                 )
+                // Kept for the next scroll or the next time the room is opened.
+                if pendingFullyReadEventID == nil { pendingFullyReadEventID = next }
+                break
             }
         }
     }
@@ -710,8 +727,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 }
                 let fileSize = UInt64(data.count)
                 let size = Self.displayedSize(of: imageSource) ?? (cgImage.width, cgImage.height)
-                let width = UInt64(size.width)
-                let height = UInt64(size.height)
+                // A file can claim any size; a negative one is no size.
+                let width = UInt64(max(0, size.width))
+                let height = UInt64(max(0, size.height))
                 // The placeholder is drawn upright too, and from a small
                 // decode rather than the full image.
                 let preview = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, [
@@ -972,6 +990,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// Tears down the current timeline: cancels observation tasks, releases SDK handles,
     /// and clears the in-memory timeline items and messages.
     private func teardownTimeline() {
+        isLoadingFuture = false
+        // A load cut short leaves no spinner; the next one shows its own.
+        isLoading = false
         openingLiveTimeline?.cancel()
         openingLiveTimeline = nil
         observationTask?.cancel()
@@ -1396,12 +1417,18 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             switch change.changedTo {
             case .pinViolation, .verificationViolation:
                 let wasVerified = change.changedTo == .verificationViolation
-                let displayName = try? await room.member(userId: change.userId).displayName
-                let entry = IdentityChange(userId: change.userId, displayName: displayName, wasVerified: wasVerified)
+                // Listed before the name is looked up, so a "pinned" that comes
+                // meanwhile removes this entry rather than being undone by it.
+                let entry = IdentityChange(userId: change.userId, displayName: nil, wasVerified: wasVerified)
                 if let index = identityChanges.firstIndex(where: { $0.userId == change.userId }) {
                     identityChanges[index] = entry
                 } else {
                     identityChanges.append(entry)
+                }
+                if let displayName = try? await room.member(userId: change.userId).displayName,
+                   let index = identityChanges.firstIndex(where: { $0.userId == change.userId && $0.wasVerified == wasVerified }),
+                   identityChanges[index].displayName == nil {
+                    identityChanges[index] = IdentityChange(userId: change.userId, displayName: displayName, wasVerified: wasVerified)
                 }
                 activityLog?.log(
                     category: .timeline, severity: .warning, source: "TimelineViewModel",
@@ -1529,7 +1556,25 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             PerformanceSignposts.TimelineName.applyDiffs,
             "\(diffs.count) diffs, \(itemCountBefore) items"
         )
-        for diff in diffs {
+        var position = 0
+        while position < diffs.count {
+            let diff = diffs[position]
+            position += 1
+            // A page of history comes as one message put in front after
+            // another: put in together, the timeline moves once, not once each.
+            if case .pushFront(let first) = diff {
+                var run = [first]
+                while position < diffs.count, case .pushFront(let next) = diffs[position] {
+                    run.append(next)
+                    position += 1
+                }
+                let added = Array(run.reversed())
+                shiftPendingIndices(by: added.count, from: 0)
+                timelineItemIDs.insert(contentsOf: added.map(Self.extractItemID), at: 0)
+                timelineItems.insert(contentsOf: added, at: 0)
+                markIndicesChanged(0 ..< added.count)
+                continue
+            }
             switch diff {
             case .reset(let values):
                 let oldIDs = timelineItemIDs
@@ -1848,11 +1893,21 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         guard !newFetchIds.isEmpty, let tl = sdkTimeline else { return }
         fetchedReplyEventIds.formUnion(newFetchIds)
         let previous = replyFetchTask
-        replyFetchTask = Task {
-            await previous?.value
+        replyFetchTask = Task { [weak self] in
+            // Cancelling the newest fetch cancels the ones it waits for.
+            await withTaskCancellationHandler {
+                await previous?.value
+            } onCancel: {
+                previous?.cancel()
+            }
             for eventId in newFetchIds {
                 guard !Task.isCancelled else { return }
-                try? await tl.fetchDetailsForEvent(eventId: eventId)
+                do {
+                    try await tl.fetchDetailsForEvent(eventId: eventId)
+                } catch {
+                    // Asked for again the next time it is needed.
+                    self?.fetchedReplyEventIds.remove(eventId)
+                }
             }
         }
     }

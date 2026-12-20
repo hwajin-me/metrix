@@ -46,6 +46,7 @@ struct SignInPage: View {
         .onAppear(perform: prefillForTesting)
         #endif
         .onAppear(perform: prefillFromOtherDevices)
+        .onChange(of: NearbyDevices.shared.offeredAccount) { prefillFromOtherDevices() }
     }
 
     private var signInForm: some View {
@@ -163,7 +164,7 @@ struct SignInPage: View {
             validateMatrixID()
             return
         }
-        guard let account = SettingsSync.shared.knownAccount() else { return }
+        guard let account = SettingsSync.shared.knownAccount() ?? NearbyDevices.shared.offeredAccount else { return }
         prefilledID = account.userId
         matrixIDText = account.userId
         customHomeserver = account.homeserver

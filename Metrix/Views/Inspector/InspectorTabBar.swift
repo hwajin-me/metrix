@@ -53,9 +53,10 @@ struct InspectorTabBar: View {
             .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
             .background {
                 if isSelected {
+                    // Not `.background`: in a dark window that is black, and shows
+                    // as a black flash while the capsule moves to the next tab.
                     Capsule()
-                        .fill(.background)
-                        .shadow(color: .black.opacity(0.15), radius: 1.5, y: 0.5)
+                        .fill(.primary.opacity(0.14))
                         .matchedGeometryEffect(id: "activeTab", in: tabNamespace)
                 }
             }

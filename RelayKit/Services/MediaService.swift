@@ -146,6 +146,7 @@ final class MediaService {
     ///   - size: The display size in points (the cache key uses 2x scale).
     /// - Returns: The cached image data, or `nil` if not cached.
     func cachedAvatarData(mxcURL: String, size: CGFloat) async -> Data? {
+        guard size.isFinite, size > 0 else { return nil }
         let px = UInt64(size * 2.0)
         let cacheKey = "\(mxcURL)_\(px)"
         return await readDiskCache(key: cacheKey)
@@ -167,6 +168,7 @@ final class MediaService {
     func avatarThumbnail(mxcURL: String, size: CGFloat, client: any ClientProxyProtocol) async -> PlatformImage? {
         let scale = 2.0
         // swiftlint:disable:next identifier_name
+        guard size.isFinite, size > 0 else { return nil }
         let px = UInt64(size * scale)
         let cacheKey = "\(mxcURL)_\(px)"
 
