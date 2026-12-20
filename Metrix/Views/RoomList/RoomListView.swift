@@ -69,70 +69,9 @@ struct RoomListView: View {
                 Button("Show All Conversations", systemImage: "line.3.horizontal.decrease.circle.fill") { unreadOnly = false }
                     .listRowSeparator(.hidden)
             }
-            if !invites.isEmpty {
-                Section {
-                    ForEach(invites) { invite in
-                        InviteListRow(
-                            room: invite,
-                            onAccept: { await acceptInvite(invite) },
-                            onDecline: { confirmDecline(invite) }
-                        )
-                        .tag(invite.id)
-                        .swipeActions(edge: .trailing) {
-                            Button("Decline", systemImage: "xmark", role: .destructive) {
-                                confirmDecline(invite)
-                            }
-                            Button("Accept", systemImage: "checkmark") {
-                                Task { await acceptInvite(invite) }
-                            }
-                        }
-                    }
-                } header: {
-                    Text("Invites")
-                }
-            }
+            invitesSection(invites)
 
-            if !pinned.isEmpty, pinnedStyle != .list {
-                PinnedRooms(
-                    rooms: pinned, style: pinnedStyle, spaces: spaces, order: $pinnedOrder, selectedRoomId: $selectedRoomId,
-                    width: $pinnedWidth
-                ) { room in
-                    Button("Unpin", systemImage: "pin.slash") { toggleFavourite(room) }
-                    Divider()
-                    roomFlagMenuItems(room)
-                    #if os(iOS)
-                    muteSwipeButton(room)
-                    #endif
-                    Button("Leave", systemImage: "door.right.hand.open", role: .destructive) { confirmLeave(room) }
-                }
-                .id(pinnedStyle.layoutID(count: pinned.count, width: pinnedWidth, mark: spaceMark))
-            } else if !pinned.isEmpty {
-                Section {
-                    ForEach(pinned) { room in
-                        RoomListRow(room: room, space: spaces.space(of: room))
-                            .phoneRowInsets()
-                            .tag(room.id)
-                            .swipeActions(edge: .trailing) {
-                                    swipeTrailingButtons(room)
-                            }
-                            #if os(iOS)
-                            .swipeActions(edge: .leading) { leadingSwipeButtons(room) }
-                            #endif
-                            .roomActionsPreview(room) {
-                                Button(
-                                    room.isFavourite ? "Unpin" : "Pin",
-                                    systemImage: room.isFavourite ? "pin.slash" : "pin",
-                                    action: { toggleFavourite(room) }
-                                )
-                                roomFlagMenuItems(room)
-                                Divider()
-                                Button("Leave", systemImage: "door.right.hand.open", role: .destructive, action: { confirmLeave(room) })
-                            }
-                    }
-                } header: {
-                    Text("Pinned")
-                }
-            }
+            pinnedSection(pinned, spaces: spaces)
 
             roomsSection(rows: rows, total: allRows.count, folded: folded, spaces: spaces,
                          titled: !invites.isEmpty || !pinned.isEmpty)
@@ -230,8 +169,80 @@ struct RoomListView: View {
         }
     }
 
-    /// The rooms not pinned. Its own view: Xcode 26 cannot type-check the
-    /// whole list in time.
+    /// Invites, pinned rooms and the rest each have their own view: Xcode 26
+    /// cannot type-check the whole list in time.
+    @ViewBuilder
+    private func invitesSection(_ invites: [RoomSummary]) -> some View {
+        if !invites.isEmpty {
+            Section {
+                ForEach(invites) { invite in
+                    InviteListRow(
+                        room: invite,
+                        onAccept: { await acceptInvite(invite) },
+                        onDecline: { confirmDecline(invite) }
+                    )
+                    .tag(invite.id)
+                    .swipeActions(edge: .trailing) {
+                        Button("Decline", systemImage: "xmark", role: .destructive) {
+                            confirmDecline(invite)
+                        }
+                        Button("Accept", systemImage: "checkmark") {
+                            Task { await acceptInvite(invite) }
+                        }
+                    }
+                }
+            } header: {
+                Text("Invites")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func pinnedSection(_ pinned: [RoomSummary], spaces: SpaceMarks) -> some View {
+        if !pinned.isEmpty, pinnedStyle != .list {
+            PinnedRooms(
+                rooms: pinned, style: pinnedStyle, spaces: spaces, order: $pinnedOrder, selectedRoomId: $selectedRoomId,
+                width: $pinnedWidth
+            ) { room in
+                Button("Unpin", systemImage: "pin.slash") { toggleFavourite(room) }
+                Divider()
+                roomFlagMenuItems(room)
+                #if os(iOS)
+                muteSwipeButton(room)
+                #endif
+                Button("Leave", systemImage: "door.right.hand.open", role: .destructive) { confirmLeave(room) }
+            }
+            .id(pinnedStyle.layoutID(count: pinned.count, width: pinnedWidth, mark: spaceMark))
+        } else if !pinned.isEmpty {
+            Section {
+                ForEach(pinned) { room in
+                    RoomListRow(room: room, space: spaces.space(of: room))
+                        .phoneRowInsets()
+                        .tag(room.id)
+                        .swipeActions(edge: .trailing) {
+                                swipeTrailingButtons(room)
+                        }
+                        #if os(iOS)
+                        .swipeActions(edge: .leading) { leadingSwipeButtons(room) }
+                        #endif
+                        .roomActionsPreview(room) {
+                            Button(
+                                room.isFavourite ? "Unpin" : "Pin",
+                                systemImage: room.isFavourite ? "pin.slash" : "pin",
+                                action: { toggleFavourite(room) }
+                            )
+                            roomFlagMenuItems(room)
+                            Divider()
+                            Button("Leave", systemImage: "door.right.hand.open", role: .destructive, action: { confirmLeave(room) })
+                        }
+                }
+            } header: {
+                Text("Pinned")
+            }
+        }
+    }
+
+    /// The rooms not pinned.
     private func roomsSection(rows: [RoomListSections.Row], total: Int, folded: [String: [RoomSummary]], spaces: SpaceMarks,
                               titled: Bool) -> some View {
         Section {
