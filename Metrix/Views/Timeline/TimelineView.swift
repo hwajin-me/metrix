@@ -231,7 +231,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             .onChange(of: canAnnounceTyping) { configureTyping() }
         .task(id: highlightedMessageId) {
             guard let target = highlightedMessageId else { return }
-            do { try await Task.sleep(for: .seconds(1.4)) } catch { return }
+            do { try await Task.sleep(for: .seconds(2.2)) } catch { return }
             if highlightedMessageId == target { highlightedMessageId = nil }
         }
         .task(id: timelineReady ? searchJump?.id : nil) {
@@ -966,6 +966,9 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 do { try await Task.sleep(for: .milliseconds(80)) } catch { return false }
                 guard !Task.isCancelled else { return false }
                 scrollToRow(id: message.id)
+                // Once the scroll has brought it in, so the lift is seen.
+                try? await Task.sleep(for: .milliseconds(reduceMotion ? 0 : 280))
+                guard !Task.isCancelled else { return true }
                 highlightedMessageId = eventId
                 return true
             }

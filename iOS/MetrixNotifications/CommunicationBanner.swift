@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import Intents
+import UniformTypeIdentifiers
 import UserNotifications
 
 extension NotificationMessage {
@@ -23,7 +24,7 @@ extension NotificationMessage {
     /// Nil when the banner must not name the sender, or when the system
     /// will not take it, and the plain banner goes out instead.
     func communicating(_ content: UNNotificationContent, roomId: String) async -> UNNotificationContent? {
-        guard call == nil, Self.preview != .nothing else { return nil }
+        guard call == nil, Self.preview != .nothing, NotificationIcon.chosen != .appIcon else { return nil }
 
         let sender = INPerson(
             personHandle: INPersonHandle(value: senderId, type: .unknown),
@@ -54,6 +55,31 @@ extension NotificationMessage {
         interaction.direction = .incoming
         try? await interaction.donate()
         return try? content.updating(from: intent)
+    }
+
+    /// The photo that was sent, attached to the banner. The system moves the
+    /// file into its own store when it shows the banner; what an earlier
+    /// run left, if it was cut short, is removed first.
+    func attachingPhoto(to content: UNNotificationContent) -> UNNotificationContent {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "BannerPhotos", directoryHint: .isDirectory)
+        try? FileManager.default.removeItem(at: folder)
+        guard let photo, let copy = content.mutableCopy() as? UNMutableNotificationContent else { return content }
+        let given = photoType.flatMap { UTType(mimeType: $0) }
+        let type: UTType = given.map { [.png, .gif, .jpeg].contains($0) } == true ? given! : .jpeg
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
+            return content
+        }
+        let url = folder.appending(path: UUID().uuidString).appendingPathExtension(for: type)
+        // Written while the device may be locked, as pushes mostly arrive.
+        guard (try? photo.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])) != nil else {
+            return content
+        }
+        guard let attachment = try? UNNotificationAttachment(
+            identifier: "photo", url: url,
+            options: [UNNotificationAttachmentOptionsTypeHintKey: type.identifier]
+        ) else { return content }
+        copy.attachments = [attachment]
+        return copy
     }
 
     /// The user receiving the message, who only needs to be told apart from

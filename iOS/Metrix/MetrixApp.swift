@@ -104,6 +104,27 @@ struct MetrixApp: App {
         .commands { MetrixCommands(appActions: appActions, isLocked: appLock.isLocked) }
     }
 
+    /// Each room's Space picture, for banners that show it. Written when the
+    /// app leaves the screen, as Spaces change seldom; removed otherwise.
+    private func writeSpacePictures() {
+        let shared = UserDefaults(suiteName: AppGroup.identifier)
+        guard NotificationIcon.stored(in: shared) == .space else {
+            shared?.removeObject(forKey: NotificationIcon.spacePicturesKey)
+            return
+        }
+        let order = Dictionary(matrixService.spaces.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let pictures = matrixService.spaces.map(\.avatarURL)
+        var byRoom: [String: String] = [:]
+        for room in matrixService.rooms where !room.parentSpaceIds.isEmpty {
+            // The first of its Spaces that has a picture, in the Spaces' order.
+            let places = room.parentSpaceIds.compactMap { order[$0] }.sorted()
+            if let picture = places.lazy.compactMap({ pictures[$0] }).first {
+                byRoom[room.id] = picture
+            }
+        }
+        shared?.set(byRoom, forKey: NotificationIcon.spacePicturesKey)
+    }
+
     private var mainContent: some View {
         PrimaryWindowGate(ownership: windowOwnership) { isPrimary in
             ContentView()
@@ -157,7 +178,10 @@ struct MetrixApp: App {
                     }
                     if phase == .background {
                         appLock.lockIfEnabled()
-                        if isPrimary { notifications.registerCategories() }
+                        if isPrimary {
+                            notifications.registerCategories()
+                            writeSpacePictures()
+                        }
                     }
                     // A push may have set the badge meanwhile: the app's
                     // count is the one that holds.

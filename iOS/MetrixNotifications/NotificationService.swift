@@ -97,8 +97,9 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                     message.apply(to: content)
                     return content.mutableCopy() as? UNMutableNotificationContent
                 }
-                if reveals, let content, let styled = await message.communicating(content, roomId: roomId) {
-                    finish(with: styled)
+                if reveals, let content {
+                    let styled = await message.communicating(content, roomId: roomId) ?? content
+                    finish(with: message.attachingPhoto(to: styled))
                     return
                 }
             }

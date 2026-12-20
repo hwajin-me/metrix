@@ -72,6 +72,16 @@ struct SettingsAppearanceTab: View {
                 #endif
             }
 
+            Section {
+                AppIconPicker()
+            } header: {
+                Text("App Icon")
+            } footer: {
+                #if os(macOS)
+                Text("Shown in the Dock while Metrix is open.")
+                #endif
+            }
+
             ProfilePictureSection()
 
             Section {

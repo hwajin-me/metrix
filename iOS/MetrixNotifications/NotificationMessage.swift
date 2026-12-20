@@ -33,6 +33,13 @@ struct NotificationMessage: Sendable {
     /// from a person.
     var senderImage: Data?
     var roomImage: Data?
+    /// A photo that was sent, shown with the banner when the user chose so.
+    var photo: Data?
+    /// The image a photo message carries: its thumbnail where it has one.
+    private var photoSource: MediaSource?
+    private var photoSize: UInt64?
+    /// The photo's type, as the sender gave it.
+    var photoType: String?
     private var senderAvatarUrl: String?
     private var roomAvatarUrl: String?
 
@@ -163,8 +170,34 @@ struct NotificationMessage: Sendable {
                         message.senderAvatarUrl = try? await client.getProfile(userId: message.senderId).avatarUrl
                     }
                 }
-                message.senderImage = await thumbnail(message.senderAvatarUrl, client: client)
-                message.roomImage = await thumbnail(message.roomAvatarUrl, client: client)
+                switch NotificationIcon.chosen {
+                case .appIcon:
+                    // The plain banner, with Metrix's icon.
+                    break
+                case .space:
+                    // The Space's picture in place of the sender's and the
+                    // room's, where the room is in one that has a picture.
+                    if let spaceImage = await thumbnail(Self.spacePicture(of: roomId), client: client) {
+                        message.senderImage = spaceImage
+                        message.roomImage = spaceImage
+                    } else {
+                        message.senderImage = await thumbnail(message.senderAvatarUrl, client: client)
+                        message.roomImage = await thumbnail(message.roomAvatarUrl, client: client)
+                    }
+                case .profile, .photo:
+                    message.senderImage = await thumbnail(message.senderAvatarUrl, client: client)
+                    message.roomImage = await thumbnail(message.roomAvatarUrl, client: client)
+                }
+                // A photo shows only what the message itself would: with the
+                // message in the banner.
+                // Only one known to be small: the extension has little memory
+                // and little time, and the message itself must not wait.
+                if NotificationIcon.chosen == .photo, preview == .nameAndMessage, let source = message.photoSource,
+                   let size = message.photoSize, size <= Self.largestPhoto {
+                    message.photo = await Self.withinDeadline(.seconds(5)) {
+                        try? await client.getMediaContent(mediaSource: source)
+                    }
+                }
             }
             return .message(message)
         } catch {
@@ -176,6 +209,29 @@ struct NotificationMessage: Sendable {
 
     /// A picture small enough for a banner, or nil when there is none or it
     /// cannot be had.
+    /// Big enough for a clear banner, small enough for the extension's memory.
+    private static let largestPhoto: UInt64 = 1_500_000
+
+    /// The work's result, or nil once the deadline has passed.
+    private static func withinDeadline<Value: Sendable>(
+        _ deadline: Duration, _ work: @escaping @Sendable () async -> Value?
+    ) async -> Value? {
+        await withTaskGroup(of: Value?.self) { group in
+            group.addTask { await work() }
+            group.addTask { try? await Task.sleep(for: deadline); return nil }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    /// The picture of the Space the room is in, as the app last wrote it.
+    private static func spacePicture(of roomId: String) -> String? {
+        let pictures = UserDefaults(suiteName: AppGroup.identifier)?
+            .dictionary(forKey: NotificationIcon.spacePicturesKey) as? [String: String]
+        return pictures?[roomId]
+    }
+
     private static func thumbnail(_ mxcURL: String?, client: Client) async -> Data? {
         guard let mxcURL, let source = try? MediaSource.fromUrl(url: mxcURL) else { return nil }
         return try? await client.getMediaThumbnail(mediaSource: source, width: 160, height: 160)
@@ -197,6 +253,16 @@ struct NotificationMessage: Sendable {
             author = item.senderInfo.displayName ?? senderId
             let content = try? event.content()
             body = content.flatMap(Self.body(of:))
+            if case .messageLike(.roomMessage(.image(let image), _)) = content {
+                if let thumbnail = image.info?.thumbnailSource {
+                    photoSource = thumbnail
+                    photoSize = image.info?.thumbnailInfo?.size
+                } else {
+                    photoSource = image.source
+                    photoSize = image.info?.size
+                }
+                photoType = image.info?.thumbnailSource != nil ? image.info?.thumbnailInfo?.mimetype : image.info?.mimetype
+            }
             if case .messageLike(.rtcNotification(let type, let expirationTs, let intent)) = content {
                 call = Call(
                     rings: type == .ring,
@@ -271,4 +337,9 @@ private final class ExtensionSessionDelegate: ClientSessionDelegate {
             _ = KeychainService.save(data)
         }
     }
+}
+
+extension NotificationIcon {
+    /// What the user chose in the app, read from the app group.
+    static var chosen: NotificationIcon { stored(in: UserDefaults(suiteName: AppGroup.identifier)) }
 }

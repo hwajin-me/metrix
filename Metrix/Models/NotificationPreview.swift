@@ -65,3 +65,37 @@ enum NotificationPreview: String, CaseIterable, Identifiable {
         }
     }
 }
+
+/// The picture a message's banner shows beside it. Kept in the app group,
+/// where the notification service extension reads it.
+enum NotificationIcon: String, CaseIterable, Identifiable {
+    /// The sender's profile picture, the conversation's for a group.
+    case profile
+    /// The picture of the Space the conversation is in.
+    case space
+    /// Metrix's own icon: a plain banner.
+    case appIcon
+    /// A photo that was sent, the sender's picture otherwise.
+    case photo
+
+    static let key = "notifications.icon"
+    /// The rooms' Space pictures, written by the app for the extension.
+    static let spacePicturesKey = "notifications.spacePictures"
+    static let standard = NotificationIcon.profile
+
+    var id: String { rawValue }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .profile: "Profile Picture"
+        case .space: "Space Icon"
+        case .appIcon: "App Icon"
+        case .photo: "Received Photo"
+        }
+    }
+
+    /// The setting as kept in the given app group's defaults.
+    static func stored(in defaults: UserDefaults?) -> NotificationIcon {
+        defaults?.string(forKey: key).flatMap(NotificationIcon.init(rawValue:)) ?? .standard
+    }
+}

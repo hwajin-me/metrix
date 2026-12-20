@@ -44,6 +44,8 @@ struct MetrixMacApp: App {
         // written to disk. Earlier builds did write copies, and this removes
         // any they left behind.
         MediaFileHelper.removeDecryptedFiles()
+        // Once the application exists, the Dock icon chosen in Settings.
+        DispatchQueue.main.async { AppIconChoice.showStoredInDock() }
     }
 
     @State private var matrixService = MatrixService()

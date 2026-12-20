@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import RelayInterface
+import RelayKit
 import SwiftUI
 import UserNotifications
 
@@ -456,6 +457,11 @@ private struct KeywordTag: View {
 /// server-side settings above cannot be loaded.
 private struct NotificationPreviewSection: View {
     @AppStorage(NotificationPreview.key) private var preview = NotificationPreview.standard
+    #if os(iOS)
+    /// In the app group, where the notification service extension reads it.
+    @AppStorage(NotificationIcon.key, store: UserDefaults(suiteName: AppGroup.identifier))
+    private var icon = NotificationIcon.standard
+    #endif
 
     var body: some View {
         #if os(iOS)
@@ -463,11 +469,17 @@ private struct NotificationPreviewSection: View {
         // section above, and the explanation below.
         Section {
             picker("Show")
+            Picker("Icon", selection: $icon) {
+                ForEach(NotificationIcon.allCases) { option in
+                    Text(option.title).tag(option)
+                }
+            }
+            .disabled(preview == .nothing)
         } header: {
             Text("Notification Content")
         } footer: {
             // swiftlint:disable:next line_length
-            Text("The system keeps notifications in its own database, outside the encryption Metrix applies to your messages, until you clear them. No Name or Message also keeps your conversations out of the share sheet.")
+            Text("The system keeps notifications in its own database, outside the encryption Metrix applies to your messages, until you clear them. No Name or Message also keeps your conversations out of the share sheet. Received Photo shows a sent photo with Name and Message only; other messages show the profile picture.")
         }
         #else
         Section {

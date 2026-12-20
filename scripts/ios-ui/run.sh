@@ -11,7 +11,11 @@ cd "$out"
 xcodegen generate
 status=0
 selection=(-only-testing:UITests/Flow)
-if [[ ${2:-} == demo ]]; then
+if [[ ${2:-} == only ]]; then
+    # 'only testName…': the named tests alone.
+    selection=()
+    for name in "${@:3}"; do selection+=(-only-testing:UITests/Flow/"$name"); done
+elif [[ ${2:-} == demo ]]; then
     selection=(-only-testing:UITests/Flow/testDemoSendAndReset
                -only-testing:UITests/Flow/testDemoIsGoneAfterRelaunch)
 fi

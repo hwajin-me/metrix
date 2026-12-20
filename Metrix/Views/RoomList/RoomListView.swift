@@ -645,15 +645,7 @@ private extension View {
         #if os(iOS)
         contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Radius.extraLarge, style: .continuous))
             .contextMenu(menuItems: items) {
-                RoomListRow(room: room)
-                    .padding(.trailing, 16)
-                    .padding(.vertical, 9)
-                    .frame(width: 316)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.extraLarge, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: Radius.extraLarge, style: .continuous)
-                            .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
-                    }
+                RoomActionsPreviewCard(room: room)
             }
         #else
         contextMenu(menuItems: items)

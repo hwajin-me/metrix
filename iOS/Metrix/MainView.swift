@@ -69,6 +69,13 @@ struct MainView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(.visible, for: .navigationBar)
                 .toolbar { listToolbar }
+                // Swiped up from above the bottom bar, the Spaces, as the
+                // avatar at the top opens them: within the thumb's reach.
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if sizeClass == .compact {
+                        SpacesSwipeZone { showingSpaces = true }
+                    }
+                }
                 // On iPad, where the list is a column of its own.
                 .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 460)
         } detail: {
@@ -579,3 +586,38 @@ private struct SpacePickerSheet: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
+
+/// A grabber above the bottom bar: swiped up, or tapped, it opens the Spaces.
+private struct SpacesSwipeZone: View {
+    let open: () -> Void
+    @State private var pull: CGFloat = 0
+
+    var body: some View {
+        Capsule()
+            .fill(.secondary.opacity(0.5))
+            .frame(width: 36, height: 5)
+            .offset(y: pull)
+            .frame(maxWidth: 120, minHeight: 22)
+            .contentShape(.rect)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged { value in
+                        pull = max(-14, min(0, value.translation.height / 3))
+                    }
+                    .onEnded { value in
+                        let swipedUp = value.translation.height < -24 || value.predictedEndTranslation.height < -80
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { pull = 0 }
+                        if swipedUp { open() }
+                    }
+            )
+            .onTapGesture(perform: open)
+            .sensoryFeedback(.impact(weight: .light), trigger: pull == -14) { _, reached in reached }
+            .padding(.bottom, 2)
+            .accessibilityElement()
+            .accessibilityLabel("Spaces")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { open() }
+            .accessibilityIdentifier("spaces.swipe")
+    }
+}
+

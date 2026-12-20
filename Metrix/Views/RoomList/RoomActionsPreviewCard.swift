@@ -1,0 +1,87 @@
+// RoomActionsPreviewCard.swift
+//
+// What a conversation held down shows above its menu: who it is with, and
+// the last thing said, larger than its row and without the row's chrome.
+
+import RelayInterface
+import SwiftUI
+
+#if os(iOS)
+struct RoomActionsPreviewCard: View {
+    let room: RoomSummary
+
+    private var unread: UInt { max(room.notificationCount, room.isMarkedUnread ? 1 : 0) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                ContactAvatarView(room: room, size: 52)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(room.name)
+                            .font(.headline)
+                            .lineLimit(1)
+                        if room.isMuted {
+                            Image(systemName: "bell.slash.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if room.isFavourite {
+                            Image(systemName: "pin.fill")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                    Text(subtitle)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if unread > 0 {
+                    Text(unread, format: .number)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .frame(minWidth: 22, minHeight: 22)
+                        .background(room.highlightCount > 0 ? Color.red : Color.accentColor, in: .capsule)
+                }
+            }
+
+            if let message = room.lastMessage {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !room.isOneToOne, let author = room.lastAuthor {
+                        Text(author)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(message)
+                        .font(.body)
+                        .lineLimit(4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(.fill.tertiary, in: .rect(cornerRadius: Radius.large, style: .continuous))
+            }
+        }
+        .padding(16)
+        .frame(width: 340)
+        .background(.regularMaterial, in: .rect(cornerRadius: Radius.extraLarge, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var subtitle: String {
+        var parts: [String] = []
+        if room.isDirect {
+            parts.append(String(localized: "Direct Message"))
+        } else if let alias = room.canonicalAlias {
+            parts.append(alias)
+        }
+        if let time = room.lastMessageTimestamp {
+            parts.append(time.formatted(.relative(presentation: .named)))
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+#endif

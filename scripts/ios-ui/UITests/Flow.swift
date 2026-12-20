@@ -249,6 +249,8 @@ extension Flow {
         hit(app.buttons["Settings"], "settings")
         hit(element("Appearance"), "appearance")
         XCTAssertTrue(app.navigationBars["Appearance"].waitForExistence(timeout: 8))
+        // Past the app icons to the bubbles.
+        app.swipeUp()
         app.swipeUp()
         capture("appearance")
         func pick(_ key: String, _ choice: String) {
@@ -322,3 +324,52 @@ extension Flow {
     }
 }
 
+extension Flow {
+    func testSwipeUpOpensSpaces() {
+        fixture()
+        let grabber = app.descendants(matching: .any)["spaces.swipe"]
+        XCTAssertTrue(grabber.waitForExistence(timeout: 8))
+        capture("grabber")
+        let from = grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -140)))
+        XCTAssertTrue(app.navigationBars["Spaces"].waitForExistence(timeout: 8))
+        capture("swipedSpaces")
+        hit(app.buttons["spaces.close"], "close")
+    }
+
+    func testRoomPreviewCard() {
+        fixture()
+        let room = element("서울 디자인 회의")
+        XCTAssertTrue(room.waitForExistence(timeout: 10))
+        room.press(forDuration: 1.0)
+        XCTAssertTrue(app.buttons["Leave"].waitForExistence(timeout: 5) || element("Leave").waitForExistence(timeout: 2))
+        capture("previewCard")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)).tap()
+    }
+
+    func testAppIconAndNotificationSettings() {
+        fixture()
+        hit(element("Account and Spaces"), "account")
+        hit(app.buttons["Settings"], "settings")
+        hit(element("Appearance"), "appearance")
+        XCTAssertTrue(element("Ocean").waitForExistence(timeout: 8))
+        capture("appIcons")
+        app.navigationBars.buttons.firstMatch.tap()
+        hit(element("Notifications"), "notifications")
+        capture("notificationSettings")
+    }
+
+    func testDemoListPerformance() {
+        start()
+        enterDemo()
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        measure(metrics: [XCTCPUMetric(application: app), XCTMemoryMetric(application: app), XCTClockMetric()], options: options) {
+            app.swipeUp(velocity: .fast)
+            app.swipeUp(velocity: .fast)
+            app.swipeDown(velocity: .fast)
+            app.swipeDown(velocity: .fast)
+        }
+        capture("demoPerformance")
+    }
+}
