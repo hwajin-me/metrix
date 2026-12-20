@@ -131,20 +131,7 @@ struct MessageTextView: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> MessageTextContent {
-        // Default NSTextView init creates a TextKit 2 stack (NSTextLayoutManager),
-        // enabling NSTextAttachmentViewProvider for live SwiftUI pill rendering.
-        let view = MessageTextContent(
-            frame: NSRect(x: 0, y: 0, width: 200, height: CGFloat.greatestFiniteMagnitude)
-        )
-        view.textContainer?.widthTracksTextView = false
-        view.textContainer?.lineFragmentPadding = 0
-        view.clipsToBounds = false
-        view.isEditable = false
-        view.isSelectable = true
-        view.drawsBackground = false
-        view.textContainerInset = .zero
-        view.isAutomaticLinkDetectionEnabled = false
-        view.setContentHuggingPriority(.required, for: .vertical)
+        let view = MessageTextContent.reused() ?? Self.newView()
         view.onUserTap = onUserTap
         view.onRoomTap = onRoomTap
         view.contextMessage = contextMessage
@@ -172,6 +159,28 @@ struct MessageTextView: NSViewRepresentable {
         view.setText(resolved)
 
         return view
+    }
+
+    private static func newView() -> MessageTextContent {
+        // Default NSTextView init creates a TextKit 2 stack (NSTextLayoutManager),
+        // enabling NSTextAttachmentViewProvider for live SwiftUI pill rendering.
+        let view = MessageTextContent(
+            frame: NSRect(x: 0, y: 0, width: 200, height: CGFloat.greatestFiniteMagnitude)
+        )
+        view.textContainer?.widthTracksTextView = false
+        view.textContainer?.lineFragmentPadding = 0
+        view.clipsToBounds = false
+        view.isEditable = false
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.isAutomaticLinkDetectionEnabled = false
+        view.setContentHuggingPriority(.required, for: .vertical)
+        return view
+    }
+
+    static func dismantleNSView(_ view: MessageTextContent, coordinator: Coordinator) {
+        view.keepForReuse()
     }
 
     func updateNSView(_ view: MessageTextContent, context: Context) {

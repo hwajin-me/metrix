@@ -22,37 +22,39 @@ struct InspectorMemberRow: View {
     let member: RoomMemberDetails
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             AvatarView(
-                name: member.displayName ?? member.userId,
+                name: member.displayName ?? MatrixName.short(member.userId),
                 mxcURL: member.avatarURL,
-                size: 28,
+                size: 32,
                 colorID: member.userId
             )
 
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
-                    Text(member.displayName ?? member.userId)
-                        .font(.body)
+                    Text(member.displayName ?? MatrixName.short(member.userId))
                         .lineLimit(1)
 
                     if member.isCreator {
                         Image(systemName: "star.fill")
-                            .font(.system(size: 8))
+                            .font(.caption2)
                             .foregroundStyle(.purple)
+                            .help("Created this room")
+                            .accessibilityLabel("Creator")
                     }
                 }
 
-                if member.displayName != nil {
-                    Text(member.userId)
-                        .font(.subheadline)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
+                // Names can be anyone's: the address says whose it is.
+                Text(member.userId)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
 
-            Spacer()
+            Spacer(minLength: 0)
         }
+        .help(member.userId)
     }
 }
 
@@ -62,26 +64,28 @@ struct MemberRoleBadge: View {
     var isCreator = false
 
     private var label: String {
-        isCreator ? "Creator" : role.rawValue.capitalized
+        isCreator ? "Creator" : role == .user ? "Member" : role.rawValue.capitalized
     }
 
     private var color: Color {
         if isCreator { return .purple }
-        return role == .administrator ? .orange : .blue
+        return role == .administrator ? .orange : role == .moderator ? .blue : .secondary
     }
 
     var body: some View {
         HStack(spacing: 3) {
             if isCreator {
                 Image(systemName: "star.fill")
-                    .font(.system(size: 8))
+                    .font(.caption2)
+                    .foregroundStyle(color)
             }
             Text(label)
         }
-        .font(.subheadline)
-        .foregroundStyle(color)
-        .padding(.horizontal, 6)
+        .font(.caption.weight(.medium))
+        // The role in the text's own colour: a quiet tint says which.
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
         .padding(.vertical, 2)
-        .background(color.opacity(0.1), in: Capsule())
+        .background(color.opacity(0.14), in: Capsule())
     }
 }

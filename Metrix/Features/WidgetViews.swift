@@ -10,12 +10,14 @@ import WebKit
 
 struct WidgetList: View {
     let roomId: String
+    var onClose: (() -> Void)?
 
     @Environment(\.matrixService) private var matrixService
     @Environment(\.dismiss) private var dismiss
     @State private var widgets: [RoomWidget]?
     @State private var canEdit = false
     @State private var asked: RoomWidget?
+    @State private var removing: RoomWidget?
     @State private var opened: Opened?
     @State private var isAdding = false
     @State private var name = ""
@@ -28,56 +30,40 @@ struct WidgetList: View {
         let allowsRoomAccess: Bool
     }
 
+    /// On the Mac the page takes the place of the list in the column.
+    private var page: Opened? {
+        #if os(macOS)
+        opened
+        #else
+        nil
+        #endif
+    }
+
     var body: some View {
-        NavigationStack {
-            List {
-                if let failure { Text(failure).foregroundStyle(.red) }
-                ForEach(widgets ?? []) { widget in
-                    HStack {
-                        Button { asked = widget } label: {
-                            VStack(alignment: .leading) {
-                                Text(widget.name)
-                                Text(widget.host).font(.caption).foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        if canEdit {
-                            Menu("More", systemImage: "ellipsis.circle") {
-                                Button("Remove from Room", systemImage: "trash", role: .destructive) {
-                                    perform {
-                                        try await service().removeWidget(widget, roomId: roomId)
-                                        widgets?.removeAll { $0 == widget }
-                                    }
-                                }
-                            }
-                            .labelStyle(.iconOnly)
-                            .fixedSize()
-                        }
-                    }
+        RoomPanelFrame(
+            title: page.map { "\($0.widget.name)" } ?? "Widgets",
+            onBack: page == nil ? nil : { opened = nil },
+            onClose: onClose ?? { dismiss() }
+        ) {
+            if canEdit, page == nil {
+                Button("Add Widget", systemImage: "plus") { isAdding = true }
+                    .help("Add Widget")
+            }
+        } content: {
+            Group {
+                if let page {
+                    WidgetPage(roomId: roomId, widget: page.widget, allowsRoomAccess: page.allowsRoomAccess)
+                } else {
+                    list
                 }
             }
-            .overlay {
-                if widgets?.isEmpty == true {
-                    ContentUnavailableView("No Widgets", systemImage: "square.grid.2x2")
-                } else if widgets == nil, failure == nil {
-                    ProgressView()
-                }
-            }
-            .disabled(isWorking)
-            .navigationTitle("Widgets")
+            #if os(iOS)
             .navigationDestination(item: $opened) {
                 WidgetPage(roomId: roomId, widget: $0.widget, allowsRoomAccess: $0.allowsRoomAccess)
+                    .navigationTitle($0.widget.name)
             }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-                if canEdit {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("Add Widget", systemImage: "plus") { isAdding = true }
-                    }
-                }
-            }
+            #endif
+            .disabled(isWorking)
             .confirmationDialog(
                 "Open \(asked?.name ?? "")?",
                 isPresented: Binding(get: { asked != nil }, set: { if !$0 { asked = nil } }),
@@ -89,6 +75,19 @@ struct WidgetList: View {
                 }
             } message: { widget in
                 Text("This page comes from \(widget.host) and was added by \(widget.addedBy). It can learn your Matrix ID, name and picture, and this room's ID.")
+            }
+            .confirmationDialog("Remove widget from room?",
+                isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                titleVisibility: .visible, presenting: removing
+            ) { widget in
+                Button("Remove from Room", role: .destructive) {
+                    perform {
+                        try await service().removeWidget(widget, roomId: roomId)
+                        widgets?.removeAll { $0 == widget }
+                    }
+                }
+            } message: { widget in
+                Text("This removes \(widget.name) from \(widget.host) for everyone in the room.")
             }
             .alert("Add Widget", isPresented: $isAdding) {
                 TextField("Name", text: $name)
@@ -109,11 +108,74 @@ struct WidgetList: View {
                 Text("Everyone in this room will see it.")
             }
         }
-        .sheetFrame(width: 640, height: 640)
         .task {
             await load()
             canEdit = await (matrixService as? MatrixService)?.canEditWidgets(roomId: roomId) ?? false
         }
+    }
+
+    @ViewBuilder
+    private var list: some View {
+        if let widgets, !widgets.isEmpty {
+            List {
+                if let failure { failureText(failure) }
+                ForEach(widgets) { row($0) }
+            }
+            .listStyle(.inset)
+            .scrollContentBackground(.hidden)
+        } else if widgets != nil {
+            ContentUnavailableView {
+                Label("No Widgets", systemImage: "square.grid.2x2")
+            } description: {
+                if let failure { failureText(failure) }
+                Text("Widgets are web pages everyone in the room can open, such as a shared document or a poll.")
+            } actions: {
+                if canEdit { Button("Add Widget\u{2026}") { isAdding = true } }
+            }
+        } else if let failure {
+            ContentUnavailableView(
+                "Widgets Could Not Be Loaded", systemImage: "exclamationmark.triangle", description: Text(failure)
+            )
+        } else {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func failureText(_ failure: String) -> some View { Text(failure).foregroundStyle(.red) }
+
+    private func row(_ widget: RoomWidget) -> some View {
+        HStack(spacing: 12) {
+            Button { asked = widget } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "macwindow")
+                        .foregroundStyle(.tint)
+                        .frame(width: 32, height: 32)
+                        .background(.fill.tertiary, in: .rect(cornerRadius: 8, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(widget.name)
+                            .font(.body.weight(.medium))
+                            .lineLimit(1)
+                        Text(widget.host)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            if canEdit {
+                Menu("More", systemImage: "ellipsis") {
+                    Button("Remove from Room", systemImage: "trash", role: .destructive) { removing = widget }
+                }
+                .labelStyle(.iconOnly)
+                .menuIndicator(.hidden)
+                .buttonStyle(.borderless)
+                .fixedSize()
+            }
+        }
+        .padding(.vertical, 6)
     }
 
     private func service() throws -> MatrixService {
@@ -122,6 +184,7 @@ struct WidgetList: View {
     }
 
     private func load() async {
+        if matrixService is DemoMatrixService { widgets = []; return }
         do { widgets = try await service().widgets(roomId: roomId) } catch { failure = error.readableDescription }
     }
 
@@ -155,7 +218,6 @@ private struct WidgetPage: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .navigationTitle(widget.name)
         .task {
             guard connection == nil else { return }
             do {

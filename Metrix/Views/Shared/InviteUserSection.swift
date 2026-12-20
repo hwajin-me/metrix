@@ -45,12 +45,10 @@ struct InviteUserSection: View {
                 .autocorrectionDisabled()
                 .onSubmit { sendInvite() }
 
-            Button("Invite", systemImage: "paperplane") {
-                sendInvite()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(!isValidUserId || isSending)
+            Button("Invite", action: sendInvite)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .disabled(!isValidUserId || isSending)
         }
 
         ForEach(sentUserIds, id: \.self) { invitedId in

@@ -43,58 +43,34 @@ struct LeaveSpaceSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        SheetStack(
+            title: "Leave \(spaceName)?",
+            message: children.isEmpty ? nil : "Choose the rooms to leave along with the space.",
+            action: SheetAction(title: "Leave Space", role: .destructive, isBusy: isLeaving, perform: performLeave)
+        ) {
             List {
-                header
-                selectButtons
-                childList
+                if !children.isEmpty {
+                    Section {
+                        childList
+                    } header: {
+                        HStack {
+                            Text("^[\(selectedRoomIds.count) room](inflect: true) selected")
+                            Spacer()
+                            Button(allSelected ? "Select None" : "Select All") {
+                                selectedRoomIds = allSelected ? [] : Set(children.map(\.roomId))
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
             }
-            .navigationTitle("Leave Space")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { footer }
+            .listStyle(.inset)
         }
+        .interactiveDismissDisabled(isLeaving)
         .sheetFrame(
-            width: 400,
-            height: min(CGFloat(children.count) * 52 + 240, 540)
+            width: 420,
+            height: min(CGFloat(children.count) * 48 + 220, 560)
         )
-    }
-
-    // MARK: - Header
-
-    private var header: some View {
-        VStack(spacing: 8) {
-            Text("Leave \"\(spaceName)\"?")
-                .font(.headline)
-            Text("Select which rooms to leave along with this space.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .padding()
-    }
-
-    // MARK: - Select All / None
-
-    private var selectButtons: some View {
-        HStack {
-            Button("Select All") {
-                selectedRoomIds = Set(children.map(\.roomId))
-            }
-            .disabled(allSelected)
-
-            Button("Select None") {
-                selectedRoomIds.removeAll()
-            }
-            .disabled(selectedRoomIds.isEmpty)
-
-            Spacer()
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .padding(.horizontal)
-        .padding(.vertical, 8)
     }
 
     // MARK: - Child List
@@ -112,20 +88,6 @@ struct LeaveSpaceSheet: View {
                     }
                 }
             )
-        }
-    }
-
-    // MARK: - Footer
-
-    @ToolbarContentBuilder
-    private var footer: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            Button("Cancel", role: .close) { dismiss() }.keyboardShortcut(.cancelAction)
-        }
-        ToolbarItem(placement: .confirmationAction) {
-            Button("Leave Space", role: .destructive) { performLeave() }
-                .keyboardShortcut(.defaultAction)
-                .disabled(isLeaving)
         }
     }
 
@@ -161,8 +123,8 @@ private struct LeaveSpaceChildRow: View {
             get: { isSelected },
             set: { onToggle($0) }
         )) {
-            HStack(spacing: 8) {
-                AvatarView(name: child.name, mxcURL: child.avatarURL, size: 28)
+            HStack(spacing: 10) {
+                AvatarView(name: child.name, mxcURL: child.avatarURL, size: 28, symbol: "person.2.fill")
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(child.name)
@@ -174,10 +136,12 @@ private struct LeaveSpaceChildRow: View {
                             .foregroundStyle(.red)
                     }
                 }
+                Spacer(minLength: 0)
             }
         }
         #if os(macOS)
-        .toggleStyle(.checkbox)
+        .toggleStyle(.switch)
+        .controlSize(.small)
         #endif
     }
 }

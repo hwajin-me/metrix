@@ -135,31 +135,12 @@ struct AudioMessageView: View {
         return "\(playback.currentTime(messageID).formattedDuration) · \(playback.duration(messageID).formattedDuration)"
     }
 
-    /// Resolves the waveform, computing one when the sender omitted it.
-    ///
-    /// Runs on appearance rather than on first play: a bubble that draws nothing
-    /// until you click it is worse than one that takes a moment to fill in.
+    /// A scrolling row must not download and decode an entire voice recording.
+    /// When the sender omitted samples, reuse the playback buffer on first play.
     private func resolveWaveform() async {
-        guard mediaInfo.isVoiceMessage, waveform == nil else { return }
-
-        if let sent = mediaInfo.waveform, !sent.isEmpty {
-            waveform = Self.resample(sent, to: Self.barCount)
-            return
-        }
-
-        guard let data = await matrixService.mediaContent(
-            mxcURL: mediaInfo.mxcURL, mediaSourceJSON: mediaInfo.mediaSourceJSON
-        ) else { return }
-
-        // Decoded in memory, never written out. Decoding is CPU work on audio
-        // that may be minutes long; keep it off the main actor so the timeline
-        // does not hitch while it runs.
-        let buckets = Self.barCount
-        let measured = await Task.detached(priority: .utility) {
-            (try? InMemoryAudio.decode(data)).flatMap { WaveformExtractor.extract(from: $0, buckets: buckets) }
-        }.value
-
-        waveform = measured
+        guard mediaInfo.isVoiceMessage, waveform == nil,
+              let sent = mediaInfo.waveform, !sent.isEmpty else { return }
+        waveform = Self.resample(sent, to: Self.barCount)
     }
 
     /// Fits a sender-supplied waveform to the number of bars actually drawn.
@@ -228,6 +209,7 @@ struct AudioMessageView: View {
         guard let data = await matrixService.mediaContent(
             mxcURL: mediaInfo.mxcURL, mediaSourceJSON: mediaInfo.mediaSourceJSON
         ) else {
+            guard !errorReporter.needsSignIn else { errorReporter.report(.sessionExpired); return }
             errorReporter.report(
                 .mediaPreviewFailed(filename: mediaInfo.filename, reason: "The audio could not be downloaded.")
             )
@@ -237,6 +219,9 @@ struct AudioMessageView: View {
         if let buffer = await InMemoryAudio.decodeInBackground(data),
            playback.load(buffer, for: messageID) {
             playback.togglePlayback(for: messageID)
+            if mediaInfo.isVoiceMessage, waveform == nil {
+                waveform = WaveformExtractor.extract(from: buffer, buckets: Self.barCount)
+            }
         } else {
             errorReporter.report(
                 .mediaPreviewFailed(filename: mediaInfo.filename, reason: "The audio could not be decoded.")

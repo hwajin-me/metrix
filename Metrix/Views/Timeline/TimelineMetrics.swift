@@ -38,19 +38,6 @@ nonisolated enum TimelineMetrics {
     /// what makes a change of speaker visible at a glance.
     static let senderChangeSpacing: CGFloat = 10
 
-    /// Room held above every bubble for reaction badges, which are drawn
-    /// overlapping the top edge.
-    ///
-    /// Reserved unconditionally, not just where reactions exist. The timeline
-    /// is an `NSTableView` with cached row heights, so growing a row the moment
-    /// a reaction arrives invalidates its measurement and reflows the table —
-    /// the content jumps, worst of all when the reaction comes from someone
-    /// else while you are reading. Holding the space always means the height
-    /// never changes and nothing moves.
-    ///
-    /// Bound to the badge geometry, not to taste: it must match the badges'
-    /// vertical offset in `MessageView`. Adjust the rhythm elsewhere.
-    static let reactionOverlay: CGFloat = 11
 
     /// Gap between the last message and the compose bar.
     ///

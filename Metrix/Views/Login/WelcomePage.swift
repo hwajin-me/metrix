@@ -16,121 +16,155 @@ import SwiftUI
 
 /// The initial welcome page that introduces Relay and Matrix to new users.
 ///
-/// Presents a hero visual, a brief explanation of the Matrix network in everyday
-/// terms, and two calls to action: one for new users to pick a server, and one
-/// for existing users to sign in directly.
+/// Presents the product mark, what Matrix is in three short points, and two
+/// calls to action: one for new users to pick a server, and one for existing
+/// users to sign in directly. The demo and the rarer ways in sit below them.
 struct WelcomePage: View {
     @Binding var step: LoginStep
 
+    var body: some View {
+        VStack(spacing: 28) {
+            Spacer(minLength: 0)
+            WelcomeHero()
+            WelcomeHighlights()
+            #if os(iOS)
+            Spacer(minLength: 0)
+            WelcomeActions(step: $step)
+            #else
+            // Together in a tall window, not at its foot.
+            WelcomeActions(step: $step)
+                .padding(.top, 12)
+            Spacer(minLength: 0)
+            #endif
+        }
+        .loginColumn(maxWidth: Self.columnWidth)
+        .scrollableLoginPage()
+    }
+
     #if os(iOS)
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 28) {
-                HeroSection()
-                ExplanationSection()
-            }
-            .frame(maxWidth: 420)
-            .padding(.horizontal, 32)
-            .padding(.vertical, 24)
-            .containerRelativeFrame(.horizontal)
-            .containerRelativeFrame(.vertical, alignment: .center) { height, _ in height }
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .safeAreaInset(edge: .bottom) {
-            ActionSection(step: $step)
-                .frame(maxWidth: 420)
-                .padding(.horizontal, 24)
-                .padding(.bottom, 12)
-        }
-    }
+    private static let columnWidth: CGFloat = 420
     #else
-    var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-
-            VStack(spacing: 32) {
-                HeroSection()
-                ExplanationSection()
-                ActionSection(step: $step)
-            }
-            .loginCard()
-
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
+    private static let columnWidth: CGFloat = 620
     #endif
 }
 
 // MARK: - Sections
 
-/// The hero visual with the product mark and title.
-private struct HeroSection: View {
+/// The product mark and title.
+private struct WelcomeHero: View {
     var body: some View {
-        VStack(spacing: 16) {
-            // The sealed envelope the app icon is built from, rather than the
-            // generic chat bubbles inherited from upstream. Hidden from
-            // VoiceOver because the title beneath it says the same thing.
+        VStack(spacing: 14) {
+            // Hidden from VoiceOver because the title beneath it says the
+            // same thing.
             Image(.welcomeEnvelope)
                 .resizable()
                 .scaledToFit()
-                .frame(width: 160)
+                .frame(width: 132)
                 .accessibilityHidden(true)
 
             VStack(spacing: 6) {
                 Text("Welcome to Metrix")
                     .font(.largeTitle)
                     .bold()
-
                 Text("Matrix, natively on your \(PlatformActions.deviceName).")
                     .font(.title3)
                     .foregroundStyle(.secondary)
             }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
 
-/// A brief explanation of what Matrix is in everyday language.
-private struct ExplanationSection: View {
+/// What Matrix is, in three everyday sentences: side by side where there is
+/// room for them.
+private struct WelcomeHighlights: View {
     var body: some View {
-        Text(
-            "Metrix is powered by Matrix, an open network for secure messaging. Like email, you pick a provider and can message anyone — even people on other providers."
+        #if os(iOS)
+        VStack(alignment: .leading, spacing: 18) { highlights }
+        #else
+        HStack(alignment: .top, spacing: 20) { highlights }
+        #endif
+    }
+
+    @ViewBuilder private var highlights: some View {
+        WelcomeHighlight(
+            symbol: "globe", title: "One open network",
+            detail: "Like email: pick a provider and message anyone, on any other."
         )
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
+        WelcomeHighlight(
+            symbol: "lock.fill", title: "Private by design",
+            detail: "Encrypted conversations only you and the people in them can read."
+        )
+        WelcomeHighlight(
+            symbol: "square.stack.3d.up.fill", title: "Everything in one place",
+            detail: "Chats, communities and bridged apps, sorted into Spaces."
+        )
     }
 }
 
-/// The primary and secondary call-to-action buttons.
-private struct ActionSection: View {
+private struct WelcomeHighlight: View {
+    let symbol: String
+    let title: LocalizedStringKey
+    let detail: LocalizedStringKey
+
+    var body: some View {
+        #if os(iOS)
+        HStack(alignment: .top, spacing: 14) {
+            icon.frame(width: 34)
+            VStack(alignment: .leading, spacing: 2) { text }
+        }
+        .accessibilityElement(children: .combine)
+        #else
+        VStack(spacing: 8) {
+            icon.frame(height: 26)
+            VStack(spacing: 3) { text }
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+        #endif
+    }
+
+    private var icon: some View {
+        Image(systemName: symbol)
+            .font(.title2)
+            .foregroundStyle(.tint)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var text: some View {
+        Text(title).font(.headline)
+        Text(detail)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The two ways on, and the less common ones beneath them.
+private struct WelcomeActions: View {
     @Binding var step: LoginStep
 
     var body: some View {
-        VStack(spacing: 12) {
-            Button(action: getStarted) {
-                Text("Get Started")
-                    .frame(maxWidth: .infinity)
-            }
-            .loginPrimaryButton()
+        VStack(spacing: 18) {
+            GlassEffectContainer(spacing: 12) {
+                VStack(spacing: 12) {
+                    Button { step = .pickServer } label: {
+                        Text("Get Started").frame(maxWidth: .infinity)
+                    }
+                    .loginPrimaryButton()
 
-            Button(action: signIn) {
-                Text("I Already Have an Account")
-                    .frame(maxWidth: .infinity)
+                    Button { step = .signIn } label: {
+                        Text("I Already Have an Account").frame(maxWidth: .infinity)
+                    }
+                    .loginSecondaryButton()
+                }
             }
-            .loginSecondaryButton()
+            .frame(maxWidth: 320)
 
             MoreWaysInButtons()
         }
-    }
-
-    private func getStarted() {
-        step = .pickServer
-    }
-
-    private func signIn() {
-        step = .signIn
     }
 }
 

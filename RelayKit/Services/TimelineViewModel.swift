@@ -53,7 +53,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// display name, falling back to the room ID.
     private let roomLabel: String
     private let currentUserId: String?
-    private let unreadCount: Int
+    @ObservationIgnored private var unreadBoundary: UnreadBoundary
     private weak var activityLog: ActivityLog?
     /// The SDK timeline, exposed for use by ``MatrixService/pinnedMessages(roomId:)``.
     private(set) var sdkTimeline: Timeline?
@@ -68,8 +68,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     private var typingTask: Task<Void, Never>?
     private let messageMapper: TimelineMessageMapper
     private let errorReporter: ErrorReporter
-    private var hasComputedUnreadMarker = false
+    @ObservationIgnored private var trackingLiveTimeline = false
     private var isSendingFullyReadReceipt = false
+    private var pendingFullyReadEventID: String?
     private var fetchedReplyEventIds: Set<String> = []
     /// Set to `true` when backward pagination hits a permanent error (e.g.
     /// corrupted event cache). Prevents the auto-pagination loop from
@@ -108,6 +109,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// be idle — which left a live subscription, and the SDK timeline it kept
     /// alive, behind on every quick room switch.
     @ObservationIgnored private var setupGeneration = 0
+    @ObservationIgnored private var openingLiveTimeline: Task<Void, Never>?
 
     /// Fetches of quoted events still in flight, cancelled with the timeline.
     @ObservationIgnored private var replyFetchTask: Task<Void, Never>?
@@ -141,7 +143,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         self.roomId = room.id()
         self.roomLabel = room.canonicalAlias() ?? room.displayName() ?? room.id()
         self.currentUserId = currentUserId
-        self.unreadCount = unreadCount
+        self.unreadBoundary = UnreadBoundary(count: unreadCount)
         self.messageMapper = TimelineMessageMapper(
             currentUserId: currentUserId,
             notificationKeywords: notificationKeywords
@@ -150,17 +152,35 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         self.activityLog = activityLog
     }
 
-    deinit {
-        let tasks = MainActor.assumeIsolated { (observationTask, paginationTask, typingTask, replyFetchTask) }
-        tasks.0?.cancel()
-        tasks.1?.cancel()
-        tasks.2?.cancel()
-        tasks.3?.cancel()
+    isolated deinit {
+        openingLiveTimeline?.cancel()
+        observationTask?.cancel()
+        paginationTask?.cancel()
+        typingTask?.cancel()
+        replyFetchTask?.cancel()
     }
 
     // MARK: - Public
 
     func loadTimeline() async {
+        // A cold open may coincide with prewarming the same conversation.
+        // Join its setup instead of installing two listeners on the same VM.
+        if let openingLiveTimeline {
+            await openingLiveTimeline.value
+            return
+        }
+        guard sdkTimeline == nil else { return }
+        let generation = setupGeneration
+        let opening = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await self.openLiveTimeline()
+        }
+        openingLiveTimeline = opening
+        await opening.value
+        if generation == setupGeneration { openingLiveTimeline = nil }
+    }
+
+    private func openLiveTimeline() async {
         if isSuspended {
             await resume()
             return
@@ -168,14 +188,17 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         guard sdkTimeline == nil else { return }
 
         isLoading = true
+        let generation = setupGeneration
         do {
             try await setupTimeline(focus: .live(hideThreadedEvents: true))
+            guard generation == setupGeneration else { return }
             timelineFocus = .live
             hasReachedEnd = true
             observeTypingNotifications()
         } catch is CancellationError {
-            isLoading = false
+            if generation == setupGeneration { isLoading = false }
         } catch {
+            guard generation == setupGeneration else { return }
             activityLog?.log(
                 category: .timeline, severity: .error, source: "TimelineViewModel",
                 summary: "Failed to load timeline in \(roomLabel)",
@@ -265,25 +288,24 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     func sendFullyReadReceipt(upTo eventId: String) async {
-        guard let sdkTimeline else { return }
-        // Transaction IDs (pending local echoes) don't have the leading "$"
-        // sigil that the server requires for event IDs. Skip them; the receipt
-        // will be sent once the echo is confirmed and the row re-appears with
-        // a real event ID.
-        guard eventId.hasPrefix("$") else { return }
-        // Serialize calls so we don't fire concurrent requests to the same
-        // endpoint, which the SDK rejects with ConcurrentRequestFailed.
+        guard sdkTimeline != nil, eventId.hasPrefix("$") else { return }
+        // The view advances monotonically. Keep the newest marker if another
+        // request is in flight; concurrent receipt requests are rejected.
+        pendingFullyReadEventID = eventId
         guard !isSendingFullyReadReceipt else { return }
         isSendingFullyReadReceipt = true
         defer { isSendingFullyReadReceipt = false }
-        do {
-            try await sdkTimeline.sendReadReceipt(receiptType: .fullyRead, eventId: eventId)
-        } catch {
-            activityLog?.log(
-                category: .timeline, severity: .error, source: "TimelineViewModel",
-                summary: "Failed to send fully-read receipt in \(roomLabel)",
-                detail: error.localizedDescription, roomId: roomId
-            )
+        while let next = pendingFullyReadEventID, let timeline = sdkTimeline {
+            pendingFullyReadEventID = nil
+            do {
+                try await timeline.sendReadReceipt(receiptType: .fullyRead, eventId: next)
+            } catch {
+                activityLog?.log(
+                    category: .timeline, severity: .error, source: "TimelineViewModel",
+                    summary: "Failed to send fully-read receipt in \(roomLabel)",
+                    detail: error.localizedDescription, roomId: roomId
+                )
+            }
         }
     }
 
@@ -351,11 +373,22 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
     }
 
+    // If a cold open/prewarm is already in progress, join that exact setup.
+    // Never restart a suspended room or submit into a replacement timeline.
+    private func timelineForSubmission() async -> Timeline? {
+        let generation = setupGeneration
+        if sdkTimeline == nil, let openingLiveTimeline {
+            await openingLiveTimeline.value
+        }
+        guard !Task.isCancelled, generation == setupGeneration, !isSuspended else { return nil }
+        return sdkTimeline
+    }
+
     private static let notLoadedReason = "The conversation has not loaded yet. Try again in a moment."
 
     @discardableResult
     func send(text: String, inReplyTo eventId: String? = nil, mentionedUserIds: [String] = []) async -> Bool {
-        guard let sdkTimeline else {
+        guard let sdkTimeline = await timelineForSubmission() else {
             errorReporter.report(.messageSendFailed(Self.notLoadedReason))
             return false
         }
@@ -395,7 +428,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             errorReporter.report(.messageSendFailed("A command cannot replace a message. Send it as a new one."))
             return false
         }
-        guard let sdkTimeline else {
+        guard let sdkTimeline = await timelineForSubmission() else {
             errorReporter.report(.editFailed(Self.notLoadedReason))
             return false
         }
@@ -567,7 +600,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         mimeType: String,
         inReplyTo: String? = nil
     ) async -> Bool {
-        guard let sdkTimeline else { return false }
+        guard let sdkTimeline = await timelineForSubmission() else { return false }
 
         let filename = url.lastPathComponent
         do {
@@ -637,7 +670,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             }
             try? FileManager.default.removeItem(at: uploadFolder)
         }
-        guard let sdkTimeline else {
+        guard let sdkTimeline = await timelineForSubmission() else {
             errorReporter.report(.attachmentSendFailed(filename: filename, reason: Self.notLoadedReason))
             return false
         }
@@ -849,7 +882,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// content immediately if the user returns. Call ``resume()`` to re-establish
     /// live timeline observation.
     func suspend() {
-        guard !isSuspended, sdkTimeline != nil else { return }
+        guard !isSuspended, sdkTimeline != nil || openingLiveTimeline != nil else { return }
+        openingLiveTimeline?.cancel()
+        openingLiveTimeline = nil
         activityLog?.log(
             category: .timeline, severity: .info, source: "TimelineViewModel",
             summary: "Suspending timeline for \(roomLabel)",
@@ -871,6 +906,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         identityHandle = nil
         sdkTimeline = nil
         setupGeneration &+= 1
+        pendingFullyReadEventID = nil
 
         // Clear raw SDK items but keep the mapped messages for instant display.
         timelineItems = []
@@ -936,6 +972,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// Tears down the current timeline: cancels observation tasks, releases SDK handles,
     /// and clears the in-memory timeline items and messages.
     private func teardownTimeline() {
+        openingLiveTimeline?.cancel()
+        openingLiveTimeline = nil
         observationTask?.cancel()
         observationTask = nil
         paginationTask?.cancel()
@@ -947,8 +985,14 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         identityHandle = nil
         sdkTimeline = nil
         setupGeneration &+= 1
+        pendingFullyReadEventID = nil
         timelineItems = []
-        messages = []
+        timelineItemIDs = []
+        trackingLiveTimeline = false
+        if !messages.isEmpty {
+            messages = []
+            messagesVersion &+= 1
+        }
         hasReachedStart = false
         hasReachedEnd = true
         isLoadingMore = false
@@ -967,6 +1011,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// Throws `CancellationError` when the view model was suspended or torn
     /// down while the SDK was building the timeline; nothing is installed then.
     private func setupTimeline(focus: TimelineFocus) async throws {
+        if case .live = focus { trackingLiveTimeline = true } else { trackingLiveTimeline = false }
         let label = roomLabel
         let generation = setupGeneration
         let setupState = PerformanceSignposts.roomSwitch.beginInterval(
@@ -1020,7 +1065,15 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                     PerformanceSignposts.RoomSwitchName.paginationSubscribe,
                     paginateSubState
                 )
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
+                guard generation == setupGeneration else { throw CancellationError() }
+                // Without a subscription there will be no idle event to finish loading.
+                isLoading = false
+                if ErrorReporter.rejectedRefresh(error.localizedDescription) {
+                    errorReporter.report(.sessionExpired)
+                }
                 activityLog?.log(
                     category: .timeline, severity: .error, source: "TimelineViewModel",
                     summary: "Failed to subscribe to pagination status in \(roomLabel)",
@@ -1054,18 +1107,13 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
     }
 
-    /// How long to wait for additional diffs before rebuilding again after
-    /// a burst. Only applies when more diffs arrive while a rebuild is
-    /// already in progress — the first diff always triggers an immediate
-    /// rebuild with no delay.
+    /// Grace period for an empty reset before discarding previously visible rows.
     private static let diffCoalesceInterval: Duration = .milliseconds(200)
 
     // swiftlint:disable:next identifier_name
     private func observeTimeline(_ tl: Timeline) {
-        let (stream, continuation) = AsyncStream<[TimelineDiff]>.makeStream()
-        let listener = SDKListener<[TimelineDiff]> { diffs in
-            continuation.yield(diffs)
-        }
+        let buffer = OrderedUpdateBuffer<TimelineDiff>()
+        let listener = SDKListener<[TimelineDiff]> { buffer.append($0) }
         let label = roomLabel
 
         observationTask?.cancel()
@@ -1079,8 +1127,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             let handle = await tl.addListener(listener: listener)
             guard !Task.isCancelled else { return }
             self.timelineHandle = handle
-            await self.observeIdentityChanges()
-            guard !Task.isCancelled else { return }
+            // Identity updates have their own listener. Do not hold queued messages
+            // until the identity subscription has completed.
+            async let identities: Void = self.observeIdentityChanges()
+
             PerformanceSignposts.roomSwitch.endInterval(
                 PerformanceSignposts.RoomSwitchName.addListener,
                 addListenerState
@@ -1091,21 +1141,17 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 "\(label)"
             )
 
-            // Adaptive diff processing: diffs are applied to `timelineItems`
-            // immediately (cheap array mutations). The first diff triggers an
-            // immediate `rebuildMessages()` call with no delay. If more diffs
-            // arrive while a rebuild is running on the background thread, they
-            // are batched and a short coalesce timer groups them into a single
-            // follow-up rebuild. This gives instant response for isolated
-            // events (incoming message, reaction) while still batching rapid
-            // bursts (initial load, back-pagination).
-            var needsRebuild = false
-            var isRebuilding = false
-            var coalesceTask: Task<Void, Never>?
+            var delayedClear: Task<Void, Never>?
+            defer { delayedClear?.cancel() }
             var hasSignaledInitialDiffs = false
 
-            for await diffs in stream {
-                self.applyDiffs(diffs)
+            for await _ in buffer.wakeups {
+                guard !Task.isCancelled else { break }
+                let batches = buffer.take()
+                guard !batches.isEmpty else { continue }
+                delayedClear?.cancel()
+                delayedClear = nil
+                for diffs in batches { self.applyDiffs(diffs) }
 
                 // Signal that the first batch of diffs has been applied so
                 // consumers waiting on `initialDiffsStream` can proceed.
@@ -1114,76 +1160,27 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                     PerformanceSignposts.roomSwitch.endInterval(
                         PerformanceSignposts.RoomSwitchName.firstDiffDelivery,
                         firstDiffState,
-                        "\(diffs.count) diffs, \(self.timelineItems.count) items"
+                        "\(batches.count) batches, \(self.timelineItems.count) items"
                     )
                     self.initialDiffsContinuation?.yield()
                     self.initialDiffsContinuation?.finish()
                     self.initialDiffsContinuation = nil
                 }
 
-                needsRebuild = true
-
-                // If no rebuild is in progress and no coalesce timer is
-                // pending, rebuild immediately — unless the batch emptied
-                // the timeline (e.g. a clear diff). In that case, defer
-                // the rebuild to give the SDK time to deliver follow-up
-                // content diffs, preventing a momentary empty-state flash.
-                if !isRebuilding && coalesceTask == nil {
-                    if self.timelineItems.isEmpty && !self.messages.isEmpty {
-                        // Destructive diff with no replacement content yet.
-                        // Defer the rebuild so we don't flash an empty view.
-                        coalesceTask = Task { [weak self] in
-                            try? await Task.sleep(for: Self.diffCoalesceInterval)
-                            guard !Task.isCancelled, let self else { return }
-                            while needsRebuild {
-                                needsRebuild = false
-                                await self.rebuildMessages()
-                            }
-                            coalesceTask = nil
-                        }
-                    } else {
-                        isRebuilding = true
-                        needsRebuild = false
+                if self.timelineItems.isEmpty && !self.messages.isEmpty {
+                    // Keep cached rows through a transient clear followed by a reset.
+                    delayedClear = Task { [weak self] in
+                        do { try await Task.sleep(for: Self.diffCoalesceInterval) } catch { return }
+                        guard let self, self.timelineItems.isEmpty, !Task.isCancelled else { return }
                         await self.rebuildMessages()
-                        isRebuilding = false
-
-                        // After the rebuild, if more diffs arrived during the
-                        // background mapping pass, either rebuild immediately
-                        // (during initial load when low latency matters most)
-                        // or start a short coalesce timer to batch further
-                        // rapid-fire diffs.
-                        if needsRebuild && coalesceTask == nil {
-                            if self.isLoading || self.messages.count < 20 {
-                                // Still filling the initial viewport — rebuild
-                                // immediately to avoid a 200ms gap after
-                                // auto-pagination.
-                                needsRebuild = false
-                                await self.rebuildMessages()
-                            }
-                            // If yet more diffs arrived during the immediate
-                            // rebuild (or we're past the initial load), fall
-                            // back to the normal coalesce timer.
-                            if needsRebuild && coalesceTask == nil {
-                                coalesceTask = Task { [weak self] in
-                                    try? await Task.sleep(for: Self.diffCoalesceInterval)
-                                    guard !Task.isCancelled, let self else { return }
-                                    while needsRebuild {
-                                        needsRebuild = false
-                                        await self.rebuildMessages()
-                                    }
-                                    coalesceTask = nil
-                                }
-                            }
-                        }
                     }
+                } else {
+                    // The first frame never waits for a debounce. Diffs arriving
+                    // while this awaits are drained together on the next wakeup.
+                    await self.rebuildMessages()
                 }
             }
-
-            // Flush any remaining diffs when the stream ends.
-            coalesceTask?.cancel()
-            if needsRebuild {
-                await self.rebuildMessages()
-            }
+            _ = await identities
         }
     }
 
@@ -1203,7 +1200,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
         paginationTask = Task { [weak self] in
             for await status in stream {
-                guard let self else { break }
+                guard let self, generation == self.setupGeneration, !Task.isCancelled else { break }
 
                 switch status {
                 case .idle(let hitStart):
@@ -1222,7 +1219,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                     // because a room with many members can easily have 20+
                     // non-message items but zero actual messages.
                     let msgLikeCount = self.countMsgLikeItems()
-                    if !hitStart && msgLikeCount < 20 && !self.paginationPermanentlyFailed {
+                    // A filtered gallery can have thousands of text-only events between
+                    // photos. Let the gallery request older pages instead of blocking on 20.
+                    if !self.mediaOnly && !hitStart && msgLikeCount < 20 && !self.paginationPermanentlyFailed {
                         let autoPaginateState = PerformanceSignposts.roomSwitch.beginInterval(
                             PerformanceSignposts.RoomSwitchName.autoPaginate,
                             "\(self.roomLabel) (\(msgLikeCount) msgs, need 20)"
@@ -1233,6 +1232,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                         // (state changes, date dividers) that don't count.
                         let needed = UInt16(max(20 - msgLikeCount, 5))
                         let succeeded = await self.paginateBackwardsWithRetry(tl, numEvents: needed)
+                        guard generation == self.setupGeneration, !Task.isCancelled else { return }
                         if !succeeded {
                             self.paginationPermanentlyFailed = true
                         }
@@ -1242,14 +1242,18 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                             "needed \(needed), succeeded: \(succeeded)"
                         )
                     }
-                    if self.isLoading && (hitStart || msgLikeCount >= 20 || self.paginationPermanentlyFailed) {
+                    if self.isLoading && (self.mediaOnly || hitStart || msgLikeCount >= 20 || self.paginationPermanentlyFailed) {
                         // The initial auto-pagination loop has settled — either
                         // we have enough items or hit the room start.  Wait for
                         // the diff observer to deliver at least one batch so
                         // `timelineItems` is populated, then rebuild messages
                         // before clearing the loading flag.
-                        await self.waitForInitialDiffs()
+                        if !self.paginationPermanentlyFailed {
+                            await self.waitForInitialDiffs(timeout: self.mediaOnly ? .seconds(1) : .seconds(10))
+                        }
+                        guard generation == self.setupGeneration, !Task.isCancelled else { return }
                         await self.rebuildMessages()
+                        guard generation == self.setupGeneration, !Task.isCancelled else { return }
                         self.isLoading = false
                     }
                 case .paginating:
@@ -1297,6 +1301,11 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             } catch is CancellationError {
                 return false
             } catch {
+                guard !Task.isCancelled else { return false }
+                if ErrorReporter.rejectedRefresh(error.localizedDescription) {
+                    errorReporter.report(.sessionExpired)
+                    return false
+                }
                 let isTransient = NetworkErrorClassifier.isOfflineShaped(error)
                     || "\(error)".contains("HostUnreachable")
                 if isTransient && attempt < Self.maxPaginationRetries - 1 {
@@ -1374,10 +1383,11 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         do {
             let handle = try await room.subscribeToIdentityStatusChanges(listener: listener)
             // Dropped on the spot if the timeline was suspended meanwhile.
-            identityHandle = Task.isCancelled ? nil : handle
+            guard !Task.isCancelled else { return }
+            identityHandle = handle
         } catch {
             // An unencrypted room has no identities to watch.
-            identityHandle = nil
+            if !Task.isCancelled { identityHandle = nil }
         }
     }
 
@@ -1423,7 +1433,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     private func observeTypingNotifications() {
-        let (stream, continuation) = AsyncStream<[String]>.makeStream()
+        let (stream, continuation) = AsyncStream<[String]>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let listener = SDKListener<[String]> { userIds in
             continuation.yield(userIds)
         }
@@ -1437,11 +1447,14 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             // indicator when the SDK sends an empty user list.
             var resolveTask: Task<Void, Never>?
 
+            var previous: [String]?
             for await userIds in stream {
-                guard let self else { break }
+                guard let self, !Task.isCancelled else { break }
+                var seen = Set<String>()
+                let filtered = userIds.filter { $0 != self.currentUserId && seen.insert($0).inserted }
+                guard previous != filtered else { continue }
+                previous = filtered
                 resolveTask?.cancel()
-
-                let filtered = userIds.filter { $0 != self.currentUserId }
 
                 // Debounce removal: keep the indicator visible briefly
                 // so rapid start/stop cycles don't cause timeline
@@ -1450,7 +1463,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 // prevent the stale clear.
                 if filtered.isEmpty {
                     resolveTask = Task {
-                        try? await Task.sleep(for: .seconds(1))
+                        try? await Task.sleep(for: .milliseconds(250))
                         if !Task.isCancelled {
                             self.typingUsers = []
                         }
@@ -1459,9 +1472,16 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 }
 
                 let room = self.room
-                resolveTask = Task {
-                    var users: [TypingUser] = []
-                    for userId in filtered {
+                let known = self.typingUsers
+                // Show activity immediately, even when profile resolution is slow.
+                let initial = filtered.map { id in
+                    known.first { $0.id == id } ?? TypingUser(id: id, displayName: id, avatarURL: nil)
+                }
+                if initial != known { self.typingUsers = initial }
+                resolveTask = Task { [weak self] in
+                    var users = initial
+                    for (index, userId) in filtered.prefix(3).enumerated() {
+                        if users[index].displayName != userId { continue }
                         if Task.isCancelled { return }
                         let name: String
                         if let displayName = try? await room.memberDisplayName(userId: userId), !displayName.isEmpty {
@@ -1471,8 +1491,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                         }
                         let avatarURL = try? await room.memberAvatarUrl(userId: userId)
                         if Task.isCancelled { return }
-                        users.append(TypingUser(id: userId, displayName: name, avatarURL: avatarURL))
+                        users[index] = TypingUser(id: userId, displayName: name, avatarURL: avatarURL)
                     }
+                    guard !Task.isCancelled, let self, self.typingUsers == initial, users != initial else { return }
                     self.typingUsers = users
                 }
             }
@@ -1706,6 +1727,15 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         let items = timelineItems
         let itemIDs = timelineItemIDs
         let changedIndices = pendingChangedIndices
+        // A second rebuild may start before this mapping commits. Do not let
+        // it resurrect pre-edit or pre-receipt values after the index reset.
+        if let changedIndices {
+            for index in changedIndices where itemIDs.indices.contains(index) {
+                if let id = itemIDs[index] { messageCache.removeValue(forKey: id) }
+            }
+        } else {
+            messageCache.removeAll(keepingCapacity: true)
+        }
         let cache = messageCache
         let mapper = messageMapper
         let current = messages
@@ -1801,14 +1831,15 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         )
     }
 
+    func beginUnreadTracking(count: Int) {
+        firstUnreadMessageId = nil
+        unreadBoundary = UnreadBoundary(count: count)
+        if !isSuspended, sdkTimeline != nil { computeUnreadMarkerIfNeeded(messages) }
+    }
+
     private func computeUnreadMarkerIfNeeded(_ result: [TimelineMessage]) {
-        guard !hasComputedUnreadMarker, unreadCount > 0, !result.isEmpty else { return }
-        hasComputedUnreadMarker = true
-        let incomingMessages = result.filter { !$0.isOutgoing }
-        if unreadCount <= incomingMessages.count {
-            let markerIndex = incomingMessages.count - unreadCount
-            firstUnreadMessageId = incomingMessages[markerIndex].id
-        }
+        guard trackingLiveTimeline, let id = unreadBoundary.resolve(in: result) else { return }
+        firstUnreadMessageId = id
     }
 
     private func resolveUnfetchedReplies(_ pendingIds: Set<String>) {
@@ -1824,5 +1855,34 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 try? await tl.fetchDetailsForEvent(eventId: eventId)
             }
         }
+    }
+}
+
+/// Resolve once per visit. Older pages may arrive after new live messages,
+/// so keep the newest incoming event from the initial page as an anchor.
+struct UnreadBoundary {
+    private var count: Int
+    private var anchor: String?
+
+    init(count: Int) { self.count = count }
+
+    mutating func resolve(in messages: [TimelineMessage]) -> String? {
+        guard count > 0 else { return nil }
+        var remaining = count
+        var reached = anchor == nil
+        for message in messages.reversed() {
+            if !reached {
+                guard message.eventID == anchor else { continue }
+                reached = true
+            }
+            guard !message.isOutgoing, !message.isSystemEvent else { continue }
+            if anchor == nil { anchor = message.eventID }
+            remaining -= 1
+            if remaining == 0 {
+                count = 0
+                return message.id
+            }
+        }
+        return nil
     }
 }

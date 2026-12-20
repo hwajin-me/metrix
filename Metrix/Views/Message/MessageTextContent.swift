@@ -48,6 +48,44 @@ final class MessageTextContent: NSTextView {
     /// Whether the message sits in a thread panel.
     var inThread = false
 
+    // MARK: - Reuse
+
+    /// Text views no message uses at the moment.
+    ///
+    /// On macOS 27 the text, the layout and the gesture recognizers of a text
+    /// view that SwiftUI has shown outlive it, some 40 kB each, and a row is
+    /// made for every height that is measured. Using the views again keeps
+    /// that from adding up, and spares making them.
+    private static var spare: [MessageTextContent] = []
+    private static let spareLimit = 64
+
+    /// A view that is out of the window, with nothing left of its message.
+    static func reused() -> MessageTextContent? {
+        guard let index = spare.lastIndex(where: { $0.superview == nil }) else { return nil }
+        let view = spare.remove(at: index)
+        view.frame = NSRect(x: 0, y: 0, width: 200, height: CGFloat.greatestFiniteMagnitude)
+        return view
+    }
+
+    /// Forgets the message and waits for the next. Beyond what a window full
+    /// of messages needs, the view is taken apart instead.
+    func keepForReuse() {
+        onUserTap = nil
+        onRoomTap = nil
+        contextMessage = nil
+        onMessageContextAction = nil
+        onPresentReactionPicker = nil
+        permissions = nil
+        resetHoverState()
+        setSelectedRange(NSRange(location: 0, length: 0))
+        textStorage?.setAttributedString(NSAttributedString())
+        if Self.spare.count < Self.spareLimit {
+            Self.spare.append(self)
+        } else if let textLayoutManager {
+            textLayoutManager.textContentManager?.removeTextLayoutManager(textLayoutManager)
+        }
+    }
+
     // MARK: - Link Click Interception
 
     override func clicked(onLink link: Any, at charIndex: Int) {
@@ -222,6 +260,12 @@ final class MessageTextContent: NSTextView {
                     at: insertIndex
                 )
                 insertIndex += 1
+            case .selectText:
+                baseMenu.insertItem(
+                    menuItem(title: String(localized: "Select"), symbol: "text.cursor", action: #selector(contextSelectText)),
+                    at: insertIndex
+                )
+                insertIndex += 1
             case .copyMessage:
                 baseMenu.insertItem(
                     menuItem(title: "Copy Message", symbol: "doc.on.doc", action: #selector(contextCopyMessage)),
@@ -353,6 +397,11 @@ final class MessageTextContent: NSTextView {
     @objc private func contextForward() {
         guard let message = contextMessage else { return }
         onMessageContextAction?(.forward(message))
+    }
+
+    @objc private func contextSelectText() {
+        guard let message = contextMessage else { return }
+        onMessageContextAction?(.selectText(message.body))
     }
 
     @objc private func contextCopyMessage() {

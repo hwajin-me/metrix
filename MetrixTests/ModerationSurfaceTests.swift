@@ -42,6 +42,19 @@ struct ModerationSurfaceTests {
         )
     }
 
+    @Test("Select copies complete characters and excludes deleted messages")
+    func selection() {
+        #expect(TimelineMessageContextMenu.entries(for: message()).contains(.selectText))
+        #expect(!TimelineMessageContextMenu.entries(for: message(kind: .redacted)).contains(.selectText))
+        let body = "시작 👩🏽‍💻 東京 한글 끝"
+        let part = "👩🏽‍💻 東京 한글"
+        let range = (body as NSString).range(of: part)
+        #expect(MessageSelection.substring(body, range: range) == part)
+        #expect(MessageSelection.substring(body, range: NSRange(location: range.location, length: 1)) == nil)
+        #expect(MessageSelection.substring(body, range: NSRange(location: range.location, length: 2)) == nil)
+        #expect(MessageSelection.substring(body, range: NSRange()) == nil)
+    }
+
     @Test("An incoming message can be reported")
     func incomingIsReportable() {
         let entries = TimelineMessageContextMenu.entries(for: message())

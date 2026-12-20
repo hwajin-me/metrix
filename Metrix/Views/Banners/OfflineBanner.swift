@@ -24,6 +24,7 @@ import SwiftUI
 struct OfflineBanner: View {
     @Environment(\.matrixService) private var matrixService
     @Environment(\.hasSpaceRail) private var hasSpaceRail
+    @State private var retrying = false
     @State private var bannerWidth: CGFloat = 0
 
     /// Width threshold below which the banner switches to compact layout.
@@ -34,7 +35,7 @@ struct OfflineBanner: View {
         return false
         #else
         let effectiveWidth = hasSpaceRail ? bannerWidth : bannerWidth - SpaceRail.width
-        return effectiveWidth < Self.compactThreshold
+        return bannerWidth > 0 && effectiveWidth < Self.compactThreshold
         #endif
     }
 
@@ -84,17 +85,12 @@ struct OfflineBanner: View {
                     regularContent
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, isCompact ? 12 : 8)
-            .frame(maxWidth: .infinity)
-            .background(.thickMaterial, in: RoundedRectangle(cornerRadius: PlatformActions.bannerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: PlatformActions.bannerRadius, style: .continuous)
-                    .fill(Color.secondary.opacity(0.12))
-                    .allowsHitTesting(false)
-            )
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .floatingNotice()
+            .task(id: retrying) {
+                guard retrying else { return }
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                retrying = false
+            }
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.width
             } action: { newValue in
@@ -105,23 +101,37 @@ struct OfflineBanner: View {
         }
     }
 
-    private var regularContent: some View {
-        HStack(spacing: 8) {
-            statusIcon(size: 17)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(titleText)
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
+    @ViewBuilder
+    private var retryButton: some View {
+        if !isNetworkOffline {
+            Button(retrying ? "Retrying…" : "Retry", systemImage: "arrow.clockwise") {
+                retrying = true
+                matrixService.startSyncIfNeeded()
             }
+            .labelStyle(.titleOnly)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(PlatformActions.noticeControlSize)
+            .disabled(retrying)
+            .fixedSize()
+            .accessibilityIdentifier("offline.retry")
+        }
+    }
 
-            Spacer(minLength: 4)
+    private var regularContent: some View {
+        HStack(spacing: 10) {
+            statusIcon(size: 17)
+            Text(titleText)
+                .font(.callout.weight(.semibold))
+                .frame(maxWidth: .infinity, alignment: .leading)
+            retryButton
         }
     }
 
     private var compactContent: some View {
         VStack(spacing: 6) {
             statusIcon(size: 24)
+            retryButton
 
             Text(titleText)
                 .font(.caption)

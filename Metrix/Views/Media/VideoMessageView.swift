@@ -87,15 +87,8 @@ struct VideoMessageView: View {
             }
         }
         .overlay {
-            if shouldShow, !isLoadingMedia, thumbnail != nil {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 48, weight: .semibold))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.ultraThinMaterial)
-                    .shadow(radius: 2)
-                    .opacity(isHovering ? 0.8 : 0)
-                    .scaleEffect(isHovering ? 1.25 : 0.85)
-                    .allowsHitTesting(false)
+            if shouldShow, !isLoadingMedia, !isLoading {
+                MediaPlayBadge()
             }
         }
         .overlay(alignment: .bottomTrailing) {
@@ -103,16 +96,11 @@ struct VideoMessageView: View {
                 HStack(spacing: 4) {
                     if let duration = mediaInfo.duration, duration > 0 {
                         Text(duration.formattedDuration)
-                            .font(.caption2)
-                            .fontWeight(.medium)
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.black.opacity(0.5))
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .monospacedDigit()
+                            .mediaLabel()
                     }
                     if isHovering {
-                        downloadButton
+                        MediaSaveButton { Task { await saveMedia() } }
                     }
                 }
                 .padding(8)
@@ -121,17 +109,18 @@ struct VideoMessageView: View {
         .overlay(alignment: .bottomLeading) {
             if shouldShow, let caption = mediaInfo.caption, !caption.isEmpty {
                 Text(caption)
-                    .font(.caption)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(.ultraThinMaterial)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .mediaLabel()
                     .padding(8)
             }
         }
         .onTapGesture {
             if shouldShow {
                 Task { await openPlayer() }
+            }
+        }
+        .accessibilityActions {
+            if shouldShow {
+                Button("Play Video") { Task { await openPlayer() } }
             }
         }
         .overlay {
@@ -144,7 +133,9 @@ struct VideoMessageView: View {
         .onHover { isHovering = $0 }
         .animation(.easeInOut(duration: 0.15), value: isHovering)
         .task(id: shouldShow ? mediaInfo.mxcURL : nil) {
-            guard shouldShow else { return }
+            guard shouldShow, thumbnail == nil else { return }
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
             isLoading = true
 
             // Try server-side thumbnail first.
@@ -154,53 +145,18 @@ struct VideoMessageView: View {
                 width: UInt64(displaySize.width * 2),
                 height: UInt64(displaySize.height * 2)
             ) {
-                thumbnail = await ImageDecoding.decodedThumbnail(
+                guard !Task.isCancelled else { return }
+                let decoded = await ImageDecoding.decodedThumbnail(
                     from: data, maxPixelSize: max(displaySize.width, displaySize.height) * 2
                 )
+                guard !Task.isCancelled else { return }
+                thumbnail = decoded
             }
 
-            // Fall back to extracting a frame from the video locally.
-            if thumbnail == nil, let data = await matrixService.mediaContent(
-                mxcURL: mediaInfo.mxcURL,
-                mediaSourceJSON: mediaInfo.mediaSourceJSON
-            ) {
-                // Read from memory, never written out to be inspected.
-                let source = InMemoryAsset(data: data, mimeType: mediaInfo.mimetype, filename: mediaInfo.filename)
-                let generator = AVAssetImageGenerator(asset: source.asset)
-                generator.appliesPreferredTrackTransform = true
-                generator.maximumSize = CGSize(
-                    width: displaySize.width * 2,
-                    height: displaySize.height * 2
-                )
-                if let cgImage = try? await generator.image(at: .zero).image {
-                    #if os(macOS)
-                    thumbnail = NSImage(cgImage: cgImage, size: .zero)
-                    #else
-                    thumbnail = UIImage(cgImage: cgImage)
-                    #endif
-                }
-                // The resource loader holds its delegate weakly: keep the source
-                // alive until the frame is out.
-                withExtendedLifetime(source) {}
-            }
-
+            // Missing thumbnails get a play affordance. Download the movie only on tap.
+            guard !Task.isCancelled else { return }
             isLoading = false
         }
-    }
-
-    private var downloadButton: some View {
-        Button {
-            Task { await saveMedia() }
-        } label: {
-            Image(systemName: "arrow.down.circle.fill")
-                .font(.title2)
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(.white, .black.opacity(0.5))
-                .shadow(radius: 2)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Save…")
-        .help("Save…")
     }
 
     /// Plays the video in Metrix's own player, from memory.

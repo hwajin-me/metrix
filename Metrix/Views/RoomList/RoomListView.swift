@@ -29,6 +29,7 @@ struct RoomListView: View {
     @State private var expandedPeople: Set<String> = []
     @AppStorage("roomSortOrder") private var sortOrder: RoomSortOrder = .lastMessage
     @AppStorage("roomSortDirection") private var sortDirection: RoomSortDirection = .descending
+    @State private var unreadOnly = false
     @AppStorage("roomTypeFilter") private var typeFilter: RoomTypeFilter = .all
     @AppStorage("showArchivedRooms") private var showArchivedRooms = false
     /// Lists the hidden conversations in place of the others. Not kept:
@@ -38,45 +39,36 @@ struct RoomListView: View {
     @State private var contactPickerRoom: RoomSummary?
     @AppStorage(PinnedStyle.storageKey) private var pinnedStyle: PinnedStyle = .messages
     @AppStorage(PinnedOrder.storageKey) private var pinnedOrder = PinnedOrder()
+    @AppStorage(SpaceMark.key) private var spaceMark = SpaceMark.standard
+    @State private var pinnedWidth: CGFloat = 0
     @State private var roomToLeave: RoomSummary?
     @State private var showLeaveConfirmation = false
     @State private var verificationItem: VerificationItem?
+    @State private var pace = ReorderPace()
+    /// How many rows of the main section are made; more as the list is scrolled.
+    @State private var rowLimit = RoomListSections.windowStep
+    @State private var feed = RoomFeed<RoomListQuery, RoomListSnapshot>(isSame: RoomListSnapshot.sameOrder)
     @State private var inviteToDecline: RoomSummary?
     @State private var showDeclineConfirmation = false
-    #if os(iOS)
-    @State private var hasShownRooms = false
-    #endif
-
-    /// How the rows move as rooms come, go and change places.
-    private var listAnimation: Animation? {
-        #if os(iOS)
-        hasShownRooms ? .default : nil
-        #else
-        .default
-        #endif
-    }
-
     var body: some View {
-        // Compute filtered results once per body evaluation to avoid
-        // redundant filter + O(n log n) sort passes. Previously each
-        // access to pinnedRooms / unpinnedRooms recomputed filteredRooms.
-        let invites = pendingInvites
-        let filtered = filteredRooms
-        let pinned = arrangePinned(filtered.filter(\.isFavourite))
-        // Low-priority rooms keep their order among themselves, after the rest.
-        // Conversations with one person from Contacts share a row.
-        let (unpinned, folded) = ContactGrouping.group(
-            filtered.filter { !$0.isFavourite && !$0.isLowPriority }
-                + filtered.filter { !$0.isFavourite && $0.isLowPriority },
-            ownServer: matrixService.ownServer
-        )
+        let query = roomListQuery
+        let isLarge = matrixService.rooms.count > RoomFeedPace.largeList
+        let snapshot = isLarge ? feed.value(for: query) ?? query.snapshot(of: matrixService) : query.snapshot(of: matrixService)
+        let sections = snapshot.sections
+        let invites = sections.invites
+        let pinned = arrangePinned(sections.pinned)
+        let (unpinned, folded) = (snapshot.unpinned, snapshot.folded)
+
+        let allRows = RoomListSections.rows(unpinned, folded: folded, expanded: expandedPeople, selection: selectedRoomId)
+        let rows = RoomListSections.window(allRows, limit: rowLimit, selection: selectedRoomId)
+        let movesAnimated = pace.animates(rows.map(\.id))
+        let spaces = SpaceMarks(matrixService.spaces, mark: spaceMark, selected: selectedSpaceId)
 
         List(selection: $selectedRoomId) {
-            #if os(iOS)
-            statusBanners
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
-            #endif
+            if unreadOnly {
+                Button("Show All Conversations", systemImage: "line.3.horizontal.decrease.circle.fill") { unreadOnly = false }
+                    .listRowSeparator(.hidden)
+            }
             if !invites.isEmpty {
                 Section {
                     ForEach(invites) { invite in
@@ -102,7 +94,8 @@ struct RoomListView: View {
 
             if !pinned.isEmpty, pinnedStyle != .list {
                 PinnedRooms(
-                    rooms: pinned, style: pinnedStyle, order: $pinnedOrder, selectedRoomId: $selectedRoomId
+                    rooms: pinned, style: pinnedStyle, spaces: spaces, order: $pinnedOrder, selectedRoomId: $selectedRoomId,
+                    width: $pinnedWidth
                 ) { room in
                     Button("Unpin", systemImage: "pin.slash") { toggleFavourite(room) }
                     Divider()
@@ -112,10 +105,11 @@ struct RoomListView: View {
                     #endif
                     Button("Leave", systemImage: "door.right.hand.open", role: .destructive) { confirmLeave(room) }
                 }
+                .id(pinnedStyle.layoutID(count: pinned.count, width: pinnedWidth, mark: spaceMark))
             } else if !pinned.isEmpty {
                 Section {
                     ForEach(pinned) { room in
-                        RoomListRow(room: room)
+                        RoomListRow(room: room, space: spaces.space(of: room))
                             .phoneRowInsets()
                             .tag(room.id)
                             .swipeActions(edge: .trailing) {
@@ -124,7 +118,7 @@ struct RoomListView: View {
                             #if os(iOS)
                             .swipeActions(edge: .leading) { leadingSwipeButtons(room) }
                             #endif
-                            .contextMenu {
+                            .roomActionsPreview(room) {
                                 Button(
                                     room.isFavourite ? "Unpin" : "Pin",
                                     systemImage: room.isFavourite ? "pin.slash" : "pin",
@@ -141,39 +135,65 @@ struct RoomListView: View {
             }
 
             Section {
-                ForEach(unpinned) { room in
-                    unpinnedRow(room, folded: folded)
-                    // The others with this person: shown on request, and
-                    // always while one of them is unread or open, so nothing
-                    // new hides behind the first.
-                    if let others = folded[room.id],
-                       expandedPeople.contains(room.id)
-                        || others.contains(where: { $0.notificationCount > 0 || $0.isMarkedUnread || $0.id == selectedRoomId }) {
-                        ForEach(others) { other in
-                            unpinnedRow(other, folded: [:])
-                                .padding(.leading, 16)
-                        }
-                    }
+                // One view for each element: with a number that varies, the
+                // list makes every row to learn how many there are.
+                ForEach(rows) { row in
+                    unpinnedRow(row, folded: row.isChild ? [] : folded[row.id] ?? [], space: spaces.space(of: row.room))
+                }
+                if rows.count < allRows.count {
+                    // Drawn as the list nears its end: the next rooms join it.
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                        .listRowSeparator(.hidden)
+                        .onAppear { rowLimit = rows.count + RoomListSections.windowStep }
                 }
             } header: {
                 if !invites.isEmpty || !pinned.isEmpty {
                     Text("Rooms")
                 }
             }
+            #if os(iOS)
+            .listSectionSeparator(.hidden)
+            #endif
+        }
+        .overlay {
+            if matrixService.rooms.isEmpty {
+                if matrixService.syncState == .offline {
+                    ContentUnavailableView(
+                        "Waiting for Connection",
+                        systemImage: matrixService.isNetworkConnected ? "server.rack" : "wifi.slash",
+                        description: Text("Your conversations will appear when sync resumes. Metrix will retry automatically.")
+                    )
+                } else if matrixService.hasLoadedRooms {
+                    ContentUnavailableView(
+                        "No Rooms",
+                        systemImage: "bubble.left.and.bubble.right",
+                        description: Text("Join a room to start chatting.")
+                    )
+                } else {
+                    ProgressView("Syncing...")
+                }
+            }
         }
         #if os(iOS)
         .listStyle(.plain)
-        #endif
-        .animation(listAnimation, value: pinned.map(\.id))
-        .animation(listAnimation, value: unpinned.map(\.id))
-        #if os(iOS)
-        // The rooms the list opens with appear in place; only the changes
-        // that follow move.
-        .onChange(of: filtered.isEmpty, initial: true) { _, isEmpty in
-            if !isEmpty { hasShownRooms = true }
+        .scrollEdgeEffectHidden(true, for: .top)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            statusBanners
+                .padding(.horizontal, 4)
+                .frame(maxWidth: .infinity)
+                .transaction { transaction in
+                    transaction.animation = nil
+                    transaction.disablesAnimations = true
+                }
         }
         #endif
+        #if os(macOS)
+        .animation(.default, value: pinned.map(\.id))
+        .animation(movesAnimated ? .default : nil, value: rows.map(\.id))
         .animation(.default, value: invites.map(\.id))
+        #endif
         .focusSectionOnMac()
         .syncsSettings()
         .toolbar {
@@ -186,24 +206,22 @@ struct RoomListView: View {
             }
             #endif
         }
-        .overlay {
-            if matrixService.rooms.isEmpty {
-                if matrixService.hasLoadedRooms {
-                    ContentUnavailableView(
-                        "No Rooms",
-                        systemImage: "bubble.left.and.bubble.right",
-                        description: Text("Join a room to start chatting.")
-                    )
-                } else {
-                    ProgressView("Syncing...")
-                }
+        .onChange(of: query) { rowLimit = RoomListSections.windowStep }
+        .task(id: RoomFeedKey(service: ObjectIdentifier(matrixService), query: query, isLarge: isLarge)) {
+            if isLarge {
+                let service = matrixService
+                feed.follow(query) { query.snapshot(of: service) }
+            } else {
+                feed.stop()
             }
         }
         .onChange(of: appActions.roomStep) { oldValue, newValue in
-            stepSelection(by: newValue - oldValue)
+            let order = RoomListSections.navigationOrder(pinned: pinned, shown: unpinned, folded: folded,
+                                                         expanded: expandedPeople, selection: selectedRoomId)
+            stepSelection(by: newValue - oldValue, in: order)
         }
         #if os(macOS)
-        .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 0) { statusBanners } }
+        .safeAreaInset(edge: .bottom, spacing: 0) { statusBanners }
         #endif
         .sheet(item: $contactPickerRoom) { room in
             ContactPickerSheet(room: room)
@@ -226,10 +244,34 @@ struct RoomListView: View {
     }
 
     /// Above the rows on iOS, where the search field has the bottom.
-    @ViewBuilder
     private var statusBanners: some View {
-        OfflineBanner()
-        SessionVerificationBanner(verificationItem: $verificationItem)
+        GlassEffectContainer {
+            VStack(spacing: 0) { statusNotices }
+        }
+    }
+
+    @ViewBuilder
+    private var statusNotices: some View {
+        if errorReporter.needsSignIn {
+            let expired = Label("Session expired", systemImage: "person.crop.circle.badge.exclamationmark")
+                .font(.callout.weight(.medium))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    expired.fixedSize()
+                    Spacer(minLength: 2)
+                    SignInAgainButton().fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    expired
+                    SignInAgainButton()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .floatingNotice()
+        } else {
+            OfflineBanner()
+            SessionVerificationBanner(verificationItem: $verificationItem)
+        }
     }
 
     // MARK: - Public Rooms Directory
@@ -259,6 +301,7 @@ struct RoomListView: View {
 
     private var sortMenu: some View {
         Menu {
+            Toggle("Unread Only", systemImage: "envelope.badge", isOn: $unreadOnly)
             Section("Sort By") {
                 ForEach(RoomSortOrder.allCases, id: \.self) { order in
                     Toggle(isOn: Binding(
@@ -308,6 +351,7 @@ struct RoomListView: View {
             Section {
                 PinnedStylePicker()
                 ListSizePicker().pickerStyle(.menu)
+                SpaceMarkPicker().pickerStyle(.menu)
             }
 
             Section {
@@ -366,38 +410,38 @@ extension RoomListView {
     }
 
     /// One conversation of the main section, with its actions.
-    private func unpinnedRow(_ room: RoomSummary, folded: [String: [RoomSummary]]) -> some View {
-        RoomListRow(room: room, foldedCount: folded[room.id]?.count ?? 0) {
+    ///
+    /// The list calls this for every conversation, shown or not, so it only
+    /// puts views together: what they look up, they look up when drawn.
+    private func unpinnedRow(_ row: RoomListSections.Row, folded: [RoomSummary], space: RoomSummary?) -> some View {
+        let room = row.room
+        return RoomListItem(room: room, foldedCount: folded.count, space: space, isChild: row.isChild) {
             withAnimation {
                 if expandedPeople.remove(room.id) == nil { expandedPeople.insert(room.id) }
             }
+        } menu: {
+            if !folded.isEmpty {
+                Section("Other Conversations with This Person") {
+                    ForEach(folded) { other in
+                        Button(other.name) { selectedRoomId = other.id }
+                    }
+                }
+            }
+            contactMenuItems(room)
+            Button(
+                room.isFavourite ? "Unpin" : "Pin",
+                systemImage: room.isFavourite ? "pin.slash" : "pin",
+                action: { toggleFavourite(room) }
+            )
+            roomFlagMenuItems(room)
+            Divider()
+            Button("Leave", systemImage: "door.right.hand.open", role: .destructive, action: { confirmLeave(room) })
         }
         .phoneRowInsets()
-        .tag(room.id)
-                        .swipeActions(edge: .trailing) {
-                            swipeTrailingButtons(room)
-                        }
-                        #if os(iOS)
-                        .swipeActions(edge: .leading) { leadingSwipeButtons(room) }
-                        #endif
-                        .contextMenu {
-                            if let others = folded[room.id] {
-                                Section("Other Conversations with This Person") {
-                                    ForEach(others) { other in
-                                        Button(other.name) { selectedRoomId = other.id }
-                                    }
-                                }
-                            }
-                            contactMenuItems(room)
-                            Button(
-                                room.isFavourite ? "Unpin" : "Pin",
-                                systemImage: room.isFavourite ? "pin.slash" : "pin",
-                                action: { toggleFavourite(room) }
-                            )
-                            roomFlagMenuItems(room)
-                            Divider()
-                            Button("Leave", systemImage: "door.right.hand.open", role: .destructive, action: { confirmLeave(room) })
-                        }
+        .swipeActions(edge: .trailing) { Deferred { swipeTrailingButtons(room) } }
+        #if os(iOS)
+        .swipeActions(edge: .leading) { Deferred { leadingSwipeButtons(room) } }
+        #endif
     }
 
     private func confirmLeave(_ room: RoomSummary) {
@@ -479,7 +523,7 @@ extension RoomListView {
     /// Messages-style clients offer beside Pin.
     @ViewBuilder
     private func roomFlagMenuItems(_ room: RoomSummary) -> some View {
-        if room.isMarkedUnread || room.notificationCount > 0 {
+        if room.isMarkedUnread || room.notificationCount > 0 || room.highlightCount > 0 {
             Button("Mark as Read", systemImage: "envelope.open") {
                 let sendReceipt = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
                 Task { await matrixService.markAsRead(roomId: room.id, sendPublicReceipt: sendReceipt) }
@@ -502,7 +546,7 @@ extension RoomListView {
                 do {
                     try await matrixService.setLowPriority(roomId: room.id, isLowPriority: !room.isLowPriority)
                 } catch {
-                    errorReporter.report(.pinFailed(error.readableDescription))
+                    errorReporter.report(.priorityUpdateFailed(error.localizedDescription))
                 }
             }
         }
@@ -513,17 +557,18 @@ extension RoomListView {
             do {
                 try await matrixService.setMarkedUnread(roomId: room.id, isMarkedUnread: value)
             } catch {
-                errorReporter.report(.pinFailed(error.readableDescription))
+                errorReporter.report(.unreadUpdateFailed(error.localizedDescription))
             }
         }
     }
 
     private func toggleFavourite(_ room: RoomSummary) {
+        let target = !room.isFavourite
         Task {
             do {
-                try await matrixService.setFavourite(roomId: room.id, isFavourite: !room.isFavourite)
+                try await matrixService.setFavourite(roomId: room.id, isFavourite: target)
             } catch {
-                errorReporter.report(.pinFailed(error.readableDescription))
+                errorReporter.report(.pinFailed(error.localizedDescription))
             }
         }
     }
@@ -544,12 +589,56 @@ extension RoomListView {
     }
 }
 
+/// A row of the list with its menu. A view of its own, so that the menu is
+/// made for the rows on screen alone.
+private struct RoomListItem<Items: View>: View {
+    let room: RoomSummary
+    let foldedCount: Int
+    let space: RoomSummary?
+    let isChild: Bool
+    let onToggleFolded: () -> Void
+    @ViewBuilder let menu: () -> Items
+
+    var body: some View {
+        RoomListRow(room: room, foldedCount: foldedCount, onToggleFolded: onToggleFolded, space: space)
+            .padding(.leading, isChild ? 16 : 0)
+            .roomActionsPreview(room, items: menu)
+    }
+}
+
+/// Makes its content when it is drawn.
+private struct Deferred<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View { content() }
+}
+
 private extension View {
+    @ViewBuilder
+    func roomActionsPreview<Items: View>(_ room: RoomSummary, @ViewBuilder items: () -> Items) -> some View {
+        #if os(iOS)
+        contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .contextMenu(menuItems: items) {
+                RoomListRow(room: room)
+                    .padding(.trailing, 16)
+                    .padding(.vertical, 9)
+                    .frame(width: 316)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
+                    }
+            }
+        #else
+        contextMenu(menuItems: items)
+        #endif
+    }
+
     /// The unread dot stands in the margin, as in Messages.
     @ViewBuilder
     func phoneRowInsets() -> some View {
         #if os(iOS)
-        listRowInsets(EdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 16))
+        listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 16))
+            .listRowBackground(Color.clear)
         #else
         self
         #endif
@@ -559,11 +648,6 @@ private extension View {
 // MARK: - Filtering & Sorting
 
 extension RoomListView {
-    /// Rooms with a pending invitation, shown at the top of the sidebar.
-    fileprivate var pendingInvites: [RoomSummary] {
-        matrixService.rooms.filter { $0.isInvited }
-    }
-
     private static let perfSignposter = OSSignposter(
         subsystem: "us.myong.metrix.performance",
         category: "RoomList"
@@ -571,11 +655,7 @@ extension RoomListView {
 
     /// Moves the selection by `step` rows through the sidebar's current
     /// order, pinned rooms first, wrapping at either end.
-    private func stepSelection(by step: Int) {
-        let filtered = filteredRooms
-        let ordered = arrangePinned(filtered.filter(\.isFavourite))
-            + filtered.filter { !$0.isFavourite && !$0.isLowPriority }
-            + filtered.filter { !$0.isFavourite && $0.isLowPriority }
+    private func stepSelection(by step: Int, in ordered: [RoomSummary]) {
         guard !ordered.isEmpty else { return }
         let current = ordered.firstIndex { $0.id == selectedRoomId } ?? (step > 0 ? -1 : 0)
         let next = ((current + step) % ordered.count + ordered.count) % ordered.count
@@ -587,94 +667,259 @@ extension RoomListView {
         pinnedStyle == .list ? rooms : pinnedOrder.arrange(rooms)
     }
 
-    /// All joined rooms with the current space, type, search filter, and sort applied.
-    private var filteredRooms: [RoomSummary] {
-        let state = Self.perfSignposter.beginInterval(
-            "filterRooms" as StaticString,
-            "\(matrixService.rooms.count) total"
-        )
-        var rooms = matrixService.rooms.filter { !$0.isInvited }
+    private var roomListQuery: RoomListQuery {
+        RoomListQuery(hidden: HiddenRooms.shared.ids(account: matrixService.userId()), showsHidden: showsHiddenRooms,
+                      space: selectedSpaceId, unreadOnly: unreadOnly, type: typeFilter, archived: showArchivedRooms,
+                      order: sortOrder, direction: sortDirection, ownServer: matrixService.ownServer)
+    }
+}
 
-        // Hidden conversations are listed only when asked for, and then alone.
-        let hidden = HiddenRooms.shared.ids(account: matrixService.userId())
-        if showsHiddenRooms || !hidden.isEmpty {
-            rooms = rooms.filter { hidden.contains($0.id) == showsHiddenRooms }
-        }
+/// What the list is asked to show.
+struct RoomListQuery: Equatable {
+    var hidden: Set<String>
+    var showsHidden: Bool
+    var space: String?
+    var unreadOnly: Bool
+    var type: RoomTypeFilter
+    var archived: Bool
+    var order: RoomSortOrder
+    var direction: RoomSortDirection
+    var ownServer: String?
 
-        // Apply space filter.
-        if let selectedSpaceId {
-            rooms = rooms.filter { $0.parentSpaceIds.contains(selectedSpaceId) }
-        }
+    func snapshot(of service: any MatrixServiceProtocol) -> RoomListSnapshot {
+        let sections = RoomListSections(service.rooms, hidden: hidden, showsHidden: showsHidden, space: space,
+                                        unreadOnly: unreadOnly, type: type, archived: archived,
+                                        order: order, direction: direction)
+        let (unpinned, folded) = ContactGrouping.group(sections.regular, ownServer: ownServer)
+        return RoomListSnapshot(sections: sections, unpinned: unpinned, folded: folded)
+    }
+}
 
-        // Apply type filter.
-        switch typeFilter {
-        case .all:
-            break
-        case .rooms:
-            rooms = rooms.filter { !$0.isDirect }
-        case .directMessages:
-            rooms = rooms.filter { $0.isDirect }
-        }
+/// The list's rooms in order, sorted into its sections.
+struct RoomListSnapshot {
+    let sections: RoomListSections
+    let unpinned: [RoomSummary]
+    let folded: [String: [RoomSummary]]
 
-        // Exclude tombstoned (upgraded) rooms unless the user has opted
-        // to see archived rooms.
-        if !showArchivedRooms {
-            rooms = rooms.filter { $0.successorRoomId == nil }
-        }
+    /// The same rooms in the same places. Rows show their rooms' own changes.
+    static func sameOrder(_ old: RoomListSnapshot, _ new: RoomListSnapshot) -> Bool {
+        func ids(_ rooms: [RoomSummary]) -> [ObjectIdentifier] { rooms.map(ObjectIdentifier.init) }
+        return ids(old.sections.invites) == ids(new.sections.invites)
+            && ids(old.sections.pinned) == ids(new.sections.pinned)
+            && ids(old.unpinned) == ids(new.unpinned)
+            && old.folded.mapValues(ids) == new.folded.mapValues(ids)
+    }
+}
 
-        // Apply sort.
-        rooms.sort(by: roomComparator)
+struct RoomFeedKey: Equatable {
+    let service: ObjectIdentifier
+    let query: RoomListQuery
+    let isLarge: Bool
+}
 
-        Self.perfSignposter.endInterval(
-            "filterRooms" as StaticString,
-            state,
-            "\(rooms.count) after filter+sort"
-        )
-        return rooms
+enum RoomFeedPace {
+    /// Rooms beyond which the list is ordered by a ``RoomFeed``.
+    static let largeList = 300
+    static let interval: Duration = .milliseconds(250)
+}
+
+/// What a long list shows, worked out from the account at most a few times a
+/// second. Ordering thousands of rooms, and comparing the list made of them,
+/// costs tens of milliseconds, and a busy account changes its rooms many times
+/// a second. Worked out here rather than in a view's body, the view follows
+/// only the result, not every room read for it. A short list is worked out in
+/// its body and follows every change as it comes. Notifications do not go
+/// through here.
+@Observable
+final class RoomFeed<Query: Equatable, Value> {
+    private(set) var value: Value?
+    @ObservationIgnored private var query: Query?
+    @ObservationIgnored private var make: (() -> Value)?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var madeAt: ContinuousClock.Instant?
+    @ObservationIgnored private var isPending = false
+    @ObservationIgnored private let isSame: (@MainActor (Value, Value) -> Bool)?
+
+    /// - Parameter isSame: Whether a new value changes nothing that a view of
+    ///   the old one shows by itself.
+    init(isSame: (@MainActor (Value, Value) -> Bool)? = nil) {
+        self.isSame = isSame
     }
 
+    /// The value, if it was made for this query.
+    func value(for query: Query) -> Value? {
+        self.query == query ? value : nil
+    }
 
+    /// Makes the value for `query` now, and again after what it read changes.
+    func follow(_ query: Query, make: @escaping () -> Value) {
+        generation &+= 1
+        self.query = query
+        self.make = make
+        isPending = false
+        update(generation)
+    }
 
-    /// A reusable comparator for sorting rooms by the current sort settings.
-    private var roomComparator: (RoomSummary, RoomSummary) -> Bool {
-        { lhs, rhs in
-            // Muted rooms always sort to the bottom, regardless of direction.
-            if lhs.isMuted != rhs.isMuted {
-                return rhs.isMuted
-            }
+    func stop() {
+        generation &+= 1
+        make = nil
+        query = nil
+        if value != nil { value = nil }
+    }
 
-            let result: ComparisonResult
-            switch sortOrder {
-            case .lastMessage:
-                // Muted rooms don't participate in recency sort; order alphabetically.
-                if lhs.isMuted {
-                    result = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-                } else {
-                    switch (lhs.lastMessageTimestamp, rhs.lastMessageTimestamp) {
-                    // swiftlint:disable:next identifier_name
-                    case (.some(let l), .some(let r)):
-                        result = l < r ? .orderedAscending : (l > r ? .orderedDescending : .orderedSame)
-                    case (.some, .none):
-                        // A room without a time yet counts as oldest. Equal to
-                        // every other room, as it was, the order had no
-                        // answer: equal to two rooms that were not equal.
-                        return true
-                    case (.none, .some):
-                        return false
-                    case (.none, .none):
-                        // Among themselves they keep the order the server
-                        // gave, which the sort leaves alone.
-                        result = .orderedSame
-                    }
-                }
-            case .name:
-                result = lhs.name.localizedCaseInsensitiveCompare(rhs.name)
-            }
-
-            return sortDirection == .ascending
-                ? result == .orderedAscending
-                : result == .orderedDescending
+    private func update(_ current: Int) {
+        guard current == generation, let make else { return }
+        isPending = false
+        let new = withObservationTracking(make) { [weak self] in
+            Task { @MainActor in self?.changed(current) }
         }
+        madeAt = .now
+        // Each room's row follows the room itself: only a new order is news
+        // to the list.
+        if let value, let same = isSame, same(value, new) { return }
+        value = new
+    }
+
+    private func changed(_ current: Int) {
+        guard current == generation, !isPending else { return }
+        let waited = madeAt.map { ContinuousClock.now - $0 } ?? RoomFeedPace.interval
+        guard waited < RoomFeedPace.interval else { return update(current) }
+        isPending = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: RoomFeedPace.interval - waited)
+            self?.update(current)
+        }
+    }
+}
+
+/// Whether rows glide to their new places. While many conversations are busy
+/// each move would start over the last, with rows lying over one another, and in
+/// a long list most of them happen out of sight.
+final class ReorderPace {
+    private var order: [String] = []
+    private var changedAt: ContinuousClock.Instant?
+    private var isAnimated = true
+
+    func animates(_ new: [String], at now: ContinuousClock.Instant = .now) -> Bool {
+        guard new != order else { return isAnimated }
+        isAnimated = new.count <= 300 && changedAt.map { now - $0 > .milliseconds(500) } ?? true
+        order = new
+        changedAt = now
+        return isAnimated
+    }
+}
+
+struct RoomListSections {
+    private(set) var invites: [RoomSummary] = []
+    private(set) var pinned: [RoomSummary] = []
+    private(set) var regular: [RoomSummary] = []
+
+    init(_ rooms: [RoomSummary], hidden: Set<String>, showsHidden: Bool, space: String?, unreadOnly: Bool,
+         type: RoomTypeFilter, archived: Bool, order: RoomSortOrder, direction: RoomSortDirection) {
+        var joined: [RoomSummary] = []
+        joined.reserveCapacity(rooms.count)
+        for room in rooms {
+            switch room.membership {
+            case .invited:
+                if !showsHidden { invites.append(room) }
+                continue
+            case .joined: break
+            case .left, .banned: continue
+            }
+            guard !room.isSpace else { continue }
+            if (showsHidden || !hidden.isEmpty), hidden.contains(room.id) != showsHidden { continue }
+            if let space, !room.parentSpaceIds.contains(space) { continue }
+            if unreadOnly && !Self.unread(room) { continue }
+            if type != .all, room.isDirect != (type == .directMessages) { continue }
+            if !archived && room.successorRoomId != nil { continue }
+            joined.append(room)
+        }
+        var low: [RoomSummary] = []
+        regular.reserveCapacity(joined.count)
+        for room in RoomListOrdering.ordered(joined, by: order, direction: direction) {
+            if room.isFavourite { pinned.append(room) }
+            else if room.isLowPriority { low.append(room) }
+            else { regular.append(room) }
+        }
+        regular.append(contentsOf: low)
+    }
+
+    private static func unread(_ room: RoomSummary) -> Bool {
+        room.isMarkedUnread || room.notificationCount > 0 || room.highlightCount > 0
+    }
+
+    static func visibleChildren(of id: String, folded: [String: [RoomSummary]], expanded: Set<String>,
+                                selection: String?) -> [RoomSummary]? {
+        guard let others = folded[id],
+              expanded.contains(id) || others.contains(where: { unread($0) || $0.id == selection }) else { return nil }
+        return others
+    }
+
+    /// One line of the main section.
+    struct Row: Identifiable {
+        let room: RoomSummary
+        /// One of the others with the person of the row above it.
+        let isChild: Bool
+        var id: String { room.id }
+    }
+
+    /// The others with a person are shown on request, and always while one of
+    /// them is unread or open, so nothing new hides behind the first.
+    static func rows(_ shown: [RoomSummary], folded: [String: [RoomSummary]], expanded: Set<String>,
+                     selection: String?) -> [Row] {
+        guard !folded.isEmpty else { return shown.map { Row(room: $0, isChild: false) } }
+        return shown.flatMap { room in
+            [Row(room: room, isChild: false)]
+                + (visibleChildren(of: room.id, folded: folded, expanded: expanded, selection: selection) ?? [])
+                .map { Row(room: $0, isChild: true) }
+        }
+    }
+
+    static let windowStep = 200
+
+    /// The first rows of a long list, and as many more as reach the open room.
+    /// Each change to the list costs SwiftUI time for every row it holds,
+    /// made or not; the rest are added as the list is scrolled.
+    static func window(_ rows: [Row], limit: Int, selection: String?) -> [Row] {
+        guard rows.count > limit else { return rows }
+        let reach = selection.flatMap { id in rows.firstIndex { $0.id == id } }.map { $0 + 1 } ?? 0
+        return Array(rows.prefix(max(limit, reach)))
+    }
+
+    static func navigationOrder(pinned: [RoomSummary], shown: [RoomSummary], folded: [String: [RoomSummary]],
+                                expanded: Set<String>, selection: String?) -> [RoomSummary] {
+        pinned + rows(shown, folded: folded, expanded: expanded, selection: selection).map(\.room)
+    }
+}
+
+enum RoomListOrdering {
+    static func ordered(_ rooms: [RoomSummary], by order: RoomSortOrder, direction: RoomSortDirection) -> [RoomSummary] {
+        guard rooms.count > 1 else { return rooms }
+        let ascending = direction == .ascending
+        let byName = order == .name
+        var dated: [(index: Int, time: Date)] = []
+        var remaining: [RoomSummary] = []
+        var muted: [RoomSummary] = []
+        if !byName { dated.reserveCapacity(rooms.count) }
+        for (index, room) in rooms.enumerated() {
+            let key = room.listOrder
+            if key.muted {
+                muted.append(room)
+            } else if !byName, let time = key.timestamp {
+                dated.append((index, time))
+            } else {
+                remaining.append(room)
+            }
+        }
+        // Sort only the compact date/index pairs. Ties retain SDK order.
+        dated.sort { ascending ? $0.time < $1.time : $0.time > $1.time }
+        let desired: ComparisonResult = ascending ? .orderedAscending : .orderedDescending
+        if byName { remaining.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == desired } }
+        muted.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == desired }
+        var result = dated.map { rooms[$0.index] }
+        result.append(contentsOf: remaining)
+        result.append(contentsOf: muted)
+        return result
     }
 }
 
@@ -700,3 +945,4 @@ extension RoomListView {
     .environment(AppActions())
     .frame(width: 300, height: 400)
 }
+

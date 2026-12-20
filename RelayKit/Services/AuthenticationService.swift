@@ -105,10 +105,7 @@ final class AuthenticationService {
     /// Kept apart from the SDK's own stores because its lifecycle differs: it
     /// can be deleted and rebuilt without touching crypto state.
     static var searchIndexDirectory: URL {
-        let url = applicationSupport.appending(path: searchIndexSubdirectory)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        excludeFromBackup(url)
-        return url
+        applicationSupport.appending(path: searchIndexSubdirectory)
     }
 
     /// Keeps a directory out of Time Machine and other backups.
@@ -155,34 +152,58 @@ final class AuthenticationService {
     /// Discarding is the whole answer: the index is derived data, rebuilt from
     /// the store, so there is nothing to preserve and no decision worth putting
     /// in front of anyone.
-    static func prepareSearchIndexDirectory(password: String) -> URL {
+    static func prepareSearchIndexDirectory(password: String) -> URL? {
         let directory = searchIndexDirectory
-        if reconcileSearchIndex(directory: directory, stamp: searchIndexStampURL, password: password) {
-            logger.info("Discarded a search index written under a different store key")
+        do {
+            if try prepareIndex(directory: directory, stamp: searchIndexStampURL, password: password) {
+                logger.info("Discarded a stale search index")
+            }
+            return directory
+        } catch {
+            // Keep chat available without handing an unusable store to the SDK.
+            logger.error("Could not prepare the local message index. Retrying on next launch.")
+            return nil
         }
-        return directory
     }
 
-    /// The comparison behind ``prepareSearchIndexDirectory(password:)``, with
-    /// both paths passed in so tests never reach the live index.
-    ///
-    /// - Returns: `true` when an existing index was discarded.
+    /// Testable with isolated paths. Returns true only for an actual discard.
     @discardableResult
     static func reconcileSearchIndex(directory: URL, stamp: URL, password: String) -> Bool {
-        let current = searchIndexFingerprint(of: password)
-        guard (try? String(contentsOf: stamp, encoding: .utf8)) != current else { return false }
+        (try? prepareIndex(directory: directory, stamp: stamp, password: password)) ?? false
+    }
 
-        // An unstamped index predates this check. It may well be readable, but
-        // nothing on disk says so — and rebuilding costs time, where guessing
-        // wrong costs a feature that never works again.
-        let existing = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        let discarded = !existing.isEmpty
-        if discarded {
-            try? FileManager.default.removeItem(at: directory)
+    @discardableResult
+    static func prepareIndex(directory: URL, stamp: URL, password: String) throws -> Bool {
+        let fm = FileManager.default
+        let current = searchIndexFingerprint(of: password)
+        var isDirectory: ObjCBool = false
+        let exists = fm.fileExists(atPath: directory.path, isDirectory: &isDirectory)
+        if exists && !isDirectory.boolValue { throw CocoaError(.fileWriteFileExists) }
+        let matches = (try? String(contentsOf: stamp, encoding: .utf8)) == current
+        if exists && matches {
+            excludeFromBackup(directory)
+            excludeFromBackup(stamp)
+            return false
         }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        // Avoid materializing a list of thousands of room directories.
+        var discarded = false
+        if exists {
+            var enumerationFailed = false
+            let children = fm.enumerator(at: directory, includingPropertiesForKeys: [],
+                                         options: [.skipsSubdirectoryDescendants]) { _, _ in
+                enumerationFailed = true
+                return false
+            }
+            guard let children else { throw CocoaError(.fileReadUnknown) }
+            discarded = children.nextObject() != nil
+            guard !enumerationFailed else { throw CocoaError(.fileReadUnknown) }
+            if discarded { try fm.removeItem(at: directory) }
+        }
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         excludeFromBackup(directory)
-        try? current.write(to: stamp, atomically: true, encoding: .utf8)
+        if !matches { try current.write(to: stamp, atomically: true, encoding: .utf8) }
+        excludeFromBackup(stamp)
         return discarded
     }
 
@@ -192,8 +213,15 @@ final class AuthenticationService {
     /// than a key change. An index cannot be replaced underneath a client that
     /// holds it open, so the repair waits one launch, which is exactly what the
     /// message shown to the user promises.
-    static func invalidateSearchIndexStamp() {
-        try? FileManager.default.removeItem(at: searchIndexStampURL)
+    @discardableResult
+    static func invalidateSearchIndexStamp(at stamp: URL = searchIndexStampURL) -> Bool {
+        let fm = FileManager.default
+        var directory: ObjCBool = false
+        if fm.fileExists(atPath: stamp.path, isDirectory: &directory), directory.boolValue { return false }
+        do { try fm.removeItem(at: stamp) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile { return true }
+        catch { return false }
+        return true
     }
 
     /// A domain-separated digest of the index password.
@@ -324,10 +352,9 @@ final class AuthenticationService {
         // same key as the stores: it warrants exactly their protection, and one
         // key is one thing to lose rather than two.
         let password = key.base64EncodedString()
-        builder.searchIndexStore(
-            path: Self.prepareSearchIndexDirectory(password: password).path,
-            password: password
-        )
+        if let directory = Self.prepareSearchIndexDirectory(password: password) {
+            builder.searchIndexStore(path: directory.path, password: password)
+        }
 
         return builder
     }

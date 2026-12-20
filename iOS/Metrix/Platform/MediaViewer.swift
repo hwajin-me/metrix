@@ -80,7 +80,7 @@ private struct ViewerChrome: View {
         NavigationStack {
             Group {
                 switch page {
-                case .image(let image): ZoomingImage(image: image)
+                case .image(let image): ZoomingImage(image: image, description: title)
                 case .pdf(let document): PDFViewer(document: document)
                 case .video(let source): VideoViewer(source: source)
                 }
@@ -133,6 +133,7 @@ private struct SharedPDF: Transferable {
 /// An image that pinches to zoom and double-taps between fit and 2x.
 struct ZoomingImage: UIViewRepresentable {
     let image: UIImage
+    var description: String = ""
     var zoomed: Binding<Bool> = .constant(false)
 
     func makeUIView(context: Context) -> UIScrollView {
@@ -146,7 +147,9 @@ struct ZoomingImage: UIViewRepresentable {
         let imageView = UIImageView(image: image)
         imageView.contentMode = .scaleAspectFit
         imageView.translatesAutoresizingMaskIntoConstraints = false
-        imageView.accessibilityLabel = "Image"
+        imageView.isAccessibilityElement = true
+        imageView.accessibilityTraits = .image
+        imageView.accessibilityLabel = description.isEmpty ? String(localized: "Image") : description
         scrollView.addSubview(imageView)
         NSLayoutConstraint.activate([
             imageView.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),

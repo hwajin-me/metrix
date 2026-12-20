@@ -24,7 +24,7 @@ struct RoomListColumn: View {
 
     @Binding var selectedRoomId: String?
     @Binding var selectedSpaceId: String?
-    @Binding var focusedMessageId: String?
+    @Binding var searchJump: SearchJump?
 
     @State private var searchModel = SearchViewModel()
     @State private var isSearching = false
@@ -32,21 +32,20 @@ struct RoomListColumn: View {
     @State private var messageSearchTask: Task<Void, Never>?
 
     var body: some View {
-        Group {
+        ZStack {
             if searchModel.isActive {
                 SearchResultsList(
-                    rooms: searchModel.filteredRooms(from: matrixService.rooms, spaceId: selectedSpaceId),
+                    rooms: matrixService.rooms,
+                    spaceID: selectedSpaceId,
                     searchModel: searchModel,
                     selectedRoomId: $selectedRoomId,
+                    onRetry: { triggerMessageSearch(immediate: true) },
                     onLoadMoreMessages: loadMoreMessageResults,
                     onMessageSelected: { roomId, eventId in
-                        isSearching = false
+                        searchJump = SearchJump(roomID: roomId, eventID: eventId)
                         selectedRoomId = roomId
-                        Task {
-                            // Once the conversation is on screen to scroll.
-                            try? await Task.sleep(for: .milliseconds(300))
-                            focusedMessageId = eventId
-                        }
+                        isSearching = false
+                        searchModel.dismiss()
                     }
                 )
             } else {
@@ -54,10 +53,15 @@ struct RoomListColumn: View {
             }
         }
         .listStyle(.plain)
+        .demoBanner(appActions.demo != nil)
+        .toolbarBackground(
+            Color(uiColor: searchModel.isActive ? .systemGroupedBackground : .systemBackground),
+            for: .navigationBar
+        )
         .searchable(text: $searchModel.searchText, isPresented: $isSearching, prompt: "Search")
-        .onSubmit(of: .search) { triggerMessageSearch() }
-        .onChange(of: searchModel.searchText) {
-            if searchModel.isActive {
+        .onSubmit(of: .search) { triggerMessageSearch(immediate: true) }
+        .onChange(of: searchModel.messageQuery) {
+            if searchModel.messageQuery != nil {
                 triggerMessageSearch()
             } else {
                 clearMessageResults()
@@ -74,9 +78,6 @@ struct RoomListColumn: View {
             appActions.focusSearch = false
             isSearching = true
         }
-        .onAppear {
-            messageSearchService = matrixService.makeMessageSearchService()
-        }
     }
 
     private func clearMessageResults() {
@@ -87,55 +88,30 @@ struct RoomListColumn: View {
         searchModel.isSearchingMessages = false
     }
 
-    private func triggerMessageSearch() {
+    private func triggerMessageSearch(immediate: Bool = false) {
         messageSearchTask?.cancel()
-        let term = searchModel.searchText.trimmingCharacters(in: .whitespaces)
-        guard !term.isEmpty, let service = messageSearchService else {
-            clearMessageResults()
-            return
-        }
+        messageSearchService?.cancel()
+        searchModel.messageResults = []
+        searchModel.hasMoreMessages = false
+        guard searchModel.messageQuery != nil else { searchModel.isSearchingMessages = false; return }
+        let revision = searchModel.revision
         searchModel.isSearchingMessages = true
         messageSearchTask = Task {
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            do {
-                try await service.search(term: term, filter: nil)
-                // A keystroke landing mid-request supersedes this one.
-                guard !Task.isCancelled else { return }
-                searchModel.messageResults = service.results
-                searchModel.hasMoreMessages = service.hasMore
-            } catch {
-                // The SDK does not always report cancellation as a
-                // CancellationError; the task says whether it was one.
-                guard !Task.isCancelled else { return }
-                report(error)
-            }
-            searchModel.isSearchingMessages = false
+            if !immediate { try? await Task.sleep(for: .milliseconds(150)) }
+            guard !Task.isCancelled, revision == searchModel.revision else { return }
+            // Resolve the current client after debounce, including on retry after a session change.
+            messageSearchService = matrixService.makeMessageSearchService()
+            await searchModel.runSearch(service: messageSearchService, revision: revision, reporter: errorReporter)
         }
     }
 
     private func loadMoreMessageResults() {
         guard let service = messageSearchService, service.hasMore, !searchModel.isSearchingMessages else { return }
+        let revision = searchModel.revision
         searchModel.isSearchingMessages = true
         messageSearchTask = Task {
-            do {
-                try await service.loadMore()
-                guard !Task.isCancelled else { return }
-                searchModel.messageResults = service.results
-                searchModel.hasMoreMessages = service.hasMore
-            } catch {
-                guard !Task.isCancelled else { return }
-                report(error)
-            }
-            searchModel.isSearchingMessages = false
+            await searchModel.runSearch(service: service, revision: revision, more: true, reporter: errorReporter)
         }
     }
 
-    private func report(_ error: any Error) {
-        if let relayError = error as? RelayError {
-            errorReporter.report(relayError)
-        } else if !(error is CancellationError) {
-            errorReporter.report(.searchFailed(error.readableDescription))
-        }
-    }
 }

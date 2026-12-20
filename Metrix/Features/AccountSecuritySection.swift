@@ -72,7 +72,10 @@ private struct DeleteAccountSheet: View {
     @State private var failure: String?
 
     var body: some View {
-        NavigationStack {
+        SheetStack(
+            title: "Delete Account",
+            action: SheetAction(title: "Delete…", role: .destructive, isBusy: isWorking) { isConfirming = true }
+        ) {
             Form {
                 Section {
                     SecureField("Password", text: $password).textContentType(.password)
@@ -94,14 +97,6 @@ private struct DeleteAccountSheet: View {
             }
             .formStyle(.grouped)
             .disabled(isWorking)
-            .navigationTitle("Delete Account")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Delete", role: .destructive) { isConfirming = true }
-                        .disabled(isWorking)
-                }
-            }
             .confirmationDialog("Delete this account for good?", isPresented: $isConfirming, titleVisibility: .visible) {
                 Button("Delete Account", role: .destructive) { delete() }
             } message: {
@@ -109,7 +104,7 @@ private struct DeleteAccountSheet: View {
             }
         }
         .interactiveDismissDisabled(isWorking)
-        .sheetFrame(width: 420, height: 340)
+        .sheetFrame(width: 460, height: 440)
     }
 
     private func delete() {
@@ -149,7 +144,18 @@ private struct PasswordSheet: View {
     @State private var failure: String?
 
     var body: some View {
-        NavigationStack {
+        SheetStack(
+            title: "Change Password",
+            action: isDone
+                ? SheetAction(title: "Done") { dismiss() }
+                : SheetAction(
+                    title: "Change Password",
+                    isDisabled: current.isEmpty || new.isEmpty || new != repeated,
+                    isBusy: isWorking,
+                    perform: save
+                ),
+            cancelTitle: isDone ? nil : "Cancel"
+        ) {
             Form {
                 if isDone {
                     Section { Label("Your password was changed.", systemImage: "checkmark.circle.fill") }
@@ -171,19 +177,9 @@ private struct PasswordSheet: View {
             }
             .formStyle(.grouped)
             .disabled(isWorking)
-            .navigationTitle("Change Password")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(isDone ? "Done" : "Cancel") { dismiss() } }
-                if !isDone {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Change", action: save)
-                            .disabled(current.isEmpty || new.isEmpty || new != repeated || isWorking)
-                    }
-                }
-            }
         }
         .interactiveDismissDisabled(isWorking)
-        .sheetFrame(width: 420, height: 400)
+        .sheetFrame(width: 460, height: 440)
     }
 
     private func save() {
@@ -212,7 +208,10 @@ private struct StatusSheet: View {
     @State private var failure: String?
 
     var body: some View {
-        NavigationStack {
+        SheetStack(
+            title: "Status",
+            action: SheetAction(title: "Save", isDisabled: presence == nil, isBusy: isWorking, perform: save)
+        ) {
             Form {
                 if isLoading {
                     ProgressView()
@@ -223,9 +222,10 @@ private struct StatusSheet: View {
                         )) {
                             ForEach(Presence.State.allCases, id: \.self) { Text($0.label).tag($0) }
                         }
-                        TextField("What are you up to?", text: Binding(
+                        .pickerStyle(.segmented)
+                        TextField("Message", text: Binding(
                             get: { shown.message }, set: { presence?.message = $0 }
-                        ))
+                        ), prompt: Text("What are you up to?"))
                     } footer: {
                         Text("People you share a room with can see this. Your server may change it by itself when you use Metrix.")
                     }
@@ -235,15 +235,8 @@ private struct StatusSheet: View {
                 if let failure { Section { Text(failure).foregroundStyle(.red) } }
             }
             .formStyle(.grouped)
-            .navigationTitle("Status")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save", action: save).disabled(presence == nil || isWorking)
-                }
-            }
         }
-        .sheetFrame(width: 400, height: 280)
+        .sheetFrame(width: 440, height: 310)
         .task {
             if let service = matrixService as? MatrixService, let userId = service.userId() {
                 presence = await service.presence(userId: userId)

@@ -66,11 +66,8 @@ struct TimelineLazyVStackView: View {
     var onPaginateBackward: () -> Void
     var onPaginateForward: () -> Void = {}
 
-    /// Called when the set of visible message IDs changes, as reported by
-    /// `onScrollTargetVisibilityChange`. Used for fully-read marker
-    /// advancement instead of per-row `.onAppear` callbacks, which fire
-    /// during cell creation rather than true visibility.
-    var onVisibleMessagesChanged: ([String]) -> Void = { _ in }
+    /// Advance the read marker using the newest truly visible row.
+    var onNewestVisibleRow: (MessageRow) -> Void = { _ in }
 
     /// Called when the scroll view transitions to the `.idle` phase after
     /// scrolling or a programmatic animation completes. Used to re-evaluate
@@ -257,10 +254,9 @@ struct TimelineLazyVStackView: View {
             }
         }
         .onChange(of: visibleRowIDs) { _, newIDs in
-            // Report visible IDs in row order (oldest → newest) so the
-            // caller can advance the read marker to the last element.
-            let ordered = rows.compactMap { newIDs.contains($0.id) ? $0.id : nil }
-            onVisibleMessagesChanged(ordered)
+            // Near the live edge this touches only the trailing few rows.
+            guard !newIDs.isEmpty, let row = rows.last(where: { newIDs.contains($0.id) }) else { return }
+            onNewestVisibleRow(row)
         }
         .onAppear {
             installSwipeMonitor()

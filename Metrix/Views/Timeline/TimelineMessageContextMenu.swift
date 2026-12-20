@@ -13,12 +13,14 @@
 // limitations under the License.
 
 import RelayInterface
+import SwiftUI
 
 /// Ordered contextual-menu sections for a timeline bubble (SwiftUI + NSTextView).
 enum TimelineMessageContextMenuEntry: Equatable {
     case reply
     case replyInThread
     case forward
+    case selectText
     case copyMessage
     case saveMedia
     case addReaction
@@ -45,6 +47,9 @@ enum TimelineMessageContextMenu {
         let canSend = permissions?.canSendMessages ?? true
 
         var result: [TimelineMessageContextMenuEntry] = [.copyMessage]
+        if message.kind != .redacted, !message.isSystemEvent, !message.body.isEmpty {
+            result.insert(.selectText, at: 0)
+        }
         if message.mediaInfo != nil {
             result.append(.saveMedia)
         }
@@ -90,6 +95,7 @@ enum TimelineRowContextAction {
     case reply(TimelineMessage)
     case replyInThread(TimelineMessage)
     case forward(TimelineMessage)
+    case selectText(String)
     case copy(String)
     case saveMedia(TimelineMessage)
     case togglePin(String)
@@ -97,3 +103,132 @@ enum TimelineRowContextAction {
     case report(TimelineMessage)
     case delete(TimelineMessage)
 }
+
+/// Capture the body once so incoming edits or scrolling cannot move the selection.
+struct MessageSelection: Identifiable {
+    let id = UUID()
+    let text: String
+
+    static func substring(_ text: String, range: NSRange) -> String? {
+        // UIKit and AppKit report UTF-16 offsets. Never split a composed
+        // character, including a skin tone or a joined emoji sequence.
+        guard range.length > 0, range.location != NSNotFound,
+              let bounds = Range(range, in: text),
+              bounds.lowerBound.samePosition(in: text) != nil,
+              bounds.upperBound.samePosition(in: text) != nil,
+              NSRange(bounds, in: text) == range else { return nil }
+        return String(text[bounds])
+    }
+}
+
+struct MessageSelectionSheet: View {
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedRange = NSRange()
+
+    var body: some View {
+        #if os(macOS)
+        SheetStack(
+            title: "Select Text",
+            action: SheetAction(title: "Copy", isDisabled: selectedRange.length == 0, perform: copy)
+        ) {
+            SelectableMessageText(text: text, selection: $selectedRange)
+                .padding(8)
+                .background(.fill.quaternary, in: .rect(cornerRadius: 18))
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+        }
+        .sheetFrame(width: 500, height: 380)
+        #else
+        NavigationStack {
+            SelectableMessageText(text: text, selection: $selectedRange)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .navigationTitle("Select Text")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close", systemImage: "xmark") { dismiss() }
+                    }
+                    ToolbarItem(placement: .bottomBar) {
+                        Button("Copy", systemImage: "doc.on.doc", action: copy)
+                            .labelStyle(.titleAndIcon)
+                            .accessibilityIdentifier("selection.copy")
+                            .disabled(selectedRange.length == 0)
+                    }
+                }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        #endif
+    }
+
+    private func copy() {
+        guard let value = MessageSelection.substring(text, range: selectedRange) else { return }
+        PlatformActions.copy(value)
+        dismiss()
+    }
+}
+
+#if os(iOS)
+private struct SelectableMessageText: UIViewRepresentable {
+    let text: String
+    @Binding var selection: NSRange
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        let selection: Binding<NSRange>
+        init(_ selection: Binding<NSRange>) { self.selection = selection }
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            selection.wrappedValue = textView.selectedRange
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator($selection) }
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.backgroundColor = .clear
+        view.isEditable = false
+        view.isSelectable = true
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.text = text
+        view.accessibilityIdentifier = "selection.text"
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {}
+}
+#else
+private struct SelectableMessageText: NSViewRepresentable {
+    let text: String
+    @Binding var selection: NSRange
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        let selection: Binding<NSRange>
+        init(_ selection: Binding<NSRange>) { self.selection = selection }
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let view = notification.object as? NSTextView else { return }
+            selection.wrappedValue = view.selectedRange()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator($selection) }
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.drawsBackground = false
+        if let view = scroll.documentView as? NSTextView {
+            view.isEditable = false
+            view.isSelectable = true
+            view.drawsBackground = false
+            view.font = MessageTextScale.baseFont
+            view.string = text
+            view.setAccessibilityIdentifier("selection.text")
+            view.delegate = context.coordinator
+        }
+        return scroll
+    }
+
+    func updateNSView(_ view: NSScrollView, context: Context) {}
+}
+#endif

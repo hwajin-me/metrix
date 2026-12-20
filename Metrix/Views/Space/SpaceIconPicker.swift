@@ -29,7 +29,13 @@ struct SpaceIconPicker: View {
     static let colors: [Color] = [.blue, .indigo, .purple, .pink, .red, .orange, .yellow, .green, .mint, .teal, .cyan, .brown, .gray]
 
     var body: some View {
-        NavigationStack {
+        SheetStack(
+            title: "Choose Icon",
+            action: SheetAction(title: "Use Icon") {
+                if let data = Self.png(symbol: symbol, color: color) { onChoose(data) }
+                dismiss()
+            }
+        ) {
             ScrollView {
                 VStack(spacing: 20) {
                     SpaceIcon(symbol: symbol, color: color)
@@ -47,6 +53,8 @@ struct SpaceIconPicker: View {
                                         .frame(width: 28, height: 28)
                                         .padding(3)
                                         .overlay { Circle().strokeBorder(.primary, lineWidth: option == color ? 2 : 0) }
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(.rect)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(option.description)
@@ -63,30 +71,20 @@ struct SpaceIconPicker: View {
                                 Image(systemName: option)
                                     .font(.title3)
                                     .frame(width: 44, height: 44)
-                                    .foregroundStyle(option == symbol ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                                    .foregroundStyle(option == symbol ? AnyShapeStyle(SpaceIcon.foreground(color)) : AnyShapeStyle(.primary))
                                     .background(
                                         option == symbol ? AnyShapeStyle(color.gradient) : AnyShapeStyle(.fill.tertiary),
                                         in: .rect(cornerRadius: 12, style: .continuous)
                                     )
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel(option)
+                            .accessibilityLabel(option.replacingOccurrences(of: ".fill", with: "").replacingOccurrences(of: ".", with: " "))
                             .accessibilityAddTraits(option == symbol ? .isSelected : [])
                         }
                     }
                     .padding(.horizontal)
                 }
                 .padding(.bottom)
-            }
-            .navigationTitle("Choose Icon")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Use Icon") {
-                        if let data = Self.png(symbol: symbol, color: color) { onChoose(data) }
-                        dismiss()
-                    }
-                }
             }
         }
         .sheetFrame(width: 420, height: 520)
@@ -107,6 +105,10 @@ struct SpaceIconPicker: View {
 
 /// A symbol on its colour, filling whatever frame it is given.
 private struct SpaceIcon: View {
+    static func foreground(_ color: Color) -> Color {
+        [.yellow, .mint, .orange, .cyan, .green, .teal].contains(color) ? .black : .white
+    }
+
     let symbol: String
     let color: Color
 
@@ -116,7 +118,7 @@ private struct SpaceIcon: View {
                 Rectangle().fill(color.gradient)
                 Image(systemName: symbol)
                     .font(.system(size: proxy.size.width * 0.46, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Self.foreground(color))
             }
         }
     }

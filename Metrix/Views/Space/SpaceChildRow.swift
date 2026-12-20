@@ -15,99 +15,73 @@
 import RelayInterface
 import SwiftUI
 
-/// A single row in the space hierarchy list, styled as a grouped card row
-/// with an avatar, name, subtitle, and a trailing chevron or join button.
+/// A room or sub-space of a space: the last thing said where the account is
+/// in the room, else what the room is about and a way in.
 struct SpaceChildRow: View {
     let child: SpaceChild
+    /// The room as the room list has it, once joined.
+    var summary: RoomSummary?
     var onJoin: (() -> Void)?
     var onTap: (() -> Void)?
 
+    private var isSpace: Bool { child.roomType == .space }
+
     var body: some View {
-        Button(action: { onTap?() }) {
-            HStack(spacing: 12) {
-                avatar
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(child.name)
-                        .fontWeight(.medium)
-                        .lineLimit(1)
-
-                    subtitle
+        HStack(spacing: 0) {
+            Button { onTap?() } label: {
+                HStack(spacing: 12) {
+                    AvatarView(
+                        name: MatrixName.short(child.name), mxcURL: child.avatarURL, size: 36,
+                        shape: isSpace ? AnyShape(.rect(cornerRadius: 10, style: .continuous)) : AnyShape(.circle),
+                        symbol: isSpace ? "square.grid.2x2.fill" : "person.2.fill"
+                    )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(MatrixName.short(child.name))
+                            .fontWeight(.medium)
+                            .lineLimit(1)
+                        subtitle
+                    }
+                    Spacer(minLength: 8)
+                    if let summary {
+                        RoomStatus(room: summary)
+                    } else if isSpace {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
                 }
-
-                Spacer()
-
-                trailingContent
             }
-            .padding(.vertical, 4)
-            .contentShape(.rect)
+            .buttonStyle(DashboardRowStyle())
+
+            if let onJoin, !child.isJoined {
+                Button(child.joinRule == .knock ? "Request" : "Join", action: onJoin)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+                    .padding(.horizontal, 8)
+            }
         }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder
-    private var avatar: some View {
-        if child.roomType == .space {
-            AvatarView(name: child.name, mxcURL: child.avatarURL, size: 36, shape: AnyShape(.rect(cornerRadius: 36 * 0.22)))
-        } else {
-            AvatarView(name: child.name, mxcURL: child.avatarURL, size: 36)
-        }
-    }
-
     private var subtitle: some View {
-        Group {
-            if child.roomType == .space, child.childrenCount > 0 {
-                Text("\(child.childrenCount) rooms")
-            } else if let topic = child.topic, !topic.isEmpty {
-                Text(topic)
-            } else if let alias = child.canonicalAlias {
-                Text(alias)
-            } else if child.memberCount > 0 {
-                Text("\(child.memberCount) members")
-            }
-        }
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-    }
-
-    @ViewBuilder
-    private var trailingContent: some View {
-        if child.roomType == .space {
-            // Sub-spaces: show Join button if not joined, always show chevron for browsing
-            HStack(spacing: 8) {
-                if let onJoin, !child.isJoined {
-                    joinButton(action: onJoin)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.tertiary)
-            }
-        } else if let onJoin, !child.isJoined {
-            // Rooms: show Join button when not joined, with invisible chevron
-            // as a spacer so all Join buttons align with sub-space rows
-            HStack(spacing: 8) {
-                joinButton(action: onJoin)
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .fontWeight(.semibold)
-                    .hidden()
-            }
+        if let summary, summary.lastMessage != nil {
+            RoomPreviewLine(room: summary)
         } else {
-            // Rooms: show chevron when joined
-            Image(systemName: "chevron.right")
-                .font(.caption)
-                .fontWeight(.semibold)
-                .foregroundStyle(.tertiary)
+            Group {
+                if isSpace, child.childrenCount > 0 {
+                    Text(child.childrenCount == 1 ? "1 room" : "\(child.childrenCount) rooms")
+                } else if let topic = child.topic, !topic.isEmpty {
+                    Text(topic)
+                } else if child.memberCount > 0 {
+                    Text(child.memberCount == 1 ? "1 member" : "\(child.memberCount) members")
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
         }
-    }
-
-    private func joinButton(action: @escaping () -> Void) -> some View {
-        Button(child.joinRule == .knock ? "Request" : "Join", action: action)
-            .buttonStyle(.bordered)
-            .tint(.accentColor)
-            .controlSize(.small)
     }
 }
 

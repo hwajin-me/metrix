@@ -37,21 +37,10 @@ struct InspectorNotificationsTab: View {
 
     // MARK: - Content
 
+    @ViewBuilder
     private var notificationContent: some View {
-        Group {
-            modeSection
-            defaultSection
-        }
-    }
-
-    // MARK: - Mode Selection
-
-    private var modeSection: some View {
         Section {
-            ForEach(
-                RoomNotificationMode.allCases.enumerated(),
-                id: \.element
-            ) { index, mode in
+            ForEach(RoomNotificationMode.allCases, id: \.self) { mode in
                 NotificationModeRow(
                     mode: mode,
                     isSelected: viewModel.roomNotificationMode == mode,
@@ -59,77 +48,69 @@ struct InspectorNotificationsTab: View {
                 )
             }
         } header: {
-            Label("Notification Level", systemImage: "bell")
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    // MARK: - Default Section
-
-    private var defaultSection: some View {
-        Section {
+            Text("Notify Me About")
+        } footer: {
             if viewModel.isNotificationDefault {
-                Label("Using default settings", systemImage: "checkmark.circle")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                HStack {
-                    Text("Custom override active")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Restore Default") {
-                        viewModel.restoreDefaultNotifications()
-                    }
-                    .controlSize(.small)
+                Text("This conversation follows your default.")
+            }
+        }
+        if !viewModel.isNotificationDefault {
+            Section {
+                Button("Restore Default", systemImage: "arrow.uturn.backward") {
+                    viewModel.restoreDefaultNotifications()
                 }
             }
-        } header: {
-            Label("Default", systemImage: "arrow.uturn.backward.circle")
-                .foregroundStyle(.secondary)
         }
     }
 }
 
 // MARK: - Notification Mode Row
 
-private struct NotificationModeRow: View {
+/// One way to be notified, checked when it is the chosen one.
+struct NotificationModeRow: View {
     let mode: RoomNotificationMode
     let isSelected: Bool
+    var isSpace = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 Image(systemName: mode.icon)
-                    .foregroundStyle(isSelected ? .primary : .secondary)
-                    .frame(width: 20)
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(mode.label)
-
-                    Text(mode.description)
-                        .foregroundStyle(.tertiary)
+                    Text(detail)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Spacer()
+                Spacer(minLength: 0)
 
                 if isSelected {
                     Image(systemName: "checkmark")
+                        .fontWeight(.semibold)
                         .foregroundStyle(.tint)
+                        .accessibilityHidden(true)
                 }
             }
-            .contentShape(Rectangle())
+            .padding(.vertical, 2)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
-}
 
-extension RoomNotificationMode {
-    fileprivate var description: String {
-        switch self {
-        case .allMessages: "Get notified for every message"
-        case .mentionsAndKeywordsOnly: "Only when you are mentioned"
-        case .mute: "No notifications from this room"
+    private var detail: LocalizedStringKey {
+        switch mode {
+        case .allMessages: isSpace ? "Every message in this space" : "Every message"
+        case .mentionsAndKeywordsOnly: "Only mentions of you and your keywords"
+        case .mute: isSpace ? "Nothing from this space" : "Nothing from this conversation"
         }
     }
 }

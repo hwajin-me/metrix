@@ -29,7 +29,11 @@ struct InspectorGeneralTab: View {
 
     /// Called when a pinned message row is tapped. Passes the event ID to scroll to.
     var onPinnedMessageTap: ((String) -> Void)?
+    /// Goes to the list of members.
+    var onShowMembers: (() -> Void)?
 
+    @Environment(\.matrixService) private var matrixService
+    @Environment(AppActions.self) private var appActions: AppActions?
     @State private var isEditing = false
     @State private var editName = ""
     @State private var editTopic = ""
@@ -56,9 +60,17 @@ struct InspectorGeneralTab: View {
         Group {
             if let details = viewModel.details {
                 detailContent(details)
-            } else {
+            } else if viewModel.isLoading {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ContentUnavailableView {
+                    Label("Details Unavailable", systemImage: "info.circle")
+                } description: {
+                    Text("Metrix could not load the details of this conversation.")
+                } actions: {
+                    Button("Try Again") { Task { await viewModel.load(service: matrixService) } }
+                }
             }
         }
         .disabled(isSaving)
@@ -84,7 +96,12 @@ struct InspectorGeneralTab: View {
     private func detailContent(_ details: RoomDetails) -> some View {
         Form {
             #if os(macOS)
-                Section { headerSection(details) }
+                Section {
+                    headerSection(details)
+                        .frame(maxWidth: .infinity)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
             #else
                 detailsSection(details)
             #endif
@@ -92,7 +109,7 @@ struct InspectorGeneralTab: View {
                 spaceAccessSections(details)
             }
             if !isEditing {
-                InspectorAboutSection(details: details)
+                InspectorAboutSection(details: details, listsAddresses: !canEditCanonicalAlias)
             }
             if !isEditing, canEditCanonicalAlias {
                 InspectorAliasSection(viewModel: viewModel)
@@ -108,6 +125,7 @@ struct InspectorGeneralTab: View {
             }
         }
         .formStyle(.grouped)
+        #if os(iOS)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
                 if isEditing { Button("Cancel") { isEditing = false } }
@@ -120,6 +138,7 @@ struct InspectorGeneralTab: View {
                 }
             }
         }
+        #endif
     }
 
     private func detailsSection(_ details: RoomDetails) -> some View {
@@ -150,65 +169,92 @@ struct InspectorGeneralTab: View {
     // MARK: - Header Section
 
     private func headerSection(_ details: RoomDetails) -> some View {
-        VStack(spacing: 6) {
-            AvatarView(name: details.name, mxcURL: details.avatarURL, size: 80)
-            if isEditing, canEditAvatar {
-                Button("Change Picture") { showImagePicker = true }.help("Change avatar")
-                if details.avatarURL != nil {
-                    Button("Remove Picture", role: .destructive) {
-                        performUpdate { try await viewModel.removeRoomAvatar() }
-                    }.help("Remove avatar")
-                }
-            }
-
+        VStack(spacing: 12) {
+            AvatarView(
+                name: details.name, mxcURL: details.avatarURL, size: 68,
+                shape: isSpace ? AnyShape(.rect(cornerRadius: 22, style: .continuous)) : AnyShape(.circle)
+            )
             if isEditing {
-                editingFields(details)
-            } else {
-                readOnlyFields(details)
-            }
-
-            statusTiles(details)
-        }
-        .overlay(alignment: .topTrailing) {
-            if !isEditing {
-                ShareLink(
-                    item: matrixToURL(for: details),
-                    preview: SharePreview(details.name)
-                ) {
-                    Image(systemName: "square.and.arrow.up")
-                        .foregroundStyle(.secondary)
+                if canEditAvatar {
+                    HStack {
+                        Button("Change Picture") { showImagePicker = true }
+                        if details.avatarURL != nil {
+                            Button("Remove", role: .destructive) {
+                                performUpdate { try await viewModel.removeRoomAvatar() }
+                            }
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
                 }
-                .buttonStyle(.plain)
-                .help("Share \(entityName)")
+                VStack(spacing: 8) { editingFields(details) }
+                HStack {
+                    Button("Cancel", role: .cancel) { isEditing = false }
+                        .buttonStyle(.bordered)
+                        .keyboardShortcut(.cancelAction)
+                    Button("Save") { save(details) }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                }
+                .buttonBorderShape(.capsule)
+            } else {
+                VStack(spacing: 4) {
+                    Text(details.name)
+                        .font(.title2)
+                        .bold()
+                        .multilineTextAlignment(.center)
+                        .textSelection(.enabled)
+                    statusLine(details)
+                    if let topic = details.topic, !topic.isEmpty {
+                        Text(topic)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(4)
+                            .textSelection(.enabled)
+                            .padding(.top, 4)
+                    }
+                }
+                quickActions(details)
             }
         }
+        .padding(.vertical, 8)
     }
 
-    // MARK: - Read-Only Fields
-
-    private func readOnlyFields(_ details: RoomDetails) -> some View {
-        Group {
-            Text(details.name)
-                .font(.title3)
-                .bold()
-
-            // A readable address only: a bridge's is a row of digits, which
-            // says nothing here and is under Info in full.
-            if let alias = details.canonicalAlias, alias.count <= 40 {
-                Text(alias)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
+    /// Whether the conversation is private and protected, at a glance.
+    private func statusLine(_ details: RoomDetails) -> some View {
+        HStack(spacing: 10) {
+            if !isSpace {
+                Label(
+                    details.isEncrypted ? "Encrypted" : "Not Encrypted",
+                    systemImage: details.isEncrypted ? "lock.fill" : "lock.open.fill"
+                )
+                .foregroundStyle(details.isEncrypted ? .green : .orange)
             }
+            Label(details.isPublic ? "Public" : "Private", systemImage: details.isPublic ? "globe" : "eye.slash")
+                .foregroundStyle(.secondary)
+        }
+        .font(.caption.weight(.medium))
+        .labelStyle(.titleAndIcon)
+    }
 
-            if let topic = details.topic, !topic.isEmpty {
-                Text(topic)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(3)
+    private func quickActions(_ details: RoomDetails) -> some View {
+        HStack(spacing: 8) {
+            if let onShowMembers {
+                InspectorAction(title: "Members", symbol: "person.2", action: onShowMembers)
             }
+            if !isSpace, let appActions {
+                InspectorAction(title: "Threads", symbol: "bubble.left.and.text.bubble.right") { appActions.roomPanel = .threads }
+                InspectorAction(title: "Media", symbol: "photo.on.rectangle") { appActions.roomPanel = .media }
+            }
+            if viewModel.canEditRoomDetails {
+                InspectorAction(title: "Edit", symbol: "pencil") { enterEditMode(details) }
+            }
+            ShareLink(item: matrixToURL(for: details), preview: SharePreview(details.name)) {
+                InspectorActionLabel(title: "Share", symbol: "square.and.arrow.up")
+            }
+            .buttonStyle(.plain)
+            .help("Share \(entityName)")
         }
     }
 
@@ -219,8 +265,8 @@ struct InspectorGeneralTab: View {
             // Name field
             if canEditName {
                 TextField("Name", text: $editName)
-                    .textFieldStyle(.roundedBorder)
                     .multilineTextAlignment(.center)
+                    .sheetField()
             } else {
                 Text(details.name)
                     .font(.title3)
@@ -230,9 +276,9 @@ struct InspectorGeneralTab: View {
             // Topic field
             if canEditTopic {
                 TextField("Topic", text: $editTopic, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
                     .lineLimit(2...4)
                     .multilineTextAlignment(.center)
+                    .sheetField()
             } else if let topic = details.topic, !topic.isEmpty {
                 Text(topic)
                     .font(.subheadline)
@@ -253,15 +299,6 @@ struct InspectorGeneralTab: View {
             withAllowedCharacters: .urlFragmentAllowed
         )!
         return URL(string: "https://matrix.to/#/\(encoded)")!
-    }
-
-    // MARK: - Status Tiles
-
-    private func statusTiles(_ details: RoomDetails) -> some View {
-        Group {
-            LabeledContent("Encryption", value: details.isEncrypted ? "On" : "Off")
-            LabeledContent("Visibility", value: details.isPublic ? "Public" : "Private")
-        }
     }
 
     // MARK: - Edit Mode
@@ -459,21 +496,20 @@ struct InspectorGeneralTab: View {
 
 private struct InspectorAboutSection: View {
     let details: RoomDetails
+    /// Off where a section of its own lists and edits them.
+    let listsAddresses: Bool
 
     var body: some View {
-        Section {
+        Section("About") {
             InspectorInfoRow(label: "Members", value: "\(details.memberCount)")
-
-            if let alias = details.canonicalAlias {
-                InspectorInfoRow(label: "Alias", value: alias, isCopyable: true)
+            if listsAddresses {
+                if let alias = details.canonicalAlias {
+                    InspectorInfoRow(label: "Address", value: alias, isCopyable: true)
+                }
+                ForEach(details.alternativeAliases, id: \.self) { alias in
+                    InspectorInfoRow(label: "Other Address", value: alias, isCopyable: true)
+                }
             }
-
-            ForEach(details.alternativeAliases, id: \.self) { alias in
-                InspectorInfoRow(label: "Address", value: alias, isCopyable: true)
-            }
-        } header: {
-            Label("Info", systemImage: "info.circle")
-                .foregroundStyle(.secondary)
         }
     }
 }
@@ -507,7 +543,7 @@ private struct InspectorAliasSection: View {
     var body: some View {
         Section {
             if allAliases.isEmpty {
-                Text("No aliases configured")
+                Text("No addresses yet")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
             } else {
@@ -521,8 +557,7 @@ private struct InspectorAliasSection: View {
             }
         } header: {
             HStack {
-                Label("Aliases", systemImage: "number")
-                    .foregroundStyle(.secondary)
+                Text("Addresses")
 
                 Spacer()
 
@@ -536,7 +571,8 @@ private struct InspectorAliasSection: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("Add alias")
+                    .help("Add an address")
+                    .accessibilityLabel("Add an address")
                 }
             }
         }
@@ -585,7 +621,7 @@ private struct InspectorAliasSection: View {
                     .foregroundStyle(.secondary)
 
                 TextField("localpart", text: $newAliasLocalPart)
-                    .textFieldStyle(.roundedBorder)
+                    .sheetField()
                     .onSubmit { addAlias() }
 
                 if let homeserver = viewModel.homeserver {
@@ -601,8 +637,7 @@ private struct InspectorAliasSection: View {
                     isAddingAlias = false
                     aliasError = nil
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .buttonStyle(.bordered)
 
                 Spacer()
 
@@ -610,9 +645,9 @@ private struct InspectorAliasSection: View {
                     addAlias()
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.small)
                 .disabled(newAliasLocalPart.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            .buttonBorderShape(.capsule)
 
             if let error = aliasError {
                 Text(error)
@@ -718,8 +753,12 @@ private struct InspectorPinnedSection: View {
             )
             .padding(.vertical, 2)
         } header: {
-            Label("Pinned (\(details.pinnedEventIds.count))", systemImage: "pin.fill")
-                .foregroundStyle(.secondary)
+            HStack {
+                Text("Pinned")
+                Spacer()
+                Text(details.pinnedEventIds.count, format: .number)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -736,33 +775,41 @@ private struct InspectorFooterSection: View {
 
 // MARK: - Shared Components
 
-/// A compact tile showing an icon, category title, and status value.
-struct InspectorTile: View {
-    let icon: String
-    let title: String
-    let status: String
-    let color: Color
+/// A large target with its name under it, in the row of things to do.
+struct InspectorAction: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    let action: () -> Void
 
     var body: some View {
-        VStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.body)
-                .foregroundStyle(color)
-
-            Text(title)
-                .foregroundStyle(.secondary)
-
-            Text(status)
-                .bold()
-                .foregroundStyle(color)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background(color.opacity(0.08), in: .rect(cornerRadius: 8))
+        Button(action: action) { InspectorActionLabel(title: title, symbol: symbol) }
+            .buttonStyle(.plain)
     }
 }
 
-/// A labeled value with optional copy feedback.
+struct InspectorActionLabel: View {
+    let title: LocalizedStringKey
+    let symbol: String
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.title3)
+                .foregroundStyle(.tint)
+                .frame(height: 22)
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(.fill.tertiary, in: .rect(cornerRadius: 12, style: .continuous))
+        .contentShape(.rect(cornerRadius: 12))
+    }
+}
+
+/// One fact: beside its label when short, under it when it is an ID.
 struct InspectorInfoRow: View {
     let label: String
     let value: String
@@ -771,30 +818,43 @@ struct InspectorInfoRow: View {
     @State private var didCopy = false
 
     var body: some View {
-        LabeledContent(label) {
-            HStack(spacing: 6) {
+        if isCopyable {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(value)
+                        .font(.callout)
+                        .textSelection(.enabled)
+                        .lineLimit(2)
+                        // An ID tells itself apart at both ends.
+                        .truncationMode(.middle)
+                        .help(value)
+                }
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 0)
+                Button("Copy \(label)", systemImage: didCopy ? "checkmark" : "doc.on.doc", action: copy)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .contentTransition(.symbolEffect(.replace))
+                    .help("Copy \(label)")
+            }
+        } else {
+            LabeledContent(label) {
                 Text(value)
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
-                    .lineLimit(1)
-                    // An ID tells itself apart at both ends.
-                    .truncationMode(.middle)
-                    .help(value)
-                if isCopyable {
-                    Button("Copy \(label)", systemImage: didCopy ? "checkmark" : "doc.on.doc") {
-                        PlatformActions.copy(value)
-                        didCopy = true
-                        Task {
-                            try? await Task.sleep(for: .seconds(1.5))
-                            didCopy = false
-                        }
-                    }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("Copy \(label)")
-                }
             }
+        }
+    }
+
+    private func copy() {
+        PlatformActions.copy(value)
+        didCopy = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            didCopy = false
         }
     }
 }

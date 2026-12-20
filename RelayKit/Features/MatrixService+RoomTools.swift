@@ -34,6 +34,13 @@ public struct ThreadRow: Identifiable, Sendable {
     public let sender: String
     public let replies: Int
     public let latest: Date
+
+    public init(id: String, sender: String, replies: Int, latest: Date) {
+        self.id = id
+        self.sender = sender
+        self.replies = replies
+        self.latest = latest
+    }
 }
 
 /// What the signed-in user may do in a room, of what these tools offer.

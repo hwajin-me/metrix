@@ -114,7 +114,7 @@ struct CallWindowView: View {
                 }
             } else {
                 // No active call — show placeholder until the window closes.
-                Color.black
+                Rectangle().fill(.mediaGround)
             }
         }
         .ignoresSafeArea()

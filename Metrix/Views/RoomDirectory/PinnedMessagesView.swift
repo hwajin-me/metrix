@@ -58,21 +58,16 @@ struct PinnedMessagesView: View {
 
     @ViewBuilder
     private func messageList(_ messages: [TimelineMessage]) -> some View {
-        let content = VStack(spacing: 0) {
-            ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                if index > 0 {
-                    Divider().padding(.leading, 40)
-                }
-                pinnedMessageRow(message)
-            }
+        let content = VStack(spacing: 2) {
+            ForEach(messages) { pinnedMessageRow($0) }
         }
 
         if scrollable {
             ScrollView {
                 content
-                    .padding(.vertical, 4)
+                    .padding(8)
             }
-            .frame(width: 300)
+            .frame(width: 340)
             .frame(maxHeight: 400)
         } else {
             content
@@ -87,7 +82,7 @@ struct PinnedMessagesView: View {
             AvatarView(
                 name: message.displayName,
                 mxcURL: message.senderAvatarURL,
-                size: 24,
+                size: 30,
                 colorID: message.senderID
             )
             .padding(.top, 2)
@@ -95,15 +90,14 @@ struct PinnedMessagesView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text(message.displayName)
-                        .font(.caption)
                         .fontWeight(.semibold)
                         .lineLimit(1)
 
                     Spacer()
 
                     Text(message.formattedTime)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 Text(Self.previewText(for: message))
@@ -113,8 +107,9 @@ struct PinnedMessagesView: View {
                     .multilineTextAlignment(.leading)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.vertical, 8)
+        .contentShape(.rect(cornerRadius: 12))
 
         if let onSelectMessage {
             Button {
@@ -122,8 +117,7 @@ struct PinnedMessagesView: View {
             } label: {
                 content
             }
-            .buttonStyle(.plain)
-            .contentShape(Rectangle())
+            .buttonStyle(HoverRowStyle())
         } else {
             content
         }
@@ -147,15 +141,27 @@ struct PinnedMessagesView: View {
     // MARK: - Empty State
 
     private var emptyState: some View {
-        VStack(spacing: 6) {
-            Image(systemName: "pin.slash")
-                .font(.title2)
-                .foregroundStyle(.quaternary)
-            Text("No Pinned Messages")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-        }
-        .frame(width: 200, height: 80)
+        ContentUnavailableView(
+            "No Pinned Messages",
+            systemImage: "pin",
+            description: Text("Messages pinned in this room are listed here.")
+        )
+        .frame(width: scrollable ? 300 : nil, height: 160)
+    }
+}
+
+/// A row that lights up under the pointer, as a menu's does.
+struct HoverRowStyle: ButtonStyle {
+    @State private var isHovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                configuration.isPressed ? AnyShapeStyle(.fill.secondary)
+                    : isHovered ? AnyShapeStyle(.fill.tertiary) : AnyShapeStyle(.clear),
+                in: .rect(cornerRadius: 12)
+            )
+            .onHover { isHovered = $0 }
     }
 }
 

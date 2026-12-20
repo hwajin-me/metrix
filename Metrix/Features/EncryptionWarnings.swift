@@ -14,11 +14,25 @@ nonisolated enum EncryptionWarnings {
     static let storageKey = "hideEncryptionWarnings"
 }
 
+/// Whether the conversation list asks to verify this session.
+nonisolated enum VerificationReminder {
+    static let storageKey = "hideVerificationReminder"
+}
+
 struct EncryptionWarningsSection: View {
     @AppStorage(EncryptionWarnings.storageKey) private var isHidden = false
+    @AppStorage(VerificationReminder.storageKey) private var hidesReminder = false
 
     var body: some View {
         ManagedEncryptionSection()
+        Section {
+            Toggle("Remind Me to Verify This Session", isOn: Binding(
+                get: { !hidesReminder && !isHidden }, set: { hidesReminder = !$0 }
+            ))
+            .disabled(isHidden)
+        } footer: {
+            Text("The notice in the conversation list while this session is not verified. Requests from your other devices still appear.")
+        }
         Section {
             Toggle("Hide Encryption Warnings", isOn: $isHidden)
         } footer: {

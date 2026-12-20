@@ -24,6 +24,7 @@ import SwiftUI
 /// takes; until then, or when it cannot be asked, password and browser.
 struct SignInPage: View {
     @Binding var step: LoginStep
+    var hint: AppActions.SignInHint? = nil
     @Environment(\.matrixService) private var matrixService
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
     @Environment(\.errorReporter) private var errorReporter
@@ -33,119 +34,137 @@ struct SignInPage: View {
     @FocusState private var matrixIDFieldFocused: Bool
     @State private var password = ""
     @State private var customHomeserver = ""
+    @State private var prefilledID: String?
     @State private var advancedExpanded = false
     /// What the server offers, and which server that is.
     @State private var options: (server: String, value: LoginOptions)?
 
     var body: some View {
-        VStack(spacing: 0) {
-            #if os(iOS)
-            Spacer(minLength: 0).frame(maxHeight: 40)
-            #else
-            Spacer()
-            #endif
-
-            VStack(spacing: 24) {
-                SignInHeader()
-
-                VStack(spacing: 12) {
-                    MatrixIDField(
-                        text: $matrixIDText,
-                        error: matrixIDError,
-                        isFocused: $matrixIDFieldFocused
-                    )
-                    if takesPassword {
-                        SecureField("Password", text: $password)
-                            .loginField()
-                            .onSubmit(signIn)
-                    }
-
-                    DisclosureGroup(isExpanded: $advancedExpanded) {
-                        TextField("Homeserver URL (optional)", text: $customHomeserver)
-                            .loginField()
-                            .textContentType(.URL)
-                            .autocorrectionDisabled()
-                            .padding(.top, 8)
-                    } label: {
-                        Button("Advanced") {
-                            withAnimation {
-                                advancedExpanded.toggle()
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                        .font(.subheadline)
-                    }
-                }
-                .onChange(of: matrixIDFieldFocused) { _, focused in
-                    if !focused {
-                        validateMatrixID()
-                    }
-                }
-                .onChange(of: matrixIDText) {
-                    if matrixIDError != nil {
-                        matrixIDError = nil
-                    }
-                }
-
-                VStack(spacing: 10) {
-                    if takesPassword {
-                        Button(action: signIn) {
-                            Text("Sign in")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .loginPrimaryButton()
-                        .disabled(!matrixID.isValid || password.isEmpty)
-
-                        if offersBrowser { OrDivider() }
-                    }
-
-                    if serverOptions?.oauth ?? true {
-                        Button { signInWithBrowser() } label: {
-                            Label("Sign in with Browser", systemImage: "globe")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .loginSecondaryButton()
-                        .disabled(server == nil)
-                    }
-                    if let serverOptions, serverOptions.sso {
-                        if serverOptions.providers.isEmpty {
-                            ssoButton("Single Sign-On", providerId: nil)
-                        }
-                        ForEach(serverOptions.providers) { provider in
-                            ssoButton(provider.name, providerId: provider.id)
-                        }
-                    }
-                    if !takesPassword, !offersBrowser {
-                        Text("This server offers no way to sign in that Metrix supports.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                }
-                .task(id: server) { await askServer() }
-
-                Button("Don't have an account? Get started", action: goToPickServer)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.tint)
-            }
-            .loginCard(maxWidth: 340)
-
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaInset(edge: .top) {
-            BackBar(label: "Welcome") { step = .welcome }
-        }
+        signInForm
+            .scrollableLoginPage()
         #if DEBUG
         .onAppear(perform: prefillForTesting)
         #endif
         .onAppear(perform: prefillFromOtherDevices)
     }
 
+    private var signInForm: some View {
+        VStack(spacing: 24) {
+            SignInHeader()
+
+            VStack(spacing: 12) {
+                MatrixIDField(
+                    text: Binding(get: { matrixIDText }, set: { value in
+                        if let prefilledID, value != prefilledID {
+                            self.prefilledID = nil
+                            customHomeserver = ""
+                            advancedExpanded = false
+                        }
+                        if value != matrixIDText { password = "" }
+                        matrixIDText = value
+                        matrixID = (try? MatrixIDParseStrategy().parse(value)) ?? MatrixID()
+                    }),
+                    error: matrixIDError,
+                    isFocused: $matrixIDFieldFocused
+                )
+                if takesPassword {
+                    SecureField("Password", text: $password)
+                        .loginField()
+                        .onSubmit(signIn)
+                }
+
+                DisclosureGroup(isExpanded: $advancedExpanded) {
+                    TextField("Homeserver URL (optional)", text: Binding(
+                        get: { customHomeserver },
+                        set: { value in
+                            if value != customHomeserver { password = "" }
+                            customHomeserver = value
+                        }
+                    ))
+                        .loginField()
+                        .textContentType(.URL)
+                        .autocorrectionDisabled()
+                        .padding(.top, 8)
+                } label: {
+                    Button("Advanced") {
+                        withAnimation {
+                            advancedExpanded.toggle()
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .font(.subheadline)
+                }
+            }
+            .onChange(of: matrixIDFieldFocused) { _, focused in
+                if !focused {
+                    validateMatrixID()
+                }
+            }
+            .onChange(of: matrixIDText) {
+                if matrixIDError != nil {
+                    matrixIDError = nil
+                }
+            }
+
+            VStack(spacing: 10) {
+                if takesPassword {
+                    Button(action: signIn) {
+                        Text("Sign in")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .loginPrimaryButton()
+                    .disabled(!matrixID.isValid || password.isEmpty)
+
+                    if offersBrowser { OrDivider() }
+                }
+
+                if serverOptions?.oauth ?? true {
+                    Button { signInWithBrowser() } label: {
+                        Label("Sign in with Browser", systemImage: "globe")
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .loginSecondaryButton()
+                    .disabled(server == nil)
+                }
+                if let serverOptions, serverOptions.sso {
+                    if serverOptions.providers.isEmpty {
+                        ssoButton("Single Sign-On", providerId: nil)
+                    }
+                    ForEach(serverOptions.providers) { provider in
+                        ssoButton(provider.name, providerId: provider.id)
+                    }
+                }
+                if !takesPassword, !offersBrowser {
+                    Text("This server offers no way to sign in that Metrix supports.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+            }
+            .task(id: server) { await askServer() }
+
+            Button("Don't have an account? Get started", action: goToPickServer)
+                .buttonStyle(.plain)
+                .foregroundStyle(.tint)
+        }
+        .loginColumn(maxWidth: 340)
+    }
+
     /// The account of the person's other devices, when those sync settings.
     private func prefillFromOtherDevices() {
-        guard matrixIDText.isEmpty, let account = SettingsSync.shared.knownAccount() else { return }
+        guard matrixIDText.isEmpty else { return }
+        if let hint {
+            prefilledID = hint.userID
+            matrixIDText = hint.userID
+            customHomeserver = hint.homeserver
+            advancedExpanded = !customHomeserver.isEmpty
+            validateMatrixID()
+            return
+        }
+        guard let account = SettingsSync.shared.knownAccount() else { return }
+        prefilledID = account.userId
         matrixIDText = account.userId
         customHomeserver = account.homeserver
         advancedExpanded = true
@@ -197,7 +216,7 @@ struct SignInPage: View {
     private func ssoButton(_ name: String, providerId: String?) -> some View {
         Button { signInWithBrowser(sso: true, providerId: providerId) } label: {
             Label("Continue with \(name)", systemImage: "person.badge.key")
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity)
         }
         .loginSecondaryButton()
@@ -292,6 +311,8 @@ private struct SignInHeader: View {
                 .accessibilityHidden(true)
 
             Text("Sign in to your account")
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .font(.title2)
                 .bold()
 

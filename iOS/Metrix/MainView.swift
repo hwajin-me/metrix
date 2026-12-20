@@ -29,10 +29,15 @@ struct MainView: View {
     @Environment(\.callManager) private var callManager
     @Environment(ConversationFocus.self) private var conversationFocus
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var selectedRoomId: String?
+    @State private var showingSpaces = false
+    @State private var spaceAction: SpaceSheetAction?
     @State private var selectedSpaceId: String?
     @State private var focusedMessageId: String?
+    @State private var searchJump: SearchJump?
+    @State private var compactColumn: NavigationSplitViewColumn = .sidebar
     @State private var openThread: ThreadSelection?
     @State private var roomInfo: RoomInfoSelection?
     @State private var showingSettings = false
@@ -54,16 +59,15 @@ struct MainView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(preferredCompactColumn: $compactColumn) {
             RoomListColumn(
                 selectedRoomId: $selectedRoomId,
                 selectedSpaceId: $selectedSpaceId,
-                focusedMessageId: $focusedMessageId
+                searchJump: $searchJump
             )
                 .navigationTitle(spaceTitle)
-                // The iPad sidebar would set it inline, where the toolbar
-                // buttons leave it no room; large, as on iPhone, it has a line.
-                .navigationBarTitleDisplayMode(.large)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(.visible, for: .navigationBar)
                 .toolbar { listToolbar }
                 // On iPad, where the list is a column of its own.
                 .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 460)
@@ -72,8 +76,20 @@ struct MainView: View {
                 conversation
             }
         }
+        .sheet(isPresented: $showingSpaces, onDismiss: performSpaceAction) {
+            SpacePickerSheet(selected: $selectedSpaceId) { action in
+                spaceAction = action
+                showingSpaces = false
+            }
+            .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .callPresentation(callManager)
+        .onChange(of: searchJump?.id) {
+            if searchJump != nil { compactColumn = .detail }
+        }
         .onChange(of: selectedRoomId, initial: true) { _, roomId in
+            if searchJump?.roomID != roomId { searchJump = nil }
             conversationFocus.roomId = roomId
         }
         // A room left stays loaded, within the timeline cache, so it opens
@@ -85,14 +101,23 @@ struct MainView: View {
         // messages load in the background, so they open at once too.
         .task(id: matrixService.rooms.isEmpty) {
             guard !matrixService.rooms.isEmpty else { return }
-            let rooms = matrixService.rooms.filter { !$0.isSpace && !$0.isInvited }
-            let unread = rooms.filter { $0.notificationCount > 0 }.map(\.id)
-            let recent = rooms.prefix(6).map(\.id)
-            var ids: [String] = []
-            for id in recent + unread where !ids.contains(id) { ids.append(id) }
+            let rooms = matrixService.rooms.lazy.filter { !$0.isSpace && !$0.isInvited }
+            let unread = Array(rooms.filter { $0.notificationCount > 0 || $0.highlightCount > 0 || $0.isMarkedUnread }.prefix(9).map(\.id))
+            let recent = Array(rooms.prefix(6).map(\.id))
+            var seen = Set<String>()
+            let ids = (recent + unread).filter { $0 != selectedRoomId && seen.insert($0).inserted }
             await matrixService.prewarmTimelines(roomIds: ids)
         }
         // Initial too: a share picked up at launch sets it before this view exists.
+        .onChange(of: appActions.profileDestination) { _, target in
+            guard let target else { return }
+            appActions.profileDestination = nil
+            _ = closeSheets()
+            showingSpaces = false
+            compactColumn = .detail
+            selectedSpaceId = target.space
+            selectedRoomId = target.room
+        }
         .onChange(of: appActions.pendingRoomId, initial: true) { _, roomId in
             guard let roomId else { return }
             appActions.pendingRoomId = nil
@@ -166,34 +191,9 @@ struct MainView: View {
     @ToolbarContentBuilder
     private var listToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Menu {
-                Button("Settings", systemImage: "gearshape") { showingSettings = true }
-                if !matrixService.spaces.isEmpty {
-                    Picker("Space", selection: $selectedSpaceId) {
-                        Label("All Messages", systemImage: "house").tag(String?.none)
-                        ForEach(matrixService.spaces) { space in
-                            Text(space.name).tag(Optional(space.id))
-                        }
-                    }
-                }
-                // What the Mac's space rail offers on a space, for the one shown.
-                if let selectedSpaceId, let space = matrixService.spaces.first(where: { $0.id == selectedSpaceId }) {
-                    Section(space.name) {
-                        Button("Space Settings\u{2026}", systemImage: "gearshape") { openSettings(of: space) }
-                        Button("Invite to Space\u{2026}", systemImage: "person.badge.plus") {
-                            spaceInviteItem = SpaceInviteItem(id: space.id, name: space.name)
-                        }
-                        Button("Leave Space", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                            leave(space)
-                        }
-                    }
-                }
-                Button("New Space\u{2026}", systemImage: "square.grid.2x2") {
-                    appActions.showCreateSpace = true
-                }
-            } label: {
-                AccountAvatar()
-            }
+            Button { showingSpaces = true } label: { AccountAvatar() }
+                .accessibilityLabel("Account and Spaces")
+                .accessibilityIdentifier("spaces.open")
         }
         if sizeClass == .compact {
             // Search and the new message within the thumb's reach, as in
@@ -232,6 +232,7 @@ struct MainView: View {
                 roomAvatarURL: summary.avatarURL,
                 viewModel: viewModel,
                 focusedMessageId: $focusedMessageId,
+                searchJump: $searchJump,
                 onUserTap: { profile in
                     roomInfo = RoomInfoSelection(roomId: selectedRoomId, profile: profile)
                 },
@@ -241,8 +242,13 @@ struct MainView: View {
                     openThread = ThreadSelection(roomId: selectedRoomId, rootEventId: rootEventId)
                 }
             )
-            .id("\(selectedRoomId) \(summary.isOneToOne)")
-            .conversationHeader(for: summary) {
+            .id(selectedRoomId)
+            .conversationHeader(for: summary, onAvatar: {
+                let peer = summary.isOneToOne ? summary.directUserId.map {
+                    UserProfile(userId: $0, displayName: summary.name, avatarURL: summary.avatarURL)
+                } : nil
+                roomInfo = RoomInfoSelection(roomId: selectedRoomId, profile: peer)
+            }) {
                 roomInfo = RoomInfoSelection(roomId: selectedRoomId, profile: nil)
             }
             .toolbar {
@@ -262,7 +268,7 @@ struct MainView: View {
                     onMessageUser: { userId in messageUser(userId) },
                     onScrollToMessage: { eventId in
                         roomInfo = nil
-                        focusedMessageId = eventId
+                        searchJump = SearchJump(roomID: info.roomId, eventID: eventId)
                     },
                     onOpenThread: { rootEventId in
                         roomInfo = nil
@@ -278,7 +284,12 @@ struct MainView: View {
         } else if let summary = currentRoom, summary.isInvited {
             RoomPreviewView(
                 room: DirectoryRoom(roomId: summary.id, name: summary.name, avatarURL: summary.avatarURL),
-                onJoin: { Task { try? await matrixService.acceptInvite(roomId: summary.id) } },
+                onJoin: {
+                    Task {
+                        do { try await matrixService.acceptInvite(roomId: summary.id) }
+                        catch { errorReporter.report(.roomJoinFailed(error.readableDescription)) }
+                    }
+                },
                 onClose: { selectedRoomId = nil }
             )
         } else {
@@ -350,12 +361,26 @@ struct MainView: View {
         }
     }
 
+    private func performSpaceAction() {
+        defer { spaceAction = nil }
+        switch spaceAction {
+        case .settings: showingSettings = true
+        case .create: appActions.showCreateSpace = true
+        case .manage(let space): openSettings(of: space)
+        case .invite(let space): spaceInviteItem = SpaceInviteItem(id: space.id, name: space.name)
+        case .leave(let space): leave(space)
+        case nil: break
+        }
+    }
+
     /// - Returns: Whether any was open.
     private func closeSheets() -> Bool {
-        let wasOpen = showingSettings || roomInfo != nil || openThread != nil || previewingLinkedRoom != nil || linkedUserId != nil
+        let wasOpen = showingSpaces || showingSettings || roomInfo != nil || openThread != nil || previewingLinkedRoom != nil || linkedUserId != nil
             || leaveSpaceItem != nil || spaceSettingsItem != nil || spaceInviteItem != nil
             || appActions.showNewMessage || appActions.showCreateRoom || appActions.showCreateSpace
             || appActions.showJoinRoom || appActions.showRoomDirectory
+        spaceAction = nil
+        showingSpaces = false
         showingSettings = false
         roomInfo = nil
         openThread = nil
@@ -381,16 +406,14 @@ struct MainView: View {
         if joined.isSpace, !joined.isInvited {
             selectedRoomId = nil
             selectedSpaceId = joined.id
+            compactColumn = .sidebar
             return
         }
-        let isOpen = selectedRoomId == joined.id
         selectedRoomId = joined.id
-        guard case .event(_, let eventId, _) = uri, !joined.isInvited else { return }
-        Task {
-            // The conversation has to be on screen to scroll.
-            if !isOpen { try? await Task.sleep(for: .milliseconds(300)) }
-            guard selectedRoomId == joined.id else { return }
-            focusedMessageId = eventId
+        if case .event(_, let eventId, _) = uri, !joined.isInvited {
+            searchJump = SearchJump(roomID: joined.id, eventID: eventId)
+        } else {
+            searchJump = nil
         }
     }
 
@@ -412,7 +435,6 @@ struct MainView: View {
                     deepLinkTask?.cancel()
                     deepLinkTask = Task {
                         await matrixService.waitForRoom(roomId, seconds: 120)
-                        try? await Task.sleep(for: .milliseconds(300))
                         guard !Task.isCancelled, selectedRoomId == roomId,
                               matrixService.knownRoom(roomId) != nil else { return }
                         handleRoomTap(link)
@@ -457,5 +479,103 @@ private struct AccountAvatar: View {
                 name = await matrixService.userDisplayName() ?? ""
                 avatarURL = await matrixService.userAvatarURL()
             }
+    }
+}
+
+private enum SpaceSheetAction {
+    case settings, create, manage(RoomSummary), invite(RoomSummary), leave(RoomSummary)
+}
+
+private struct SpacePickerSheet: View {
+    @Environment(\.matrixService) private var service
+    @Environment(\.dismiss) private var dismiss
+    @Binding var selected: String?
+    let perform: (SpaceSheetAction) -> Void
+    @State private var name = ""
+    @State private var avatar: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 14) {
+                        let id = service.userId() ?? ""
+                        AvatarView(name: name.isEmpty ? id : name, mxcURL: avatar, size: 50, colorID: id)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(name.isEmpty ? id : name).font(.headline).lineLimit(2)
+                            if !name.isEmpty {
+                                Text(id).font(.subheadline).foregroundStyle(.secondary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                            if let server = service.homeserverAddress() { ServerAliasLabel(server: server) }
+                        }
+                    }.padding(.vertical, 4)
+                }
+                Section {
+                    choice(nil)
+                    ForEach(service.spaces) { space in choice(space) }
+                    Button("New Space…", systemImage: "plus") { perform(.create) }
+                        .frame(minHeight: 36)
+                }
+                if let space = service.spaces.first(where: { $0.id == selected }) {
+                    Section(space.name) {
+                        Button("Space Settings…", systemImage: "gearshape") { perform(.manage(space)) }
+                        Button("Invite to Space…", systemImage: "person.badge.plus") { perform(.invite(space)) }
+                        Button("Leave Space", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                            perform(.leave(space))
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Spaces")
+            .navigationBarTitleDisplayMode(.inline)
+            .listSectionSpacing(.compact)
+            .contentMargins(.top, 8, for: .scrollContent)
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+                Button { perform(.settings) } label: {
+                    Label("Settings", systemImage: "gearshape")
+                        .font(.headline).frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.glass)
+                .padding(.horizontal, 16).padding(.vertical, 8)
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                        .accessibilityIdentifier("spaces.close")
+                }
+            }
+        }
+        .task(id: service.userId()) {
+            let user = service.userId()
+            name = await service.userDisplayName() ?? ""
+            let photo = await service.userAvatarURL()
+            guard !Task.isCancelled, user == service.userId() else { return }
+            avatar = photo
+        }
+    }
+
+    private func choice(_ space: RoomSummary?) -> some View {
+        let active = selected == space?.id
+        return Button {
+            selected = space?.id
+            dismiss()
+        } label: {
+            HStack(spacing: 12) {
+                if let space {
+                    AvatarView(name: space.name, mxcURL: space.avatarURL, size: 34, symbol: space.avatarSymbol)
+                } else {
+                    Image(systemName: "bubble.left.and.bubble.right.fill").foregroundStyle(.tint)
+                        .frame(width: 34, height: 34)
+                }
+                Text(space?.name ?? String(localized: "All Messages"))
+                    .fontWeight(active ? .semibold : .regular).lineLimit(2)
+                Spacer(minLength: 0)
+                if active { Image(systemName: "checkmark").font(.headline).foregroundStyle(.tint) }
+            }
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # scripts/release.sh: archive the App Store builds, signed with DEVELOPMENT_TEAM.
 #
+#   scripts/release.sh [ios] [mac] --numbers   preview versions without reserving
 #   scripts/release.sh [ios] [mac]             archive and export (default: both)
 #   scripts/release.sh [ios] [mac] --upload    and send them to App Store Connect
 #   scripts/release.sh [ios] [mac] --internal  upload for TestFlight internal
@@ -18,9 +19,10 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-upload=false internal=false targets=()
+upload=false internal=false preview=false targets=()
 for arg in "$@"; do
   case "$arg" in
+    --numbers) preview=true ;;
     --upload) upload=true ;;
     --internal) upload=true internal=true ;;
     ios|mac) targets+=("$arg") ;;
@@ -29,9 +31,6 @@ for arg in "$@"; do
 done
 [[ ${#targets[@]} -gt 0 ]] || targets=(ios mac)
 
-[[ -f Secrets.xcconfig ]] || cp Secrets.xcconfig.example Secrets.xcconfig
-team="${DEVELOPMENT_TEAM:-$(sed -n 's/^DEVELOPMENT_TEAM *= *//p' Secrets.xcconfig | tail -1)}"
-[[ "$team" =~ ^[A-Z0-9]{10}$ ]] || { echo "set DEVELOPMENT_TEAM (Secrets.xcconfig or the environment)" >&2; exit 1; }
 version="$(tr -d '[:space:]' < VERSION)"
 [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || { echo "VERSION must look like 1.0.0" >&2; exit 1; }
 last_file=BUILD_NUMBER
@@ -39,15 +38,17 @@ last_file=BUILD_NUMBER
 last="$(tr -d '[:space:]' < "$last_file")"
 [[ "$last" =~ ^[0-9]+$ ]] || { echo "BUILD_NUMBER file must hold digits only, not '$last'" >&2; exit 1; }
 last=$((10#$last))
-# Apple restarts the numbers of an iOS app with each version, but a Mac app's
-# must grow for ever. So the Mac's are <base>.<build>, and the base goes up by
-# one with each version. MAC_BUILD_BASE holds it and the version it is for.
-read -r mac_base base_version < MAC_BUILD_BASE || true
-[[ "$mac_base" =~ ^[0-9]+$ && -n "$base_version" ]] || { echo "MAC_BUILD_BASE must hold a number and a version" >&2; exit 1; }
-new_version=false
+# MAC_BUILD_BASE records the last Mac integer, current marketing version,
+# and release sequence that reserved it. Legacy two-field records hold the
+# first component of a dotted version, so always advance on first Mac use.
+read -r mac_number base_version mac_sequence < MAC_BUILD_BASE || true
+[[ "$mac_number" =~ ^[1-9][0-9]{0,17}$ && -n "$base_version" && "$mac_sequence" =~ ^[0-9]*$ ]] || {
+  echo "Invalid MAC_BUILD_BASE" >&2; exit 1;
+}
+save_mac=false
 if [[ "$base_version" != "$version" ]]; then
-  new_version=true
-  mac_base=$((mac_base + 1))
+  save_mac=true
+  mac_sequence=0
   last=0
 fi
 if [[ -n "${BUILD_NUMBER:-}" ]]; then
@@ -59,6 +60,24 @@ else
   build=$((last + 1))
 fi
 
+for target in "${targets[@]}"; do
+  if [[ "$target" == mac && "$mac_sequence" != "$build" ]]; then
+    mac_number=$((mac_number + 1))
+    mac_sequence="$build"
+    save_mac=true
+  fi
+done
+if $preview; then
+  for target in "${targets[@]}"; do
+    number="$build"
+    [[ "$target" != mac ]] || number="$mac_number"
+    echo "$target $version ($number)"
+  done
+  exit 0
+fi
+[[ -f Secrets.xcconfig ]] || cp Secrets.xcconfig.example Secrets.xcconfig
+team="${DEVELOPMENT_TEAM:-$(sed -n 's/^DEVELOPMENT_TEAM *= *//p' Secrets.xcconfig | tail -1)}"
+[[ "$team" =~ ^[A-Z0-9]{10}$ ]] || { echo "set DEVELOPMENT_TEAM (Secrets.xcconfig or the environment)" >&2; exit 1; }
 out="$PWD/.release/$version-$build"
 for target in "${targets[@]}"; do
   [[ ! -e "$out/$target.xcarchive" ]] || { echo "$out/$target.xcarchive exists already; remove it to retry" >&2; exit 1; }
@@ -120,13 +139,45 @@ symbolize() { # archive
   rm -f "$list"
 }
 
+# Packages are kept here rather than in Xcode's DerivedData, which tools that
+# free disk space empty: a prebuilt framework gone from there is not fetched
+# again while Xcode's record still lists it.
+packages="$PWD/.release/SourcePackages"
+resolve_packages() {
+  mkdir -p "$packages"
+  xcodebuild -resolvePackageDependencies -project Metrix.xcodeproj -scheme Metrix \
+    -clonedSourcePackagesDirPath "$packages" > "$packages.log" 2>&1 \
+    || { tail -20 "$packages.log" >&2; echo "the log is $packages.log" >&2; exit 1; }
+}
+missing_artifacts() { # prints the prebuilt frameworks the record lists but the disk lacks
+  python3 - "$packages" <<'PY'
+import json, os, sys
+root = sys.argv[1]
+try:
+    state = json.load(open(os.path.join(root, "workspace-state.json")))
+except OSError:
+    sys.exit()
+for artifact in state["object"].get("artifacts", []):
+    path = artifact.get("path", "")
+    if path and not os.path.exists(path):
+        print(path)
+PY
+}
+resolve_packages
+if [[ -n "$(missing_artifacts)" ]]; then
+  echo "  prebuilt frameworks missing; fetching them again"
+  rm -rf "$packages/artifacts" "$packages/workspace-state.json"
+  resolve_packages
+  [[ -z "$(missing_artifacts)" ]] || { missing_artifacts >&2; echo "prebuilt frameworks still missing" >&2; exit 1; }
+fi
+
 archive() { # name, then xcodebuild arguments
   local name="$1" log="$out/$1.log" number="$build"
   shift
-  [[ "$name" != mac ]] || number="$mac_base.$build"
+  [[ "$name" != mac ]] || number="$mac_number"
   echo "==> $name $version ($number)"
   xcodebuild archive "$@" -configuration Release -archivePath "$out/$name.xcarchive" \
-    -allowProvisioningUpdates DEVELOPMENT_TEAM="$team" \
+    -allowProvisioningUpdates -clonedSourcePackagesDirPath "$packages" DEVELOPMENT_TEAM="$team" \
     MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$number" > "$log" 2>&1 \
     || { grep -E ': error: |^error: ' "$log" | sort -u | tail -20 >&2 || true; echo "the log is $log" >&2; exit 1; }
   symbolize "$out/$name.xcarchive"
@@ -145,9 +196,10 @@ if [[ "$build" != "$last" ]]; then
   mv "BUILD_NUMBER.$$.tmp" "$last_file"
   changed=true
 fi
-if $new_version; then
-  printf '%s %s\n' "$mac_base" "$version" > "MAC_BUILD_BASE.$$.tmp"
+if $save_mac; then
+  printf '%s %s %s\n' "$mac_number" "$version" "$mac_sequence" > "MAC_BUILD_BASE.$$.tmp"
   mv "MAC_BUILD_BASE.$$.tmp" MAC_BUILD_BASE
+  changed=true
 fi
 
 for target in "${targets[@]}"; do

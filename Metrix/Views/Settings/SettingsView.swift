@@ -35,6 +35,7 @@ struct SettingsView: View {
     private var matchingPanes: [SettingsPane] {
         SettingsPane.allCases.filter {
             searchText.isEmpty || $0.rawValue.localizedStandardContains(searchText)
+                || $0.contents.contains { $0.localizedStandardContains(searchText) }
         }
     }
 #endif
@@ -46,19 +47,14 @@ struct SettingsView: View {
                 NavigationSplitView {
                     List(selection: selection) {
                         ForEach(matchingPanes) { item in
-                            Label {
-                                Text(item.rawValue)
-                            } icon: {
-                                Image(systemName: item.symbol)
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 26, height: 26)
-                                    .background(item.color, in: RoundedRectangle(cornerRadius: 6))
-                            }
-                            .tag(item)
+                            // Plain glyphs, as in System Settings.
+                            Label(item.rawValue, systemImage: item.symbol)
+                                .tag(item)
                         }
                     }
                     .listStyle(.sidebar)
+                    // The panes are the window: hiding their list leaves no way back.
+                    .toolbar(removing: .sidebarToggle)
                     .overlay {
                         if matchingPanes.isEmpty {
                             ContentUnavailableView.search(text: searchText)
@@ -68,10 +64,10 @@ struct SettingsView: View {
                     .navigationSplitViewColumnWidth(min: 190, ideal: 230, max: 300)
                 } detail: {
                     paneContent
+                        .toolbarFade()
                         .id(pane)
-                        .frame(maxWidth: 720)
+                        .readableContentWidth(680)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(.background)
                         .navigationTitle(pane.rawValue)
                 }
                 .navigationSplitViewStyle(.balanced)
@@ -170,6 +166,21 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// What a pane holds, for the search to find it by.
+    var contents: [String] {
+        switch self {
+        case .account: ["Display Name", "Photo", "User ID", "Homeserver", "Search Index", "Password", "Cache", "Log Out", "Delete Account"]
+        case .appearance: ["Dark", "Light", "Liquid Glass", "Profile Pictures", "Avatar", "Space Icon", "List Size", "Message Font", "Text Size", "Bubbles", "Background"]
+        case .behavior: ["iCloud", "Read Receipts", "Typing", "Link Previews", "GIF", "Media", "Timeline", "Ignored Users"]
+        case .contacts: ["Address Book"]
+        case .notifications: ["Mentions", "Keywords", "Calls", "Invitations", "Preview", "Reminder"]
+        case .sessions: ["Devices", "Verify", "QR Code", "Sign Out"]
+        case .encryption: ["Recovery Key", "Key Backup", "Verification", "Verification Reminder", "Session Not Verified"]
+        case .labs: ["Experiments"]
+        case .acknowledgements: ["Licences", "Licenses", "Open Source"]
+        }
+    }
+
     var symbol: String {
         switch self {
         case .account: "person.crop.circle"
@@ -181,20 +192,6 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         case .encryption: "lock.fill"
         case .labs: "flask.fill"
         case .acknowledgements: "doc.text.fill"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .account: .blue
-        case .appearance: .purple
-        case .behavior: .gray
-        case .contacts: .brown
-        case .notifications: .red
-        case .sessions: .indigo
-        case .encryption: .green
-        case .labs: .orange
-        case .acknowledgements: .teal
         }
     }
 }

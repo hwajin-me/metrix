@@ -15,6 +15,33 @@
 import RelayInterface
 import SwiftUI
 
+private struct PeerContactLinks: Codable {
+    var phone = ""
+    var imessage = ""
+    var kakao = ""
+    var linkedIn = ""
+    var spaceID: String?
+    var roomID: String?
+
+    private func validLink(_ text: String, domains: [String]) -> Bool {
+        if text.isEmpty { return true }
+        guard let url = URL(string: text), url.scheme?.lowercased() == "https",
+              let host = url.host()?.lowercased(), url.user == nil, url.password == nil else { return false }
+        return domains.contains(host)
+    }
+
+    var isEmpty: Bool {
+        [phone, imessage, kakao, linkedIn].allSatisfy(\.isEmpty) && roomID == nil
+    }
+
+    var isValid: Bool {
+        phone.allSatisfy { $0.isNumber || "+- ()".contains($0) }
+            && imessage.allSatisfy { $0.isLetter || $0.isNumber || "+-_.@".contains($0) }
+            && validLink(kakao, domains: ["open.kakao.com", "pf.kakao.com", "talk.kakao.com"])
+            && validLink(linkedIn, domains: ["linkedin.com", "www.linkedin.com", "kr.linkedin.com", "jp.linkedin.com"])
+    }
+}
+
 /// A slide-in panel that displays a user's profile within the Members tab.
 ///
 /// Shows the user's avatar, display name, Matrix ID, role badge, a "Message" button
@@ -50,25 +77,38 @@ struct MemberDetailPanel: View {
     @State private var confirmationAction: ModerationAction?
     @State private var showRoleChangeDialog = false
     @State private var isLoadingAvatar = false
+    @State private var contactLinks = PeerContactLinks()
+    @Environment(AppActions.self) private var appActions
+    @State private var draftLinks = PeerContactLinks()
+    @State private var editingContacts = false
+    @Environment(\.openURL) private var openURL
+
+    private var contactKey: String {
+        "profile.contacts.\(matrixService.userId() ?? "anonymous").\(profile.userId)"
+    }
 
     private var isSelf: Bool {
         profile.userId == matrixService.userId()
     }
 
     private var name: String {
-        profile.displayName ?? profile.userId
+        profile.displayName ?? MatrixName.short(profile.userId)
     }
 
     var body: some View {
         Form {
-            Section { headerSection.frame(maxWidth: .infinity) }
-                .listRowBackground(Color.clear)
-            if !isSelf, let onMessageTap {
-                Section { Button("Message", systemImage: "bubble.left.fill", action: onMessageTap) }
+            Section {
+                headerSection
+                    .frame(maxWidth: .infinity)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
             }
             infoSection
             if !isSelf {
-                MemberTrustSection(userId: profile.userId, name: name).id(profile.userId)
+                if !(matrixService is DemoMatrixService) {
+                    MemberTrustSection(userId: profile.userId, name: name).id(profile.userId)
+                }
+                if matrixService.userId() != nil, !contactLinks.isEmpty { contactSection }
                 actionsSection
             }
         }
@@ -78,7 +118,9 @@ struct MemberDetailPanel: View {
         #endif
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .disabled(isPerformingAction || isLoadingAvatar)
-        .task(id: profile.userId) {
+        .task(id: contactKey) {
+            contactLinks = (try? JSONDecoder().decode(PeerContactLinks.self,
+                from: UserDefaults.standard.data(forKey: contactKey) ?? Data())) ?? PeerContactLinks()
             // Another person: not the one before's answer meanwhile.
             isIgnored = false
             isIgnored = (try? await matrixService.isUserIgnored(userId: profile.userId)) ?? false
@@ -97,6 +139,58 @@ struct MemberDetailPanel: View {
             Button("Cancel", role: .cancel) {}
         } message: { action in
             Text(action.message(for: name))
+        }
+        .sheet(isPresented: $editingContacts) {
+            SheetStack(
+                title: "Contact Details",
+                action: SheetAction(
+                    title: "Save",
+                    isDisabled: !draftLinks.isValid || (draftLinks.spaceID != nil && draftLinks.roomID == nil)
+                ) {
+                    if let data = try? JSONEncoder().encode(draftLinks) {
+                        contactLinks = draftLinks
+                        UserDefaults.standard.set(data, forKey: contactKey)
+                    }
+                    editingContacts = false
+                }
+            ) {
+                Form {
+                    Section("Messages") {
+                        TextField("Phone number", text: $draftLinks.phone)
+                        TextField("iMessage number or email", text: $draftLinks.imessage)
+                        TextField("KakaoTalk Open Chat URL", text: $draftLinks.kakao)
+                        TextField("LinkedIn profile URL", text: $draftLinks.linkedIn)
+                        if !draftLinks.isValid {
+                            Text("Check the phone number, address, and HTTPS links for KakaoTalk or LinkedIn.")
+                                .font(.caption).foregroundStyle(.red)
+                        }
+                    }
+                    Section("Linked conversation") {
+                        Picker("Space", selection: $draftLinks.spaceID) {
+                            Text("None").tag(String?.none)
+                            ForEach(matrixService.spaces) { space in Text(space.name).tag(Optional(space.id)) }
+                        }
+                        .onChange(of: draftLinks.spaceID) { draftLinks.roomID = nil }
+                        if let space = draftLinks.spaceID {
+                            Picker("Conversation", selection: $draftLinks.roomID) {
+                                Text("Choose a conversation").tag(String?.none)
+                                ForEach(matrixService.rooms.filter { !$0.isInvited && !$0.isSpace && $0.parentSpaceIds.contains(space) }) { room in
+                                    Text(room.name).tag(Optional(room.id))
+                                }
+                            }
+                        }
+                    }
+                    Text("Saved on this device for this Matrix account and profile.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .formStyle(.grouped)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                #endif
+            }
+            .sheetFrame(width: 480, height: 520)
+            .presentationDetents([.medium, .large])
         }
         .confirmationDialog(
             "Change Role",
@@ -118,89 +212,121 @@ struct MemberDetailPanel: View {
             Button(action: onBack) {
                 Label("Members", systemImage: "chevron.left")
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.tint)
+            .buttonStyle(.borderless)
             Spacer()
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 16)
         .padding(.vertical, 8)
     }
 
     // MARK: - Header
 
     private var headerSection: some View {
-        VStack(spacing: 6) {
-            AvatarView(name: name, mxcURL: profile.avatarURL, size: 80, colorID: profile.userId)
-                .shadow(color: .black.opacity(0.1), radius: 4, y: 2)
-                .overlay(alignment: .bottomTrailing) {
-                    if profile.avatarURL != nil {
-                        Button("View Avatar", systemImage: "magnifyingglass") {
-                            Task { await openAvatarViewer() }
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.white)
-                        .frame(width: 24, height: 24)
-                        .background(.gray, in: .circle)
-                    }
-                }
+        VStack(spacing: 12) {
+            Button {
+                Task { await openAvatarViewer() }
+            } label: {
+                AvatarView(name: name, mxcURL: profile.avatarURL, size: 68, colorID: profile.userId)
+            }
+            .buttonStyle(.plain)
+            // Not `disabled`, which would dim the initials.
+            .allowsHitTesting(profile.avatarURL != nil)
+            .accessibilityHidden(profile.avatarURL == nil)
+            .help(profile.avatarURL == nil ? "" : "View Picture")
+            .accessibilityLabel("View Picture")
 
-            Text(name)
-                .font(.title3)
-                .bold()
+            VStack(spacing: 4) {
+                Text(name)
+                    .font(.title2)
+                    .bold()
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+                roleLabel
+            }
 
-            Text(profile.userId)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-
-            if let role = profile.role, role != .user {
-                if canEditRoles, !isSelf, !profile.isCreator {
-                    Button {
-                        showRoleChangeDialog = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            MemberRoleBadge(role: role, isCreator: profile.isCreator)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .foregroundStyle(.secondary)
-                        }
+            if !isSelf {
+                HStack(spacing: 8) {
+                    if let onMessageTap {
+                        InspectorAction(title: "Message", symbol: "bubble.left.fill", action: onMessageTap)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Change Role")
-                    .padding(.top, 4)
-                } else {
-                    MemberRoleBadge(role: role, isCreator: profile.isCreator)
-                        .padding(.top, 4)
-                }
-            } else if canEditRoles, !isSelf {
-                // Regular member — show a tappable "Member" badge to allow promotion
-                Button {
-                    showRoleChangeDialog = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("Member")
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(.secondary.opacity(0.1), in: Capsule())
-                        Image(systemName: "chevron.up.chevron.down")
-                            .foregroundStyle(.secondary)
+                    if !contactLinks.phone.isEmpty, let url = URL(string: "tel:\(phoneDigits)") {
+                        InspectorAction(title: "Call", symbol: "phone.fill") { openURL(url) }
                     }
+                    InspectorAction(title: "Contact", symbol: "person.text.rectangle", action: editContacts)
                 }
-                .buttonStyle(.plain)
-                .padding(.top, 4)
             }
         }
+        .padding(.vertical, 8)
+    }
+
+    /// What the person may do here; a button for those who can change it.
+    @ViewBuilder
+    private var roleLabel: some View {
+        let badge = MemberRoleBadge(role: profile.role ?? .user, isCreator: profile.isCreator)
+        if canEditRoles, !isSelf, !profile.isCreator {
+            Button { showRoleChangeDialog = true } label: {
+                HStack(spacing: 4) {
+                    badge
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help("Change Role")
+            .accessibilityLabel("Change Role")
+        } else if profile.role != nil {
+            badge
+        }
+    }
+
+    private var phoneDigits: String { contactLinks.phone.filter { $0.isNumber || $0 == "+" } }
+
+    private func editContacts() {
+        draftLinks = contactLinks
+        editingContacts = true
     }
 
     // MARK: - Info
 
+    private var contactSection: some View {
+        Section {
+            if !contactLinks.phone.isEmpty {
+                contactAction("Call", icon: "phone", value: "tel:\(phoneDigits)")
+                contactAction("SMS", icon: "message", value: "sms:\(phoneDigits)")
+            }
+            if !contactLinks.imessage.isEmpty {
+                contactAction("iMessage", icon: "message.fill", value: "sms:\(contactLinks.imessage)")
+            }
+            if !contactLinks.kakao.isEmpty { contactAction("KakaoTalk", icon: "bubble.left.and.bubble.right", value: contactLinks.kakao) }
+            if !contactLinks.linkedIn.isEmpty { contactAction("LinkedIn", icon: "person.crop.rectangle", value: contactLinks.linkedIn) }
+            if let spaceID = contactLinks.spaceID, let roomID = contactLinks.roomID,
+               let space = matrixService.spaces.first(where: { $0.id == spaceID }),
+               let room = matrixService.rooms.first(where: { $0.id == roomID && !$0.isInvited && $0.parentSpaceIds.contains(spaceID) }) {
+                Button("\(space.name) · \(room.name)", systemImage: "bubble.left.and.bubble.right") {
+                    appActions.profileDestination = .init(space: spaceID, room: roomID)
+                }
+            }
+            Button("Edit Contact Links\u{2026}", systemImage: "pencil", action: editContacts)
+        } header: {
+            Text("Contact")
+        } footer: {
+            Text("Choose a contact action to open the matching app. Messages are never sent automatically.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func contactAction(_ title: String, icon: String, value: String) -> some View {
+        Button(title, systemImage: icon) {
+            guard let url = URL(string: value.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+            openURL(url)
+        }
+    }
+
     private var infoSection: some View {
         Section {
-            InspectorInfoRow(label: "Matrix ID", value: profile.userId)
-
-            if let displayName = profile.displayName {
-                InspectorInfoRow(label: "Display Name", value: displayName)
-            }
+            InspectorInfoRow(label: "Matrix ID", value: profile.userId, isCopyable: true)
 
             if let powerLevel = profile.powerLevel {
                 InspectorInfoRow(
@@ -209,8 +335,7 @@ struct MemberDetailPanel: View {
                 )
             }
         } header: {
-            Label("Info", systemImage: "person.circle")
-                .foregroundStyle(.secondary)
+            Text("About")
         }
     }
 
@@ -359,7 +484,7 @@ private struct ModerationButton: View {
 
                 Spacer()
             }
-            .contentShape(Rectangle())
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
     }

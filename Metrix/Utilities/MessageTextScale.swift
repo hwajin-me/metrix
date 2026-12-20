@@ -28,6 +28,27 @@ import SwiftUI
 /// `UserDefaults`; ``increase()``/``decrease()``/``reset()`` update it, drop the
 /// now-stale parse caches, and broadcast ``didChangeNotification`` so the
 /// timeline can re-measure its rows and the compose bar can re-apply its font.
+nonisolated enum MessageFontStyle: String, CaseIterable {
+    case system = "System", rounded = "Rounded", serif = "Serif", mono = "Monospaced"
+    static let key = "timeline.fontDesign"
+    var design: Font.Design {
+        switch self {
+        case .system: .default
+        case .rounded: .rounded
+        case .serif: .serif
+        case .mono: .monospaced
+        }
+    }
+    var nativeDesign: NSFontDescriptor.SystemDesign {
+        switch self {
+        case .system: .default
+        case .rounded: .rounded
+        case .serif: .serif
+        case .mono: .monospaced
+        }
+    }
+}
+
 enum MessageTextScale {
     /// `UserDefaults` key holding the scale factor as a `Double`.
     nonisolated static let userDefaultsKey = "timeline.textScale"
@@ -83,7 +104,15 @@ enum MessageTextScale {
 
     /// The base message/compose font at the current scale.
     nonisolated static var baseFont: NSFont {
-        NSFont.systemFont(ofSize: baseFontSize)
+        let font = NSFont.systemFont(ofSize: baseFontSize)
+        guard let name = userDefaults.string(forKey: MessageFontStyle.key),
+              let style = MessageFontStyle(rawValue: name), style != .system,
+              let descriptor = font.fontDescriptor.withDesign(style.nativeDesign) else { return font }
+        #if os(macOS)
+        return NSFont(descriptor: descriptor, size: font.pointSize) ?? font
+        #else
+        return UIFont(descriptor: descriptor, size: font.pointSize)
+        #endif
     }
 
     @MainActor static func increase() { apply(scale + step) }
@@ -110,11 +139,12 @@ private struct ScaledChromeFont: ViewModifier {
     let textStyle: NSFont.TextStyle
     let weight: Font.Weight
 
+    @AppStorage(MessageFontStyle.key) private var style = MessageFontStyle.system
     @AppStorage(MessageTextScale.userDefaultsKey) private var scale = Double(MessageTextScale.defaultScale)
 
     func body(content: Content) -> some View {
         let base = NSFont.preferredFont(forTextStyle: textStyle).pointSize
-        content.font(.system(size: base * MessageTextScale.clamp(CGFloat(scale)), weight: weight))
+        content.font(.system(size: base * MessageTextScale.clamp(CGFloat(scale)), weight: weight, design: style.design))
     }
 }
 

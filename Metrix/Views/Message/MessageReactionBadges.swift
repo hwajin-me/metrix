@@ -15,139 +15,107 @@
 import RelayInterface
 import SwiftUI
 
-/// Displays compact emoji reaction badges that overlay the top corner of a
-/// message bubble, styled after iMessage.
-///
-/// When collapsed (default), badges overlap horizontally. On hover they fan out
-/// to reveal each reaction individually. Each badge is a small circle containing
-/// the emoji, with an optional count indicator and an accent-color border when
-/// the current user has sent that reaction.
+/// The reactions to a message. On the Mac a row of capsules at the foot of the
+/// bubble, each with its emoji and how many sent it; a click adds or takes back
+/// one's own. On iPhone and iPad one capsule that opens them as a menu.
 struct MessageReactionBadges: View {
     let reactions: [TimelineMessage.ReactionGroup]
-
-    /// Whether the message is outgoing (determines fan-out direction).
-    let isOutgoing: Bool
-
-    /// Whether colored bubbles are enabled (determines badge fill color).
-    let coloredBubbles: Bool
 
     /// Called with the emoji key when the user taps a badge.
     let onToggle: (String) -> Void
 
-    /// The diameter of each reaction badge circle.
-    private static let badgeSize: CGFloat = 22
-
-    /// The horizontal offset between overlapping badges when collapsed.
-    private static let collapsedStep: CGFloat = -12
-
-    /// The horizontal spacing between badges when fanned out on hover.
-    private static let expandedStep: CGFloat = 2
-
-    /// Scale factor applied to the badge group on hover.
-    private static let hoverScale: CGFloat = 1.25
-
-    @State private var isHovering = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let step = isHovering ? Self.expandedStep : Self.collapsedStep
-
-        // The visible badge stack.
-        HStack(spacing: 0) {
-            ForEach(
-                isOutgoing ? reactions.reversed().enumerated() : reactions.enumerated(),
-                id: \.element.id
-            ) { index, reaction in
-                ReactionBadge(
-                    reaction: reaction,
-                    coloredBubbles: coloredBubbles,
-                    onToggle: { onToggle(reaction.key) }
-                )
-                .offset(
-                    x: offsetForIndex(
-                        isOutgoing ? index : reactions.count - index,
-                        step: step
-                    )
-                )
-                .zIndex(Double(reactions.count - index))
+        #if os(iOS)
+        Menu {
+            ForEach(reactions) { reaction in
+                Button {
+                    onToggle(reaction.key)
+                } label: {
+                    if reaction.highlightedByCurrentUser {
+                        Label("\(reaction.key)  \(reaction.count)", systemImage: "checkmark")
+                    } else {
+                        Text("\(reaction.key)  \(reaction.count)")
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(reactions.prefix(2).map(\.key).joined())
+                Text(reactions.reduce(0) { $0 + $1.count }, format: .number)
+                    .font(.caption2.bold()).monospacedDigit()
+                if reactions.contains(where: \.highlightedByCurrentUser) {
+                    Image(systemName: "checkmark").font(.caption2.bold())
+                }
+            }
+            .font(.caption)
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .background(.regularMaterial, in: .capsule)
+            .fixedSize()
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(.rect)
+        }
+        .accessibilityLabel("Reactions")
+        .accessibilityValue(reactions.map {
+            $0.highlightedByCurrentUser ? String(localized: "\($0.key) \($0.count), selected") : "\($0.key) \($0.count)"
+        }.joined(separator: ", "))
+        #else
+        FlowLayout(spacing: 4) {
+            ForEach(reactions) { reaction in
+                ReactionChip(reaction: reaction) { onToggle(reaction.key) }
             }
         }
-        // The total width of the stack needs to account for overlapping badges.
-        .frame(
-            width: totalWidth(step: step),
-            height: Self.badgeSize,
-            alignment: isOutgoing ? .leading : .trailing
-        )
-        .scaleEffect(isHovering ? Self.hoverScale : 1.0)
-        .onHover { hovering in
-            withAnimation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.2)) {
-                isHovering = hovering
-            }
-        }
+        #endif
     }
 
-    private func offsetForIndex(_ index: Int, step: CGFloat) -> CGFloat {
-        // Outgoing badges are at top-leading, fan rightward (positive).
-        // Incoming badges are at top-trailing, fan leftward (negative).
-        // A single reaction does not fan at all.
-        if reactions.count == 1 { return 0.0 }
-        let direction: CGFloat = isOutgoing ? 1 : -1
-        return CGFloat(index) * step * direction
-    }
 
-    private func totalWidth(step: CGFloat) -> CGFloat {
-        guard reactions.count > 1 else { return Self.badgeSize }
-        return max(Self.badgeSize + CGFloat(reactions.count - 1) * step, Self.badgeSize)
-    }
 }
 
-/// A single reaction badge: emoji in a small circle with optional count and border.
-///
-/// When colored bubbles are enabled, the circle fill color is derived from the
-/// first sender of this reaction via ``Color/init(stableColorFor:)``, so each reactor gets
-/// their own color. Otherwise a neutral gray is used.
-private struct ReactionBadge: View {
+#if os(macOS)
+/// One reaction and its count, tinted when the user is among those who sent it.
+private struct ReactionChip: View {
     let reaction: TimelineMessage.ReactionGroup
-    let coloredBubbles: Bool
     let onToggle: () -> Void
+    @State private var isHovering = false
 
-    private static let size: CGFloat = 22
+    private var isOwn: Bool { reaction.highlightedByCurrentUser }
 
-    private var fillColor: Color {
-        if coloredBubbles, let firstSender = reaction.senderIDs.first {
-            return Color(stableColorFor: firstSender)
-        }
-        return Color(.accent)
+    private var fill: AnyShapeStyle {
+        if isOwn { return AnyShapeStyle(.tint.opacity(isHovering ? 0.35 : 0.25)) }
+        return isHovering ? AnyShapeStyle(.fill.secondary) : AnyShapeStyle(.fill.tertiary)
     }
 
     var body: some View {
         Button(action: onToggle) {
-            ZStack {
-                Circle()
-                    .fill(reaction.highlightedByCurrentUser ? fillColor : .clear)
-                    .frame(width: Self.size, height: Self.size)
-
+            HStack(spacing: 4) {
                 Text(reaction.key)
-                    .font(.system(size: 12))
-            }
-            .overlay(alignment: .topTrailing) {
                 if reaction.count > 1 {
-                    Text("\(reaction.count)")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 3)
-                        .padding(.vertical, 1)
-                        .background(.secondary, in: Capsule())
+                    Text(reaction.count, format: .number)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(isOwn ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 }
             }
+            .font(.callout)
+            .padding(.horizontal, 8)
+            .frame(minWidth: 32, minHeight: 24)
+            .background(fill, in: .capsule)
+            // Solid below, since it lies on the edge of the bubble.
+            .background(GlassAdaptiveFill(solid: Color(PlatformColor.windowBackground), glass: Color(PlatformColor.windowBackground).opacity(0.5)), in: .capsule)
+            .overlay { if isOwn { Capsule().strokeBorder(.tint.opacity(0.6), lineWidth: 1) } }
+            .contentShape(.capsule)
         }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .accessibilityLabel(reaction.key)
+        .accessibilityValue("\(reaction.count)")
+        .accessibilityAddTraits(isOwn ? .isSelected : [])
         // Who reacted, on hover: the IDs' local parts, as the SDK gives no names here.
         .help(reaction.senderIDs.map { id in
             String(id.dropFirst().split(separator: ":").first ?? Substring(id))
         }.joined(separator: ", "))
-        .buttonStyle(.plain)
     }
 }
+#endif
 
 // MARK: - Previews
 
@@ -177,8 +145,6 @@ private let sampleReactions: [TimelineMessage.ReactionGroup] = [
             .overlay(alignment: .topLeading) {
                 MessageReactionBadges(
                     reactions: sampleReactions,
-                    isOutgoing: true,
-                    coloredBubbles: false,
                     onToggle: { _ in }
                 )
                 .offset(x: -4, y: -11)
@@ -195,14 +161,11 @@ private let sampleReactions: [TimelineMessage.ReactionGroup] = [
             .padding(.vertical, 7)
             .background(Color(PlatformColor.unemphasizedSelection))
             .clipShape(.rect(cornerRadius: 17))
-            .overlay(alignment: .topTrailing) {
+            .overlay(alignment: .bottomLeading) {
                 MessageReactionBadges(
                     reactions: sampleReactions,
-                    isOutgoing: false,
-                    coloredBubbles: false,
                     onToggle: { _ in }
                 )
-                .offset(x: 4, y: -11)
             }
             .padding(.top, 11)
     }
@@ -216,18 +179,15 @@ private let sampleReactions: [TimelineMessage.ReactionGroup] = [
             .padding(.vertical, 7)
             .background(Color(PlatformColor.unemphasizedSelection))
             .clipShape(.rect(cornerRadius: 17))
-            .overlay(alignment: .topTrailing) {
+            .overlay(alignment: .bottomLeading) {
                 MessageReactionBadges(
                     reactions: [
                         .init(key: "\u{2764}\u{FE0F}", count: 1,
                               senderIDs: ["@me:matrix.org"],
                               highlightedByCurrentUser: true),
                     ],
-                    isOutgoing: false,
-                    coloredBubbles: false,
                     onToggle: { _ in }
                 )
-                .offset(x: 4, y: -11)
             }
             .padding(.top, 11)
     }

@@ -139,7 +139,9 @@ struct SearchIndexStampTests {
             directory: scratch.index, stamp: scratch.stamp, password: "key-one"
         )
         scratch.seedIndex()
-        try? FileManager.default.removeItem(at: scratch.stamp)
+        #expect(AuthenticationService.invalidateSearchIndexStamp(at: scratch.stamp))
+        #expect(AuthenticationService.invalidateSearchIndexStamp(at: scratch.stamp))
+        #expect(!scratch.indexContents.isEmpty)
 
         let discarded = AuthenticationService.reconcileSearchIndex(
             directory: scratch.index, stamp: scratch.stamp, password: "key-one"
@@ -179,5 +181,44 @@ struct SearchIndexStampTests {
         let first = try? String(contentsOf: one.stamp, encoding: .utf8)
         let second = try? String(contentsOf: two.stamp, encoding: .utf8)
         #expect(first != second)
+    }
+}
+
+extension SearchIndexStampTests {
+    @Test func missingDirectoryWithMatchingStamp() throws {
+        let scratch = Scratch()
+        defer { scratch.cleanUp() }
+        try AuthenticationService.prepareIndex(directory: scratch.index, stamp: scratch.stamp, password: "a")
+        try FileManager.default.removeItem(at: scratch.index)
+        let discarded = try AuthenticationService.prepareIndex(directory: scratch.index, stamp: scratch.stamp, password: "a")
+        #expect(!discarded)
+        let values = try scratch.index.resourceValues(forKeys: [.isDirectoryKey, .isExcludedFromBackupKey])
+        #expect(values.isDirectory == true)
+        #expect(values.isExcludedFromBackup == true)
+    }
+
+    @Test func blockedIndexPathPreservesSiblingAndRetries() throws {
+        let scratch = Scratch()
+        defer { scratch.cleanUp() }
+        let fm = FileManager.default
+        try fm.removeItem(at: scratch.index)
+        let marker = Data("keep".utf8)
+        #expect(!AuthenticationService.invalidateSearchIndexStamp(at: scratch.root))
+        let sibling = scratch.root.appending(path: "unrelated")
+        try marker.write(to: sibling)
+        try marker.write(to: scratch.index)
+        #expect(throws: (any Error).self) {
+            try AuthenticationService.prepareIndex(directory: scratch.index, stamp: scratch.stamp, password: "a")
+        }
+        #expect(!fm.fileExists(atPath: scratch.stamp.path))
+        #expect(try Data(contentsOf: scratch.index) == marker)
+        try fm.removeItem(at: scratch.index)
+        try AuthenticationService.prepareIndex(directory: scratch.index, stamp: scratch.stamp, password: "a")
+        for i in 0..<100 { scratch.seedIndex(room: "room-\(i)") }
+        #expect(scratch.indexContents.count == 100)
+        try Data("invalid".utf8).write(to: scratch.stamp)
+        let discarded = try AuthenticationService.prepareIndex(directory: scratch.index, stamp: scratch.stamp, password: "a")
+        #expect(discarded && scratch.indexContents.isEmpty)
+        #expect(try Data(contentsOf: sibling) == marker)
     }
 }

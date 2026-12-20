@@ -23,8 +23,9 @@ import RelayInterface
 ///
 /// Returns static sample data for rooms, members, devices, and directory search results.
 /// All mutating operations are no-ops (or operate only on the in-memory sample data).
+/// ``DemoMatrixService`` builds the demo on it.
 @Observable
-final class PreviewMatrixService: MatrixServiceProtocol {
+class PreviewMatrixService: MatrixServiceProtocol {
     let activityLog: any ActivityLogProtocol = PreviewActivityLog()
     var authState: AuthState = .loggedIn(userId: "@preview:matrix.org")
     var syncState: SyncState = .running
@@ -39,6 +40,56 @@ final class PreviewMatrixService: MatrixServiceProtocol {
     var shouldPresentVerificationSheet: Bool = false
     var pendingDeepLink: MatrixURI?
 
+    init() {
+        #if DEBUG
+        // Lets a test start on the welcome page without a keychain or server.
+        let environment = ProcessInfo.processInfo.environment
+        if environment["METRIX_TEST_UNVERIFIED"] == "1" { isSessionVerified = false }
+        if environment["METRIX_TEST_OFFLINE"] == "1" { syncState = .offline }
+        if environment["METRIX_TEST_SIGNED_OUT"] == "1" { authState = .loggedOut }
+        if let count = environment["METRIX_TEST_ROOMS"].flatMap(Int.init) { startLoad(rooms: count) }
+        #endif
+    }
+
+    #if DEBUG
+    private var loadTimeline: PreviewTimelineViewModel?
+
+    /// A large account with messages arriving all the time, to profile with:
+    /// twenty a second, the open conversation's own every half second.
+    private func startLoad(rooms count: Int) {
+        rooms += (0..<count).map { number in
+            RoomSummary(id: "!load\(number):example.org", name: "Load \(number)", lastAuthor: "Mina",
+                        lastMessage: AttributedString("Message \(number)"),
+                        lastMessageTimestamp: .now.addingTimeInterval(-Double(number) * 60),
+                        parentSpaceIds: spaces.isEmpty ? [] : [spaces[number % spaces.count].id])
+        }
+        let timeline = PreviewTimelineViewModel()
+        func message(_ number: Int, _ time: Date) -> TimelineMessage {
+            let mine = number.isMultiple(of: 5)
+            return TimelineMessage(id: "$load\(number)", senderID: mine ? "@preview:matrix.org" : "@mina:matrix.org",
+                                   senderDisplayName: mine ? "You" : "Mina",
+                                   body: String(repeating: "Message \(number) with some words. ", count: 1 + number % 6),
+                                   timestamp: time, isOutgoing: mine)
+        }
+        timeline.messages = (0..<2_000).map { message($0, .now.addingTimeInterval(Double($0 - 2_000) * 30)) }
+        timeline.messagesVersion &+= 1
+        loadTimeline = timeline
+        Task { [weak self] in
+            for tick in 0... {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard let self else { return }
+                let room = self.rooms[(tick * 37) % self.rooms.count]
+                room.lastMessage = AttributedString("Tick \(tick)")
+                room.lastMessageTimestamp = .now
+                if tick.isMultiple(of: 10) {
+                    timeline.messages.append(message(2_000 + tick, .now))
+                    timeline.messagesVersion &+= 1
+                }
+            }
+        }
+    }
+    #endif
+
     func restoreSession() async {}
     func login(username: String, password: String, homeserver: String) async {}
     func startOAuthLogin(
@@ -52,8 +103,16 @@ final class PreviewMatrixService: MatrixServiceProtocol {
     func donateOutgoingInteraction(roomId: String) {}
     func userId() -> String? { "@preview:matrix.org" }
     func avatarThumbnail(mxcURL: String, size: CGFloat) async -> NSImage? { nil }
+    var draftLoader: (() async -> String?)?
+    var draftSaver: ((String) async -> Void)?
+    func loadDraft(roomId: String) async -> String? { await draftLoader?() }
+    func saveDraft(roomId: String, text: String) async { await draftSaver?(text) }
+
     func makeTimelineViewModel(roomId: String) -> (any TimelineViewModelProtocol)? {
-        PreviewTimelineViewModel()
+        #if DEBUG
+        if let loadTimeline { return loadTimeline }
+        #endif
+        return PreviewTimelineViewModel()
     }
     func makeThreadTimelineViewModel(roomId: String) -> (any TimelineViewModelProtocol)? {
         PreviewTimelineViewModel()
@@ -115,7 +174,7 @@ final class PreviewMatrixService: MatrixServiceProtocol {
     }
     func fullyReadEventId(roomId: String) async -> String? { nil }
     func roomDetails(roomId: String) async -> RoomDetails? {
-        guard let summary = rooms.first(where: { $0.id == roomId }) else { return nil }
+        guard let summary = (rooms + spaces).first(where: { $0.id == roomId }) else { return nil }
         return RoomDetails(
             id: summary.id,
             name: summary.name,

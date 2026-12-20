@@ -57,9 +57,6 @@ struct AttachmentStagingView: View {
             .padding(.bottom, 6)
         }
         .scrollIndicators(.hidden)
-
-        Divider()
-            .padding(.horizontal, 14)
     }
 }
 
@@ -85,12 +82,12 @@ struct AttachmentThumbnail: View {
             ZStack(alignment: .topTrailing) {
                 thumbnailContent
 
-                Button("Remove", systemImage: "xmark.circle.fill", action: onRemove)
+                Button("Remove \(attachment.filename)", systemImage: "xmark.circle.fill", action: onRemove)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.plain)
-                    .imageScale(.large)
+                    .font(.title3)
                     .foregroundStyle(.white, .black.opacity(0.6))
-                    .offset(x: 6, y: -6)
+                    .padding(4)
             }
 
             if isImage {
@@ -107,7 +104,7 @@ struct AttachmentThumbnail: View {
                 .resizable()
                 .aspectRatio(thumbnail.size, contentMode: .fit)
                 .frame(maxWidth: 80, maxHeight: 80)
-                .clipShape(.rect(cornerRadius: 8))
+                .clipShape(.rect(cornerRadius: 14))
         } else {
             VStack(spacing: 4) {
                 Image(systemName: ComposeViewModel.iconName(for: attachment.url))
@@ -120,7 +117,7 @@ struct AttachmentThumbnail: View {
                     .multilineTextAlignment(.center)
             }
             .frame(width: 80, height: 80)
-            .background(.quaternary, in: .rect(cornerRadius: 8))
+            .background(.fill.tertiary, in: .rect(cornerRadius: 14))
         }
     }
 

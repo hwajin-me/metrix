@@ -69,6 +69,16 @@ nonisolated enum PinnedStyle: String, CaseIterable {
         return max(32, min(largest, tileWidth - 12))
     }
 
+    /// Changes with the height of the tiles. On the Mac a list keeps the height
+    /// this row first had, so a new height needs a new row.
+    func layoutID(count: Int, width: CGFloat, mark: SpaceMark) -> String {
+        guard width > 0 else { return "unmeasured" }
+        let columns = columns(count: count, width: width)
+        // In steps, so that dragging the sidebar does not make a row for every point.
+        let size = (avatarSize(tileWidth: width / CGFloat(columns)) / 8).rounded(.up)
+        return "\(rawValue) \(columns) \((count + columns - 1) / columns) \(size) \(mark)"
+    }
+
     func pages<Element>(_ items: [Element]) -> [[Element]] {
         stride(from: 0, to: items.count, by: pageSize).map { Array(items[$0..<min($0 + pageSize, items.count)]) }
     }
@@ -113,11 +123,14 @@ struct PinnedRooms<MenuItems: View>: View {
     /// In the order to show them.
     let rooms: [RoomSummary]
     let style: PinnedStyle
+    let spaces: SpaceMarks
     @Binding var order: PinnedOrder
     @Binding var selectedRoomId: String?
+    /// Kept by the list, which gives the row a new identity with
+    /// ``PinnedStyle/layoutID(count:width:mark:)``.
+    @Binding var width: CGFloat
     @ViewBuilder let menuItems: (RoomSummary) -> MenuItems
 
-    @State private var width: CGFloat = 0
     @State private var page: Int?
 
     var body: some View {
@@ -125,7 +138,8 @@ struct PinnedRooms<MenuItems: View>: View {
             // An avatar loads its picture for the size it first has.
             if width > 0 { layout }
         }
-        .frame(maxWidth: .infinity)
+        // The least lets it follow a sidebar narrower than the tiles it has.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .padding(.vertical, 6)
         .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
@@ -177,15 +191,38 @@ struct PinnedRooms<MenuItems: View>: View {
         .frame(width: width, alignment: .leading)
     }
 
+    @ViewBuilder
     private func dots(_ count: Int) -> some View {
         let current = min(page ?? 0, count - 1)
-        return HStack(spacing: 0) {
+        let room = min(20, width / CGFloat(count))
+        if room < 11 {
+            // More pages than there is room for dots.
+            HStack(spacing: 8) {
+                Button("Previous Page", systemImage: "chevron.left") { withAnimation { page = current - 1 } }
+                    .disabled(current == 0)
+                Text("\(current + 1) of \(count)")
+                    .monospacedDigit()
+                Button("Next Page", systemImage: "chevron.right") { withAnimation { page = current + 1 } }
+                    .disabled(current == count - 1)
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(height: 24)
+        } else {
+            dotRow(count, current: current, spacing: room)
+        }
+    }
+
+    private func dotRow(_ count: Int, current: Int, spacing: CGFloat) -> some View {
+        HStack(spacing: 0) {
             ForEach(0..<count, id: \.self) { index in
                 Button { withAnimation { page = index } } label: {
                     Circle()
                         .fill(index == current ? Color.secondary : Color.secondary.opacity(0.3))
                         .frame(width: 7, height: 7)
-                        .frame(width: 20, height: 24)
+                        .frame(width: spacing, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -200,7 +237,7 @@ struct PinnedRooms<MenuItems: View>: View {
         return Button { selectedRoomId = room.id } label: {
             PinnedTile(
                 room: room, style: style, avatarSize: style.avatarSize(tileWidth: width),
-                isSelected: selectedRoomId == room.id
+                isSelected: selectedRoomId == room.id, space: spaces.space(of: room)
             )
             .frame(width: width)
             .contentShape(Rectangle())
@@ -223,14 +260,18 @@ struct PinnedRooms<MenuItems: View>: View {
 }
 
 private struct PinnedTile: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let room: RoomSummary
     let style: PinnedStyle
     let avatarSize: CGFloat
     let isSelected: Bool
+    let space: RoomSummary?
+    @AppStorage(SpaceMark.key) private var spaceMark = SpaceMark.standard
+    @AppStorage(SpaceMarkCorner.key) private var spaceCorner = SpaceMarkCorner.standard
 
     private var isUnread: Bool { !room.isMuted && (room.notificationCount > 0 || room.isMarkedUnread) }
 
-    private var badgeColor: Color { room.highlightCount > 0 || room.isDirect ? .red : .accentColor }
+    private var badgeColor: Color { room.highlightCount > 0 ? .red : .accentColor }
 
     var body: some View {
         Group {
@@ -248,7 +289,7 @@ private struct PinnedTile: View {
         VStack(spacing: 4) {
             avatar
                 .overlay(alignment: .top) {
-                    if style == .messages, isUnread, let message = room.lastMessage {
+                    if let message = newMessage {
                         // The latest message, over the picture until it is read.
                         Text(message.visualizeLinksOnly())
                             .font(.caption)
@@ -260,12 +301,18 @@ private struct PinnedTile: View {
                             .offset(y: -4)
                     }
                 }
-            Text(room.name)
-                .font(style == .messages ? .footnote : .caption2)
-                .fontWeight(isUnread ? .semibold : .regular)
-                .foregroundStyle(isUnread ? .primary : .secondary)
-                .lineLimit(1)
-                .padding(.horizontal, 4)
+            HStack(spacing: 4) {
+                if let space, spaceMark == .icon || spaceMark == .label { SpaceAvatar(space: space, size: 13) }
+                ContactNameText(room: room)
+                    .font(style == .messages ? .footnote : .caption2)
+                    .fontWeight(isUnread ? .semibold : .regular)
+                    .foregroundStyle(isUnread ? .primary : .secondary)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+            }
+            .padding(.horizontal, 4)
+            if let space, spaceMark == .name {
+                Text(space.name).font(.caption2).foregroundStyle(.secondary).lineLimit(1).padding(.horizontal, 4)
+            }
         }
         .help(room.name)
     }
@@ -275,7 +322,11 @@ private struct PinnedTile: View {
         HStack(spacing: 14) {
             avatar
             VStack(alignment: .leading, spacing: 4) {
-                Text(room.name).font(.headline).lineLimit(2)
+                if let space, spaceMark.hasLine { SpaceMarkLine(space: space, mark: spaceMark) }
+                HStack(spacing: 5) {
+                    if let space, spaceMark == .icon { SpaceAvatar(space: space, size: 16) }
+                    Text(room.name).font(.headline).lineLimit(2)
+                }
                 if let message = room.lastMessage {
                     Text(RoomListRow.formatAuthor(room.lastAuthor) + message.visualizeLinksOnly())
                         .font(.subheadline)
@@ -291,11 +342,18 @@ private struct PinnedTile: View {
         .padding(.horizontal, 8)
     }
 
+    /// What is said over the picture until it is read.
+    private var newMessage: AttributedString? {
+        !typeSize.isAccessibilitySize && style == .messages && isUnread ? room.lastMessage : nil
+    }
+
+    /// A new message covers the top of the picture, and the count its bottom right.
+    private var badgeCorner: SpaceMarkCorner { newMessage == nil ? spaceCorner : .bottomLeading }
+
     private var avatar: some View {
-        AvatarView(name: room.name, mxcURL: room.avatarURL, size: avatarSize)
-            // Again, for a picture of the right size, when the size changes much.
-            .id(Int(avatarSize / 30))
-            .overlay(alignment: .bottomTrailing) {
+        ContactAvatarView(room: room, size: avatarSize)
+            .spaceBadge(spaceMark == .badge ? space : nil, corner: badgeCorner, size: avatarSize)
+            .overlay(alignment: badgeCorner == .bottomTrailing && spaceMark == .badge && space != nil ? .topTrailing : .bottomTrailing) {
                 if room.isMuted {
                     Image(systemName: "bell.slash.fill")
                         .font(.system(size: 9))
@@ -317,6 +375,7 @@ private struct PinnedTile: View {
 
     private var spoken: String {
         var parts = [room.name, "Pinned"]
+        if let space { parts.append("Space: \(space.name)") }
         if room.isMuted { parts.append("Muted") }
         if !room.isMuted, room.notificationCount > 0 {
             parts.append("\(room.notificationCount) unread")

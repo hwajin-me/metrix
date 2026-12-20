@@ -15,88 +15,263 @@
 import RelayInterface
 import SwiftUI
 
-/// Inline search results displayed in the sidebar, replacing the room list.
-///
-/// Shows two sections: matching rooms (client-side filtered) and matching
-/// messages (from the local index, encrypted rooms included). Each section
-/// previews a few results with a "Show More" button to expand; messages
-/// arrive in batches, fetched further with "Load More Results".
+/// Dedicated search surface shared by both sidebar layouts.
 struct SearchResultsList: View {
     let rooms: [RoomSummary]
-    let searchModel: any SearchViewModelProtocol
+    var spaceID: String? = nil
+    @Bindable var searchModel: SearchViewModel
     @Binding var selectedRoomId: String?
+    var onRetry: () -> Void = {}
     let onLoadMoreMessages: () -> Void
     let onMessageSelected: (_ roomId: String, _ eventId: String) -> Void
 
-    private let previewLimit = 3
+    private var scope: SearchViewModel.Scope { searchModel.scope }
 
+    private let previewLimit = 3
     @State private var showAllRooms = false
     @State private var showAllMessages = false
+    @State private var index = RoomSearchIndex()
+    @State private var matches: (query: RoomSearchQuery, offsets: [Int])?
+    @Environment(\.errorReporter) private var errorReporter
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var scopePicker: some View {
+        Picker("Search in", selection: $searchModel.scope) {
+            ForEach(SearchViewModel.Scope.allCases, id: \.self) { item in
+                Text(LocalizedStringKey(item.rawValue)).tag(item)
+            }
+        }
+        .labelsHidden()
+    }
+
+    #if os(macOS)
+    /// Each as wide as its name, where equal segments would not fit a sidebar.
+    private var scopeChips: some View {
+        HStack(spacing: 4) {
+            ForEach(SearchViewModel.Scope.allCases, id: \.self) { item in
+                let isSelected = scope == item
+                Button { searchModel.scope = item } label: {
+                    Text(LocalizedStringKey(item.rawValue))
+                        .font(.callout.weight(isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(isSelected ? AnyShapeStyle(.fill.secondary) : AnyShapeStyle(.clear), in: .capsule)
+                        .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Search in")
+    }
+    #endif
 
     var body: some View {
-        List(selection: $selectedRoomId) {
-            roomsSection
-            messagesSection
+        let eligible = scope == .messages ? [] : RoomSearchQuery.eligible(rooms, space: spaceID)
+        VStack(spacing: 0) {
+            Group {
+                #if os(macOS)
+                scopeChips
+                #else
+                ViewThatFits(in: .horizontal) {
+                    if !typeSize.isAccessibilitySize {
+                        scopePicker.pickerStyle(.segmented)
+                    }
+                    scopePicker.pickerStyle(.menu)
+                }
+                #endif
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            #if os(iOS)
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea(edges: .top))
+            #endif
+            if scope == .media {
+                MediaSearchPane(rooms: eligible, initialRoom: selectedRoomId,
+                                text: searchModel.searchText, select: onMessageSelected)
+            } else {
+                results(eligible)
+            }
+        }
+        .task(id: scope == .media || scope == .messages) {
+            if scope == .media || scope == .messages {
+                matches = nil
+                await index.clear()
+            }
+        }
+        .onChange(of: spaceID) { showAllRooms = false; showAllMessages = false }
+        .onChange(of: searchModel.searchText) {
+            showAllRooms = false
+            showAllMessages = false
         }
     }
 
-    // MARK: - Rooms Section
-
-    @ViewBuilder
-    private var roomsSection: some View {
-        if !rooms.isEmpty {
-            Section {
-                let visible = showAllRooms ? rooms : Array(rooms.prefix(previewLimit))
-                ForEach(visible) { room in
-                    RoomListRow(room: room)
-                        .tag(room.id)
-                }
-                if rooms.count > previewLimit {
-                    Button {
-                        withAnimation { showAllRooms.toggle() }
-                    } label: {
-                        Text(showAllRooms
-                             ? "Show Less"
-                             : "Show \(rooms.count - previewLimit) More")
-                            .font(.callout)
-                            .foregroundStyle(.tint)
+    private func results(_ eligible: [RoomSummary]) -> some View {
+        let query = scope == .messages ? nil : RoomSearchQuery(text: searchModel.searchText, rooms: eligible.map(RoomSearchQuery.Entry.init))
+        // Offsets are valid only for this exact ordered snapshot. Use the live
+        // models for display and avoid building a dictionary for a three-row preview.
+        let ready = matches?.query == query
+        let offsets = ready ? (matches?.offsets ?? []) : []
+        return List(selection: $selectedRoomId) {
+            if scope != .messages {
+                if !offsets.isEmpty {
+                    Section {
+                        let visible = (showAllRooms || scope == .rooms ? offsets[...] : offsets.prefix(previewLimit)).map { eligible[$0] }
+                        ForEach(visible) { room in
+                            roomRow(room)
+                        }
+                    } header: {
+                        header("Rooms", count: offsets.count, showsAll: $showAllRooms)
                     }
-                    .buttonStyle(.plain)
+                    .disabled(!ready)
+                } else if scope == .rooms, !ready {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else if scope == .rooms, ready {
+                    ContentUnavailableView.search(text: searchModel.searchText)
                 }
-            } header: {
-                Label("Rooms", systemImage: "bubble.left.and.bubble.right")
+            }
+            if scope != .rooms {
+                let names = RoomSearchQuery.messageRoomNames(
+                    Set(searchModel.messageResults.lazy.map(\.roomId)), in: rooms, space: spaceID
+                )
+                messagesSection(names)
             }
         }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(.compact)
+        .contentMargins(.top, 8, for: .scrollContent)
+        .scrollEdgeEffectHidden(true, for: .top)
+        .scrollDismissesKeyboard(.interactively)
+        .environment(\.defaultMinListRowHeight, 48)
+        #else
+        .listStyle(.sidebar)
+        #endif
+        .task(id: query) {
+            guard let query else { return }
+            let offsets = await index.search(query)
+            guard !Task.isCancelled else { return }
+            matches = (query, offsets)
+        }
+    }
+
+    /// A section's name and, where it is cut short, the way to all of it.
+    private func header(_ title: LocalizedStringKey, count: Int, showsAll: Binding<Bool>) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            if scope == .all, count > previewLimit {
+                Button(showsAll.wrappedValue ? "Show Less" : "See All \(count)") {
+                    withAnimation { showsAll.wrappedValue.toggle() }
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+            }
+        }
+        .textCase(nil)
+        .padding(.trailing, 8)
+    }
+
+    private func roomRow(_ room: RoomSummary) -> some View {
+        HStack(spacing: 10) {
+            AvatarView(name: room.name, mxcURL: room.avatarURL, size: 32, symbol: room.avatarSymbol)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(SearchHighlight.mark(searchModel.searchText, in: room.name))
+                    .lineLimit(1)
+                if room.lastMessage != nil {
+                    RoomPreviewLine(room: room)
+                } else if let detail = room.topic ?? room.directUserId {
+                    Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            #if os(iOS)
+            if room.name != searchModel.searchText, !room.name.isEmpty {
+                Button {
+                    searchModel.searchText = room.name
+                } label: {
+                    Image(systemName: "arrow.up.left").foregroundStyle(.tint)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Complete search with \(room.name)")
+            }
+            #endif
+        }
+        .padding(.vertical, 3)
+        .contentShape(.rect)
+        .tag(room.id)
     }
 
     // MARK: - Messages Section
 
     @ViewBuilder
-    private var messagesSection: some View {
+    private func failureRow(_ failure: SearchViewModel.Failure) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if failure == .expired || errorReporter.needsSignIn {
+                Label("Session expired", systemImage: "person.crop.circle.badge.exclamationmark")
+                    .font(.headline)
+                SignInAgainButton().buttonStyle(.bordered)
+            } else {
+                Group {
+                    switch failure {
+                    case .partial:
+                        Label("Showing matches from open conversations", systemImage: "clock")
+                    case .nextPage:
+                        Label("Couldn’t load more results", systemImage: "exclamationmark.circle")
+                    default:
+                        Label("Message search unavailable", systemImage: "exclamationmark.circle")
+                    }
+                }
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.secondary)
+                Button(action: failure == .nextPage ? onLoadMoreMessages : onRetry) {
+                    Label("Try Again", systemImage: "arrow.clockwise")
+                        .font(.callout.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+            }
+        }
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func messagesSection(_ roomNames: [String: String]) -> some View {
+        let messages = searchModel.messageResults.filter { roomNames[$0.roomId] != nil }
         Section {
             if searchModel.isSearchingMessages {
-                HStack {
-                    Spacer()
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Searching\u{2026}")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    Spacer()
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Searching…").font(.callout)
                 }
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .listRowSeparator(.hidden)
+                .accessibilityElement(children: .combine)
             }
 
-            if !searchModel.messageResults.isEmpty {
-                let visible = showAllMessages
-                    ? searchModel.messageResults
-                    : Array(searchModel.messageResults.prefix(previewLimit))
+            if let failure = searchModel.failure, !searchModel.isSearchingMessages {
+                failureRow(failure)
+            }
+
+            if !messages.isEmpty {
+                let visible = showAllMessages || scope == .messages
+                    ? messages
+                    : Array(messages.prefix(previewLimit))
                 ForEach(visible) { result in
-                    MessageSearchRow(result: result) {
+                    MessageSearchRow(result: result, query: searchModel.searchText, roomTitle: roomNames[result.roomId]) {
                         onMessageSelected(result.roomId, result.eventId)
                     }
                 }
-                if searchModel.hasMoreMessages,
-                   showAllMessages || searchModel.messageResults.count <= previewLimit {
+                if searchModel.canLoadMore,
+                   scope == .messages || showAllMessages || messages.count <= previewLimit {
                     Button {
                         onLoadMoreMessages()
                     } label: {
@@ -107,30 +282,31 @@ struct SearchResultsList: View {
                     .buttonStyle(.plain)
                     .disabled(searchModel.isSearchingMessages)
                 }
-                if searchModel.messageResults.count > previewLimit {
-                    Button {
-                        withAnimation { showAllMessages.toggle() }
-                    } label: {
-                        Text(showAllMessages
-                             ? "Show Less"
-                             : "Show \(searchModel.messageResults.count - previewLimit) More")
-                            .font(.callout)
-                            .foregroundStyle(.tint)
-                    }
-                    .buttonStyle(.plain)
-                }
             } else if !searchModel.isSearchingMessages {
-                Text("No messages found.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                if searchModel.canLoadMore {
+                    Button("Load More Results", action: onLoadMoreMessages)
+                        .listRowSeparator(.hidden)
+                } else if searchModel.failure == nil {
+                    Label("No messages found.", systemImage: "magnifyingglass")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .listRowSeparator(.hidden)
+                }
             }
         } header: {
-            Label("Messages", systemImage: "text.magnifyingglass")
+            header("Messages", count: messages.count, showsAll: $showAllMessages)
         } footer: {
-            if !searchModel.messageResults.isEmpty || searchModel.isSearchingMessages {
+            if searchModel.failure == nil && EastAsianSearch.usesInitials(searchModel.searchText) {
+                Text("초성으로는 최근 열어 본 대화에 불러온 메시지를 검색합니다.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !searchModel.isSearchingMessages && searchModel.failure == nil {
                 Text("Only messages this \(PlatformActions.deviceName) has received are searched.")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -144,7 +320,7 @@ struct SearchResultsList: View {
     SearchResultsList(
         rooms: Array(PreviewMatrixService.sampleRooms.prefix(5)),
         searchModel: {
-            let m = PreviewSearchViewModel()
+            let m = SearchViewModel()
             m.searchText = "test"
             m.messageResults = PreviewMessageSearchService.sampleResults
             return m
@@ -163,7 +339,7 @@ struct SearchResultsList: View {
     SearchResultsList(
         rooms: Array(PreviewMatrixService.sampleRooms.prefix(2)),
         searchModel: {
-            let m = PreviewSearchViewModel()
+            let m = SearchViewModel()
             m.searchText = "test"
             m.isSearchingMessages = true
             return m
@@ -182,7 +358,7 @@ struct SearchResultsList: View {
     SearchResultsList(
         rooms: [],
         searchModel: {
-            let m = PreviewSearchViewModel()
+            let m = SearchViewModel()
             m.searchText = "zzzzz"
             return m
         }(),

@@ -47,6 +47,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
     @State private var openThreadRootId: String?
     @State private var showingPinnedMessages = false
     @State private var focusedMessageId: String?
+    @State private var searchJump: SearchJump?
     @State private var incomingVerificationItem: VerificationItem?
     @State private var previewingLinkedRoom: DirectoryRoom?
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
@@ -79,6 +80,8 @@ struct MainView: View { // swiftlint:disable:this type_body_length
 
     private func showUserProfile(_ profile: UserProfile) {
         inspectorSelectedProfile = profile
+        openThreadRootId = nil
+        appActions.roomPanel = nil
         showingInspector = true
     }
 
@@ -107,10 +110,18 @@ struct MainView: View { // swiftlint:disable:this type_body_length
             showQuickSwitch = true
         }
         .onChange(of: selectedRoomId, initial: true) { _, roomId in
+            if searchJump?.roomID != roomId { searchJump = nil }
             if let roomId { RecentRooms.note(roomId, account: matrixService.userId()) }
         }
         // Also on appearing: a share or a notification can ask for a room
         // before this window is there.
+        .onChange(of: appActions.profileDestination) { _, target in
+            guard let target else { return }
+            appActions.profileDestination = nil
+            searchModel.dismiss()
+            selectedSpaceId = target.space
+            selectedRoomId = target.room
+        }
         .onChange(of: appActions.pendingRoomId, initial: true) { _, roomId in
             guard let roomId else { return }
             appActions.pendingRoomId = nil
@@ -155,7 +166,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
         .searchable(text: $searchModel.searchText, placement: .sidebar, prompt: "Search\u{2026}")
         .searchFocused($isSearchFocused)
         .onSubmit(of: .search) {
-            triggerMessageSearch()
+            triggerMessageSearch(immediate: true)
         }
         .navigationTitle("")
         .toolbar { windowToolbarContent }
@@ -164,10 +175,11 @@ struct MainView: View { // swiftlint:disable:this type_body_length
 
     private var searchingSplitView: some View {
         splitView
-        .onChange(of: searchModel.searchText) {
-            if searchModel.isActive {
+        .onChange(of: searchModel.messageQuery) {
+            if searchModel.messageQuery != nil {
                 triggerMessageSearch()
             } else {
+                messageSearchTask?.cancel()
                 messageSearchService?.cancel()
                 searchModel.messageResults = []
                 searchModel.hasMoreMessages = false
@@ -203,9 +215,6 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 isSearchFocused = true
             }
         }
-        .onAppear {
-            messageSearchService = matrixService.makeMessageSearchService()
-        }
         .modifier(SheetModifiers(
             incomingVerificationItem: $incomingVerificationItem,
             previewingLinkedRoom: $previewingLinkedRoom,
@@ -227,16 +236,22 @@ struct MainView: View { // swiftlint:disable:this type_body_length
         }
         .onChange(of: selectedRoomId) { oldRoomId, newRoomId in
             persistedRoomId = newRoomId
-            // A thread belongs to its room.
+            // A thread belongs to its room, and so does what is listed.
             openThreadRootId = nil
+            appActions.roomPanel = nil
             if let oldRoomId {
                 matrixService.suspendTimeline(roomId: oldRoomId)
             }
         }
-        .onChange(of: selectedSpaceId) {
-            if selectedSpaceId != nil {
-                selectedRoomId = nil
-            }
+        .onChange(of: appActions.roomPanel) { _, panel in
+            guard panel != nil else { return }
+            openThreadRootId = nil
+            showingInspector = true
+        }
+        .onChange(of: showingInspector) { _, isShowing in
+            guard !isShowing else { return }
+            openThreadRootId = nil
+            appActions.roomPanel = nil
         }
         .onChange(of: matrixService.spaces.map(\.id)) {
             if let selectedSpaceId, !matrixService.spaces.contains(where: { $0.id == selectedSpaceId }) {
@@ -334,21 +349,25 @@ struct MainView: View { // swiftlint:disable:this type_body_length
         Group {
             if searchModel.isActive {
                 SearchResultsList(
-                    rooms: searchModel.filteredRooms(from: matrixService.rooms, spaceId: selectedSpaceId),
+                    rooms: matrixService.rooms,
+                    spaceID: selectedSpaceId,
                     searchModel: searchModel,
-                    selectedRoomId: $selectedRoomId,
+                    selectedRoomId: Binding(get: { selectedRoomId }, set: { id in
+                        guard let id else { return }
+                        searchModel.previousSelectedRoomId = nil
+                        selectedRoomId = id
+                        searchModel.dismiss()
+                        isSearchFocused = false
+                    }),
+                    onRetry: { triggerMessageSearch(immediate: true) },
                     onLoadMoreMessages: loadMoreMessageResults,
                     onMessageSelected: { roomId, eventId in
                         // Going to the result, not back to where the search began.
                         searchModel.previousSelectedRoomId = nil
                         searchModel.dismiss()
                         isSearchFocused = false
+                        searchJump = SearchJump(roomID: roomId, eventID: eventId)
                         selectedRoomId = roomId
-                        Task {
-                            try? await Task.sleep(for: .milliseconds(300))
-                            guard selectedRoomId == roomId else { return }
-                            focusedMessageId = eventId
-                        }
                     }
                 )
             } else {
@@ -358,6 +377,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 )
             }
         }
+        .demoBanner(appActions.demo != nil)
         .environment(\.hasSpaceRail, !matrixService.spaces.isEmpty)
         // A row swiped aside slides out of the list's own column: without
         // this it would show through between the spaces.
@@ -404,6 +424,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 roomAvatarURL: summary.avatarURL,
                 viewModel: viewModel,
                 focusedMessageId: $focusedMessageId,
+                searchJump: $searchJump,
                 onUserTap: { profile in showUserProfile(profile) },
                 onRoomTap: { link in handleRoomTap(link) },
                 isOneToOne: summary.isOneToOne,
@@ -417,15 +438,22 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 if let openThreadRootId {
                     ThreadPanel(roomId: selectedRoomId, rootEventId: openThreadRootId) {
                         self.openThreadRootId = nil
-                        showingInspector = false
+                        // Back to the list it was opened from, if it was.
+                        if appActions.roomPanel == nil { showingInspector = false }
                     }
                     // Another thread is another panel: its timeline starts over.
                     .id(openThreadRootId)
                     .inspectorColumnWidth(min: 320, ideal: 420, max: 600)
+                } else if let panel = appActions.roomPanel {
+                    RoomPanelView(roomId: selectedRoomId, panel: panel, onOpenThread: { openThreadRootId = $0 }) {
+                        appActions.roomPanel = nil
+                    }
+                    .id("\(selectedRoomId) \(panel.rawValue)")
+                    .inspectorColumnWidth(min: 300, ideal: 360, max: 600)
                 } else {
                     inspectorPanel(roomId: selectedRoomId)
                         .id(selectedRoomId)
-                        .inspectorColumnWidth(min: 240, ideal: 260, max: 320)
+                        .inspectorColumnWidth(min: 280, ideal: 320, max: 440)
                 }
             }
         } else if let selectedSpaceId,
@@ -434,18 +462,20 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 spaceId: selectedSpaceId,
                 spaceSummary: spaceSummary,
                 selectedRoomId: $selectedRoomId,
-                onOpenSettings: {
-                    inspectorInitialTab = .general
-                    showingInspector.toggle()
+                onOpenPanel: { tab in
+                    inspectorInitialTab = tab
+                    showingInspector = true
                 }
             )
+            .toolbarFade()
             .inspector(isPresented: $showingInspector) {
                 spaceInspectorPanel(spaceId: selectedSpaceId)
                     .id(selectedSpaceId)
-                    .inspectorColumnWidth(min: 240, ideal: 260, max: 320)
+                    .inspectorColumnWidth(min: 280, ideal: 320, max: 440)
             }
         } else {
             HomeDashboardView(selectedRoomId: $selectedRoomId)
+                .toolbarFade()
         }
     }
 
@@ -500,11 +530,46 @@ struct MainView: View { // swiftlint:disable:this type_body_length
             }
             ToolbarSpacer(.fixed, placement: .primaryAction)
             ToolbarItem(placement: .primaryAction) {
-                Button(showingInspector ? "Hide Inspector" : "Show Inspector", systemImage: "info.circle") {
-                    showingInspector.toggle()
-                }
-                .help(showingInspector ? "Hide Inspector" : "Show Inspector")
+                inspectorButton
             }
+        } else if selectedRoomId == nil, let space = selectedSpace {
+            ToolbarItem(placement: .principal) {
+                Button(action: toggleInspector) {
+                    HStack(spacing: 8) {
+                        AvatarView(
+                            name: space.name, mxcURL: space.avatarURL, size: 26,
+                            shape: AnyShape(.rect(cornerRadius: 7, style: .continuous)), symbol: space.avatarSymbol
+                        )
+                        Text(space.name)
+                            .font(.headline)
+                            .lineLimit(1)
+                    }
+                    .padding(.trailing, 4)
+                }
+                .help("Space Info")
+            }
+            ToolbarItem(placement: .primaryAction) {
+                inspectorButton
+            }
+        }
+    }
+
+    private var selectedSpace: RoomSummary? {
+        matrixService.spaces.first { $0.id == selectedSpaceId }
+    }
+
+    private var inspectorButton: some View {
+        Button(showingInspector ? "Hide Info" : "Show Info", systemImage: "info.circle", action: toggleInspector)
+            .help(showingInspector ? "Hide Info" : "Show Info")
+    }
+
+    /// Over a thread or a list, shows the info instead of closing the column.
+    private func toggleInspector() {
+        if showingInspector, openThreadRootId != nil || appActions.roomPanel != nil {
+            openThreadRootId = nil
+            appActions.roomPanel = nil
+        } else {
+            showingInspector.toggle()
         }
     }
 
@@ -567,9 +632,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
     @ViewBuilder
     private var toolbarTitle: some View {
         if let room = currentRoom {
-            Button {
-                showingInspector.toggle()
-            } label: {
+            Button(action: toggleInspector) {
                 HStack(spacing: 8) {
                     ContactAvatarView(room: room, size: 26)
                     ContactNameText(room: room)
@@ -581,7 +644,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 }
                 .padding(.trailing, 4)
             }
-            .help(showingInspector ? "Hide Inspector" : "Show Inspector")
+            .help(showingInspector ? "Hide Info" : "Show Info")
         }
     }
 
@@ -589,7 +652,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
         HStack(spacing: 0) {
             AvatarView(name: invite.name,
                        mxcURL: invite.avatarURL,
-                       size: 28)
+                       size: 28, symbol: invite.avatarSymbol)
             .padding(.leading, 4)
             Text(invite.name)
                 .font(.title3)
@@ -670,6 +733,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
             return
         }
         if joined.isSpace, !joined.isInvited {
+            selectedRoomId = nil
             selectedSpaceId = joined.id
             return
         }
@@ -756,66 +820,29 @@ struct MainView: View { // swiftlint:disable:this type_body_length
 
     // MARK: - Message Search
 
-    private func triggerMessageSearch() {
+    private func triggerMessageSearch(immediate: Bool = false) {
         messageSearchTask?.cancel()
-        let term = searchModel.searchText.trimmingCharacters(in: .whitespaces)
-        guard !term.isEmpty, let service = messageSearchService else {
-            searchModel.messageResults = []
-            searchModel.hasMoreMessages = false
-            searchModel.isSearchingMessages = false
-            return
-        }
-
+        messageSearchService?.cancel()
+        searchModel.messageResults = []
+        searchModel.hasMoreMessages = false
+        guard searchModel.messageQuery != nil else { searchModel.isSearchingMessages = false; return }
+        let revision = searchModel.revision
         searchModel.isSearchingMessages = true
         messageSearchTask = Task {
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            do {
-                try await service.search(term: term, filter: nil)
-                // A keystroke landing mid-request supersedes this one; its task
-                // owns the results and the spinner from here.
-                guard !Task.isCancelled else { return }
-                searchModel.messageResults = service.results
-                searchModel.hasMoreMessages = service.hasMore
-            } catch is CancellationError {
-                return
-            } catch let relayError as RelayError {
-                // Already worded for a person: the search service translates the
-                // SDK's Rust debug dumps before they get this far.
-                guard !Task.isCancelled else { return }
-                errorReporter.report(relayError)
-            } catch {
-                // The SDK does not always surface cancellation as
-                // `CancellationError` — it threw a plain error whose message was
-                // "cancelled", which the old code showed as "Search Failed".
-                // Every keystroke raised an alert. Check the task instead of
-                // trusting the error type.
-                guard !Task.isCancelled else { return }
-                errorReporter.report(.searchFailed(error.readableDescription))
-            }
-            searchModel.isSearchingMessages = false
+            if !immediate { try? await Task.sleep(for: .milliseconds(150)) }
+            guard !Task.isCancelled, revision == searchModel.revision else { return }
+            // Resolve the current client after debounce, including on retry after a session change.
+            messageSearchService = matrixService.makeMessageSearchService()
+            await searchModel.runSearch(service: messageSearchService, revision: revision, reporter: errorReporter)
         }
     }
 
     private func loadMoreMessageResults() {
         guard let service = messageSearchService, service.hasMore, !searchModel.isSearchingMessages else { return }
+        let revision = searchModel.revision
         searchModel.isSearchingMessages = true
         messageSearchTask = Task {
-            do {
-                try await service.loadMore()
-                guard !Task.isCancelled else { return }
-                searchModel.messageResults = service.results
-                searchModel.hasMoreMessages = service.hasMore
-            } catch is CancellationError {
-                return
-            } catch let relayError as RelayError {
-                guard !Task.isCancelled else { return }
-                errorReporter.report(relayError)
-            } catch {
-                guard !Task.isCancelled else { return }
-                errorReporter.report(.searchFailed(error.readableDescription))
-            }
-            searchModel.isSearchingMessages = false
+            await searchModel.runSearch(service: service, revision: revision, more: true, reporter: errorReporter)
         }
     }
 

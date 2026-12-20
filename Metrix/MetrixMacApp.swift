@@ -38,6 +38,7 @@ struct MetrixMacApp: App {
         // used to be, before any view reads the new key. Without it, anyone
         // who had picked Colored would silently land back on Grey.
         MessageBubbleStyle.migrateLegacySettingIfNeeded()
+        InterfaceStyle.migrateAppearance()
 
         // Attachments are viewed and played from memory; nothing decrypted is
         // written to disk. Earlier builds did write copies, and this removes
@@ -57,7 +58,7 @@ struct MetrixMacApp: App {
     @Environment(\.openWindow) private var openWindow
 
     @AppStorage("selectedRoomId") private var selectedRoomId: String?
-    @AppStorage("appearance.mode") private var appearanceMode: AppAppearance = .system
+    @State private var catchUpDigest = CatchUpDigest()
     @AppStorage(NotificationPreview.key) private var notificationPreview = NotificationPreview.standard
 
     var body: some Scene {
@@ -85,25 +86,36 @@ struct MetrixMacApp: App {
                 }
                 .keyboardShortcut("0", modifiers: .command)
             }
+            CommandGroup(after: .help) {
+                Divider()
+                Button(appActions.demo == nil ? "Try the Demo" : "Exit Demo", systemImage: "sparkles") {
+                    if appActions.demo == nil { appActions.startDemo() } else { appActions.endDemo() }
+                    MainWindow.show { openWindow(id: "main") }
+                }
+            }
         }
 
         Settings {
             SettingsView()
-                .environment(\.matrixService, matrixService)
+                .environment(appActions)
+                .environment(\.matrixService, appActions.demo ?? shownService)
                 .environment(\.audioPlayback, audioPlayback)
                 .environment(\.errorReporter, matrixService.errorReporter)
-                .preferredColorScheme(appearanceMode.colorScheme)
+                .windowTheme()
                 // Also here: the setting can change while no main window is open.
                 .onChange(of: notificationPreview) {
                     applyNotificationPreview()
                 }
         }
+        // One bar for the title and the toolbar, where a Settings scene would
+        // stack them.
+        .windowToolbarStyle(.unified)
 
         Window("Activity Log", id: "activity-log") {
             ActivityLogView()
                 .environment(\.matrixService, matrixService)
                 .environment(\.activityLog, matrixService.activityLog)
-                .preferredColorScheme(appearanceMode.colorScheme)
+                .windowTheme()
         }
         .defaultSize(width: 900, height: 600)
         .keyboardShortcut("a", modifiers: [.option, .command])
@@ -112,19 +124,13 @@ struct MetrixMacApp: App {
             CallWindowView()
                 .environment(\.matrixService, matrixService)
                 .environment(\.callManager, callManager)
-                .preferredColorScheme(appearanceMode.colorScheme)
+                .windowTheme()
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
         .defaultSize(width: 360, height: 540)
         .defaultPosition(.topTrailing)
         .defaultLaunchBehavior(.suppressed)
-    }
-
-    /// The root content view, configured with real services at runtime or
-    /// bare (using environment-key defaults) during Xcode previews.
-    private var isSignedIn: Bool {
-        if case .loggedIn = matrixService.authState { true } else { false }
     }
 
     /// Development builds can be started on sample data, to look at the
@@ -140,10 +146,12 @@ struct MetrixMacApp: App {
     private static let sampleService = PreviewMatrixService()
     #endif
 
+    /// The root content view, configured with real services at runtime or
+    /// bare (using environment-key defaults) during Xcode previews.
     @ViewBuilder private var contentView: some View {
         if Self.isPreview {
             ContentView()
-                .preferredColorScheme(appearanceMode.colorScheme)
+                .windowTheme()
         } else {
             ContentView()
                 .environment(\.matrixService, shownService)
@@ -151,17 +159,6 @@ struct MetrixMacApp: App {
                 .environment(\.errorReporter, matrixService.errorReporter)
                 .environment(\.composeDraftStore, composeDraftStore)
                 .environment(appActions)
-                .background {
-                    if appearanceMode.usesGlass {
-                        LiquidGlassBackdrop()
-                            .ignoresSafeArea()
-                            .allowsHitTesting(false)
-                    }
-                }
-                .background(GlassWindowConfigurator(
-                    usesGlass: appearanceMode.usesGlass,
-                    hidesTitleBar: !isSignedIn
-                ))
                 .onChange(of: callManager.hasActiveCall) { _, active in
                     if active { CallRinger.shared.stop() }
                 }
@@ -170,11 +167,10 @@ struct MetrixMacApp: App {
                     // user then joins.
                     CallRinger.shared.stop()
                 }
-                .onChange(of: dockBadgeCount) { _, newCount in
-                    NSApp.dockTile.badgeLabel = newCount > 0 ? "\(newCount)" : nil
-                }
+                .background { DockBadgeObserver(matrixService: matrixService) }
                 .onChange(of: matrixService.authState) { _, state in
                     if state == .loggedOut {
+                        catchUpDigest.reset()
                         composeDraftStore.removeAll()
                         // Delivered banners hold decrypted text; the last
                         // room is the previous account's.
@@ -196,6 +192,7 @@ struct MetrixMacApp: App {
                 .onOpenURL { url in
                     if let uri = MatrixURI(url: url) {
                         logger.info("Received deep link: \(url.absoluteString)")
+                        appActions.endDemo()
                         matrixService.pendingDeepLink = uri
                     }
                 }
@@ -230,7 +227,7 @@ struct MetrixMacApp: App {
                 } message: {
                     Text("This will delete all locally cached data and resync from the server. You will remain logged in.")
                 }
-                .preferredColorScheme(appearanceMode.colorScheme)
+                .windowTheme(isMain: true)
         }
     }
 
@@ -269,37 +266,6 @@ struct MetrixMacApp: App {
             intentIdentifiers: []
         )
         center.setNotificationCategories([verificationCategory, roomMessageCategory])
-    }
-
-    /// The total dock badge count, computed from every room's notification-worthy unread state.
-    ///
-    /// Because ``RoomSummary`` is `@Observable`, SwiftUI tracks each property
-    /// access and re-evaluates this whenever any room's unread state changes.
-    /// The count respects each room's effective notification mode:
-    /// - All Messages: counts all unread messages
-    /// - Mentions & Keywords Only: counts only unread mentions
-    /// - Mute: counts nothing
-    private var dockBadgeCount: UInt {
-        matrixService.rooms.reduce(0 as UInt) { total, room in
-            switch room.notificationMode {
-            case .mute:
-                return total
-            case .mentionsAndKeywordsOnly:
-                return total + room.highlightCount
-            case .allMessages:
-                return total + room.notificationCount
-            case nil:
-                // No rule of its own: the account's default for its kind.
-                let fallback = room.isDirect
-                    ? matrixService.defaultDirectNotificationMode
-                    : matrixService.defaultGroupNotificationMode
-                switch fallback {
-                case .mute: return total
-                case .mentionsAndKeywordsOnly: return total + room.highlightCount
-                case .allMessages: return total + room.notificationCount
-                }
-            }
-        }
     }
 
     /// Announces a call that just started in a room: a notification that
@@ -354,6 +320,11 @@ struct MetrixMacApp: App {
             return
         }
 
+        // Only what came before this session is gathered into one.
+        guard !event.isCatchUp else {
+            catchUpDigest.add(roomID: event.roomId)
+            return
+        }
         let content = UNMutableNotificationContent()
 
         let preview = UserDefaults.standard.string(forKey: NotificationPreview.key)
@@ -646,12 +617,42 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         return [.banner, .sound]
     }
 
+    /// Sends a reply typed into a banner. One that cannot go out says so, and
+    /// becomes the conversation's draft unless something else is written there.
+    private func sendReply(_ text: String, to roomId: String) async {
+        do {
+            guard let matrixService else { throw RelayError.notLoggedIn }
+            try await matrixService.sendText(roomId: roomId, text: text)
+        } catch {
+            var isKept = false
+            if let matrixService, (await matrixService.loadDraft(roomId: roomId) ?? "").isEmpty {
+                await matrixService.saveDraft(roomId: roomId, text: text)
+                isKept = await matrixService.loadDraft(roomId: roomId) == text
+            }
+            let content = UNMutableNotificationContent()
+            content.title = "Reply Not Sent"
+            content.body = isKept ? "It is kept as a draft in the conversation." : "Open the conversation to send it again."
+            content.sound = .default
+            content.threadIdentifier = roomId
+            content.userInfo = ["roomId": roomId]
+            content.categoryIdentifier = Self.roomMessageCategoryIdentifier
+            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(
+                identifier: "reply-failed-\(roomId)-\(Date.now.timeIntervalSince1970)", content: content, trigger: nil
+            ))
+        }
+    }
+
     /// Handle the user tapping a notification.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
         let content = response.notification.request.content
+
+        if response.notification.request.identifier == CatchUpDigest.identifier {
+            await MainActor.run { MainWindow.show { openMainWindow?() } }
+            return
+        }
 
         if content.categoryIdentifier == Self.verificationCategoryIdentifier {
             await MainActor.run {
@@ -668,9 +669,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
                response.actionIdentifier == Self.replyActionIdentifier {
                 let text = reply.userText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let roomId, !text.isEmpty else { return }
-                await MainActor.run {
-                    Task { try? await matrixService?.sendText(roomId: roomId, text: text) }
-                }
+                await sendReply(text, to: roomId)
                 return
             }
 
@@ -686,3 +685,40 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 }
+
+#if os(macOS)
+private struct DockBadgeObserver: View {
+    let matrixService: MatrixService
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0)
+            .task(id: dockBadgeCount) {
+                let count = dockBadgeCount
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                NSApp.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
+            }
+    }
+    private var dockBadgeCount: UInt {
+        matrixService.rooms.reduce(0 as UInt) { total, room in
+            switch room.notificationMode {
+            case .mute:
+                return total
+            case .mentionsAndKeywordsOnly:
+                return total + room.highlightCount
+            case .allMessages:
+                return total + room.notificationCount
+            case nil:
+                // No rule of its own: the account's default for its kind.
+                let fallback = room.isDirect
+                    ? matrixService.defaultDirectNotificationMode
+                    : matrixService.defaultGroupNotificationMode
+                switch fallback {
+                case .mute: return total
+                case .mentionsAndKeywordsOnly: return total + room.highlightCount
+                case .allMessages: return total + room.notificationCount
+                }
+            }
+        }
+    }
+
+}
+#endif

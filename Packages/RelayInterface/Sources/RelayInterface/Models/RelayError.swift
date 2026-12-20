@@ -80,6 +80,8 @@ public enum RelayError: LocalizedError, Sendable {
 
     /// A message could not be pinned or unpinned.
     case pinFailed(String)
+    case unreadUpdateFailed(String)
+    case priorityUpdateFailed(String)
 
     // MARK: Media
 
@@ -162,6 +164,10 @@ public enum RelayError: LocalizedError, Sendable {
             "Could Not Edit Message"
         case .redactFailed:
             "Could Not Delete Message"
+        case .unreadUpdateFailed:
+            "Could Not Update Read Status"
+        case .priorityUpdateFailed:
+            "Could Not Update Priority"
         case .pinFailed:
             "Could Not Update Pin"
         case .mediaPreviewFailed:
@@ -225,7 +231,7 @@ public enum RelayError: LocalizedError, Sendable {
             ErrorText.readable(reason)
         case .redactFailed(let reason):
             ErrorText.readable(reason)
-        case .pinFailed(let reason):
+        case .pinFailed(let reason), .unreadUpdateFailed(let reason), .priorityUpdateFailed(let reason):
             ErrorText.readable(reason)
         case .mediaPreviewFailed(let filename, let reason):
             "Could not preview \(filename): \(ErrorText.readable(reason))"

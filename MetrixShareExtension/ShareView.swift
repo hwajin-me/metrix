@@ -54,10 +54,10 @@ struct ShareView: View {
     @State private var handedOverTo: ShareableRoom?
     @State private var thumbnail: ShareImage?
 
-    private let columns = [GridItem](
-        repeating: GridItem(.flexible(), spacing: 12),
-        count: 4
-    )
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var columns: [GridItem] {
+        typeSize.isAccessibilitySize ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 76), spacing: 12)]
+    }
 
     var body: some View {
         #if os(macOS)
@@ -218,6 +218,7 @@ struct ShareView: View {
 // MARK: - Room Grid Item
 
 private struct RoomGridItem: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let room: ShareableRoom
     let isSending: Bool
     let action: () -> Void
@@ -230,7 +231,7 @@ private struct RoomGridItem: View {
 
                 Text(room.name)
                     .font(.caption)
-                    .lineLimit(2, reservesSpace: true)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity)

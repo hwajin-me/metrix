@@ -127,50 +127,41 @@ struct CreateEntitySheet: View {
 
     private var frameHeight: CGFloat {
         switch kind {
-        case .room: 420
-        case .space: 360
-        case .subSpace: 380
+        case .room: 480
+        case .space: 420
+        case .subSpace: 450
         }
     }
 
     // MARK: - Body
 
     var body: some View {
-        NavigationStack {
+        SheetStack(
+            title: LocalizedStringKey(title),
+            message: subtitle.map { LocalizedStringKey($0) },
+            action: SheetAction(
+                title: "Create",
+                isDisabled: name.trimmingCharacters(in: .whitespaces).isEmpty,
+                isBusy: isCreating,
+                perform: create
+            )
+        ) {
             formContent
-            .navigationTitle(title)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { header }
         }
         #if os(iOS)
         .presentationDetents([.medium, .large])
         #endif
-        .sheetFrame(width: 420, height: frameHeight)
+        .sheetFrame(width: 460, height: frameHeight)
         .onAppear { focusedField = .name }
-    }
-
-    // MARK: - Header
-
-    @ToolbarContentBuilder
-    private var header: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            Button("Cancel", role: .close) { dismiss() }
-                .keyboardShortcut(.cancelAction)
-        }
-        ToolbarItem(placement: .confirmationAction) {
-            Button("Create", role: .confirm) { create() }
-                .keyboardShortcut(.defaultAction)
-                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || isCreating)
-        }
     }
 
     // MARK: - Form
 
     private var formContent: some View {
         Form {
+            #if os(iOS)
             if let subtitle { Section { Text(subtitle) } }
+            #endif
             Section("Details") {
                 TextField("Name", text: $name, prompt: Text(namePlaceholder))
                     .focused($focusedField, equals: .name)
@@ -190,11 +181,7 @@ struct CreateEntitySheet: View {
                     Text("Private").tag(false)
                     Text("Public").tag(true)
                 }
-                #if os(macOS)
-                .pickerStyle(.radioGroup)
-                #else
                 .pickerStyle(.segmented)
-                #endif
                 .onChange(of: isPublic) {
                     if showEncryptionToggle {
                         isEncrypted = !isPublic && !serverDisablesEncryption

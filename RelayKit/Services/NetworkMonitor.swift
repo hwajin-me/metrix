@@ -75,10 +75,10 @@ final class NetworkMonitor {
         let pathMonitor = NWPathMonitor()
         monitor = pathMonitor
 
-        pathMonitor.pathUpdateHandler = { [weak self] path in
+        pathMonitor.pathUpdateHandler = { [weak self, weak pathMonitor] path in
             let satisfied = path.status == .satisfied
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+            Task { @MainActor [weak self, weak pathMonitor] in
+                guard let self, let pathMonitor, self.monitor === pathMonitor else { return }
                 self.settlePathStatus(satisfied)
             }
         }
@@ -106,12 +106,16 @@ final class NetworkMonitor {
 
     // MARK: - Private
 
-    /// Debounces a raw path status change. Restarts the settling timer
-    /// on every call; the published ``isConnected`` only updates if the
-    /// status remains stable for the full ``settlingInterval``.
+    /// Identical path updates must not indefinitely postpone a transition.
     private func settlePathStatus(_ satisfied: Bool) {
-        pendingStatus = satisfied
+        guard pendingStatus != satisfied else { return }
         debounceTask?.cancel()
+        guard satisfied != isConnected else {
+            pendingStatus = nil
+            debounceTask = nil
+            return
+        }
+        pendingStatus = satisfied
 
         debounceTask = Task { [weak self] in
             try? await Task.sleep(for: Self.settlingInterval)

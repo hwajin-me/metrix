@@ -23,50 +23,42 @@ struct SpaceInvitePreview: View {
 
     var body: some View {
         VStack(spacing: 24) {
-            Spacer()
+            AvatarView(
+                name: invite.name, mxcURL: invite.avatarURL, size: 112,
+                shape: AnyShape(.rect(cornerRadius: 30, style: .continuous)), symbol: invite.avatarSymbol
+            )
 
-            AvatarView(name: invite.name, mxcURL: invite.avatarURL, size: 80)
-
-            VStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    Image(systemName: "square.stack.3d.up")
-                        .foregroundStyle(.secondary)
-                    Text("Space Invitation")
-                        .foregroundStyle(.secondary)
-                }
-                .font(.subheadline)
-
+            VStack(spacing: 6) {
                 Text(invite.name)
-                    .font(.title)
-                    .bold()
+                    .font(.largeTitle.bold())
+                    .multilineTextAlignment(.center)
+
+                Text(invite.inviterName.map { "\($0) invited you to this space" } ?? "You are invited to this space")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
 
                 if let topic = invite.topic, !topic.isEmpty {
                     Text(topic)
-                        .font(.body)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .lineLimit(4)
-                }
-
-                if let inviterName = invite.inviterName {
-                    Text("Invited by \(inviterName)")
-                        .font(.subheadline)
-                        .foregroundStyle(.tertiary)
+                        .padding(.top, 6)
                 }
             }
-            .padding(.horizontal, 40)
+            .frame(maxWidth: 440)
 
-            HStack(spacing: 12) {
-                Button("Decline", role: .destructive, action: onDecline)
-                    .controlSize(.large)
-
-                Button("Accept & Join", action: onAccept)
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+            GlassEffectContainer(spacing: 12) {
+                HStack(spacing: 12) {
+                    Button("Decline", role: .destructive, action: onDecline)
+                        .buttonStyle(.glass)
+                    Button("Accept", action: onAccept)
+                        .buttonStyle(.glassProminent)
+                }
+                .buttonBorderShape(.capsule)
+                .controlSize(.extraLarge)
             }
-
-            Spacer()
         }
+        .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

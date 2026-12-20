@@ -16,6 +16,7 @@ import AppKit
 import Foundation
 import RelayInterface
 import Testing
+@testable import Metrix
 
 /// Pins that a received image is decoded at display size, whatever size the
 /// sender gave it.
@@ -60,5 +61,14 @@ struct ImageDecodingTests {
     @Test("Garbage is not an image")
     func garbage() {
         #expect(ImageDecoding.thumbnail(from: Data(repeating: 0xAB, count: 4_096), maxPixelSize: 300) == nil)
+    }
+}
+
+extension ImageDecodingTests {
+    @Test func profileImage() throws {
+        let payload = try AvatarUpload(png(width: 3200, height: 1600))
+        #expect(payload.mimeType == "image/png")
+        #expect(ImageDecoding.pixelSize(of: payload.data) == CGSize(width: 1024, height: 512))
+        #expect(throws: (any Error).self) { try AvatarUpload(Data("not a photo".utf8)) }
     }
 }

@@ -45,12 +45,24 @@ struct AvatarView: View {
     /// The clip shape applied to the avatar. Defaults to a circle.
     var shape: AnyShape = AnyShape(Circle())
 
-    @State private var image: NSImage?
+    /// Drawn in place of letters when that is the person's choice, or the name has none.
+    var symbol = "person.fill"
+
+    @AppStorage(AvatarStyle.key) private var style = AvatarStyle.standard
+    @AppStorage(AvatarContent.key) private var content = AvatarContent.standard
+
+    private struct Request: Equatable {
+        let url: String?
+        let size: CGFloat
+    }
+
+    @State private var loaded: (request: Request, image: NSImage)?
 
     var body: some View {
+        let request = Request(url: mxcURL, size: size.rounded(.up))
         Group {
-            if let image {
-                Image(nsImage: image)
+            if let loaded, loaded.request.url == request.url {
+                Image(nsImage: loaded.image)
                     .resizable()
                     .scaledToFill()
             } else {
@@ -59,54 +71,34 @@ struct AvatarView: View {
         }
         .frame(width: size, height: size)
         .clipShape(shape)
-        .task(id: mxcURL) {
-            // Clear any stale image immediately when the URL changes (e.g. switching
-            // rooms in the toolbar capsule). Doing this here instead of a separate
-            // onChange(of: name) avoids a race where the onChange fires *after* a
-            // cache-hit sets the image, wiping it back to nil.
-            image = nil
-
-            guard let mxcURL else { return }
-            image = await matrixService.avatarThumbnail(mxcURL: mxcURL, size: size)
+        .task(id: request) {
+            guard let mxcURL else { loaded = nil; return }
+            guard loaded?.request != request else { return }
+            guard let image = await matrixService.avatarThumbnail(mxcURL: mxcURL, size: request.size),
+                  !Task.isCancelled else { return }
+            loaded = (request, image)
         }
     }
 
     private var initialsView: some View {
-        ZStack {
-            shape
-                .fill(color(for: name))
-
-            if isNumber(name) {
-                // A phone number has no initials: the person Messages draws.
-                Image(systemName: "person.fill")
-                    .font(.system(size: size * 0.48))
-                    .foregroundStyle(.white)
-            } else {
-                Text(initials(for: name))
-                    .font(.system(size: size * 0.4, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white)
+        let id = colorID ?? name
+        return shape
+            .fill(style.fill(for: id))
+            .overlay {
+                Group {
+                    if let text = content.text(for: name) {
+                        Text(text)
+                            .font(.system(size: size * (content == .letter ? 0.46 : 0.4), weight: .medium, design: .rounded))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                    } else {
+                        Image(systemName: symbol)
+                            .font(.system(size: size * (symbol == "person.2.fill" ? 0.36 : 0.46)))
+                    }
+                }
+                .foregroundStyle(style.ink(for: id))
             }
-        }
-        .frame(width: size, height: size)
-    }
-
-    private func isNumber(_ name: String) -> Bool {
-        let digits = name.filter(\.isNumber).count
-        return digits >= 3 && name.allSatisfy { $0.isNumber || "+-() .".contains($0) }
-    }
-
-    private func initials(for name: String) -> String {
-        let components = name.split(separator: " ")
-        if components.count >= 2 {
-            return String(components[0].prefix(1) + components[1].prefix(1)).uppercased()
-        }
-        // A Matrix ID's first letter is the one after its sign.
-        let name = name.drop { $0 == "@" || $0 == "#" || $0 == "!" }
-        return String(name.prefix(2)).uppercased()
-    }
-
-    private func color(for name: String) -> Color {
-        Color(stableColorFor: colorID ?? name)
+            .frame(width: size, height: size)
     }
 }
 

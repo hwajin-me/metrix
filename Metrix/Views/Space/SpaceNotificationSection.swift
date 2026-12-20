@@ -30,17 +30,15 @@ struct SpaceNotificationSection: View {
     var body: some View {
         Section("Notifications") {
             if isLoading {
-                HStack {
-                    Spacer()
-                    ProgressView()
-                        .controlSize(.small)
-                    Spacer()
-                }
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
             } else {
                 ForEach(RoomNotificationMode.allCases, id: \.self) { mode in
-                    NotificationModeButton(
+                    NotificationModeRow(
                         mode: mode,
                         isSelected: notificationMode == mode,
+                        isSpace: true,
                         action: { setMode(mode) }
                     )
                 }
@@ -49,8 +47,6 @@ struct SpaceNotificationSection: View {
                     Button("Restore Default", systemImage: "arrow.uturn.backward") {
                         restoreDefault()
                     }
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
                 }
             }
         }
@@ -77,54 +73,6 @@ struct SpaceNotificationSection: View {
             } catch {
                 notificationMode = previousMode
             }
-        }
-    }
-}
-
-// MARK: - Notification Mode Button
-
-/// A selectable row representing a notification mode option.
-private struct NotificationModeButton: View {
-    let mode: RoomNotificationMode
-    let isSelected: Bool
-    var action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: mode.icon)
-                    .font(.title3)
-                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                    .frame(width: 24)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(mode.label)
-                        .foregroundStyle(.primary)
-                    Text(modeDescription)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.callout)
-                        .bold()
-                        .foregroundStyle(Color.accentColor)
-                }
-            }
-            .padding(.vertical, 2)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var modeDescription: String {
-        switch mode {
-        case .allMessages: "Notify for every message in this space."
-        case .mentionsAndKeywordsOnly: "Only notify for mentions and keywords."
-        case .mute: "Silence all notifications from this space."
         }
     }
 }

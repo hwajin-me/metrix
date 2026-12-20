@@ -66,12 +66,19 @@ struct WaveformView: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         guard geometry.size.width > 0 else { return }
-                        onSeek(value.location.x / geometry.size.width)
+                        onSeek(min(1, max(0, value.location.x / geometry.size.width)))
                     }
             )
         }
         .accessibilityElement()
         .accessibilityLabel("Waveform")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: onSeek(min(1, max(0, progress + 0.05)))
+            case .decrement: onSeek(min(1, max(0, progress - 0.05)))
+            @unknown default: break
+            }
+        }
         .accessibilityValue("\(Int(progress * 100)) percent played")
     }
 }

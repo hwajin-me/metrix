@@ -20,8 +20,8 @@ import SwiftUI
 /// ``ReplyPreviewBubble``, and ``AudioMessageView`` to ensure consistent styling
 /// across all message types.
 struct BubbleStyle {
-    /// The bubble's background fill color.
-    let backgroundColor: Color
+    /// What the bubble is filled with.
+    let backgroundColor: AnyShapeStyle
 
     /// The primary text color inside the bubble.
     let foregroundStyle: AnyShapeStyle
@@ -38,9 +38,6 @@ struct BubbleStyle {
     /// The continuous rounded rectangle used to clip all bubble content.
     static let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
-    /// The slightly larger shape used to wrap a reply + message composite.
-    static let replyWrapperShape = RoundedRectangle(cornerRadius: 19, style: .continuous)
-
     /// Whether a filled background is drawn at all.
     ///
     /// False under ``MessageBubbleStyle/none``, where the fill is clear and
@@ -56,6 +53,18 @@ struct BubbleStyle {
     }
     private let _usesWhiteText: Bool
 
+    /// A faint colour that is still opaque: mixed into the window's own
+    /// background rather than laid over whatever is behind the bubble.
+    private static func wash(_ color: Color, _ amount: Double) -> AnyShapeStyle {
+        AnyShapeStyle(GlassAdaptiveFill(solid: Color(PlatformColor.windowBackground).mix(with: color, by: amount),
+                                        glass: color.opacity(amount + 0.1)))
+    }
+
+    /// The grey of what others say, when it has no colour of its own.
+    private static let neutral = AnyShapeStyle(
+        GlassAdaptiveFill(solid: Color(PlatformColor.unemphasizedSelection), glass: .primary.opacity(0.1))
+    )
+
     // MARK: - Standard Styles
 
     /// Returns the bubble style for a regular message (text, image, video, audio).
@@ -68,7 +77,7 @@ struct BubbleStyle {
             // ground, so it has to read against that rather than against a
             // bubble that is no longer there.
             return BubbleStyle(
-                backgroundColor: .clear,
+                backgroundColor: AnyShapeStyle(.clear),
                 foregroundStyle: AnyShapeStyle(.primary),
                 drawsBubble: false,
                 _usesWhiteText: false
@@ -76,15 +85,13 @@ struct BubbleStyle {
         }
         let colored = style.isSenderColored
         let usesWhite = message.isOutgoing || colored
-        let background: Color
+        let background: AnyShapeStyle
         if message.isOutgoing {
-            background = colored
-                ? Color(stableColorFor: message.senderID)
-                : .accentColor
+            background = AnyShapeStyle(colored ? Color(stableColorFor: message.senderID) : .accentColor)
         } else if colored {
-            background = Color(stableColorFor: message.senderID)
+            background = AnyShapeStyle(Color(stableColorFor: message.senderID))
         } else {
-            background = Color(PlatformColor.unemphasizedSelection)
+            background = neutral
         }
         return BubbleStyle(
             backgroundColor: background,
@@ -105,15 +112,15 @@ struct BubbleStyle {
         // the quote ends and the reply begins.
         let colored = style.isSenderColored
         let usesWhite = (outgoing || colored) && style.drawsBubble
-        let background: Color
+        let background: AnyShapeStyle
         if !style.drawsBubble {
-            background = Color(.systemGray).opacity(0.15)
+            background = wash(.gray, 0.15)
         } else if colored {
-            background = Color(stableColorFor: senderID)
+            background = AnyShapeStyle(Color(stableColorFor: senderID))
         } else if outgoing {
-            background = .accentColor
+            background = AnyShapeStyle(Color.accentColor)
         } else {
-            background = Color(.systemGray).opacity(0.2)
+            background = wash(.gray, 0.2)
         }
         return BubbleStyle(
             backgroundColor: background,
@@ -127,7 +134,7 @@ struct BubbleStyle {
     /// Keeps its tint under every style: the colour is what marks it as an
     /// action rather than something someone said.
     static let emote = BubbleStyle(
-        backgroundColor: Color.purple.opacity(0.1),
+        backgroundColor: wash(.purple, 0.12),
         foregroundStyle: AnyShapeStyle(.primary),
         drawsBubble: true,
         _usesWhiteText: false
@@ -135,10 +142,10 @@ struct BubbleStyle {
 
     /// Returns the bubble style for special message types (redacted, encrypted, etc.).
     static func special(kind: TimelineMessage.Kind) -> BubbleStyle {
-        let background: Color = switch kind {
-        case .redacted: Color(.systemGray).opacity(0.1)
-        case .encrypted: Color.orange.opacity(0.1)
-        default: Color(.systemGray).opacity(0.15)
+        let background: AnyShapeStyle = switch kind {
+        case .redacted: wash(.gray, 0.1)
+        case .encrypted: wash(.orange, 0.12)
+        default: wash(.gray, 0.15)
         }
         let foreground: Color = switch kind {
         case .encrypted: .orange
@@ -153,4 +160,21 @@ struct BubbleStyle {
             _usesWhiteText: false
         )
     }
+}
+
+/// A fill that covers what is behind it, but for a Liquid Glass window, where
+/// it is a tint on the glass.
+struct GlassAdaptiveFill: ShapeStyle {
+    let solid: Color
+    let glass: Color
+
+    func resolve(in environment: EnvironmentValues) -> Color {
+        environment.usesGlassTheme ? glass : solid
+    }
+}
+
+extension ShapeStyle where Self == GlassAdaptiveFill {
+    /// Behind video and photos: black, or black glass, under white controls in
+    /// light and dark alike.
+    static var mediaGround: GlassAdaptiveFill { GlassAdaptiveFill(solid: .black, glass: .black.opacity(0.5)) }
 }

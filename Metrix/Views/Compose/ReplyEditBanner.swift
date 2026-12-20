@@ -24,16 +24,25 @@ struct ReplyEditBanner: View {
 
     /// The SF Symbol name for the leading icon.
     let systemImage: String
+    var excerpt: String? = nil
 
     /// Called when the user dismisses the banner.
     var onDismiss: () -> Void
 
     var body: some View {
         HStack {
-            Label(label, systemImage: systemImage)
-                .font(.caption)
-                .bold()
-                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Label(label, systemImage: systemImage)
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if let excerpt, !excerpt.isEmpty {
+                    Text(verbatim: excerpt)
+                        .font(.subheadline)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("compose.replyExcerpt")
+                }
+            }
             Spacer()
             Button("Dismiss", systemImage: "xmark") {
                 onDismiss()

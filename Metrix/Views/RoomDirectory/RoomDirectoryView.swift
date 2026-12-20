@@ -36,39 +36,38 @@ struct RoomDirectoryView: View {
 
     var body: some View {
         #if os(macOS)
-        NavigationStack { page }
-            .frame(width: 540, height: 500)
+        SheetStack(title: "Public Rooms", search: $query, searchPrompt: "Name or alias") {
+            page
+        }
+        .sheetFrame(width: 540, height: 560)
         #else
         page
+            .navigationTitle("Public Rooms")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, prompt: "Name or alias")
+            .onSubmit(of: .search) { performSearch() }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", role: .close) { dismiss() }
+                }
+            }
         #endif
     }
 
     private var page: some View {
         directoryContent
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle("Public Rooms")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .searchable(text: $query, prompt: "Name or alias")
-            .onSubmit(of: .search) { performSearch() }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .keyboardShortcut(.cancelAction)
+            .onChange(of: query) { _, newValue in
+                debounceSearch(newValue)
+            }
+            .onAppear {
+                if viewModel == nil {
+                    viewModel = matrixService.makeRoomDirectoryViewModel()
+                }
+                searchTask = Task {
+                    await viewModel?.search(query: nil)
                 }
             }
-        .onChange(of: query) { _, newValue in
-            debounceSearch(newValue)
-        }
-        .onAppear {
-            if viewModel == nil {
-                viewModel = matrixService.makeRoomDirectoryViewModel()
-            }
-            searchTask = Task {
-                await viewModel?.search(query: nil)
-            }
-        }
     }
 
     // MARK: - Directory Content
@@ -101,7 +100,7 @@ struct RoomDirectoryView: View {
     // MARK: - Room List
 
     private func roomList(_ viewModel: any RoomDirectoryViewModelProtocol) -> some View {
-        Form {
+        List {
             Section {
                 ForEach(viewModel.rooms) { room in
                     DirectoryRoomRow(
@@ -125,11 +124,13 @@ struct RoomDirectoryView: View {
                 }
             } header: {
                 Text(query.trimmingCharacters(in: .whitespaces).isEmpty
-                     ? "Popular Public Rooms"
-                     : "Search Results")
+                     ? "Popular"
+                     : "Results")
             }
         }
-        .formStyle(.grouped)
+        #if os(macOS)
+        .listStyle(.inset)
+        #endif
     }
 
     // MARK: - Search Logic
@@ -156,7 +157,7 @@ struct RoomDirectoryView: View {
     private func joinRoom(_ room: DirectoryRoom) {
         guard !isJoining else { return }
         isJoining = true
-        joiningRoomId = room.alias ?? room.roomId
+        joiningRoomId = room.roomId
 
         Task {
             do {
@@ -219,14 +220,14 @@ private struct DirectoryRoomRow: View {
             AvatarView(
                 name: room.name ?? room.roomId,
                 mxcURL: room.avatarURL,
-                size: 36,
-                shape: AnyShape(.rect(cornerRadius: 36 * 0.22))
+                size: 40,
+                shape: AnyShape(.rect(cornerRadius: 40 * 0.28)), symbol: "square.grid.2x2.fill"
             )
         } else {
             AvatarView(
                 name: room.name ?? room.roomId,
                 mxcURL: room.avatarURL,
-                size: 36
+                size: 40
             )
         }
     }
@@ -252,7 +253,8 @@ private struct DirectoryRoomRow: View {
         } else {
             Button("Join", action: onJoin)
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonBorderShape(.capsule)
+                .accessibilityLabel("Join \(room.name ?? room.alias ?? room.roomId)")
         }
     }
 }

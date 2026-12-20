@@ -38,6 +38,9 @@ final class SpaceListManager {
     /// remaining descendants recursively.
     private(set) var spaceDescendants: [String: Set<String>] = [:]
 
+    // Room snapshots change much more frequently than the Space graph.
+    private(set) var parentsByRoom: [String: Set<String>] = [:]
+
     /// Callback invoked when ``spaceDescendants`` changes.
     ///
     /// The ``MatrixService`` uses this to re-apply `parentSpaceIds` to rooms
@@ -51,6 +54,9 @@ final class SpaceListManager {
     private var spaceFilters: [SpaceFilter] = []
 
     private var spaceService: SpaceService?
+    /// Counts starts and resets, so a start that was overtaken while it waited
+    /// leaves nothing behind.
+    private var generation = 0
     private var spacesHandle: TaskHandle?
     private var filtersHandle: TaskHandle?
     private var spacesTask: Task<Void, Never>?
@@ -60,14 +66,18 @@ final class SpaceListManager {
     ///
     /// - Parameter client: The authenticated SDK client proxy.
     func start(client: ClientProxy) async {
+        generation &+= 1
+        let current = generation
         let service = await client.spaceService()
+        guard current == generation else { return }
         spaceService = service
 
-        // Fetch initial data
-        let initialSpaces = await service.topLevelJoinedSpaces()
+        // Fetch both independent snapshots concurrently. Publish them together.
+        async let joined = service.topLevelJoinedSpaces()
+        async let filters = service.spaceFilters()
+        let (initialSpaces, initialFilters) = await (joined, filters)
+        guard !Task.isCancelled, current == generation else { return }
         spaceRooms = initialSpaces
-
-        let initialFilters = await service.spaceFilters()
         spaceFilters = initialFilters
 
         // Build descendants first, then space summaries (which includes sub-spaces
@@ -79,7 +89,9 @@ final class SpaceListManager {
         let spacesListener = SDKListener<[SpaceListUpdate]> { updates in
             spacesContinuation.yield(updates)
         }
-        spacesHandle = await service.subscribeToTopLevelJoinedSpaces(listener: spacesListener)
+        let spacesSubscription = await service.subscribeToTopLevelJoinedSpaces(listener: spacesListener)
+        guard current == generation else { return }
+        spacesHandle = spacesSubscription
 
         spacesTask = Task { [weak self] in
             for await updates in spacesStream {
@@ -93,7 +105,9 @@ final class SpaceListManager {
         let filtersListener = SDKListener<[SpaceFilterUpdate]> { updates in
             filtersContinuation.yield(updates)
         }
-        filtersHandle = await service.subscribeToSpaceFilters(listener: filtersListener)
+        let filtersSubscription = await service.subscribeToSpaceFilters(listener: filtersListener)
+        guard current == generation else { return }
+        filtersHandle = filtersSubscription
 
         filtersTask = Task { [weak self] in
             for await updates in filtersStream {
@@ -107,6 +121,7 @@ final class SpaceListManager {
 
     /// Stops all subscriptions and clears state.
     func reset() {
+        generation &+= 1
         spacesTask?.cancel()
         spacesTask = nil
         filtersTask?.cancel()
@@ -118,6 +133,7 @@ final class SpaceListManager {
         spaceFilters = []
         spaces = []
         spaceDescendants = [:]
+        parentsByRoom = [:]
     }
 
     // MARK: - Space List Updates
@@ -253,11 +269,22 @@ final class SpaceListManager {
             merged[subSpaceId, default: []].formUnion(descendants)
         }
 
-        spaceDescendants = merged
+        if spaceDescendants != merged {
+            parentsByRoom = Self.parentIndex(for: merged)
+            spaceDescendants = merged
+        }
         logger.debug("rebuildSpaceDescendants: \(topLevel.count) top-level, \(subLevel.count) sub-level, \(merged.count) merged entries")
 
         // Rebuild the full space list since sub-spaces come from filter data
         rebuildSpaceSummaries()
+    }
+
+    nonisolated static func parentIndex(for descendants: [String: Set<String>]) -> [String: Set<String>] {
+        var parents: [String: Set<String>] = [:]
+        for (space, children) in descendants {
+            for child in children { parents[child, default: []].insert(space) }
+        }
+        return parents
     }
 
     /// Eagerly removes spaces from the list after a leave operation.

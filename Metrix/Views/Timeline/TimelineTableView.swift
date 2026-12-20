@@ -28,7 +28,10 @@ private let logger = Logger(subsystem: "Relay", category: "TimelineTableView")
 /// without needing a direct reference to the view controller.
 @Observable
 final class TimelineTableProxy {
-    weak var controller: TimelineTableViewController?
+    weak var controller: TimelineTableViewController? {
+        didSet { controller?.fadesUnderToolbar = fadesUnderToolbar }
+    }
+    @ObservationIgnored private var fadesUnderToolbar = false
 
     func scrollToBottom(animated: Bool = true) {
         controller?.scrollToBottom(animated: animated)
@@ -42,6 +45,12 @@ final class TimelineTableProxy {
     /// underneath the toolbar and compose bar.
     func setContentInsets(_ insets: NSEdgeInsets) {
         controller?.contentInsets = insets
+    }
+
+    /// Fades the messages under the toolbar, where it has no background.
+    func setToolbarFade(_ fades: Bool) {
+        fadesUnderToolbar = fades
+        controller?.fadesUnderToolbar = fades
     }
 
     /// Returns the event ID of the message nearest the top of the visible
@@ -233,14 +242,9 @@ final class TimelineTableViewController: NSViewController {
     private var dataSource: NSTableViewDiffableDataSource<Section, String>?
 
     /// The current rows, stored in **reversed** order (newest = index 0).
-    private(set) var rows: [MessageRow] = [] {
-        didSet { rowIDs = rows.map(\.id) }
-    }
-
-    /// Cached identity list derived from ``rows``, updated automatically
-    /// via `didSet`. Avoids repeated O(n) `.map(\.id)` allocations in
-    /// ``updateRows(_:)``.
-    private var rowIDs: [String] = []
+    private(set) var rows = TimelineRowOrder()
+    private var pendingLayoutRows: ([MessageRow], Bool)?
+    private var hasAppliedInput = false
 
     /// Whether the forward pagination sentinel should be active.
     var hasReachedEnd = true
@@ -259,15 +263,46 @@ final class TimelineTableViewController: NSViewController {
         didSet { applyContentInsets(animated: true) }
     }
 
+    var fadesUnderToolbar = false {
+        didSet { if fadesUnderToolbar != oldValue { updateToolbarFade() } }
+    }
+
+    /// A layer mask, since masking this view in SwiftUI moves its content.
+    private func updateToolbarFade() {
+        // How much of this view the window's toolbar lies over.
+        let covered = view.window.map { scrollView.convert(scrollView.bounds, to: nil).maxY - $0.contentLayoutRect.maxY } ?? 0
+        let bar = covered + 8
+        guard fadesUnderToolbar, covered > 0, scrollView.bounds.height > bar else {
+            scrollView.layer?.mask = nil
+            return
+        }
+        scrollView.wantsLayer = true
+        let fade = scrollView.layer?.mask as? CAGradientLayer ?? CAGradientLayer()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fade.frame = scrollView.bounds
+        let share = bar / scrollView.bounds.height
+        fade.colors = [NSColor.clear.cgColor, NSColor.clear.cgColor, NSColor.black.cgColor]
+        // Gone by the middle of the bar, where its title is.
+        fade.locations = [0, NSNumber(value: share * 0.55), NSNumber(value: share)]
+        let top = scrollView.layer?.contentsAreFlipped() == true ? 0.0 : 1.0
+        fade.startPoint = CGPoint(x: 0.5, y: top)
+        fade.endPoint = CGPoint(x: 0.5, y: 1 - top)
+        scrollView.layer?.mask = fade
+        CATransaction.commit()
+    }
+
     /// Height reserved for the typing indicator overlay. Added to the
     /// bottom content inset so messages scroll above the overlay.
     private var typingInsetHeight: CGFloat = 0
+
+    private var reducesMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     /// Applies the combined base + typing insets to the scroll view.
     private func applyContentInsets(animated: Bool) {
         var combined = contentInsets
         combined.bottom += typingInsetHeight
-        if animated {
+        if animated, !reducesMotion {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.3
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -287,6 +322,44 @@ final class TimelineTableViewController: NSViewController {
     }
 
     var callbacks = Callbacks()
+
+    /// What rows show besides their messages.
+    struct Presentation: Equatable {
+        var unreadID: String?
+        var previews = true
+    }
+
+    private var presentation: Presentation?
+
+    /// Draws the rows again whose look depends on what changed. To be called
+    /// after `callbacks` and the rows are up to date.
+    func updatePresentation(_ new: Presentation) {
+        let old = presentation
+        presentation = new
+        guard let old, old != new, !rows.isEmpty else { return }
+        var changed = IndexSet()
+        if old.unreadID != new.unreadID {
+            for id in [old.unreadID, new.unreadID] {
+                if let id, let index = rows.index(for: id) { changed.insert(index) }
+            }
+        }
+        if old.previews != new.previews {
+            for index in rows.indices where rows[index].message.kind == .text
+                && URLPreviewExtractor.firstPreviewURL(in: rows[index].message.body) != nil {
+                changed.insert(index)
+            }
+        }
+        guard !changed.isEmpty else { return }
+        for index in changed { invalidateHeight(for: rows[index].id) }
+        preservingScrollAnchor {
+            tableView.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                context.allowsImplicitAnimation = false
+                tableView.noteHeightOfRows(withIndexesChanged: changed)
+            }
+        }
+    }
 
     /// Guards against concurrent backward pagination requests.
     private var paginateTask: Task<Void, Never>?
@@ -476,11 +549,10 @@ final class TimelineTableViewController: NSViewController {
     // MARK: - Data Source
 
     private func configureDataSource() {
-        dataSource = .init(tableView: tableView) { [weak self] tableView, _, row, identifier in
-            guard let self else { return NSView() }
-
-            let messageIndex = row
-            guard messageIndex >= 0, messageIndex < self.rows.count else { return NSView() }
+        dataSource = .init(tableView: tableView) { [weak self] tableView, _, _, identifier in
+            // By its ID: while rows are inserted, the table's numbers are not
+            // those of `rows` yet.
+            guard let self, let messageIndex = self.rows.index(for: identifier) else { return NSView() }
 
             let messageRow = self.rows[messageIndex]
             let isNew = self.newlyAppendedMessageIDs.contains(messageRow.id)
@@ -531,12 +603,21 @@ final class TimelineTableViewController: NSViewController {
         // If the scroll view hasn't been laid out yet, defer until it has.
         // Applying the snapshot now would call `heightOfRow` before the
         // column has its final width, producing wildly wrong measurements.
-        if scrollView.frame.width < 1 {
-            DispatchQueue.main.async { [weak self] in
-                self?.updateRows(newRows, typingIndicatorShown: typingIndicatorShown)
-            }
+        guard dataSource != nil, scrollView.frame.width >= 1 else {
+            // A hidden split view can stay at width zero indefinitely.
+            // Coalesce updates until layout instead of polling the main queue.
+            pendingLayoutRows = (newRows, typingIndicatorShown)
             return
         }
+        pendingLayoutRows = nil
+        // TimelineRowCache shares the immutable array on unrelated SwiftUI
+        // updates. Only skip work for identical storage, never IDs alone.
+        if self.typingIndicatorShown == typingIndicatorShown,
+           hasAppliedInput, rows.source.count == newRows.count,
+           rows.source.withUnsafeBufferPointer({ old in
+               newRows.withUnsafeBufferPointer { old.baseAddress == $0.baseAddress }
+           }) { return }
+        hasAppliedInput = true
 
         let updateState = Self.perfSignposter.beginInterval(
             "updateRows" as StaticString,
@@ -558,38 +639,30 @@ final class TimelineTableViewController: NSViewController {
         // event (the most up-to-date version). The SDK may deliver duplicate
         // event IDs during room joins or when events arrive from multiple
         // sources. NSDiffableDataSourceSnapshot requires unique identifiers.
-        let deduplicatedRows: [MessageRow]
-        let reversedInput = Array(newRows.reversed())
-        let inputIDs = reversedInput.map(\.id)
-        if Set(inputIDs).count == inputIDs.count {
-            deduplicatedRows = reversedInput
-        } else {
-            var seen = Set<String>()
-            seen.reserveCapacity(reversedInput.count)
-            deduplicatedRows = reversedInput.filter { seen.insert($0.id).inserted }
-        }
-
         let oldRows = rows
-        let oldIDs = rowIDs
-        rows = deduplicatedRows
-        let newIDs = rowIDs
+        let oldIDs = oldRows.ids
+        rows = TimelineRowOrder(newRows, newestFirst: true)
+        let newIDs = rows.ids
 
-        // Check whether the data source already has a populated snapshot.
-        // When a cached view model provides rows immediately,
-        // `makeNSViewController` calls `updateRows` before `loadView` has
-        // run (dataSource is nil), so the snapshot is never applied.  The
-        // follow-up call from `updateNSViewController` then sees
-        // oldIDs == newIDs and takes the content-only fast path — but no
-        // rows are visible because the snapshot is still empty.  Detecting
-        // an empty snapshot here forces a full structural update.
-        let snapshotIsEmpty = (dataSource?.snapshot().numberOfItems ?? 0) == 0
-
+        let snapshotIsEmpty = tableView.numberOfRows == 0
         if oldIDs == newIDs && !snapshotIsEmpty {
             // Content-only update (reactions, read receipts, edits).
             // Only reload visible rows whose data actually changed to
             // avoid unnecessary NSHostingView re-renders that cause
             // flickering.
             let visible = tableView.rows(in: tableView.visibleRect)
+            // An offscreen row may be edited, or gain or lose a reader strip or
+            // reactions. Invalidate its old measurement even though only
+            // visible hosts are reloaded.
+            var resized = IndexSet()
+            for idx in rows.indices where !NSLocationInRange(idx, visible)
+                && cachedWidthsByMessageID[rows[idx].id] != nil && rows[idx].mayDifferInHeight(from: oldRows[idx]) {
+                invalidateHeight(for: rows[idx].id)
+                resized.insert(idx)
+            }
+            if !resized.isEmpty {
+                preservingScrollAnchor { tableView.noteHeightOfRows(withIndexesChanged: resized) }
+            }
             if visible.length > 0 {
                 var changedIndexes = IndexSet()
                 for idx in visible.lowerBound ..< visible.upperBound {
@@ -639,7 +712,7 @@ final class TimelineTableViewController: NSViewController {
         }
 
         // Structural update — purge cache entries for removed message IDs.
-        let removedIDs = Set(oldIDs).subtracting(newIDs)
+        let removedIDs = oldIDs.filter { rows.index(for: $0) == nil }
         for id in removedIDs {
             invalidateHeight(for: id)
         }
@@ -650,10 +723,9 @@ final class TimelineTableViewController: NSViewController {
         if isLive && hasScrolledToBottom && !oldIDs.isEmpty {
             // newIDs is reversed (newest = index 0).  Walk from the front
             // and collect IDs that didn't exist in the previous snapshot.
-            let oldMessageSet = Set(oldIDs)
             var appended: Set<String> = []
             for id in newIDs {
-                if oldMessageSet.contains(id) { break }
+                if oldRows.index(for: id) != nil { break }
                 appended.insert(id)
             }
             newlyAppendedMessageIDs = appended
@@ -669,15 +741,47 @@ final class TimelineTableViewController: NSViewController {
         // cross-fade instead of a jarring snap. Normal incremental
         // updates (pagination, new messages) keep animation disabled to
         // avoid distracting movement during regular use.
-        let oldSet = Set(oldIDs)
-        let overlap = oldSet.intersection(newIDs).count
+        let overlap = oldIDs.count - removedIDs.count
         let isReplacement = !oldIDs.isEmpty && !snapshotIsEmpty
             && overlap < oldIDs.count / 2
 
         var snapshot = NSDiffableDataSourceSnapshot<Section, String>()
         snapshot.appendSections([.main])
         snapshot.appendItems(newIDs, toSection: .main)
-        dataSource?.apply(snapshot, animatingDifferences: isReplacement)
+        // A new message and a change to another one (an edit, a receipt, its
+        // place in a group) can arrive in the same batch. The data source
+        // keeps the old host for an ID that stays.
+        var changed = IndexSet()
+        if !snapshotIsEmpty {
+            for index in rows.indices {
+                guard let oldIndex = oldRows.index(for: rows[index].id), oldRows[oldIndex] != rows[index] else { continue }
+                if rows[index].mayDifferInHeight(from: oldRows[oldIndex]) { invalidateHeight(for: rows[index].id) }
+                changed.insert(index)
+            }
+        }
+        let insertedCount = newIDs.count - overlap
+        if !snapshotIsEmpty, !isReplacement, insertedCount + removedIDs.count <= 100 {
+            // Without animation the data source reloads the whole table, and
+            // makes every visible message anew. Applied as a difference that
+            // takes no time, only what changed is made.
+            preservingReadingPosition(in: oldRows) {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0
+                    context.allowsImplicitAnimation = false
+                    dataSource?.defaultRowAnimation = []
+                    dataSource?.apply(snapshot, animatingDifferences: true)
+                    dataSource?.defaultRowAnimation = .slideDown
+                    tableView.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
+                    tableView.noteHeightOfRows(withIndexesChanged: changed)
+                }
+            }
+        } else {
+            dataSource?.apply(snapshot, animatingDifferences: isReplacement && !reducesMotion)
+            if isReplacement, !reducesMotion {
+                tableView.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
+                tableView.noteHeightOfRows(withIndexesChanged: changed)
+            }
+        }
 
         Self.perfSignposter.endInterval(
             "updateRows" as StaticString,
@@ -721,7 +825,7 @@ final class TimelineTableViewController: NSViewController {
     /// the compose bar.
     func scrollToBottom(animated: Bool = true) {
         let bottomPoint = NSPoint(x: 0, y: -scrollView.contentInsets.bottom)
-        if animated {
+        if animated, !reducesMotion {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.2
                 context.allowsImplicitAnimation = true
@@ -737,7 +841,7 @@ final class TimelineTableViewController: NSViewController {
     /// Scrolls to the row with the given message ID, centering it vertically
     /// in the visible area.
     func scrollToRow(id: String, animated: Bool = true) {
-        guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = rows.index(for: id) else { return }
         let tableRow = index
         let rowRect = tableView.rect(ofRow: tableRow)
         let visibleHeight = scrollView.contentView.bounds.height
@@ -747,7 +851,7 @@ final class TimelineTableViewController: NSViewController {
         // the row height to land the row in the center.
         let originY = rowRect.midY - visibleHeight / 2
         let scrollPoint = NSPoint(x: 0, y: originY)
-        if animated {
+        if animated, !reducesMotion {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.3
                 context.allowsImplicitAnimation = true
@@ -787,7 +891,7 @@ final class TimelineTableViewController: NSViewController {
         // If a different row was being swiped, reset its hosting view first.
         let newID = rows[mi].message.id
         if let oldID = swipeState.swipingMessageId, oldID != newID,
-           let oldRow = rows.firstIndex(where: { $0.message.id == oldID }) {
+           let oldRow = rows.index(for: oldID) {
             swipeState.swipingMessageId = nil
             swipeState.offset = 0
             swipeState.isLocked = false
@@ -919,7 +1023,7 @@ final class TimelineTableViewController: NSViewController {
         var indices = IndexSet()
         for id in ids {
             invalidateHeight(for: id)
-            if let idx = rows.firstIndex(where: { $0.id == id }) {
+            if let idx = rows.index(for: id) {
                 indices.insert(idx)
             }
         }
@@ -980,6 +1084,21 @@ final class TimelineTableViewController: NSViewController {
                 scrollView.reflectScrolledClipView(scrollView.contentView)
             }
         }
+    }
+
+    /// Keeps the message at the lower edge where it is while rows come and go
+    /// below it, for who is reading further up.
+    private func preservingReadingPosition(in oldRows: TimelineRowOrder, _ body: () -> Void) {
+        let visible = tableView.rows(in: tableView.visibleRect)
+        guard !isNearBottom, visible.length > 0, visible.location < oldRows.count else { return body() }
+        let id = oldRows[visible.location].id
+        let offset = tableView.rect(ofRow: visible.location).minY - scrollView.contentView.bounds.minY
+        body()
+        guard let index = rows.index(for: id), index < tableView.numberOfRows else { return }
+        let target = tableView.rect(ofRow: index).minY - offset
+        guard abs(target - scrollView.contentView.bounds.minY) > 0.5 else { return }
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: target))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
     // MARK: - Text Zoom
@@ -1079,8 +1198,18 @@ final class TimelineTableViewController: NSViewController {
 
     // MARK: - Resize Handling
 
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        // The first layout is before there is a window, and so a toolbar.
+        updateToolbarFade()
+    }
+
     override func viewDidLayout() {
         super.viewDidLayout()
+        if fadesUnderToolbar { updateToolbarFade() }
+        if let pendingLayoutRows, scrollView.frame.width >= 1 {
+            updateRows(pendingLayoutRows.0, typingIndicatorShown: pendingLayoutRows.1)
+        }
         scheduleRemeasureIfEffectiveWidthChanged()
     }
 

@@ -27,33 +27,20 @@ struct InviteToSpaceSheet: View {
     let spaceName: String
 
     var body: some View {
-        NavigationStack {
+        SheetStack(title: "Invite to \(spaceName)", cancelTitle: "Done") {
             Form {
                 Section {
                     InviteUserSection(roomId: spaceId)
-                } header: {
-                    Text("User")
                 } footer: {
                     Text("Enter a full Matrix user ID including the server (e.g. @alice:matrix.org).")
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Invite to \(spaceName)")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { header }
         }
         #if os(iOS)
         .presentationDetents([.medium, .large])
         #endif
-        .sheetFrame(width: 400, height: 360)
-    }
-
-    private var header: some ToolbarContent {
-        ToolbarItem(placement: .confirmationAction) {
-            Button("Done", role: .confirm) { dismiss() }
-        }
+        .sheetFrame(width: 400, height: 250)
     }
 
 }

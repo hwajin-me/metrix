@@ -35,6 +35,7 @@ struct MessageView: View {
     /// Whether the replied-to message is immediately above this one in the
     /// timeline, allowing the reply preview bubble to be omitted.
     var replyIsAdjacentAbove: Bool = false
+    var readerPreview: [String] = []
 
     /// Reports the bubble's global frame as it changes, so the enclosing row
     /// can anchor the reaction picker to the precise bubble (not the whole
@@ -55,7 +56,11 @@ struct MessageView: View {
     @Environment(\.timelineActions) private var actions
     @Environment(\.swipeOffset) private var swipeOffset
     @Environment(\.swipeIsLocked) private var swipeIsLocked
+    @AppStorage(BubbleSpacing.key) private var spacing = BubbleSpacing.regular
     @State private var bubbleFrame: CGRect = .zero
+    #if os(iOS)
+    @Environment(\.timelineMenuIsTheTables) private var tableMenu
+    #endif
 
     var body: some View {
         bubbleContent
@@ -66,10 +71,15 @@ struct MessageView: View {
             // a container so those controls remain reachable.
             .accessibilityElement(children: hasInteractiveContent ? .contain : .combine)
             .accessibilityLabel(accessibilityDescription)
+            .accessibilityActions {
+                if !message.isOutgoing && !actions.isOneToOne {
+                    Button("Show Sender Profile") { actions.avatarDoubleTap(message) }
+                }
+            }
     }
 
     private var hasInteractiveContent: Bool {
-        message.poll != nil || message.location != nil || message.threadSummary != nil
+        !readerPreview.isEmpty || message.poll != nil || message.location != nil || message.threadSummary != nil
             || message.sendState != nil || !message.reactions.isEmpty
     }
 
@@ -85,6 +95,7 @@ struct MessageView: View {
         case .location: parts.append("Location. \(message.body)")
         default: parts.append(message.body)
         }
+        if case .notSentYet = message.sendState { parts.append("Waiting to send") }
         if message.isEdited { parts.append("Edited") }
         if let reply = message.replyDetail, !reply.body.isEmpty {
             parts.append("In reply to \(reply.senderDisplayName ?? reply.senderID)")
@@ -120,49 +131,70 @@ struct MessageView: View {
                 }
 
                 VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 1) {
-                    if message.replyDetail != nil {
-                        if !replyIsAdjacentSameSide, let reply = message.replyDetail {
-                            ReplyPreviewBubble(reply: reply)
-                        }
-
-                        HStack(spacing: 0) {
-                            if message.isOutgoing {
-                                Spacer(minLength: 0)
-                            }
-                            Rectangle()
-                                .fill(Color(PlatformColor.separator))
-                                .frame(width: 2, height: replyIsAdjacentSameSide ? 12 : 24)
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 2)
-                            if !message.isOutgoing {
-                                Spacer(minLength: 0)
-                            }
-                        }
-                    }
-
                     if showSenderName && !message.isOutgoing && !actions.isOneToOne {
-                        Text(message.displayName)
+                        Text(MatrixName.short(message.displayName))
                             .scaledChromeFont(.caption1, weight: .medium)
                             .foregroundStyle(.secondary)
                             .padding(.leading, BubbleStyle.horizontalPadding)
                             .padding(.bottom, 2)
                     }
 
+                    if !replyIsAdjacentSameSide, let reply = message.replyDetail {
+                        ReplyPreviewBubble(reply: reply)
+                            .padding(.horizontal, 4)
+                            .padding(.top, 4)
+                    }
+
+                    #if os(iOS)
+                    if !message.reactions.isEmpty {
+                        reactionBadges
+                            .padding(.bottom, -6)
+                            .zIndex(1)
+                    }
+                    #endif
                     messageBubble
+                        .overlay(alignment: .bottomLeading) {
+                            if message.isOutgoing, case .notSentYet = message.sendState {
+                                Image(systemName: "clock")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                                    .accessibilityLabel("Waiting to send")
+                                    .offset(x: -18, y: -2)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+
+                    #if os(macOS)
+                    if !message.reactions.isEmpty {
+                        // Over the bubble's lower edge, which ties them to it.
+                        reactionBadges
+                            .padding(.horizontal, 10)
+                            .padding(.top, -6)
+                            .zIndex(1)
+                    }
+                    #endif
 
                     if let summary = message.threadSummary, !actions.inThread {
                         ThreadSummaryButton(summary: summary, isOutgoing: message.isOutgoing) {
                             actions.openThread(message.eventID)
                         }
                     }
-
-                    if message.isOutgoing, !message.readByUserIds.isEmpty {
-                        SeenByLabel(userIds: message.readByUserIds)
-                    }
                 }
                 .frame(maxWidth: 500, alignment: message.isOutgoing ? .trailing : .leading)
             }
+            if !readerPreview.isEmpty {
+                SeenByLabel(userIds: readerPreview, profiles: actions.readerProfiles) {
+                    actions.showReaders(message)
+                }
+                .padding(.leading, !message.isOutgoing && !actions.isOneToOne ? 34 : 0)
+            }
         }
+    }
+
+    private var reactionBadges: some View {
+        MessageReactionBadges(
+            reactions: message.reactions,
+            onToggle: { key in actions.toggleReaction(message.eventID, key) }
+        )
     }
 
     // MARK: - Message Bubble
@@ -184,23 +216,18 @@ struct MessageView: View {
                     .offset(x: -swipeOffset)
             }
         }
-        .overlay(alignment: message.isOutgoing ? .topLeading : .topTrailing) {
-            if !message.reactions.isEmpty {
-                MessageReactionBadges(
-                    reactions: message.reactions,
-                    isOutgoing: message.isOutgoing,
-                    coloredBubbles: bubbleStyle.isSenderColored,
-                    onToggle: { key in actions.toggleReaction(message.eventID, key) }
-                )
-                .offset(
-                    x: -4,
-                    y: -11
-                )
-            }
-        }
-        .padding(.top, TimelineMetrics.reactionOverlay)
+        #if os(macOS)
+        .padding(.top, spacing.gap - BubbleSpacing.regular.gap)
+        #else
+        .padding(.top, spacing.gap)
+        #endif
         .onGeometryChange(for: CGRect.self) { proxy in
-            proxy.frame(in: .global)
+            #if os(iOS)
+            // The table resolves its menu anchor on demand. Publishing every
+            // cell's global rect during a drag invalidates the entire row.
+            if tableMenu { return .zero }
+            #endif
+            return proxy.frame(in: .global)
         } action: { newFrame in
             bubbleFrame = newFrame
             // Keep an open reaction picker anchored to this bubble across

@@ -74,9 +74,8 @@ final class RoomPreviewViewModel: RoomPreviewViewModelProtocol, TimelineViewMode
         self.errorReporter = errorReporter
     }
 
-    deinit {
-        let task = MainActor.assumeIsolated { observationTask }
-        task?.cancel()
+    isolated deinit {
+        observationTask?.cancel()
     }
 
     func loadPreview() async {
@@ -148,11 +147,12 @@ final class RoomPreviewViewModel: RoomPreviewViewModelProtocol, TimelineViewMode
                 continuation.yield(diffs)
             }
 
+            timelineHandle = await timeline.addListener(listener: listener)
+            // Holds the preview only while it applies a change, so closing the
+            // sheet ends the subscription.
             observationTask = Task { [weak self] in
-                guard let self else { return }
-                self.timelineHandle = await timeline.addListener(listener: listener)
-
                 for await diffs in stream {
+                    guard let self else { return }
                     self.applyDiffs(diffs)
                     self.rebuildMessages()
                 }

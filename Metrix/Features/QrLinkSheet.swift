@@ -27,26 +27,19 @@ struct QrLinkSheet: View {
     @State private var task: Task<Void, Never>?
 
     var body: some View {
-        NavigationStack {
-            Form {
-                content
+        SheetStack(
+            title: side == .signingIn ? "Sign In with QR Code" : "Link a Device",
+            action: mainAction,
+            secondaryAction: otherAction,
+            cancelTitle: isDone ? nil : "Cancel"
+        ) {
+            ScrollView {
+                VStack(spacing: 20) { content }
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .padding(24)
             }
-            .formStyle(.grouped)
-            .safeAreaInset(edge: .bottom) {
-                if failure == nil && !isScanning && step == nil {
-                    startActions.padding().frame(maxWidth: .infinity).background(.bar)
-                }
-            }
-            .navigationTitle(side == .signingIn ? "Sign In with QR Code" : "Link a Device")
-
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(isDone ? "Done" : "Cancel", role: .close) { dismiss() }
-                }
-            }
+            .scrollBounceBehavior(.basedOnSize)
         }
         .sheetFrame(width: 420, height: 520)
         .onDisappear { task?.cancel() }
@@ -54,15 +47,59 @@ struct QrLinkSheet: View {
 
     private var isDone: Bool { if case .done = step { true } else { false } }
 
+    private var hasServer: Bool {
+        side == .signedIn || !homeserver.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// The way on from what shows.
+    private var mainAction: SheetAction? {
+        if failure != nil { return SheetAction(title: "Start Again", perform: restart) }
+        if isScanning { return nil }
+        return switch step {
+        case nil: SheetAction(title: "Scan a Code", role: nil) { isScanning = true }
+        case .enterDigits(let send):
+            SheetAction(title: "Continue", isDisabled: number == nil, isBusy: sentDigits) {
+                guard let code = number else { return }
+                sentDigits = true
+                Task {
+                    do { try await send(code) } catch { fail(error) }
+                }
+            }
+        case .openPage(let url): SheetAction(title: "Open Page", role: nil) { openURL(url) }
+        case .done: SheetAction(title: "Done") { dismiss() }
+        default: nil
+        }
+    }
+
+    private var otherAction: SheetAction? {
+        guard failure == nil, !isScanning, step == nil else { return nil }
+        return SheetAction(title: "Show a Code", role: nil, isDisabled: !hasServer) {
+            run { service, onStep in
+                if side == .signingIn {
+                    try await service.signInShowingQrCode(
+                        homeserver: homeserver.trimmingCharacters(in: .whitespacesAndNewlines), onStep: onStep
+                    )
+                } else {
+                    try await service.linkDeviceShowingQrCode(onStep: onStep)
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private var content: some View {
         if let failure {
-            ContentUnavailableView(
-                "That Did Not Work", systemImage: "exclamationmark.triangle", description: Text(failure))
-            Button("Start Again", action: restart).buttonStyle(.borderedProminent)
+            SheetStep(
+                symbol: "exclamationmark.triangle.fill", tint: .orange, title: "That Did Not Work", detail: "\(failure)"
+            )
         } else if isScanning {
             Text("Point the camera at the QR code on your other device.")
-            QrScanner(onCode: scanned).frame(minHeight: 260)
+            QrScanner(onCode: scanned)
+                .frame(minHeight: 260)
+                .clipShape(.rect(cornerRadius: 20))
+            Button("Back to QR Options") { isScanning = false }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.capsule)
         } else if let step {
             progress(step)
         } else {
@@ -72,43 +109,26 @@ struct QrLinkSheet: View {
 
     @ViewBuilder
     private var start: some View {
-        Image(systemName: "qrcode").font(.system(size: 64)).foregroundStyle(.tint).accessibilityHidden(true)
         if side == .signingIn {
-            Text(
-                "Use a device where you are signed in already. In Metrix, open Settings, then Sessions, then Link a Device."
+            SheetStep(
+                symbol: "qrcode",
+                title: "Use a Device You Trust",
+                detail: "On a device where you are signed in already, open Settings in Metrix, then Sessions, then Link a Device."
             )
             TextField("Homeserver", text: $homeserver)
+                .multilineTextAlignment(.leading)
                 .autocorrectionDisabled()
                 #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.URL)
                 #endif
-
+                .sheetField()
         } else {
-            Text("Link only your own device. It will be able to read your messages and act as you.")
-        }
-    }
-
-    private var startActions: some View {
-        VStack(spacing: 12) {
-            Button {
-                isScanning = true
-            } label: {
-                Text("Scan a Code").frame(maxWidth: .infinity)
-            }.buttonStyle(.glassProminent)
-            Button("Show a Code") {
-                run { service, onStep in
-                    if side == .signingIn {
-                        try await service.signInShowingQrCode(
-                            homeserver: homeserver.trimmingCharacters(in: .whitespacesAndNewlines), onStep: onStep
-                        )
-                    } else {
-                        try await service.linkDeviceShowingQrCode(onStep: onStep)
-                    }
-                }
-            }
-            .buttonStyle(.glass)
-            .disabled(side == .signingIn && homeserver.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            SheetStep(
+                symbol: "qrcode",
+                title: "Link Only Your Own Device",
+                detail: "It will be able to read your messages and act as you."
+            )
         }
     }
 
@@ -116,44 +136,44 @@ struct QrLinkSheet: View {
     private func progress(_ step: QrLinkStep) -> some View {
         switch step {
         case .starting:
-            ProgressView("Connecting…")
+            SheetStep(title: "Connecting…")
         case .showCode(let data):
             Text("Scan this with your other device.")
             QrCodeImage(data: data).frame(maxWidth: 300)
-        case .enterDigits(let send):
+        case .enterDigits:
             Text("Enter the two digits your other device shows.")
             TextField("00", text: $digits)
                 .font(.largeTitle.monospacedDigit())
                 .multilineTextAlignment(.center)
                 #if os(iOS)
-                    .keyboardType(.numberPad)
+                .keyboardType(.numberPad)
                 #endif
-            Button("Continue") {
-                guard let code = number else { return }
-                sentDigits = true
-                Task {
-                    do { try await send(code) } catch { fail(error) }
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(number == nil || sentDigits)
+                .padding(.vertical, 8)
+                .sheetField()
+                .frame(maxWidth: 160)
         case .showDigits(let code):
             Text("Enter these digits on your other device.")
             Text(code).font(.system(size: 64, weight: .semibold, design: .rounded).monospacedDigit())
         case .waitingForApproval(let code):
-            ProgressView()
-            Text("Allow this sign-in on your other device. Its page should show this code:")
+            SheetStep(
+                title: "Waiting for Approval",
+                detail: "Allow this sign-in on your other device. Its page should show this code:"
+            )
             Text(code).font(.title.monospaced()).textSelection(.enabled)
         case .openPage(let url):
-            Text("Allow the new device on your server's page.")
-            Text(url.host() ?? "").foregroundStyle(.secondary)
-            Button("Open Page") { openURL(url) }.buttonStyle(.borderedProminent)
+            SheetStep(
+                symbol: "safari",
+                title: "Allow the New Device",
+                detail: "Finish on your server\u{2019}s page at \(url.host() ?? "")."
+            )
         case .finishing:
-            ProgressView("Passing on your encryption keys…")
+            SheetStep(title: "Passing On Your Encryption Keys…")
         case .done:
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 64)).foregroundStyle(.green)
-                .accessibilityHidden(true)
-            Text(side == .signingIn ? "You are signed in." : "Your new device is signed in and verified.")
+            SheetStep(
+                symbol: "checkmark.circle.fill",
+                tint: .green,
+                title: side == .signingIn ? "You Are Signed In" : "Your New Device Is Signed In and Verified"
+            )
         }
     }
 
@@ -208,11 +228,12 @@ struct MoreWaysInButtons: View {
     }
 
     @State private var choice: Choice?
+    @Environment(AppActions.self) private var appActions: AppActions?
 
     var body: some View {
-        HStack(spacing: 16) {
-            Button("Sign In with QR Code", systemImage: "qrcode") { choice = .qr }
-            Button("Create an Account", systemImage: "person.badge.plus") { choice = .create }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 20) { buttons }
+            VStack(spacing: 14) { buttons }
         }
         .font(.callout)
         .buttonStyle(.borderless)
@@ -222,6 +243,16 @@ struct MoreWaysInButtons: View {
             case .create: RegistrationSheet()
             }
         }
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        Button("Try the Demo") { appActions?.startDemo() }
+            .help("Look around the app with sample conversations, without an account")
+            .accessibilityIdentifier("demo.enter")
+        Button("Use a QR Code") { choice = .qr }
+            .help("Sign in by scanning a code with a device you are signed in on")
+        Button("Create an Account") { choice = .create }
     }
 }
 

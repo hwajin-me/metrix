@@ -14,6 +14,7 @@
 
 #if os(iOS)
 import PhotosUI
+import UIKit
 #endif
 import RelayInterface
 import SwiftUI
@@ -41,7 +42,9 @@ struct ComposeBar: View {
     var onSendVoice: (VoiceRecorder.Recording) async -> Bool
 
     @Environment(\.errorReporter) private var errorReporter
+    #if os(macOS)
     @State private var pasteHandler = PasteHandler()
+    #endif
     @State private var mentionSuggestionsHeight: CGFloat = 0
     @State private var recorder = VoiceRecorder()
     /// A recording that could not be sent, kept to send again.
@@ -110,6 +113,16 @@ struct ComposeBar: View {
             }
         }
         #if os(iOS)
+        .fullScreenCover(isPresented: $compose.isShowingCamera) {
+            ComposeCamera { result in
+                compose.isShowingCamera = false
+                switch result {
+                case .success(let url): if let url { onAttach([url]) }
+                case .failure(let error):
+                    errorReporter.report(.fileCopyFailed(filename: "Camera", reason: error.localizedDescription))
+                }
+            }.ignoresSafeArea()
+        }
         .photosPicker(
             isPresented: $compose.isShowingPhotoPicker,
             selection: $photoSelection,
@@ -126,6 +139,11 @@ struct ComposeBar: View {
                     }
                 }
                 if !urls.isEmpty { onAttach(urls) }
+                let missing = items.count - urls.count
+                if missing > 0 {
+                    errorReporter.report(.fileCopyFailed(filename: "Photo Library",
+                        reason: "Could not import \(missing) of \(items.count) items. Select the missing items again."))
+                }
             }
         }
         #endif
@@ -144,19 +162,15 @@ struct ComposeBar: View {
             compose.handleDropProviders(providers, errorReporter: errorReporter)
             return true
         }
-        .onAppear {
-            #if os(macOS)
-            pasteHandler.startMonitoring { [weak compose] in compose?.inputView }
-            #else
-            pasteHandler.startMonitoring()
-            #endif
-        }
+        #if os(macOS)
+        .onAppear { pasteHandler.startMonitoring { [weak compose] in compose?.inputView } }
         .onDisappear { pasteHandler.stopMonitoring() }
         .onChange(of: pasteHandler.pastedURLs) { _, urls in
             guard let urls else { return }
             pasteHandler.pastedURLs = nil
             onAttach(urls)
         }
+        #endif
         .onChange(of: compose.mentionQuery) {
             compose.mentionSelectedIndex = 0
         }
@@ -168,6 +182,7 @@ struct ComposeBar: View {
         ComposeBarContent(
             compose: compose,
             mentionSuggestionsHeight: $mentionSuggestionsHeight,
+            onAttach: onAttach,
             onSend: onSend
         ) {
             #if os(iOS)
@@ -351,6 +366,7 @@ struct ComposeBar: View {
 private struct ComposeBarContent<Accessory: View>: View {
     @Bindable var compose: ComposeViewModel
     @Binding var mentionSuggestionsHeight: CGFloat
+    var onAttach: ([URL]) -> Void
     @State private var textViewHeight: CGFloat = MessageTextScale.baseFontSize * 1.2 + 20
     @AppStorage(ConversationGround.FieldDepth.key)
     private var fieldGroundDepth = ConversationGround.FieldDepth.standard
@@ -367,7 +383,8 @@ private struct ComposeBarContent<Accessory: View>: View {
             if let replyMessage = compose.replyingTo {
                 ReplyEditBanner(
                     label: "Replying to \(replyMessage.senderDisplayName ?? replyMessage.senderID)",
-                    systemImage: "arrowshape.turn.up.left"
+                    systemImage: "arrowshape.turn.up.left",
+                    excerpt: String(replyMessage.body.prefix(160))
                 ) {
                     withAnimation(.spring(duration: 0.35, bounce: 0.15)) {
                         compose.cancelReply()
@@ -388,7 +405,7 @@ private struct ComposeBarContent<Accessory: View>: View {
 
             HStack(alignment: .bottom, spacing: 0) {
                 ComposeTextView(
-                    text: $compose.text,
+                    text: Binding(get: { compose.text }, set: { compose.userEditedText($0) }),
                     mentionQuery: $compose.mentionQuery,
                     insertMentionHandler: $compose.insertMentionHandler,
                     insertTextHandler: $compose.insertTextHandler,
@@ -422,6 +439,8 @@ private struct ComposeBarContent<Accessory: View>: View {
                 )
                 #if os(macOS)
                 .onInputReady { [weak compose] in compose?.inputView = $0 }
+                #else
+                .onMediaPaste(onAttach)
                 #endif
                 .frame(height: textViewHeight)
                 // Starting a reply or an edit means typing next.
@@ -598,6 +617,9 @@ private struct ComposeAttachButton: View {
             // A tap opens the menu: a touch screen has no right click to
             // find it by, and the photo library comes first there.
             Menu {
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    Button("Camera", systemImage: "camera") { compose.isShowingCamera = true }
+                }
                 Button("Photo Library", systemImage: "photo.on.rectangle") {
                     compose.isShowingPhotoPicker = true
                 }
@@ -763,3 +785,39 @@ private let previewMembers: [RoomMemberDetails] = [
 private final class VoiceOwner {
     var isGone = false
 }
+
+#if os(iOS)
+private struct ComposeCamera: UIViewControllerRepresentable {
+    let finish: (Result<URL?, Error>) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(finish) }
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.mediaTypes = [UTType.image.identifier, UTType.movie.identifier]
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ picker: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let finish: (Result<URL?, Error>) -> Void
+        init(_ finish: @escaping (Result<URL?, Error>) -> Void) { self.finish = finish }
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { finish(.success(nil)) }
+        func imagePickerController(_ picker: UIImagePickerController,
+                  didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            do {
+                let base = URL.temporaryDirectory.appending(path: UUID().uuidString + "-Camera")
+                if let video = info[.mediaURL] as? URL {
+                    let url = base.appendingPathExtension(video.pathExtension)
+                    try FileManager.default.copyItem(at: video, to: url)
+                    finish(.success(url))
+                } else if let image = info[.originalImage] as? UIImage, let data = image.jpegData(compressionQuality: 0.91) {
+                    let url = base.appendingPathExtension("jpg")
+                    try data.write(to: url, options: .completeFileProtection)
+                    finish(.success(url))
+                } else { finish(.failure(CocoaError(.fileReadCorruptFile))) }
+            } catch { finish(.failure(error)) }
+        }
+    }
+}
+#endif

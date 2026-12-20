@@ -13,13 +13,32 @@
 // limitations under the License.
 
 import MatrixRustSDK
+import RelayInterface
 import Testing
+import Foundation
 
 @testable import RelayKit
 
 /// Pins the sync state machine: what each phase does with each input, and
 /// how long it waits before trying again.
 struct SyncManagerTests {
+    @Test func manySpacesWithOverlappingRooms() {
+        var graph: [String: Set<String>] = [:]
+        for space in 0..<240 {
+            graph["s\(space)"] = Set((0..<100).map { "r\(space * 50 + $0)" })
+        }
+        let start = ContinuousClock.now
+        let index = SpaceListManager.parentIndex(for: graph)
+        let built = ContinuousClock.now
+        #expect(index.count == 12050)
+        #expect(index["r50"] == ["s0", "s1"])
+        #expect(index["r12049"] == ["s239"])
+        graph["s0"] = nil
+        let after = SpaceListManager.parentIndex(for: graph)
+        #expect(after["r0"] == nil && after["r50"] == ["s1"])
+        print("SpaceGraph 240 spaces 24000 memberships index=\(start.duration(to: built))")
+    }
+
     private typealias Phase = SyncManager.LifecyclePhase
     private typealias Input = SyncManager.ConnectivityInput
     private typealias Action = SyncManager.Action
@@ -50,13 +69,13 @@ struct SyncManagerTests {
         #expect(action(.sleeping, .reconnectTimerFired) == .ignore)
     }
 
-    @Test("Offline: the network returning or the timer firing rebuilds; nothing else does")
+    @Test("Offline: returning to the foreground, connectivity or a timer rebuilds")
     func offline() {
         #expect(action(.offline, .networkOnline) == .rebuildAfterOnline)
         #expect(action(.offline, .reconnectTimerFired) == .rebuildAfterOnline)
         #expect(action(.offline, .networkOffline) == .ignore)
         #expect(action(.offline, .sdkState(.running)) == .ignore)
-        #expect(action(.offline, .systemDidWake) == .ignore)
+        #expect(action(.offline, .systemDidWake) == .rebuildAfterOnline)
     }
 
     @Test("Rebuilding: SDK errors are left to the rebuild; the network and sleep still win")
@@ -70,12 +89,13 @@ struct SyncManagerTests {
         #expect(action(.rebuilding, .reconnectTimerFired) == .ignore)
     }
 
-    @Test("Pending restore: only the network coming back retries the restore")
+    @Test("Pending restore retries on reconnect, wake and backoff")
     func pendingRestore() {
         #expect(action(.pendingRestore, .networkOnline) == .retryPendingRestore)
         #expect(action(.pendingRestore, .networkOffline) == .ignore)
         #expect(action(.pendingRestore, .sdkState(.running)) == .ignore)
-        #expect(action(.pendingRestore, .systemDidWake) == .ignore)
+        #expect(action(.pendingRestore, .systemDidWake) == .retryPendingRestore)
+        #expect(action(.pendingRestore, .reconnectTimerFired) == .retryPendingRestore)
     }
 
     @Test("Idle ignores everything")
@@ -93,5 +113,64 @@ struct SyncManagerTests {
         #expect(SyncManager.reconnectWindow(attempt: 6, maxExponent: 6) == 64)
         #expect(SyncManager.reconnectWindow(attempt: 40, maxExponent: 6) == 64)
         #expect(SyncManager.reconnectWindow(attempt: -1, maxExponent: 6) == 1)
+    }
+}
+
+extension SyncManagerTests {
+    @Test func boundedReconnects() {
+        for attempt in 0...100 {
+            let slots = SyncManager.retrySlots(attempt: attempt, pending: false)
+            #expect(slots.lowerBound >= 1 && slots.upperBound <= 64)
+            #expect(SyncManager.retrySlots(attempt: attempt, pending: true).lowerBound >= 2)
+        }
+        #expect(SyncManager.retrySlots(attempt: 30, pending: true) == 32...64)
+    }
+
+    @Test func transientConnectivity() {
+        for code: URLError.Code in [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost, .dnsLookupFailed] {
+            #expect(NetworkErrorClassifier.isOfflineShaped(URLError(code)))
+        }
+        for code: URLError.Code in [.cancelled, .userAuthenticationRequired, .serverCertificateUntrusted, .badURL] {
+            #expect(!NetworkErrorClassifier.isOfflineShaped(URLError(code)))
+        }
+    }
+}
+
+extension SyncManagerTests {
+    @Test func serverAvailability() async {
+        for status in [408, 429, 500, 502, 503, 504] {
+            #expect(!SyncManager.acceptsResponse(status))
+        }
+        for status in [200, 401, 403, 404] {
+            #expect(SyncManager.acceptsResponse(status))
+        }
+        #expect(await !SyncManager.responds(at: "invalid server"))
+    }
+
+    @Test @MainActor func repeatedRetryAndStop() async throws {
+        let monitor = NetworkMonitor()
+        let manager = SyncManager(networkMonitor: monitor, activityLog: ActivityLog())
+        var attempts = 0
+        manager.onPendingOnlineRestore = { attempts += 1 }
+        func waitForAttempt(_ target: Int) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while attempts < target && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(attempts == target)
+        }
+        manager.enterPendingOnlineRestore()
+        for _ in 0..<10 { manager.retryNow() }
+        try await waitForAttempt(1)
+        // The serial consumer handles sleep before the queued retry and
+        // invalidates it. Only the following wake should start a retry.
+        manager.sleep()
+        manager.retryNow()
+        manager.wake()
+        try await waitForAttempt(2)
+        await manager.stop()
+        manager.retryNow()
+        monitor.stop()
+        #expect(manager.syncState == .idle && attempts == 2)
     }
 }

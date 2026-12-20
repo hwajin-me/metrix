@@ -12,32 +12,23 @@ struct HomeDashboardView: View {
     @Binding var selectedRoomId: String?
     @Environment(\.matrixService) private var matrixService
     @Environment(AppActions.self) private var appActions
-
-    private var rooms: [RoomSummary] {
-        let hidden = HiddenRooms.shared.ids(account: matrixService.userId())
-        return matrixService.rooms.filter { !$0.isSpace && !hidden.contains($0.id) }
-    }
+    @State private var feed = RoomFeed<Set<String>, HomeDigest>()
 
     var body: some View {
-        let rooms = rooms
-        let joined = rooms.filter { !$0.isInvited }
-        let invites = rooms.filter(\.isInvited)
-        let unread = joined.filter { !$0.isMuted && ($0.notificationCount > 0 || $0.isMarkedUnread) }
-        let mentions = joined.filter { $0.highlightCount > 0 }
-        let favourites = joined.filter(\.isFavourite)
-        let recent = joined
-            .filter { $0.lastMessageTimestamp != nil }
-            .sorted { ($0.lastMessageTimestamp ?? .distantPast) > ($1.lastMessageTimestamp ?? .distantPast) }
+        let hidden = HiddenRooms.shared.ids(account: matrixService.userId())
+        let isLarge = matrixService.rooms.count > RoomFeedPace.largeList
+        let digest = isLarge ? feed.value(for: hidden) ?? HomeDigest(matrixService.rooms, hidden: hidden)
+            : HomeDigest(matrixService.rooms, hidden: hidden)
 
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                header(unread: unread.count)
+                header(unread: digest.unreadCount)
 
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
-                    HomeTile(title: "Unread", value: unread.count, symbol: "bubble.left.fill", color: .blue)
-                    HomeTile(title: "Mentions", value: mentions.count, symbol: "at", color: .red)
-                    HomeTile(title: "Invitations", value: invites.count, symbol: "envelope.fill", color: .orange)
-                    HomeTile(title: "Conversations", value: joined.count, symbol: "person.2.fill", color: .green)
+                DashboardTiles {
+                    DashboardTile(title: "Unread", value: digest.unreadCount, symbol: "bubble.left.fill", color: .blue)
+                    DashboardTile(title: "Mentions", value: digest.mentionCount, symbol: "at", color: .red)
+                    DashboardTile(title: "Invitations", value: digest.inviteCount, symbol: "envelope.fill", color: .orange)
+                    DashboardTile(title: "Conversations", value: digest.joinedCount, symbol: "person.2.fill", color: .green)
                 }
 
                 GlassEffectContainer(spacing: 12) {
@@ -51,29 +42,31 @@ struct HomeDashboardView: View {
                     .controlSize(.large)
                 }
 
-                if !invites.isEmpty {
-                    HomeSection(title: "Invitations", rooms: Array(invites.prefix(5)), selectedRoomId: $selectedRoomId)
+                if !digest.invites.isEmpty {
+                    DashboardSection(title: "Invitations", rooms: digest.invites, selectedRoomId: $selectedRoomId)
                 }
-                if !mentions.isEmpty {
-                    HomeSection(title: "Mentions", rooms: Array(mentions.prefix(5)), selectedRoomId: $selectedRoomId)
+                if !digest.mentions.isEmpty {
+                    DashboardSection(title: "Mentions", rooms: digest.mentions, selectedRoomId: $selectedRoomId)
                 }
-                if !unread.isEmpty {
-                    HomeSection(
+                if !digest.unread.isEmpty {
+                    DashboardSection(
                         title: "Unread",
-                        rooms: Array(unread.filter { $0.highlightCount == 0 }.prefix(8)),
+                        rooms: digest.unread,
                         selectedRoomId: $selectedRoomId
                     )
                 }
-                if !favourites.isEmpty {
-                    HomeSection(title: "Favourites", rooms: Array(favourites.prefix(6)), selectedRoomId: $selectedRoomId)
-                }
-                HomeSection(title: "Recent", rooms: Array(recent.prefix(8)), selectedRoomId: $selectedRoomId)
+                DashboardSection(title: "Recent", rooms: digest.recent, selectedRoomId: $selectedRoomId)
             }
             .padding(24)
             .frame(maxWidth: 760, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .task(id: HomeFeedKey(service: ObjectIdentifier(matrixService), hidden: hidden, isLarge: isLarge)) {
+            guard isLarge else { return feed.stop() }
+            let service = matrixService
+            feed.follow(hidden) { HomeDigest(service.rooms, hidden: hidden) }
+        }
     }
 
     private func header(unread: Int) -> some View {
@@ -105,102 +98,51 @@ struct HomeDashboardView: View {
     }
 }
 
-/// One figure of the summary.
-private struct HomeTile: View {
-    let title: String
-    let value: Int
-    let symbol: String
-    let color: Color
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Image(systemName: symbol)
-                .font(.headline)
-                .foregroundStyle(.white)
-                .frame(width: 32, height: 32)
-                .background(color.gradient, in: .circle)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(value, format: .number)
-                    .font(.system(.title, design: .rounded, weight: .bold))
-                    .contentTransition(.numericText())
-                Text(title)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .glassEffect(.regular, in: .rect(cornerRadius: 20))
-        .accessibilityElement(children: .combine)
-    }
+private struct HomeFeedKey: Equatable {
+    let service: ObjectIdentifier
+    let hidden: Set<String>
+    let isLarge: Bool
 }
 
-/// A short list of conversations under a heading.
-private struct HomeSection: View {
-    let title: String
-    let rooms: [RoomSummary]
-    @Binding var selectedRoomId: String?
+/// The few conversations Home shows out of all, found in one pass: it is made
+/// again whenever any of them changes.
+struct HomeDigest {
+    private(set) var invites: [RoomSummary] = []
+    private(set) var mentions: [RoomSummary] = []
+    /// Waiting, and not among the mentions.
+    private(set) var unread: [RoomSummary] = []
+    /// The newest first, without what is listed above already.
+    private(set) var recent: [RoomSummary] = []
+    private(set) var inviteCount = 0
+    private(set) var mentionCount = 0
+    private(set) var unreadCount = 0
+    private(set) var joinedCount = 0
 
-    var body: some View {
-        if !rooms.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(title)
-                    .font(.headline)
-                    .padding(.leading, 4)
-                VStack(spacing: 0) {
-                    ForEach(rooms) { room in
-                        Button { selectedRoomId = room.id } label: { HomeRoomRow(room: room) }
-                            .buttonStyle(.plain)
-                        if room.id != rooms.last?.id {
-                            Divider().padding(.leading, 60)
-                        }
-                    }
-                }
-                .background(.fill.quinary, in: .rect(cornerRadius: 16))
+    init(_ rooms: [RoomSummary], hidden: Set<String>) {
+        var newest: [(room: RoomSummary, time: Date)] = []
+        for room in rooms where !room.isSpace && !hidden.contains(room.id) {
+            if room.isInvited {
+                inviteCount += 1
+                if invites.count < 5 { invites.append(room) }
+                continue
             }
+            joinedCount += 1
+            let isMention = room.highlightCount > 0
+            let isMuted = room.isMuted
+            let hasNew = room.notificationCount > 0
+            if isMention {
+                mentionCount += 1
+                if mentions.count < 5 { mentions.append(room) }
+            }
+            if !isMuted, hasNew || room.isMarkedUnread {
+                unreadCount += 1
+                if !isMention, unread.count < 8 { unread.append(room) }
+            }
+            guard !isMention, isMuted || !hasNew, let time = room.lastMessageTimestamp else { continue }
+            if newest.count == 8, let last = newest.last, last.time >= time { continue }
+            newest.insert((room, time), at: newest.firstIndex { $0.time < time } ?? newest.endIndex)
+            if newest.count > 8 { newest.removeLast() }
         }
-    }
-}
-
-private struct HomeRoomRow: View {
-    let room: RoomSummary
-
-    var body: some View {
-        HStack(spacing: 12) {
-            AvatarView(name: room.name, mxcURL: room.avatarURL, size: 36)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(room.name)
-                    .font(.body.weight(.medium))
-                    .lineLimit(1)
-                if room.isInvited {
-                    Text(room.inviterName.map { "Invited by \($0)" } ?? "Invitation")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else if let message = room.lastMessage {
-                    Text(message)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 8)
-            if let date = room.lastMessageTimestamp {
-                Text(date, format: .relative(presentation: .named))
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-            }
-            if room.notificationCount > 0 {
-                Text(room.notificationCount, format: .number)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(room.highlightCount > 0 ? Color.red : Color.accentColor, in: .capsule)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .contentShape(.rect)
+        recent = newest.map(\.room)
     }
 }

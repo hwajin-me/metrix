@@ -30,6 +30,9 @@ final class TimelineInspectorViewModel {
 
     var allMembers: [RoomMemberDetails] = []
     var isLoadingMembers = false
+    private(set) var memberLoadFailed = false
+    private(set) var memberSessionExpired = false
+    private var receivedFullList = false
 
     // MARK: - Notifications
 
@@ -58,15 +61,28 @@ final class TimelineInspectorViewModel {
         matrixService = service
         isLoading = true
         details = await service.roomDetails(roomId: roomId)
-        allMembers = details?.members ?? []
+        if !receivedFullList, let details { allMembers = details.members }
         isLoading = false
     }
 
-    func loadAllMembers() async {
-        guard let matrixService, !isLoadingMembers else { return }
+    func loadAllMembers(service: any MatrixServiceProtocol) async {
+        matrixService = service
+        guard !isLoadingMembers else { return }
         isLoadingMembers = true
-        allMembers = await matrixService.roomMembers(roomId: roomId)
-        isLoadingMembers = false
+        memberLoadFailed = false
+        memberSessionExpired = false
+        defer { isLoadingMembers = false }
+        do {
+            let members = try await service.fetchJoinedMembers(roomId: roomId)
+            try Task.checkCancellation()
+            receivedFullList = true
+            allMembers = members
+        } catch {
+            if !Task.isCancelled {
+                memberLoadFailed = true
+                memberSessionExpired = ErrorReporter.rejectedRefresh(error.localizedDescription)
+            }
+        }
     }
 
     func loadNotificationSettings() async {

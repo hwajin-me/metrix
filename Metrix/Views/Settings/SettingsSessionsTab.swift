@@ -121,12 +121,14 @@ struct SettingsSessionsTab: View {
                 if !others.isEmpty {
                     Section {
                         ForEach(others) { device in
-                            DeviceRow(device: device)
-                                .contextMenu {
-                                    Button("Sign Out…", role: .destructive) {
-                                        pendingSignOut = PendingSignOut(deviceIds: [device.id], name: device.displayName ?? device.id)
-                                    }
-                                }
+                            let signOut = {
+                                pendingSignOut = PendingSignOut(deviceIds: [device.id], name: device.displayName ?? device.id)
+                            }
+                            DeviceRow(device: device, signOut: signOut)
+                                #if os(iOS)
+                                .swipeActions { Button("Sign Out…", role: .destructive, action: signOut) }
+                                #endif
+                                .contextMenu { Button("Sign Out…", role: .destructive, action: signOut) }
                         }
                         Button("Sign Out All Other Sessions…", role: .destructive) {
                             pendingSignOut = PendingSignOut(deviceIds: others.map(\.id), name: nil)
@@ -134,7 +136,7 @@ struct SettingsSessionsTab: View {
                     } header: {
                         Text("Other Sessions")
                     } footer: {
-                        Text("Right-click a session to sign it out. A session you do not recognise should go: it can read what you can.")
+                        Text("Sign out sessions you don\u{2019}t recognize.")
                     }
                 }
             }
@@ -216,29 +218,31 @@ private struct PasswordForSignOutSheet: View {
     @FocusState private var isFieldFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Label("Confirm Your Password", systemImage: "lock")
-                .font(.title3.bold())
-            Text("Your homeserver asks for the account password before signing out a session. Metrix sends it to the server once and does not keep it.")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            SecureField("Password", text: $password)
-                .textFieldStyle(.roundedBorder)
-                .focused($isFieldFocused)
-                .onSubmit(send)
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Sign Out", role: .destructive, action: send)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(password.isEmpty)
+        SheetStack(
+            title: "Confirm Your Password",
+            message: explanation,
+            action: SheetAction(title: "Sign Out", role: .destructive, isDisabled: password.isEmpty, perform: send)
+        ) {
+            VStack(spacing: 16) {
+                #if os(iOS)
+                Text(explanation).foregroundStyle(.secondary)
+                #endif
+                SecureField("Password", text: $password)
+                    .textContentType(.password)
+                    .sheetField()
+                    .focused($isFieldFocused)
+                    .onSubmit(send)
+                Spacer(minLength: 0)
             }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
         }
-        .padding(20)
-        .sheetFrame(width: 420)
+        .sheetFrame(width: 440, height: 230)
         .onAppear { isFieldFocused = true }
     }
+
+    private let explanation: LocalizedStringKey =
+        "Your homeserver asks for the account password before signing out a session. Metrix sends it to the server once and does not keep it."
 
     private func send() {
         guard !password.isEmpty else { return }
@@ -254,6 +258,7 @@ private struct PasswordForSignOutSheet: View {
 private struct DeviceRow: View {
     let device: DeviceInfo
     var isVerified: Bool?
+    var signOut: (() -> Void)?
 
     private var iconName: String {
         if device.isCurrentDevice {
@@ -286,7 +291,7 @@ private struct DeviceRow: View {
                             .foregroundStyle(.green)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
-                            .background(.green.opacity(0.12), in: Capsule())
+                            .background(.green.opacity(0.12), in: .capsule)
                     }
                 }
 
@@ -312,6 +317,14 @@ private struct DeviceRow: View {
                         .foregroundStyle(.tertiary)
                 }
             }
+            #if os(macOS)
+            if let signOut {
+                Spacer(minLength: 0)
+                Button("Sign Out…", action: signOut)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+            }
+            #endif
         }
         .padding(.vertical, 4)
     }

@@ -12,12 +12,12 @@ extension MatrixService {
     private static var markedUnreadGeneration: [String: Int] = [:]
 
     public func setLowPriority(roomId: String, isLowPriority: Bool) async throws {
-        guard let room = room(id: roomId) else { return }
+        guard let room = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         try await room.setIsLowPriority(isLowPriority: isLowPriority, tagOrder: nil)
     }
 
     public func setMarkedUnread(roomId: String, isMarkedUnread: Bool) async throws {
-        guard let room = room(id: roomId) else { return }
+        guard let room = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         // Shown at once; the room info listener confirms it from the server.
         // On failure the old value comes back, unless something newer has
         // already replaced the one set here.

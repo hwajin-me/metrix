@@ -41,6 +41,7 @@ struct MetrixApp: App {
 
     init() {
         MessageBubbleStyle.migrateLegacySettingIfNeeded()
+        InterfaceStyle.migrateAppearance()
         // Staged attachments and decrypted copies a crash left behind.
         MediaFileHelper.removeDecryptedFiles()
 
@@ -66,10 +67,45 @@ struct MetrixApp: App {
         _notifications = State(initialValue: notifications)
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    // Opt-in, in-memory content for UI tests. A normal launch still exercises session restoration.
+    @State private var previewService: PreviewMatrixService? = {
+        guard ProcessInfo.processInfo.arguments.contains("-metrix-ui-fixture") else { return nil }
+        let service = PreviewMatrixService()
+        service.isSessionVerified = false
+        service.rooms.removeAll { $0.isInvited }
+        service.rooms.insert(RoomSummary(id: "!seoul:example.org", name: "서울 디자인 회의",
+            lastMessage: AttributedString("내일 오전 회의"), lastMessageTimestamp: .now), at: 0)
+        return service
+    }()
+    #endif
+
+    private var contentService: any MatrixServiceProtocol {
+        #if DEBUG && targetEnvironment(simulator)
+        if let previewService { return previewService }
+        #endif
+        return matrixService
+    }
+
     var body: some Scene {
         WindowGroup {
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("-metrix-index-scale") {
+                IndexScaleProbe()
+            } else {
+                mainContent
+            }
+            #else
+            mainContent
+            #endif
+        }
+        .commands { MetrixCommands(appActions: appActions) }
+    }
+
+    private var mainContent: some View {
             ContentView()
-                .environment(\.matrixService, matrixService)
+                .respectsReduceMotion()
+                .environment(\.matrixService, contentService)
                 .environment(\.errorReporter, matrixService.errorReporter)
                 .environment(\.activityLog, matrixService.activityLog)
                 .environment(\.audioPlayback, audioPlayback)
@@ -186,8 +222,6 @@ struct MetrixApp: App {
                         for window in scene.windows { window.overrideUserInterfaceStyle = style }
                     }
                 }
-        }
-        .commands { MetrixCommands(appActions: appActions) }
     }
 
     /// The account and device token a pusher is registered for.
@@ -259,3 +293,87 @@ private struct PusherRequest: Equatable {
     let deviceToken: String
     let gatewayURL: String?
 }
+
+#if DEBUG && targetEnvironment(simulator)
+/// Run with scripts/ios-ui/index-scale.sh on a dedicated signed-out simulator.
+private struct IndexScaleProbe: View {
+    @State private var result = "Running"
+    var body: some View {
+        Text(result).accessibilityIdentifier("index.scale")
+            .task { result = await Self.run() ? "Passed" : "Failed" }
+    }
+
+    nonisolated private static func footprint() -> UInt64 {
+        var info = task_vm_info_data_t()
+        var n = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+        let status = withUnsafeMutablePointer(to: &info) { p in
+            p.withMemoryRebound(to: integer_t.self, capacity: Int(n)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n)
+            }
+        }
+        return status == KERN_SUCCESS ? info.phys_footprint : 0
+    }
+
+    @concurrent private static func run() async -> Bool {
+        let path = URL.temporaryDirectory.appending(path: "metrix-scale.txt")
+        var log = ""
+        var start = ContinuousClock.now
+        var cpu = clock()
+        func record(_ stage: String) {
+            let dt = start.duration(to: .now).components
+            let wall = Double(dt.seconds) + Double(dt.attoseconds) / 1e18
+            let used = Double(clock() - cpu) / Double(CLOCKS_PER_SEC)
+            log += "\(stage) wall=\(wall) cpu=\(used) pct=\(100 * used / wall) memory=\(footprint())\n"
+            try? log.write(to: path, atomically: true, encoding: .utf8)
+            start = .now
+            cpu = clock()
+        }
+        var passed = false
+        defer { record(passed ? "PASS" : "FAIL") }
+        let large = ProcessInfo.processInfo.arguments.contains("-million")
+        let count = large ? 1_000_000 : 10_000
+        let index = RoomSearchIndex()
+        var entries: [RoomSearchQuery.Entry] = []
+        entries.reserveCapacity(count)
+        for i in 0..<count {
+            if i.isMultiple(of: 4096), Task.isCancelled { return false }
+            let name = ["서울 개발", "東京 ガイド", "Team", "부산 회의"][i % 4]
+            entries.append(.init(id: "!r\(i)", name: "\(name) \(i)", alias: "#team\(i)", topic: i % 7 == 0 ? "Project Atlas" : nil))
+        }
+        func query(_ text: String) -> RoomSearchQuery { .init(text: text, rooms: entries) }
+        record("source-\(count)")
+        guard await index.search(query("ㅅㅇ")).count == count / 4 else { return false }
+        record("create")
+        let paced = ContinuousClock.now
+        for step in 0..<10 {
+            let i = count - 1 - step
+            guard await index.search(query("#team\(i)")) == [i] else { return false }
+            if !large { try? await Task.sleep(until: paced.advanced(by: .milliseconds((step + 1) * 100)), clock: .continuous) }
+        }
+        record("unique10")
+        entries[count / 2] = .init(id: "!r\(count / 2)", name: "Unique", alias: nil, topic: nil)
+        guard await index.search(query("unique")) == [count / 2], await index.statistics.generated == count + 1 else { return false }
+        record("partial")
+        entries.remove(at: count / 2)
+        guard await index.search(query("unique")).isEmpty, await index.statistics.count == count - 1,
+              await index.statistics.generated == count + 1 else { return false }
+        record("remove")
+        guard await index.rebuild(query("がいど")).count == count / 4 else { return false }
+        record("rebuild")
+        await index.clear()
+        entries.removeAll()
+        guard await index.statistics.count == 0, await index.statistics.cachedQueries == 0 else { return false }
+        record("clear")
+        let total = large ? 10_000_000 : 100_000
+        guard await MessageScaleProbe.matchBatch(start: total - 10_000, count: 10_000, firstPage: true) else { return false }
+        record("newest-30")
+        for offset in stride(from: 0, to: total, by: 10_000) {
+            guard !Task.isCancelled, await MessageScaleProbe.matchBatch(start: total - offset - 10_000, count: 10_000) else { return false }
+            if (offset + 10_000).isMultiple(of: 1_000_000) { record("events-\(offset + 10_000)") }
+        }
+        record("matched-\(total)")
+        passed = true
+        return true
+    }
+}
+#endif

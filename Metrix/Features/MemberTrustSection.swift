@@ -118,58 +118,60 @@ private struct UserVerificationSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 20) {
-                switch viewModel.state {
-                case .idle:
-                    Text(
-                        "You will both see the same emoji. Compare them in person or on a call, not in this chat."
-                    )
-                    Button("Ask \(name) to Verify") { Task { await viewModel.requestVerification() } }
-                        .buttonStyle(.borderedProminent)
-                case .showingEmojis:
-                    Text("Does \(name) see these emoji, in this order?")
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 16) {
-                        ForEach(viewModel.emojis) { emoji in
-                            VStack(spacing: 4) {
-                                Text(emoji.symbol).font(.largeTitle)
-                                Text(emoji.label).font(.caption)
+        SheetStack(
+            title: "Verify \(name)",
+            action: mainAction,
+            cancelTitle: cancelTitle,
+            onCancel: {
+                if isComparing { Task { await viewModel.declineVerification() } } else { dismiss() }
+            }
+        ) {
+            ScrollView {
+                VStack(spacing: 20) {
+                    switch viewModel.state {
+                    case .idle:
+                        SheetStep(
+                            symbol: "person.badge.shield.checkmark.fill",
+                            title: "Compare Emoji",
+                            detail: "You will both see the same emoji. Compare them in person or on a call, not in this chat."
+                        )
+                    case .showingEmojis:
+                        Text("Does \(name) see these emoji, in this order?")
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 16) {
+                            ForEach(viewModel.emojis) { emoji in
+                                VStack(spacing: 4) {
+                                    Text(emoji.symbol).font(.largeTitle)
+                                    Text(emoji.label).font(.caption)
+                                }
+                                .accessibilityElement(children: .combine)
                             }
-                            .accessibilityElement(children: .combine)
                         }
+                    case .verified:
+                        SheetStep(symbol: "checkmark.shield.fill", tint: .green, title: "You verified \(name).")
+                    case .cancelled:
+                        SheetStep(
+                            symbol: "xmark.circle.fill",
+                            tint: .secondary,
+                            title: "Cancelled",
+                            detail: "If the emoji differed, someone may be reading along: talk to \(name) another way."
+                        )
+                    case .failed(let reason):
+                        SheetStep(
+                            symbol: "exclamationmark.triangle.fill",
+                            tint: .red,
+                            title: "Verification Failed",
+                            detail: "\(reason)"
+                        )
+                    default:
+                        SheetStep(title: "Waiting for \(name)…")
                     }
-                    HStack {
-                        Button("They Differ", role: .destructive) {
-                            Task { await viewModel.declineVerification() }
-                        }
-                        Button("They Match") { Task { await viewModel.approveVerification() } }
-                            .buttonStyle(.borderedProminent)
-                    }
-                case .verified:
-                    Image(systemName: "checkmark.shield.fill").font(.system(size: 64)).foregroundStyle(.green)
-                        .accessibilityHidden(true)
-                    Text("You verified \(name).")
-                case .cancelled:
-                    Text(
-                        "Verification was cancelled. If the emoji differed, someone may be reading along: talk to \(name) another way."
-                    )
-                case .failed(let reason):
-                    Text("Verification failed. \(reason)")
-                default:
-                    ProgressView()
-                    Text("Waiting for \(name)…")
+                    Text(userId).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 }
-                Text(userId).font(.caption).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(24)
             }
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding()
-            .navigationTitle("Verify")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(isOver ? "Done" : "Cancel") { dismiss() }
-                }
-            }
+            .scrollBounceBehavior(.basedOnSize)
         }
         .sheetFrame(width: 420, height: 420)
         .onDisappear {
@@ -177,6 +179,21 @@ private struct UserVerificationSheet: View {
             Task { await viewModel.cancelVerification() }
         }
     }
+
+    private var mainAction: SheetAction? {
+        if isOver { return SheetAction(title: "Done") { dismiss() } }
+        if isComparing { return SheetAction(title: "They Match") { Task { await viewModel.approveVerification() } } }
+        if isIdle {
+            return SheetAction(title: "Ask to Verify", role: nil) { Task { await viewModel.requestVerification() } }
+        }
+        return nil
+    }
+
+    private var cancelTitle: LocalizedStringKey? {
+        if isOver { nil } else if isComparing { "They Differ" } else { "Cancel" }
+    }
+
+    private var isComparing: Bool { if case .showingEmojis = viewModel.state { true } else { false } }
 
     private var isIdle: Bool { if case .idle = viewModel.state { true } else { false } }
 

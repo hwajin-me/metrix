@@ -45,6 +45,18 @@ final class ExpandedGroupsState {
     }
 }
 
+/// Hosted table cells outlive the callbacks used to create them.
+@Observable
+final class TimelineHighlight {
+    var eventID: String?
+}
+
+/// Direct-room metadata often arrives after the first visible rows.
+@Observable
+private final class ParticipantLayout {
+    var oneToOne = false
+}
+
 /// Consolidates timeline interaction callbacks into a single environment value,
 /// eliminating prop-drilling of closures through ``TimelineRowView``,
 /// ``MessageView``, ``MessageBubbleContent``, and ``ReplyPreviewBubble``.
@@ -72,9 +84,13 @@ final class TimelineActions: Equatable {
 
     /// A conversation with one other person, who needs no name or picture
     /// beside each bubble, as in Messages.
-    var isOneToOne = false
+    private let participantLayout = ParticipantLayout()
+    var isOneToOne: Bool {
+        get { participantLayout.oneToOne }
+        set { participantLayout.oneToOne = newValue }
+    }
     /// The pictures and videos around a message, to swipe through.
-    var mediaNeighbours: (String) -> MediaNeighbours? = { _ in nil }
+    let mediaNeighbours = MediaNeighbourSource()
     /// Opens the thread rooted at a message. Parameter: the root's event ID.
     var openThread: (String) -> Void = { _ in }
 
@@ -121,8 +137,7 @@ final class TimelineActions: Equatable {
     /// Discards a message that failed to send. Parameter: the message ID.
     var cancelSend: (String) -> Void = { _ in }
 
-    /// Dismisses the highlight animation on the currently highlighted message.
-    var highlightDismissed: () -> Void = {}
+    let highlight = TimelineHighlight()
 
     /// The current user's room-level permissions, used by context menus and
     /// the compose bar to gate actions on power level capabilities.
@@ -130,6 +145,8 @@ final class TimelineActions: Equatable {
 
     /// The Matrix user ID of the signed-in user. Used to determine whether
     /// replied-to messages are outgoing.
+    let readerProfiles = ReaderProfiles()
+    var showReaders: (TimelineMessage) -> Void = { _ in }
     var currentUserID: String?
 
     /// Observable state tracking which collapsed system event groups the user

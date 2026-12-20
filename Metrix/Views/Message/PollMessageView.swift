@@ -69,8 +69,8 @@ struct PollMessageView: View {
                 Spacer(minLength: 12)
                 if message.isOutgoing && !poll.hasEnded {
                     Button("End Poll") { actions.endPoll(message.eventID) }
-                        .font(.caption)
-                        .buttonStyle(.inlineLink)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
                 }
             }
         }
@@ -136,7 +136,7 @@ private struct PollAnswerRow: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(alignment: .leading) {
                 if showsResults {
@@ -146,8 +146,8 @@ private struct PollAnswerRow: View {
                     }
                 }
             }
-            .background(.quaternary.opacity(0.5))
-            .clipShape(.rect(cornerRadius: 8))
+            .background(.fill.quaternary)
+            .clipShape(.rect(cornerRadius: 12))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

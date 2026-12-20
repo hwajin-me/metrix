@@ -334,6 +334,16 @@ struct TimelineHeightMeasurementTests {
         #expect(tall > resolvedA, "A portrait image should yield a taller card than a wide one.")
     }
 
+    @Test func linkCardRespectsNarrowConversationWidth() {
+        let url = URL(string: "https://example.org/card")!
+        LinkPreviewView.cardCache.set(.banner(aspect: 1.0), forKey: url)
+        let card = LinkPreviewView(url: url, isOutgoing: false, messageID: "narrow")
+        let host = NSHostingController(rootView: card)
+        let size = host.sizeThatFits(in: CGSize(width: 170, height: CGFloat.greatestFiniteMagnitude))
+        #expect(size.width <= 170)
+        #expect(size.height < measuredHeight(card, width: 400))
+    }
+
     /// An unavailable link resolves to a hidden (zero-height) card.
     @Test func unavailableLinkCardIsHidden() {
         let url = URL(string: "https://example.com/gone-\(UUID().uuidString)")!
@@ -346,6 +356,16 @@ struct TimelineHeightMeasurementTests {
 
     /// A compact (favicon/globe) card has a fixed, deterministic height distinct
     /// from a hidden card.
+    @Test func readerStripKeepsHeightWithOverflow() {
+        let profiles = ReaderProfiles()
+        func height(_ ids: [String]) -> CGFloat {
+            measuredHeight(SeenByLabel(userIds: ids, profiles: profiles, show: {}), width: 90)
+        }
+        let single = height(["@one:test"])
+        #expect(single >= 24)
+        #expect(single == height(["@one:test", "@two:test", "@three:test", "@four:test"]))
+    }
+
     @Test func compactLinkCardHeightIsFixed() {
         let url = URL(string: "https://example.com/compact-\(UUID().uuidString)")!
         LinkPreviewView.cardCache.set(.compact, forKey: url)

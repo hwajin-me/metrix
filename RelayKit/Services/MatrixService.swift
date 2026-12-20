@@ -96,7 +96,12 @@ public final class MatrixService: MatrixServiceProtocol {
 
     // MARK: - Private State
 
-    var client: ClientProxy?
+    var client: ClientProxy? {
+        didSet {
+            indexRebuildRequested = false
+            if client !== oldValue { typingRequests.removeAll() }
+        }
+    }
     private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var timelineViewModels: [String: TimelineViewModel] = [:]
 
@@ -138,6 +143,7 @@ public final class MatrixService: MatrixServiceProtocol {
         syncManager = SyncManager(networkMonitor: networkMonitor, activityLog: _activityLog)
         networkMonitor.activityLog = _activityLog
         roomListManager.activityLog = _activityLog
+        media.errorReporter = errorReporter
         #if os(iOS)
         storeSuspension.client = { [weak self] in self?.client }
         storeSuspension.stopSync = { [weak self] in self?.syncManager.sleep() }
@@ -239,7 +245,8 @@ public final class MatrixService: MatrixServiceProtocol {
                 metadata: ["userId": userId]
             )
 
-        case .offlineWithSavedSession(let userId, _):
+        case .offlineWithSavedSession(let userId, let server):
+            pendingHomeserver = server
             authState = .loggedIn(userId: userId)
             _activityLog.log(
                 category: .auth, severity: .warning, source: "MatrixService",
@@ -277,24 +284,26 @@ public final class MatrixService: MatrixServiceProtocol {
     /// ``AuthenticationService/restoreSession()`` and, on success, hands
     /// the freshly built ``ClientProxy`` to the sync pipeline.
     private func retryPendingOnlineRestore() async {
+        guard case .loggedIn(let account) = authState else { return }
         let restored = await auth.restoreSession()
-        // Signing out cancels the event loop this runs in.
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, authState == .loggedIn(userId: account) else { return }
+        switch restored {
+        case .offlineWithSavedSession:
+            syncManager.schedulePendingRestoreRetry()
+            return
+        default:
+            pendingHomeserver = nil
+            syncManager.onPendingOnlineRestore = nil
+        }
         switch restored {
         case .restored(let restoredClient, let userId):
             client = restoredClient
             await restoredClient.loadProfile()
-            guard !Task.isCancelled, client === restoredClient else { return }
+            guard !Task.isCancelled, client === restoredClient, authState == .loggedIn(userId: account) else { return }
             authState = .loggedIn(userId: userId)
-            // Tear down the placeholder pending-restore handler before
-            // performSync wires up the real onSyncServiceRestarted hook.
-            syncManager.onPendingOnlineRestore = nil
             await performSync()
 
         case .offlineWithSavedSession:
-            // Still can't reach the homeserver — stay offline. The
-            // network monitor will fire again when connectivity flips,
-            // and SyncManager will call us back.
             break
 
         case .localDataUnreadable(let userId):
@@ -535,6 +544,7 @@ public final class MatrixService: MatrixServiceProtocol {
         await syncManager.stop()
 
         client = nil
+        pendingHomeserver = nil
         verificationController = nil
         isSessionVerified = false
         hasCheckedVerificationState = false
@@ -544,6 +554,7 @@ public final class MatrixService: MatrixServiceProtocol {
         roomListManager.reset()
         spaceListManager.reset()
         media.reset()
+        errorReporter.resetSessionWarning()
         discardTimelines(ids: Array(timelineViewModels.keys))
         cachedNotificationKeywords = []
         // Until the next account's own are loaded, not the last one's: a mute
@@ -556,6 +567,10 @@ public final class MatrixService: MatrixServiceProtocol {
     // MARK: - Sync
 
     public func startSyncIfNeeded() {
+        if syncManager.syncState == .offline {
+            syncManager.retryNow()
+            return
+        }
         guard syncManager.syncState == .idle else { return }
         syncTask = Task { await performSync() }
     }
@@ -575,17 +590,15 @@ public final class MatrixService: MatrixServiceProtocol {
 
             // Wire the auth failure callback so SyncManager can notify us
             // when a rebuild fails due to an expired refresh token (e.g.
-            // after an extended sleep). We report the error so the user
-            // sees an explanation, then log out cleanly so they return to
-            // the login screen.
+            // after an extended sleep). Preserve keys and cached history
+            // until the user explicitly confirms the device reset.
             syncManager.onAuthenticationFailure = { [weak self] in
                 guard let self else { return }
                 self._activityLog.log(
                     category: .auth, severity: .error, source: "MatrixService",
-                    summary: "Session invalidated — logging out"
+                    summary: "Session invalidated — sign-in required"
                 )
                 self.errorReporter.report(.sessionExpired)
-                await self.logout()
             }
 
             // Wire the restart callback so SyncManager can notify us when
@@ -625,6 +638,10 @@ public final class MatrixService: MatrixServiceProtocol {
                 guard self.client === client else { throw CancellationError() }
             }
 
+            // Before the sync, or its first messages would be missed.
+            await client.observeNotifications { [weak self] item, roomId in
+                self?.roomListManager.announce(item, roomId: roomId)
+            }
             try await syncManager.startSync(client: client)
             try checkStillSignedIn()
             _activityLog.log(
@@ -749,6 +766,7 @@ public final class MatrixService: MatrixServiceProtocol {
         spaceListManager.onDescendantsChanged = { [weak self] in
             self?.applySpaceDescendantsToRooms()
         }
+        roomListManager.onPreviewsUpdated = { [weak self] in self?.scheduleRoomCacheWrite() }
         roomListManager.onRoomsRebuilt = { [weak self] in
             self?.applySpaceDescendantsToRooms()
             self?.scheduleRoomCacheWrite()
@@ -757,25 +775,13 @@ public final class MatrixService: MatrixServiceProtocol {
 
     /// Updates each room and space summary's `parentSpaceIds` from the current space descendants map.
     private func applySpaceDescendantsToRooms() {
-        let descendants = spaceListManager.spaceDescendants
-        updateParentSpaceIds(for: roomListManager.rooms, from: descendants)
-        updateParentSpaceIds(for: spaceListManager.spaces, from: descendants)
-    }
-
-    /// Sets `parentSpaceIds` on each summary by scanning the descendants map.
-    private func updateParentSpaceIds(
-        for summaries: [RelayInterface.RoomSummary],
-        from descendants: [String: Set<String>]
-    ) {
-        // Turned around once, rather than searching every space for each room.
-        var parents: [String: Set<String>] = [:]
-        for (spaceId, childIds) in descendants {
-            for childId in childIds { parents[childId, default: []].insert(spaceId) }
-        }
-        for summary in summaries {
-            let newParents = parents[summary.id] ?? []
-            if summary.parentSpaceIds != newParents {
-                summary.parentSpaceIds = newParents
+        let parents = spaceListManager.parentsByRoom
+        for summaries in [roomListManager.rooms, spaceListManager.spaces] {
+            for summary in summaries {
+                let newParents = parents[summary.id] ?? []
+                if summary.parentSpaceIds != newParents {
+                    summary.parentSpaceIds = newParents
+                }
             }
         }
     }
@@ -897,8 +903,10 @@ public final class MatrixService: MatrixServiceProtocol {
         try await client.removeAvatar()
     }
 
+    private var pendingHomeserver: String?
+
     public func homeserverAddress() -> String? {
-        client?.homeserver
+        client?.homeserver ?? pendingHomeserver
     }
 
     public func deviceId() -> String? {
@@ -936,10 +944,25 @@ public final class MatrixService: MatrixServiceProtocol {
     public func prewarmTimelines(roomIds: [String]) async {
         // Leaves a place free, so the room on screen is never the one evicted.
         let free = timelineCacheCapacity - timelineViewModels.count - 1
-        let missing = roomIds.filter { timelineViewModels[$0] == nil }.prefix(max(0, free))
-        for roomId in missing {
-            guard let vm = makeTimelineViewModel(roomId: roomId) as? TimelineViewModel else { continue }
-            await vm.loadTimeline()
+        var seen = Set<String>()
+        let missing = roomIds.filter { seen.insert($0).inserted && timelineViewModels[$0] == nil }
+        let session = client
+        // Keep SDK setup bounded. The selected room opens independently at
+        // user-initiated priority, or joins and promotes its existing task.
+        await withTaskGroup(of: Void.self) { group in
+            var active = 0
+            for roomId in missing.prefix(max(0, free)) {
+                if active == 3 { _ = await group.next(); active -= 1 }
+                guard !Task.isCancelled, session === client, !errorReporter.needsSignIn,
+                      timelineViewModels.count < timelineCacheCapacity - 1 else { break }
+                guard timelineViewModels[roomId] == nil,
+                      let vm = makeTimelineViewModel(roomId: roomId) as? TimelineViewModel else { continue }
+                active += 1
+                group.addTask(priority: .utility) {
+                    guard !Task.isCancelled else { return }
+                    await vm.loadTimeline()
+                }
+            }
         }
     }
     #endif
@@ -1130,9 +1153,30 @@ public final class MatrixService: MatrixServiceProtocol {
         return RoomDirectoryViewModel(client: client, errorReporter: errorReporter)
     }
 
+    private var indexRebuildRequested = false
+
+    public var searchIndexStatus: String {
+        guard client != nil else { return "Offline" }
+        if indexRebuildRequested { return "Rebuild scheduled" }
+        var isDirectory: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: AuthenticationService.searchIndexDirectory.path,
+                                                    isDirectory: &isDirectory)
+        return exists && isDirectory.boolValue && FileManager.default.fileExists(atPath: AuthenticationService.searchIndexStampURL.path)
+            ? "On this device" : "Rebuild pending"
+    }
+
+    public func rebuildSearchIndexOnNextLaunch() {
+        guard client != nil else { return }
+        indexRebuildRequested = AuthenticationService.invalidateSearchIndexStamp()
+        if !indexRebuildRequested { errorReporter.report(.searchFailed("Could not schedule index rebuild.")) }
+    }
+
     public func makeMessageSearchService() -> (any MessageSearchServiceProtocol)? {
         guard let client = currentClient else { return nil }
-        return MessageSearchService(client: client)
+        return MessageSearchService(client: client) { [weak self, weak client] in
+            guard let self, let client, self.client === client else { return [:] }
+            return self.timelineViewModels.mapValues { $0.messages }
+        }
     }
 
     public func makeRoomPreviewViewModel(roomId: String, via: [String]) -> (any RoomPreviewViewModelProtocol)? {
@@ -1265,7 +1309,7 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     public func setFavourite(roomId: String, isFavourite: Bool) async throws {
-        guard let room = room(id: roomId) else { return }
+        guard let room = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         try await room.setIsFavourite(isFavourite: isFavourite, tagOrder: nil)
     }
 
@@ -1277,8 +1321,11 @@ public final class MatrixService: MatrixServiceProtocol {
         // Reading a room ends a mark as unread (MSC2867), as Element and
         // Messages do.
         if let summary = rooms.first(where: { $0.id == roomId }), summary.isMarkedUnread {
-            summary.isMarkedUnread = false
-            try? await room.setUnreadFlag(newValue: false)
+            do {
+                try await setMarkedUnread(roomId: roomId, isMarkedUnread: false)
+            } catch {
+                if !Task.isCancelled { errorReporter.report(.unreadUpdateFailed(error.localizedDescription)) }
+            }
         }
 
         // Optimistically clear unread indicators so the room list updates immediately
@@ -1286,16 +1333,28 @@ public final class MatrixService: MatrixServiceProtocol {
         // The isOptimisticallyCleared flag prevents the room info listener from
         // overwriting these zeros with stale server values before the server processes
         // the read receipt.
-        if let summary = rooms.first(where: { $0.id == roomId }) {
+        let summary = rooms.first(where: { $0.id == roomId })
+        let before = (summary?.notificationCount ?? 0, summary?.highlightCount ?? 0)
+        let started = Date.now
+        if let summary {
             summary.optimisticClearedBaseline = summary.notificationCount
             summary.notificationCount = 0
             summary.highlightCount = 0
             summary.isOptimisticallyCleared = true
-            summary.optimisticClearedAt = .now
+            summary.optimisticClearedAt = started
         }
 
         let receiptType: ReceiptType = sendPublicReceipt ? .read : .readPrivate
-        try? await room.markAsRead(receiptType: receiptType)
+        do {
+            try await room.markAsRead(receiptType: receiptType)
+        } catch {
+            // Do not undo a newer receipt or a fresh notification.
+            guard let summary, summary.optimisticClearedAt == started, summary.isOptimisticallyCleared else { return }
+            summary.notificationCount = max(summary.notificationCount, before.0)
+            summary.highlightCount = max(summary.highlightCount, before.1)
+            summary.isOptimisticallyCleared = false
+            summary.optimisticClearedAt = nil
+        }
     }
 
     public func fullyReadEventId(roomId: String) async -> String? {
@@ -1332,9 +1391,25 @@ public final class MatrixService: MatrixServiceProtocol {
         return result
     }
 
+    // Coalesce a slow request to the most recent intent. Never send a
+    // queued typing update through a different login session.
+    @ObservationIgnored private var typingRequests: [String: Bool] = [:]
+
     public func sendTypingNotice(roomId: String, isTyping: Bool) async {
+        guard let session = client else { return }
+        if typingRequests[roomId] != nil {
+            typingRequests[roomId] = isTyping
+            return
+        }
         guard let room = room(id: roomId) else { return }
-        try? await room.typingNotice(isTyping: isTyping)
+        var active = isTyping
+        while client === session {
+            typingRequests[roomId] = active
+            try? await room.typingNotice(isTyping: active)
+            guard client === session, let latest = typingRequests.removeValue(forKey: roomId),
+                  latest != active else { return }
+            active = latest
+        }
     }
 
     public func forwardMessage(eventId: String, from roomId: String, to targetRoomId: String) async throws {
@@ -1550,13 +1625,17 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     public func roomMembers(roomId: String) async -> [RoomMemberDetails] {
-        guard let room = room(id: roomId) else { return [] }
+        (try? await fetchJoinedMembers(roomId: roomId)) ?? []
+    }
 
+    public func fetchJoinedMembers(roomId: String) async throws -> [RoomMemberDetails] {
+        guard let room = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         var memberDetails: [RoomMemberDetails] = []
-        guard let membersIterator = try? await room.members() else { return [] }
-
-        while let chunk = membersIterator.nextChunk(chunkSize: 500) {
+        let membersIterator = try await room.members()
+        while let chunk = membersIterator.nextChunk(chunkSize: 500), !chunk.isEmpty {
+            try Task.checkCancellation()
             memberDetails.append(contentsOf: chunk.compactMap(Self.mapMember))
+            await Task.yield()
         }
 
         return memberDetails

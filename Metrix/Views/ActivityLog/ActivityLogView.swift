@@ -37,6 +37,7 @@ struct ActivityLogView: View {
     @State private var minimumSeverity: ActivityEvent.Severity = .debug
     @State private var selectedRoomId: String?
     @State private var isAutoScrollEnabled = true
+    @State private var export: ActivityLogExport?
 
     private var filteredEvents: [ActivityEvent] {
         activityLog.events.filter { event in
@@ -84,6 +85,12 @@ struct ActivityLogView: View {
                     .inspectorColumnWidth(min: 220, ideal: 300, max: 400)
             }
             .searchable(text: $searchText, prompt: "Filter events")
+            .fileExporter(
+                isPresented: Binding(get: { export != nil }, set: { if !$0 { export = nil } }),
+                document: export,
+                contentType: .json,
+                defaultFilename: "Metrix Activity Log"
+            ) { _ in }
             .toolbar {
                 toolbarContent
             }
@@ -99,14 +106,54 @@ struct ActivityLogView: View {
 
     private var eventTable: some View {
         ScrollViewReader { proxy in
-            List(filteredEvents, selection: $selectedEventIds) { event in
-                ActivityLogRow(event: event, roomName: event.roomId.flatMap { roomName(for: $0) })
-                    .tag(event.id)
+            Table(filteredEvents, selection: $selectedEventIds) {
+                TableColumn("Time") { event in
+                    Text(event.formattedTimestamp)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                .width(min: 80, ideal: 96, max: 130)
+                TableColumn("Severity") { event in
+                    Label(event.severity.label, systemImage: "circle.fill")
+                        .labelStyle(SeverityLabelStyle(color: Self.color(for: event.severity)))
+                }
+                .width(min: 70, ideal: 86, max: 110)
+                TableColumn("Category") { event in
+                    Label(event.category.label, systemImage: event.category.icon)
+                }
+                .width(min: 90, ideal: 110, max: 160)
+                TableColumn("Event") { event in
+                    Text(event.summary).help(event.summary)
+                }
+                .width(min: 180, ideal: 280)
+                TableColumn("Source") { event in
+                    Text(event.source).foregroundStyle(.secondary)
+                }
+                .width(min: 70, ideal: 100)
+                TableColumn("Room") { event in
+                    Text(event.roomId.map { roomName(for: $0) ?? $0 } ?? "").foregroundStyle(.secondary)
+                }
+                .width(min: 70, ideal: 100)
+            }
+            .alternatingRowBackgrounds(.disabled)
+            .overlay {
+                if activityLog.events.isEmpty {
+                    ContentUnavailableView(
+                        "No Activity Yet",
+                        systemImage: "waveform.path.ecg",
+                        description: Text("What Metrix does in the background is listed here.")
+                    )
+                } else if filteredEvents.isEmpty {
+                    ContentUnavailableView(
+                        "No Matching Events",
+                        systemImage: "line.3.horizontal.decrease",
+                        description: Text("Change the filters or the search.")
+                    )
+                }
             }
             .onCopyCommand {
                 copySelectedEvents()
             }
-            .listStyle(.inset(alternatesRowBackgrounds: true))
             .onChange(of: activityLog.events.count) {
                 if isAutoScrollEnabled, let lastId = filteredEvents.last?.id {
                     proxy.scrollTo(lastId, anchor: .bottom)
@@ -126,7 +173,7 @@ struct ActivityLogView: View {
                 description: Text("Press ⌘C to copy as JSON")
             )
         } else if let event = selectedEvent {
-            List {
+            Form {
                 Section("Event") {
                     LabeledContent("Timestamp", value: event.formattedTimestamp)
                     LabeledContent("Category") {
@@ -134,7 +181,7 @@ struct ActivityLogView: View {
                     }
                     LabeledContent("Severity") {
                         Text(event.severity.label)
-                            .foregroundStyle(ActivityLogRow.color(for: event.severity))
+                            .foregroundStyle(Self.color(for: event.severity))
                     }
                     LabeledContent("Source", value: event.source)
                 }
@@ -177,6 +224,7 @@ struct ActivityLogView: View {
                     }
                 }
             }
+            .formStyle(.grouped)
         } else {
             ContentUnavailableView(
                 "No Selection",
@@ -188,105 +236,80 @@ struct ActivityLogView: View {
 
     // MARK: - Toolbar
 
+    private var isFiltered: Bool {
+        selectedCategories.count != ActivityEvent.Category.allCases.count
+            || minimumSeverity != .debug
+            || selectedRoomId != nil
+    }
+
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        ToolbarItem(placement: .automatic) {
-            Button {
-                isAutoScrollEnabled.toggle()
-            } label: {
-                Label(
-                    isAutoScrollEnabled ? "Auto-scroll On" : "Auto-scroll Off",
-                    systemImage: isAutoScrollEnabled ? "pause.fill" : "play.fill"
-                )
-            }
-            .help(isAutoScrollEnabled ? "Pause message scrolling" : "Resume message scrolling")
+        ToolbarItemGroup {
+            Toggle("Follow", systemImage: "arrow.down.to.line", isOn: $isAutoScrollEnabled)
+                .help(isAutoScrollEnabled ? "Stop following new events" : "Follow new events")
+
+            filterMenu
         }
 
-        ToolbarItem(placement: .automatic) {
-            Menu {
-                Toggle(isOn: Binding(
-                    get: { selectedCategories == Set(ActivityEvent.Category.allCases) },
-                    set: { isOn in
-                        if isOn {
-                            selectedCategories = Set(ActivityEvent.Category.allCases)
-                        } else {
-                            selectedCategories = []
-                        }
-                    }
-                )) {
-                    Text("All")
-                }
+        ToolbarSpacer(.fixed)
 
-                Divider()
-
-                ForEach(ActivityEvent.Category.allCases) { category in
-                    Toggle(isOn: Binding(
-                        get: { selectedCategories.contains(category) },
-                        set: { isOn in
-                            if isOn {
-                                selectedCategories.insert(category)
-                            } else {
-                                selectedCategories.remove(category)
-                            }
-                        }
-                    )) {
-                        Label(category.label, systemImage: category.icon)
-                    }
-                }
-            } label: {
-                Label("Categories", systemImage: "line.3.horizontal.decrease.circle")
-            }
-            .help("Filter by category")
-        }
-
-        ToolbarItem(placement: .automatic) {
-            Picker("Severity", selection: $minimumSeverity) {
-                ForEach(ActivityEvent.Severity.allCases) { severity in
-                    Text(severity.label).tag(severity)
-                }
-            }
-            .help("Minimum severity level")
-        }
-
-        ToolbarItem(placement: .automatic) {
-            Picker("Room", selection: $selectedRoomId) {
-                Text("All Rooms").tag(String?.none)
-                if !availableRoomIds.isEmpty {
-                    Divider()
-                    ForEach(availableRoomIds, id: \.self) { roomId in
-                        Text(roomName(for: roomId) ?? roomId).tag(String?.some(roomId))
-                    }
-                }
-            }
-            .help("Filter by room")
-        }
-
-        ToolbarItem(placement: .automatic) {
+        ToolbarItemGroup {
             Button("Clear", systemImage: "trash", role: .destructive) {
                 activityLog.clear()
                 selectedEventIds = []
             }
+            .disabled(activityLog.events.isEmpty)
             .help("Clear all events")
+
+            Button("Export", systemImage: "square.and.arrow.up", action: exportEvents)
+                .disabled(filteredEvents.isEmpty)
+                .help("Export filtered events as JSON")
+                .keyboardShortcut("s", modifiers: .command)
         }
 
-        ToolbarItem(placement: .automatic) {
-            Button("Export", systemImage: "square.and.arrow.up") {
-                exportEvents()
-            }
-            .disabled(filteredEvents.isEmpty)
-            .help("Export filtered events as JSON")
-            .keyboardShortcut("s", modifiers: .command)
-        }
+        ToolbarSpacer(.fixed)
 
-        ToolbarItem(placement: .automatic) {
-            Button {
-                showingInspector.toggle()
-            } label: {
-                Label("Toggle Inspector", systemImage: "sidebar.trailing")
-            }
-            .help(showingInspector ? "Hide inspector" : "Show inspector")
+        ToolbarItem {
+            Button("Inspector", systemImage: "sidebar.trailing") { showingInspector.toggle() }
+                .help(showingInspector ? "Hide inspector" : "Show inspector")
         }
     }
+
+    private var filterMenu: some View {
+        Menu("Filter", systemImage: "line.3.horizontal.decrease") {
+            Picker("Minimum Severity", selection: $minimumSeverity) {
+                ForEach(ActivityEvent.Severity.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.menu)
+            Picker("Room", selection: $selectedRoomId) {
+                Text("All Rooms").tag(String?.none)
+                ForEach(availableRoomIds, id: \.self) { roomId in
+                    Text(roomName(for: roomId) ?? roomId).tag(String?.some(roomId))
+                }
+            }
+            .pickerStyle(.menu)
+            Section("Categories") {
+                ForEach(ActivityEvent.Category.allCases) { category in
+                    Toggle(category.label, systemImage: category.icon, isOn: Binding(
+                        get: { selectedCategories.contains(category) },
+                        set: { isOn in
+                            if isOn { selectedCategories.insert(category) } else { selectedCategories.remove(category) }
+                        }
+                    ))
+                }
+            }
+            Divider()
+            Button("Show Everything") {
+                selectedCategories = Set(ActivityEvent.Category.allCases)
+                minimumSeverity = .debug
+                selectedRoomId = nil
+            }
+            .disabled(!isFiltered)
+        }
+        .tint(isFiltered ? .accentColor : nil)
+        .help("Filter events")
+    }
+
     // MARK: - Export
 
     /// Encodes the selected events as JSON and places them on the pasteboard.
@@ -308,68 +331,14 @@ struct ActivityLogView: View {
         return items
     }
 
-    /// Encodes the currently filtered events as JSON and presents a save panel.
+    /// Encodes the currently filtered events as JSON and asks where to save them.
     private func exportEvents() {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
 
         guard let data = try? encoder.encode(filteredEvents) else { return }
-
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "relay-activity-log.json"
-        panel.allowedContentTypes = [.json]
-        panel.canCreateDirectories = true
-
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        try? data.write(to: url)
-    }
-}
-
-// MARK: - Row View
-
-/// A single row in the activity log event table.
-private struct ActivityLogRow: View {
-    let event: ActivityEvent
-    var roomName: String?
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Text(event.formattedTimestamp)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .frame(width: 90, alignment: .leading)
-
-            Image(systemName: event.category.icon)
-                .foregroundStyle(severityColor)
-                .frame(width: 16)
-
-            Circle()
-                .fill(severityColor)
-                .frame(width: 8, height: 8)
-
-            Text(event.source)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(width: 120, alignment: .leading)
-                .lineLimit(1)
-
-            Text(event.summary)
-                .font(.callout)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            if event.roomId != nil {
-                Text(roomName ?? event.roomId!)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: 160, alignment: .trailing)
-            }
-        }
-        .padding(.vertical, 1)
+        export = ActivityLogExport(data: data)
     }
 
     static func color(for severity: ActivityEvent.Severity) -> Color {
@@ -380,9 +349,35 @@ private struct ActivityLogRow: View {
         case .error: .red
         }
     }
+}
 
-    private var severityColor: Color {
-        Self.color(for: event.severity)
+/// The log as the JSON file it is exported to.
+private struct ActivityLogExport: FileDocument {
+    static let readableContentTypes: [UTType] = [.json]
+    let data: Data
+
+    init(data: Data) { self.data = data }
+
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+/// A dot in the colour of the severity before its name.
+private struct SeverityLabelStyle: LabelStyle {
+    let color: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) {
+            configuration.icon
+                .font(.system(size: 7))
+                .foregroundStyle(color)
+            configuration.title
+        }
     }
 }
 

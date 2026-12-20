@@ -71,12 +71,10 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
         self.errorReporter = errorReporter
     }
 
-    deinit {
-        MainActor.assumeIsolated {
-            entriesTask?.cancel()
-            paginationTask?.cancel()
-            paginationHandle?.cancel()
-        }
+    isolated deinit {
+        entriesTask?.cancel()
+        paginationTask?.cancel()
+        paginationHandle?.cancel()
     }
 
     func load() async {

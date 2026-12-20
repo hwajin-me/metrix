@@ -34,7 +34,65 @@ final class ComposeViewModel {
     // MARK: - Draft State
 
     /// The current draft message text (plain text with user IDs for pills).
-    var text = ""
+    @ObservationIgnored private var draftRevision: UInt = 0
+    var text = "" {
+        didSet {
+            draftRevision &+= 1
+            if text.isEmpty { restoredPrefix = "" }
+            if isUserTyping && !text.contains(where: { !$0.isWhitespace }) {
+                stopTyping()
+            }
+        }
+    }
+
+    // Draft restoration and edit previews assign text without announcing activity.
+    private(set) var isUserTyping = false
+
+    @ObservationIgnored private var typingSink: ((Bool) -> Void)?
+    @ObservationIgnored private var lastKeystroke = ContinuousClock.now
+    @ObservationIgnored private var lastNotice = ContinuousClock.now
+    @ObservationIgnored private var typingTimer: Task<Void, Never>?
+
+    func setTypingSink(_ sink: ((Bool) -> Void)?) {
+        stopTyping()
+        typingSink = sink
+    }
+
+    func userEditedText(_ value: String) {
+        guard text != value else { return }
+        text = value
+        guard value.contains(where: { !$0.isWhitespace }) else { return }
+        let now = ContinuousClock.now
+        lastKeystroke = now
+        if !isUserTyping {
+            isUserTyping = true
+            lastNotice = now
+            typingSink?(true)
+            // One sleeper per burst, not a new task for each keystroke.
+            typingTimer = Task { [weak self] in
+                while let deadline = self?.lastKeystroke.advanced(by: .seconds(3)) {
+                    do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                    guard !Task.isCancelled, let self else { return }
+                    if self.lastKeystroke.advanced(by: .seconds(3)) <= .now {
+                        self.stopTyping()
+                        return
+                    }
+                }
+            }
+        } else if lastNotice.duration(to: now) >= .seconds(1) {
+            // The Rust SDK decides when the server's typing lease needs renewal.
+            lastNotice = now
+            typingSink?(true)
+        }
+    }
+
+    func stopTyping() {
+        guard isUserTyping else { return }
+        typingTimer?.cancel()
+        typingTimer = nil
+        isUserTyping = false
+        typingSink?(false)
+    }
 
     /// The message being replied to, if any.
     var replyingTo: TimelineMessage?
@@ -66,6 +124,7 @@ final class ComposeViewModel {
 
     /// Whether the photo library picker is shown (iOS).
     var isShowingPhotoPicker = false
+    var isShowingCamera = false
 
     /// Whether the poll composer sheet is up.
     var isShowingPollComposer = false
@@ -213,6 +272,31 @@ final class ComposeViewModel {
     /// after that may come back.
     @ObservationIgnored private var isDiscarded = false
 
+    // Serialize submissions per draft (room or thread), never across rooms.
+    // Draft storage has its own ordering so a slow upload cannot erase newer text.
+    @ObservationIgnored private var lastSend: Task<Void, Never>?
+    @ObservationIgnored private var lastSave: Task<Void, Never>?
+
+    private func enqueueSend(_ operation: @escaping @MainActor () async -> Void) {
+        let previous = lastSend
+        lastSend = Task {
+            await previous?.value
+            await operation()
+        }
+    }
+
+    private func save(_ value: String, roomId: String, service: any MatrixServiceProtocol) {
+        let previous = lastSave
+        lastSave = Task {
+            await previous?.value
+            guard !isDiscarded else { return }
+            await service.saveDraft(roomId: roomId, text: value)
+        }
+    }
+
+    @ObservationIgnored private var restoredPrefix = ""
+    @ObservationIgnored private var restoredFileIDs = Set<UUID>()
+
     /// Puts a failed message back in the field, before anything typed since.
     func restore(_ unsent: UnsentText) {
         guard !isDiscarded else { return }
@@ -227,7 +311,17 @@ final class ComposeViewModel {
             return
         }
         if !unsent.text.isEmpty {
-            text = text.isEmpty ? unsent.text : unsent.text + "\n" + text
+            // Several submissions can fail while the next draft is being
+            // typed. Preserve their FIFO order without dropping edits.
+            let prior = restoredPrefix
+            if !prior.isEmpty, text == prior || text.hasPrefix(prior + "\n") {
+                let suffix = String(text.dropFirst(prior.count))
+                restoredPrefix = prior + "\n" + unsent.text
+                text = restoredPrefix + suffix
+            } else {
+                restoredPrefix = unsent.text
+                text = text.isEmpty ? unsent.text : unsent.text + "\n" + text
+            }
             mentions = unsent.mentions + mentions
         }
         if replyingTo == nil { replyingTo = unsent.replyingTo }
@@ -241,9 +335,10 @@ final class ComposeViewModel {
             return
         }
         // One the system has cleaned up meanwhile cannot be sent again.
-        attachments.insert(
-            contentsOf: unsent.filter { FileManager.default.fileExists(atPath: $0.url.path) }, at: 0
-        )
+        let files = unsent.filter { FileManager.default.fileExists(atPath: $0.url.path) }
+        let insertion = attachments.prefix { restoredFileIDs.contains($0.id) }.count
+        attachments.insert(contentsOf: files, at: insertion)
+        restoredFileIDs.formUnion(files.map(\.id))
     }
 
     /// Brings back what waited for the compose bar: the draft first, then the
@@ -269,7 +364,6 @@ final class ComposeViewModel {
     ///   - viewModel: The timeline view model to send through.
     ///   - matrixService: The Matrix service for typing notices.
     ///   - roomId: The room to send in.
-    ///   - sendTypingNotifications: Whether typing notices are enabled.
     ///   - keepsRoomDraft: Whether this is the room's own compose bar, whose
     ///     text the SDK keeps as the room's draft. A thread's is not.
     ///   - onScrollToBottom: Called when a new message is sent (not an edit).
@@ -277,13 +371,12 @@ final class ComposeViewModel {
         using viewModel: any TimelineViewModelProtocol,
         matrixService: any MatrixServiceProtocol,
         roomId: String,
-        sendTypingNotifications: Bool,
         keepsRoomDraft: Bool = true,
         onScrollToBottom: (() -> Void)? = nil
     ) {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = attachments
-        guard !trimmedText.isEmpty || !pendingAttachments.isEmpty else { return }
+        guard !isDiscarded, !trimmedText.isEmpty || !pendingAttachments.isEmpty else { return }
 
         // Filter out stale mentions whose pills were deleted from the text
         // view, and deduplicate user IDs for the m.mentions event field.
@@ -297,14 +390,12 @@ final class ComposeViewModel {
         if let editing = editingMessage {
             let editId = editing.eventID
             cancelEdit()
-            Task {
-                if sendTypingNotifications {
-                    await matrixService.sendTypingNotice(roomId: roomId, isTyping: false)
-                }
+            enqueueSend { [self] in
+                guard !isDiscarded else { return }
                 let isSent = await viewModel.edit(
                     messageId: editId, newText: messageText, mentionedUserIds: mentionedUserIds
                 )
-                if !isSent {
+                if !isSent, !isDiscarded {
                     heldEdits.append((editing, unsent))
                     restoreHeld()
                 }
@@ -317,16 +408,12 @@ final class ComposeViewModel {
         mentions = []
         replyingTo = nil
         attachments = []
+        restoredFileIDs.removeAll()
         onScrollToBottom?()
-        Task {
-            // Before sending: a large file takes a while, and by then the
-            // room may hold the draft of the next message.
-            if keepsRoomDraft {
-                await matrixService.saveDraft(roomId: roomId, text: "")
-            }
-            if sendTypingNotifications {
-                await matrixService.sendTypingNotice(roomId: roomId, isTyping: false)
-            }
+        if keepsRoomDraft { save("", roomId: roomId, service: matrixService) }
+        // A typing notice is never a prerequisite for submitting a message.
+        enqueueSend { [self] in
+            guard !isDiscarded else { restore(pendingAttachments); return }
             if !messageText.isEmpty {
                 let isSent = await viewModel.send(
                     text: messageText, inReplyTo: replyEventId, mentionedUserIds: mentionedUserIds
@@ -343,6 +430,7 @@ final class ComposeViewModel {
             }
             var failed: [StagedAttachment] = []
             for attachment in pendingAttachments {
+                guard !isDiscarded else { failed.append(attachment); continue }
                 let caption = attachment.caption.trimmingCharacters(in: .whitespacesAndNewlines)
                 let isSent = await viewModel.sendAttachment(
                     url: attachment.url, caption: caption.isEmpty ? nil : caption,
@@ -354,6 +442,7 @@ final class ComposeViewModel {
                 restore(UnsentText(text: "", mentions: [], replyingTo: unsent.replyingTo))
                 restore(failed)
             }
+            guard !isDiscarded else { return }
             if !messageText.isEmpty || failed.count < pendingAttachments.count {
                 matrixService.donateOutgoingInteraction(roomId: roomId)
             }
@@ -606,23 +695,25 @@ final class ComposeViewModel {
     func restoreDraftIfNeeded(roomId: String, matrixService: any MatrixServiceProtocol) async {
         guard !didRestoreDraft else { return }
         didRestoreDraft = true
+        let revision = draftRevision
         guard text.isEmpty, attachments.isEmpty,
               let draft = await matrixService.loadDraft(roomId: roomId), !draft.isEmpty else { return }
         // Typed or attached meanwhile: that is the newer draft.
-        guard text.isEmpty, attachments.isEmpty, editingMessage == nil else { return }
+        guard revision == draftRevision, !isDiscarded, !Task.isCancelled, text.isEmpty, attachments.isEmpty, editingMessage == nil else { return }
         text = draft
     }
 
     /// Writes the current text to the SDK's draft for the room, or clears it.
     func persistDraft(roomId: String, matrixService: any MatrixServiceProtocol) {
         let draft = editingMessage == nil ? text : ""
-        Task { await matrixService.saveDraft(roomId: roomId, text: draft) }
+        save(draft, roomId: roomId, service: matrixService)
     }
 
     /// Drops a staged attachment, and the temporary copy made for it.
     func removeAttachment(id: UUID) {
         guard let index = attachments.firstIndex(where: { $0.id == id }) else { return }
         let removed = attachments.remove(at: index)
+        restoredFileIDs.remove(id)
         try? FileManager.default.removeItem(at: removed.url)
         restoreHeld()
     }
@@ -630,6 +721,7 @@ final class ComposeViewModel {
     /// Drops every staged attachment and its temporary copy, for good: a send
     /// still under way brings nothing back.
     func discardAttachments() {
+        setTypingSink(nil)
         isDiscarded = true
         for attachment in attachments {
             try? FileManager.default.removeItem(at: attachment.url)

@@ -21,6 +21,7 @@ import RelayInterface
 /// Built once per body evaluation by ``MessageRowBuilder/buildRows(for:hasReachedStart:)``
 /// so the `ForEach` body doesn't need index-based lookups.
 struct MessageGroupInfo: Equatable, Sendable {
+    var readerPreview: [String] = []
     var isFirst = false
     var showDateHeader = false
     var showGroupSpacer = false
@@ -34,6 +35,7 @@ struct MessageGroupInfo: Equatable, Sendable {
 
     nonisolated static func == (lhs: MessageGroupInfo, rhs: MessageGroupInfo) -> Bool {
         lhs.isFirst == rhs.isFirst
+            && lhs.readerPreview == rhs.readerPreview
             && lhs.showDateHeader == rhs.showDateHeader
             && lhs.showGroupSpacer == rhs.showGroupSpacer
             && lhs.isLastInGroup == rhs.isLastInGroup
@@ -49,7 +51,7 @@ struct MessageGroupInfo: Equatable, Sendable {
 /// dictionary or messages array in each row's closure.
 struct MessageRow: Identifiable, Equatable {
     let message: TimelineMessage
-    let info: MessageGroupInfo
+    var info: MessageGroupInfo
     let isPaginationTrigger: Bool
 
     /// When non-nil, this row represents a collapsed group of consecutive
@@ -65,12 +67,70 @@ struct MessageRow: Identifiable, Equatable {
     }
 
     var id: String { message.id }
+    var newestEventID: String { collapsedSystemEvents?.last?.eventID ?? message.eventID }
+
+    /// Whether the row may need another height than `other` did: anything but
+    /// who sent it looking different, or who has read it.
+    nonisolated func mayDifferInHeight(from other: MessageRow) -> Bool {
+        func layout(_ row: MessageRow) -> (TimelineMessage, MessageGroupInfo) {
+            var message = row.message
+            message.senderAvatarURL = nil
+            message.readByUserIds = []
+            var info = row.info
+            info.readerPreview = info.readerPreview.isEmpty ? [] : [""]
+            return (message, info)
+        }
+        return self != other
+            && (layout(self) != layout(other) || collapsedSystemEvents != other.collapsedSystemEvents)
+    }
 
     nonisolated static func == (lhs: MessageRow, rhs: MessageRow) -> Bool {
         lhs.message == rhs.message
             && lhs.info == rhs.info
             && lhs.isPaginationTrigger == rhs.isPaginationTrigger
             && lhs.collapsedSystemEvents == rhs.collapsedSystemEvents
+    }
+}
+
+/// Reuse TimelineRowCache's array. The tables need display order and
+/// constant-time ID lookup, not a second allocation of every MessageRow.
+nonisolated struct TimelineRowOrder: RandomAccessCollection {
+    let source: [MessageRow]
+    private(set) var ids: [String] = []
+    private var positions: [String: Int] = [:]
+    private var offsets: [Int] = []
+    private let newestFirst: Bool
+
+    @MainActor init(_ source: [MessageRow] = [], newestFirst: Bool = false) {
+        self.source = source
+        self.newestFirst = newestFirst
+        positions.reserveCapacity(source.count)
+        ids.reserveCapacity(source.count)
+        offsets.reserveCapacity(source.count)
+        for offset in source.indices {
+            let id = source[offset].id
+            if let position = positions[id] {
+                // Keep the latest value at the first displayed position.
+                offsets[position] = offset
+            } else {
+                positions[id] = ids.count
+                ids.append(id)
+                offsets.append(offset)
+            }
+        }
+        // Resolve duplicates before reversing so both platforms keep an
+        // edited message in its original chronological position.
+        if newestFirst { ids.reverse() }
+    }
+
+    var startIndex: Int { 0 }
+    var endIndex: Int { offsets.count }
+    subscript(position: Int) -> MessageRow {
+        source[offsets[newestFirst ? offsets.count - 1 - position : position]]
+    }
+    subscript(id: String) -> MessageRow? { positions[id].map { source[offsets[$0]] } }
+    func index(for id: String) -> Int? {
+        positions[id].map { newestFirst ? offsets.count - 1 - $0 : $0 }
     }
 }
 
@@ -92,17 +152,23 @@ enum MessageRowBuilder {
     /// runs so that each collapsed group stays within a single date section.
     static func buildRows(
         for messages: [TimelineMessage],
-        hasReachedStart: Bool
+        hasReachedStart: Bool,
+        receiptSource: [TimelineMessage]? = nil,
+        readerFilter: ReaderFilter = .init()
     ) -> [MessageRow] {
         guard !messages.isEmpty else { return [] }
         let calendar = Calendar.current
         var result = [MessageRow]()
         result.reserveCapacity(messages.count)
+        let readers = MessageReaders.previews(in: messages, receiptSource: receiptSource, filter: readerFilter)
+        var systemRun = 0
+        var needsCollapse = false
 
         for index in messages.indices {
             let message = messages[index]
             var info = MessageGroupInfo()
 
+            info.readerPreview = readers[index]
             info.isFirst = index == 0
 
             // Date header
@@ -116,43 +182,21 @@ enum MessageRowBuilder {
                 )
             }
 
-            // Group spacer (between different sender groups, excluding system events)
-            if index > 0 && !messages[index - 1].isSystemEvent && !message.isSystemEvent
-                && messages[index - 1].senderID != message.senderID
-                && !info.showDateHeader {
-                info.showGroupSpacer = true
-            }
-
-            // Last in group
-            if index < messages.count - 1 {
-                let next = messages[index + 1]
-                if message.isSystemEvent || next.isSystemEvent {
-                    info.isLastInGroup = true
-                } else {
-                    let nextHasDateHeader: Bool
-                    if index + 1 == 0 {
-                        nextHasDateHeader = true
-                    } else {
-                        nextHasDateHeader = !calendar.isDate(
-                            next.timestamp,
-                            equalTo: message.timestamp,
-                            toGranularity: .hour
-                        )
-                    }
-                    info.isLastInGroup = next.senderID != message.senderID || nextHasDateHeader
-                }
+            // Classify each boundary once, using the same local hour on
+            // both sides. The last row keeps the default end-of-run flag.
+            let system = message.isSystemEvent
+            systemRun = system ? systemRun + 1 : 0
+            if systemRun == systemEventCollapseThreshold { needsCollapse = true }
+            if index > 0 {
+                let previous = messages[index - 1]
+                let previousSystem = previous.isSystemEvent
+                let changedSender = previous.senderID != message.senderID
+                let boundary = system || previousSystem || changedSender || info.showDateHeader
+                result[index - 1].info.isLastInGroup = boundary
+                info.showGroupSpacer = !system && !previousSystem && changedSender && !info.showDateHeader
+                info.showSenderName = !message.isOutgoing && !system && boundary
             } else {
-                info.isLastInGroup = true
-            }
-
-            // Show sender name
-            if !message.isOutgoing && !message.isSystemEvent {
-                if index == 0 || info.showDateHeader {
-                    info.showSenderName = true
-                } else {
-                    let prev = messages[index - 1]
-                    info.showSenderName = prev.isSystemEvent || prev.senderID != message.senderID
-                }
+                info.showSenderName = !message.isOutgoing && !system
             }
 
             // Reply adjacency: skip the reply preview bubble when the
@@ -168,7 +212,7 @@ enum MessageRowBuilder {
             ))
         }
 
-        return collapseSystemEventRuns(in: result)
+        return needsCollapse ? collapseSystemEventRuns(in: result) : result
     }
 
     /// Scans the row array for consecutive runs of system events and replaces
@@ -213,5 +257,138 @@ enum MessageRowBuilder {
         }
 
         return collapsed
+    }
+}
+
+
+// Receipts move forward. Keep at most five distinct IDs per stream while
+// walking backwards: three faces, one overflow indicator and a possible author.
+enum MessageReaders {
+    // A receipt changes the preview for a whole range of messages. Reuse
+    // the same array storage throughout that range, including author exclusions.
+    private struct Stream {
+        var ids: [String] = []
+        var faces: [String] = []
+        var excluding: [String: [String]] = [:]
+
+        mutating func add(_ readers: [String], filter: ReaderFilter) {
+            guard ids.count < 5 else { return }
+            let oldCount = ids.count
+            for id in readers where !ids.contains(id) && filter.includes(id) {
+                ids.append(id)
+                if ids.count == 5 { break }
+            }
+            guard oldCount != ids.count else { return }
+            faces = Array(ids.prefix(4))
+            for author in faces { excluding[author] = ids.filter { $0 != author } }
+        }
+    }
+
+    /// Visible messages are an ordered subsequence of the unfiltered source.
+    /// Hidden events may still carry the only receipt for an earlier message.
+    static func previews(in messages: [TimelineMessage], receiptSource: [TimelineMessage]? = nil,
+                         filter: ReaderFilter = .init()) -> [[String]] {
+        let source = receiptSource ?? messages
+        var result = [[String]](repeating: [], count: messages.count)
+        var main = Stream()
+        var threads: [String: Stream] = [:]
+        var remaining = messages.count
+        let filtered = source.count != messages.count
+        for message in source.reversed() {
+            guard remaining > 0 else { break }
+            let visible = !filtered || message.id == messages[remaining - 1].id
+            if visible { remaining -= 1 }
+            guard message.eventID.hasPrefix("$") else { continue }
+            if let root = message.threadRootEventID {
+                if !message.readByUserIds.isEmpty { threads[root, default: Stream()].add(message.readByUserIds, filter: filter) }
+                if visible, !message.isSystemEvent, let stream = threads[root] {
+                    result[remaining] = stream.excluding[message.senderID] ?? stream.faces
+                }
+            } else {
+                if !message.readByUserIds.isEmpty { main.add(message.readByUserIds, filter: filter) }
+                if visible, !main.faces.isEmpty, !message.isSystemEvent {
+                    result[remaining] = main.excluding[message.senderID] ?? main.faces
+                }
+            }
+        }
+        return result
+    }
+
+    static func all(for target: TimelineMessage, in messages: [TimelineMessage], filter: ReaderFilter = .init()) -> [String] {
+        guard target.eventID.hasPrefix("$") else { return [] }
+        var seen: Set<String> = [target.senderID]
+        var ids: [String] = []
+        for message in messages.reversed() {
+            if message.threadRootEventID == target.threadRootEventID && message.eventID.hasPrefix("$") {
+                for id in message.readByUserIds where seen.insert(id).inserted && filter.includes(id) { ids.append(id) }
+            }
+            if message.id == target.id { return ids }
+        }
+        return []
+    }
+}
+
+/// One cache per SwiftUI timeline identity. Constructing the parent view
+/// again must not walk the history or briefly expose hidden system events.
+@MainActor
+final class TimelineRowCache {
+    struct Key: Equatable {
+        let version: UInt
+        let reachedStart: Bool
+        let membership: Bool
+        let state: Bool
+        var readerFilter = ReaderFilter()
+    }
+
+    struct Snapshot {
+        let rows: [MessageRow]
+        let membershipCount: Int
+    }
+
+    private var entry: (Key, Snapshot)?
+
+    func snapshot(_ key: Key, messages: @autoclosure () -> [TimelineMessage]) -> Snapshot {
+        if let entry, entry.0 == key { return entry.1 }
+        let source = messages()
+        let visible: [TimelineMessage]
+        if key.membership && key.state {
+            visible = source
+        } else {
+            visible = source.filter {
+                switch $0.kind {
+                case .membership, .profileChange: key.membership
+                case .stateEvent: key.state
+                default: true
+                }
+            }
+        }
+        let snapshot = Snapshot(
+            rows: MessageRowBuilder.buildRows(for: visible, hasReachedStart: key.reachedStart, receiptSource: source,
+                                              readerFilter: key.readerFilter),
+            membershipCount: source.lazy.filter { $0.kind == .membership }.count
+        )
+        entry = (key, snapshot)
+        return snapshot
+    }
+}
+
+/// Presentation only. Never turn delivery, a bot notice or an implicit
+/// receipt into a read receipt from a different Matrix account.
+nonisolated struct ReaderFilter: Equatable, Sendable {
+    static let bridgeKey = "readers.hideBridgeBots"
+    static let customKey = "readers.hiddenIDs"
+    static let known: Set<String> = ["imessagebot", "kakaotalkbot", "kakaobot"]
+    let hideBridges: Bool
+    let hidden: Set<String>
+
+    init(hideBridges: Bool = true, custom: String = "") {
+        self.hideBridges = hideBridges
+        hidden = Set(custom.split(whereSeparator: \.isWhitespace).map(String.init))
+    }
+
+    func includes(_ id: String) -> Bool {
+        guard !hidden.contains(id) else { return false }
+        guard hideBridges, id.first == "@", let colon = id.firstIndex(of: ":") else { return true }
+        return !Self.known.contains(id[id.index(after: id.startIndex)..<colon].lowercased())
     }
 }

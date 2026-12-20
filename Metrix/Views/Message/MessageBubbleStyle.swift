@@ -21,6 +21,7 @@ import Foundation
 enum MessageBubbleStyle: String, CaseIterable, Identifiable {
     /// Incoming messages on a neutral fill, outgoing on the accent colour.
     case grey
+    case glass
     /// Every message on a fill derived from its sender, so a busy room is
     /// readable by colour before it is read by name.
     case colored
@@ -34,6 +35,7 @@ enum MessageBubbleStyle: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .grey: "Grey"
+        case .glass: "Glass"
         case .colored: "Colored"
         case .none: "None"
         }
@@ -42,7 +44,7 @@ enum MessageBubbleStyle: String, CaseIterable, Identifiable {
     /// Whether messages get a filled, rounded background.
     ///
     /// Everything else about a message — padding, alignment, the rounding on
-    /// an image — stays the same in all three, so this is the only question
+    /// an image — stays the same in all styles, so this is the only question
     /// the renderer has to ask.
     var drawsBubble: Bool { self != .none }
 
@@ -70,4 +72,18 @@ enum MessageBubbleStyle: String, CaseIterable, Identifiable {
         let wasColored = defaults.bool(forKey: legacyKey)
         defaults.set((wasColored ? MessageBubbleStyle.colored : .grey).rawValue, forKey: key)
     }
+}
+
+enum BubbleSize: String, CaseIterable {
+    case compact = "Compact", regular = "Regular", large = "Large"
+    static let key = "appearance.bubbleSize"
+    var horizontal: CGFloat { switch self { case .compact: 10; case .regular: 12; case .large: 15 } }
+    var vertical: CGFloat { switch self { case .compact: 5; case .regular: 7; case .large: 10 } }
+    var radius: CGFloat { switch self { case .compact: 14; case .regular: 17; case .large: 21 } }
+}
+
+enum BubbleSpacing: String, CaseIterable {
+    case tight = "Tight", regular = "Regular", roomy = "Roomy"
+    static let key = "appearance.bubbleSpacing"
+    var gap: CGFloat { switch self { case .tight: 2; case .regular: 4; case .roomy: 9 } }
 }

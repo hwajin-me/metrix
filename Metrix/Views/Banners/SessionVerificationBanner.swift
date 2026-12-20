@@ -15,16 +15,13 @@
 import RelayInterface
 import SwiftUI
 
-/// A compact banner shown at the bottom of the sidebar when the current session
-/// has not been verified or when an incoming verification request is pending.
+/// A notice floating over the conversation list while this session is not
+/// verified, or while another device asks to verify it.
 ///
-/// Shows two modes:
-/// - **Incoming request**: When another device has sent a verification request,
-///   displays Accept and Decline buttons so the user can respond without relying
-///   on the system notification.
-/// - **Unverified**: When no request is pending but the session is unverified,
-///   shows a "Verify" button to initiate verification and a dismiss button.
+/// A request from another device always appears. The reminder can be put off
+/// until the next launch, or for good, which Encryption settings undo.
 struct SessionVerificationBanner: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.matrixService) private var matrixService
     @Binding var verificationItem: VerificationItem?
     /// For as long as the app runs, also when the row scrolls out of a list.
@@ -33,8 +30,29 @@ struct SessionVerificationBanner: View {
         nonmutating set { BannerDismissal.shared.isDismissed = newValue }
     }
     @AppStorage(EncryptionWarnings.storageKey) private var hidesWarnings = false
+    @AppStorage(VerificationReminder.storageKey) private var hidesReminder = false
     @Environment(\.hasSpaceRail) private var hasSpaceRail
     @State private var bannerWidth: CGFloat = 0
+    @State private var isStarting = false
+    @State private var failure: String?
+
+    private func verify(incoming: Bool) {
+        guard !isStarting else { return }
+        isStarting = true
+        Task {
+            defer { isStarting = false }
+            do {
+                guard let model = try await matrixService.makeSessionVerificationViewModel(acceptingIncomingRequest: incoming) else {
+                    failure = String(localized: "Verification is unavailable. Check your connection and try again.")
+                    return
+                }
+                if incoming { matrixService.pendingVerificationRequest = nil }
+                verificationItem = VerificationItem(viewModel: model)
+            } catch {
+                failure = error.readableDescription
+            }
+        }
+    }
 
     /// Width threshold below which the banner switches to compact layout.
     private static let compactThreshold: CGFloat = 140
@@ -45,7 +63,7 @@ struct SessionVerificationBanner: View {
         return false
         #else
         let effectiveWidth = hasSpaceRail ? bannerWidth : bannerWidth - SpaceRail.width
-        return effectiveWidth < Self.compactThreshold
+        return bannerWidth > 0 && effectiveWidth < Self.compactThreshold
         #endif
     }
 
@@ -58,195 +76,115 @@ struct SessionVerificationBanner: View {
             && !matrixService.isSessionVerified
             && !isDismissed
             && !hidesWarnings
+            && !hidesReminder
     }
 
     var body: some View {
         if isVisible {
+            let request = matrixService.pendingVerificationRequest
             Group {
-                if matrixService.pendingVerificationRequest != nil {
-                    incomingRequestContent
+                if isCompact {
+                    compactContent(request)
                 } else {
-                    unverifiedContent
+                    regularContent(request)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, isCompact ? 12 : 8)
-            .frame(maxWidth: .infinity)
-            .background(.thickMaterial, in: RoundedRectangle(cornerRadius: PlatformActions.bannerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: PlatformActions.bannerRadius, style: .continuous)
-                    .fill(tintColor.opacity(0.12))
-                    .allowsHitTesting(false)
-            )
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .disabled(isStarting)
+            .alert("Unable to Start Verification",
+                   isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(failure ?? "") }
+            .floatingNotice()
+            #if os(macOS)
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.width
             } action: { newValue in
                 bannerWidth = newValue
             }
-            .animation(.default, value: isCompact)
+            #endif
+            .transition(.move(edge: PlatformActions.noticeEdge).combined(with: .opacity))
         }
     }
 
-    private var tintColor: Color {
-        matrixService.pendingVerificationRequest != nil ? .blue : .orange
-    }
+    // MARK: - Content
 
-    // MARK: - Incoming Request
-
-    private var incomingRequestContent: some View {
-        Group {
-            if isCompact {
-                compactIncomingRequestContent
-            } else {
-                regularIncomingRequestContent
+    private func regularContent(_ request: IncomingVerificationRequest?) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                symbol(request)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(request == nil ? "Session Not Verified" : "Verification Request")
+                        .font(.callout.weight(.semibold))
+                    Text(request.map { "From device \($0.deviceId)" } ?? "Verify to read encrypted messages here.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if request == nil { dismissMenu }
             }
+            let buttons = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+            buttons { actions(request) }
+                .controlSize(PlatformActions.noticeControlSize)
         }
     }
 
-    private var regularIncomingRequestContent: some View {
-        HStack(spacing: 8) {
-            HStack {
-                Image(systemName: "checkmark.shield.fill")
-                    .foregroundStyle(.blue)
-                    .font(.body)
-                Text(
-                    matrixService.pendingVerificationRequest
-                        .map { "Request from device \($0.deviceId)" }
-                        ?? "Verification Request"
-                )
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-                    .lineLimit(1)
-            }
+    /// In a sidebar too narrow for text: the symbol over its buttons.
+    private func compactContent(_ request: IncomingVerificationRequest?) -> some View {
+        VStack(spacing: 8) {
+            symbol(request)
+                .help(request == nil ? "Session Not Verified" : "Verification Request")
+            actions(request)
+                .controlSize(.small)
+            if request == nil { dismissMenu }
+        }
+    }
 
-            Button(role: .destructive) {
+    private func symbol(_ request: IncomingVerificationRequest?) -> some View {
+        Image(systemName: request == nil ? "exclamationmark.shield.fill" : "checkmark.shield.fill")
+            .font(.title2)
+            .foregroundStyle(request == nil ? Color.orange : Color.accentColor)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func actions(_ request: IncomingVerificationRequest?) -> some View {
+        if request != nil {
+            Button(role: .cancel) {
                 Task { await matrixService.declinePendingVerificationRequest() }
             } label: {
-                Image(systemName: "xmark")
+                Text("Decline").frame(maxWidth: .infinity)
             }
-            .controlSize(.small)
-            .accessibilityLabel("Decline Verification")
-            .help("Decline Verification")
-
-            Button {
-                Task {
-                    // swiftlint:disable:next identifier_name
-                    if let vm = try? await matrixService.makeSessionVerificationViewModel(acceptingIncomingRequest: true) {
-                        matrixService.pendingVerificationRequest = nil
-                        verificationItem = VerificationItem(viewModel: vm)
-                    }
-                }
-            } label: {
-                Image(systemName: "checkmark")
-            }
-            .controlSize(.small)
-            .accessibilityLabel("Accept Verification")
-            .help("Accept Verification")
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
         }
+        Button { verify(incoming: request != nil) } label: {
+            Text(request == nil ? "Verify" : "Accept").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
     }
 
-    private var compactIncomingRequestContent: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "checkmark.shield.fill")
-                .foregroundStyle(.blue)
-                .font(.system(size: 36))
-
-            Button("Decline", systemImage: "xmark", role: .destructive) {
-                Task { await matrixService.declinePendingVerificationRequest() }
-            }
-            .controlSize(.small)
-
-            Button("Approve", systemImage: "checkmark") {
-                Task {
-                    // swiftlint:disable:next identifier_name
-                    if let vm = try? await matrixService.makeSessionVerificationViewModel(acceptingIncomingRequest: true) {
-                        matrixService.pendingVerificationRequest = nil
-                        verificationItem = VerificationItem(viewModel: vm)
-                    }
-                }
-            }
-            .controlSize(.small)
+    private var dismissMenu: some View {
+        Menu {
+            Button("Not Now", systemImage: "clock") { withAnimation { isDismissed = true } }
+            Button("Don\u{2019}t Show Again", systemImage: "bell.slash") { withAnimation { hidesReminder = true } }
+        } label: {
+            Image(systemName: "xmark")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: PlatformActions.noticeHitSize, height: PlatformActions.noticeHitSize)
+                .contentShape(.rect)
         }
-    }
-
-    // MARK: - Unverified Session
-
-    private var unverifiedContent: some View {
-        Group {
-            if isCompact {
-                compactUnverifiedContent
-            } else {
-                regularUnverifiedContent
-            }
-        }
-    }
-
-    private var regularUnverifiedContent: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.shield.fill")
-                .foregroundStyle(.orange)
-                .font(.body)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Session Not Verified")
-                    .font(.subheadline)
-                    .fontWeight(.semibold)
-            }
-
-            Spacer(minLength: 4)
-
-            Button("Verify") {
-                Task {
-                    // swiftlint:disable:next identifier_name
-                    if let vm = try? await matrixService.makeSessionVerificationViewModel() {
-                        verificationItem = VerificationItem(viewModel: vm)
-                    }
-                }
-            }
-            .controlSize(.small)
-
-            Button {
-                isDismissed = true
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .help("Dismiss")
-        }
-    }
-
-    private var compactUnverifiedContent: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "exclamationmark.shield.fill")
-                .foregroundStyle(.orange)
-                .font(.system(size: 36))
-
-            Button("Verify") {
-                Task {
-                    // swiftlint:disable:next identifier_name
-                    if let vm = try? await matrixService.makeSessionVerificationViewModel() {
-                        verificationItem = VerificationItem(viewModel: vm)
-                    }
-                }
-            }
-            .controlSize(.small)
-        }
-        .overlay(alignment: .topTrailing) {
-            Button {
-                isDismissed = true
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .help("Dismiss")
-            .offset(x: 16, y: -4)
-        }
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .fixedSize()
+        .accessibilityLabel("Dismiss verification reminder")
+        .help("Dismiss")
+        // Level with the title, whatever room the click has around it.
+        .padding(.top, (20 - PlatformActions.noticeHitSize) / 2)
+        .padding(.trailing, (14 - PlatformActions.noticeHitSize) / 2)
     }
 }
 

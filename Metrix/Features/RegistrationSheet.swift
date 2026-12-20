@@ -24,10 +24,10 @@ struct RegistrationSheet: View {
     @State private var task: Task<Void, Never>?
 
     var body: some View {
-        NavigationStack {
+        SheetStack(title: "Create an Account", action: mainAction, secondaryAction: otherAction) {
             Form {
-                if let step, let registration {
-                    stage(step, registration)
+                if let step {
+                    stage(step)
                 } else if homeserver != nil {
                     credentials
                 } else {
@@ -38,31 +38,62 @@ struct RegistrationSheet: View {
                             .textInputAutocapitalization(.never)
                             .keyboardType(.URL)
                             #endif
-                        Button("Continue", action: chooseServer)
-                            .disabled(server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     } footer: {
                         Text("The server keeps your account and messages. Its name becomes part of your Matrix ID.")
                     }
                 }
-                if task != nil { Section { ProgressView() } }
                 if let failure { Section { Text(failure).foregroundStyle(.red) } }
             }
             .formStyle(.grouped)
             .disabled(task != nil)
-            .navigationTitle("Create an Account")
-
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .close) { dismiss() } }
-            }
         }
         #if os(iOS)
         .presentationDetents([.medium, .large])
         #endif
-        .sheetFrame(width: 420, height: 420)
+        .sheetFrame(width: 440, height: 360)
         .onDisappear { task?.cancel() }
+    }
+
+    /// The way on from the step that shows.
+    private var mainAction: SheetAction? {
+        let isBusy = task != nil
+        guard let step, let registration else {
+            return if homeserver == nil {
+                SheetAction(
+                    title: "Continue",
+                    isDisabled: server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    isBusy: isBusy,
+                    perform: chooseServer
+                )
+            } else {
+                SheetAction(
+                    title: "Create Account",
+                    isDisabled: username.isEmpty || password.isEmpty || password != repeated,
+                    isBusy: isBusy,
+                    perform: create
+                )
+            }
+        }
+        return switch step {
+        case .token:
+            SheetAction(title: "Continue", isDisabled: token.isEmpty, isBusy: isBusy) {
+                advance { try await registration.submit(token: token.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            }
+        case .terms:
+            SheetAction(title: "Agree and Continue", isBusy: isBusy) {
+                advance { try await registration.acceptTerms() }
+            }
+        case .web:
+            SheetAction(title: "I Have Finished There", isBusy: isBusy) {
+                advance { try await registration.resume() }
+            }
+        case .created: nil
+        }
+    }
+
+    private var otherAction: SheetAction? {
+        guard case .web(let url) = step else { return nil }
+        return SheetAction(title: "Open the Server\u{2019}s Page", role: nil) { openURL(url) }
     }
 
     private var credentials: some View {
@@ -75,38 +106,28 @@ struct RegistrationSheet: View {
                 #endif
             SecureField("Password", text: $password).textContentType(.newPassword)
             SecureField("Repeat Password", text: $repeated).textContentType(.newPassword)
-            Button("Create Account", action: create)
-                .disabled(username.isEmpty || password.isEmpty || password != repeated)
         } footer: {
             if !repeated.isEmpty, password != repeated { Text("The passwords are not the same.") }
         }
     }
 
     @ViewBuilder
-    private func stage(_ step: Registration.Step, _ registration: Registration) -> some View {
+    private func stage(_ step: Registration.Step) -> some View {
         switch step {
         case .token:
             Section {
                 SecureField("Registration Token", text: $token)
-                Button("Continue") {
-                    advance { try await registration.submit(token: token.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                }
-                .disabled(token.isEmpty)
             } footer: {
                 Text("This server takes new accounts by invitation. Its administrator gives out the token.")
             }
         case .terms(let policies):
             Section {
                 ForEach(policies) { Link($0.name, destination: $0.url) }
-                Button("Agree and Continue") { advance { try await registration.acceptTerms() } }
             } footer: {
                 Text("The server asks you to agree to these.")
             }
         case .web(let url):
             Section {
-                Button("Open the Server's Page") { openURL(url) }
-                Button("I Have Finished There") { advance { try await registration.resume() } }
-            } footer: {
                 Text("This step happens on \(url.host() ?? "the server") in your browser. Come back here afterwards.")
             }
         case .created:

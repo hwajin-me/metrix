@@ -142,7 +142,15 @@ struct SpaceRail: View {
             onSpaceTapped?()
             selectedSpaceId = space.id
         } label: {
-            AvatarView(name: space.name, mxcURL: space.avatarURL, size: 36, shape: AnyShape(.rect(cornerRadius: 36 * 0.28, style: .continuous)))
+            SpaceAvatar(space: space, size: 36)
+        }
+        .help(space.name)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(space.name)
+        .accessibilityAddTraits(selectedSpaceId == space.id ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction {
+            onSpaceTapped?()
+            selectedSpaceId = space.id
         }
         .overlay(alignment: .topTrailing) {
             spaceUnreadBadge(for: space)
@@ -169,7 +177,15 @@ struct SpaceRail: View {
             onSpaceTapped?()
             selectedSpaceId = space.id
         } label: {
-            AvatarView(name: space.name, mxcURL: space.avatarURL, size: 26, shape: AnyShape(.rect(cornerRadius: 26 * 0.28, style: .continuous)))
+            SpaceAvatar(space: space, size: 26)
+        }
+        .help(space.name)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(space.name)
+        .accessibilityAddTraits(selectedSpaceId == space.id ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction {
+            onSpaceTapped?()
+            selectedSpaceId = space.id
         }
         .overlay(alignment: .topTrailing) {
             spaceUnreadBadge(for: space)

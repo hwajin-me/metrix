@@ -24,17 +24,23 @@ scripts/release.sh                 # archive and export iOS and Mac, signed
 scripts/release.sh --upload        # and upload to App Store Connect
 ```
 
-Each run takes the build number after the one in `BUILD_NUMBER` and writes
-it back there before archiving. A new `VERSION` starts again at 1. Apple lets
-only iOS do that: a Mac app's numbers must keep growing across versions, so
-the Mac build is `<base>.<number>`, and the script raises the base in
-`MAC_BUILD_BASE` by one with each version. Commit both files after a release. To retry one platform under the same number
-(say iOS uploaded and Mac failed), delete its failed
-`.release/<version>-<number>/<platform>.xcarchive` if present, then run
-`BUILD_NUMBER=<number> scripts/release.sh mac --upload`.
+Preview the next numbers without signing, uploading or reserving them with
+`scripts/release.sh --numbers`. Run `scripts/test-release-numbers.sh` to
+exercise the counters in an isolated checkout with a mock archiver.
 
-The `VERSION` file is the version people see. Raise it for each release that
-goes to review.
+`BUILD_NUMBER` stores the release sequence. iOS uses it directly and starts
+at 1 when VERSION changes. macOS increments an independent integer only
+when a new Mac build is reserved. For the migration from 20261217104004.11,
+the next Mac build is 20261217104005. The app and its extension receive
+the same number. Never reset this integer on a marketing version change.
+
+`MAC_BUILD_BASE` records the last Mac integer, the active VERSION and the
+release sequence that reserved that integer (0 if none for this version).
+The old two-field file is read as a migration floor. Keep both counter files
+together after each reservation. Serialize releases. For a split release, use
+`BUILD_NUMBER=$(cat BUILD_NUMBER) scripts/release.sh mac --upload` to add
+the Mac build to the same release. Do not upload a number already accepted by
+Apple. An existing archive prevents accidental overwrites.
 
 ## Private beta (TestFlight, no review)
 
@@ -69,6 +75,13 @@ end-to-end messages), which US export rules treat as exempt for mass-market
 software. This is a legal statement the team makes: confirm it holds for the
 team and the countries it ships to before the first submission.
 
+In App Store Connect (App Information > App Encryption Documentation) the
+answers are: standard encryption algorithms instead of, or in addition to, the
+operating system's; not available in France. With those answers App Store
+Connect asks for no documents and points to the Info.plist key above, so no
+build asks again. Distributing in France would need the French encryption
+declaration first.
+
 **Age rating.** Unrestricted web access: yes (widgets open web pages).
 User-generated content and messaging with strangers: yes. That gives 17+ on the
 current questionnaire, as other Matrix clients have.
@@ -84,25 +97,12 @@ of what servers carry is up to each homeserver's operator.
 **Sign in with Apple (4.8).** Not required: sign-in is with the user's
 homeserver account, not a third-party social login.
 
-## App Review notes (fill in before submitting)
+## App Review and listing
 
-> Metrix is a client for Matrix, an open messaging network: the user signs
-> in to a homeserver of their choice. To review, sign in with this test
-> account:
->
-> Matrix ID: `@<review account>:<homeserver>`
-> Password: `<password>`
->
-> It is in a room with a second test account, so messages, calls and
-> reporting can be tried. Push notifications need a push server under
-> Settings > Notifications > Push Server: `<gateway host>`.
+Use the [offline review walkthrough](App-Review-Demo.md). No live review
+account is provisioned. Confirm eligibility with App Review before relying on
+the demo alone. Do not enter placeholder credentials.
 
-The review account must stay valid during review; it should be on a server
-whose operator agrees to it, with the push gateway configured for the app IDs
-`us.myong.metrix.ios` and `.dev`.
-
-## Screenshots
-
-iPhone 6.9" (1320 x 2868), iPad 13" (2064 x 2752) and Mac (16:10: 1280 x 800,
-1440 x 900, 2560 x 1600 or 2880 x 1800) are enough; App Store Connect scales them for other sizes.
-Capture them from a test account with made-up conversations, never real ones.
+[Store package](store/README.md) contains localized descriptions, subtitles,
+keywords, promotional text, update notes, and iPhone, iPad and Mac screenshots.
+Use release notes for updates only. Check the live app record before submitting.

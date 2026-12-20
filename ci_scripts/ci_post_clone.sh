@@ -8,3 +8,28 @@ if [[ -e Secrets.xcconfig ]]; then
 else
   sed "s/your_team_id_here/$CI_TEAM_ID/" Secrets.xcconfig.example > Secrets.xcconfig
 fi
+
+# The local release script passes these values to xcodebuild. Cloud invokes
+# xcodebuild itself, so mirror them in the disposable checkout for all targets.
+[[ "${CI_XCODE_CLOUD:-}" == TRUE ]] || exit 0
+version="$(cat VERSION)"
+number="${CI_BUILD_NUMBER:?Missing Cloud build number}"
+[[ "$version" =~ ^[0-9]+(\.[0-9]+){1,2}$ && "$number" =~ ^[1-9][0-9]*$ ]] || {
+  echo 'Invalid VERSION or CI_BUILD_NUMBER' >&2
+  exit 1
+}
+project=Metrix.xcodeproj/project.pbxproj
+output="$(mktemp "${TMPDIR:-/tmp}/metrix-cloud.XXXXXXXX")"
+trap 'rm -f "$output"' EXIT
+sed -E \
+  -e "s/^([[:space:]]*)MARKETING_VERSION = [0-9.]+;/\\1MARKETING_VERSION = $version;/" \
+  -e "s/^([[:space:]]*)CURRENT_PROJECT_VERSION = [0-9.]+;/\\1CURRENT_PROJECT_VERSION = $number;/" \
+  "$project" > "$output"
+[[ "$(grep -Fc "MARKETING_VERSION = $version;" "$output")" -eq 2 &&
+   "$(grep -Fc "CURRENT_PROJECT_VERSION = $number;" "$output")" -eq 2 ]] || {
+  echo 'Check Debug and Release version settings in the project' >&2
+  exit 1
+}
+plutil -lint -- "$output"
+cat "$output" > "$project"
+echo "Metrix Cloud $version ($number)"

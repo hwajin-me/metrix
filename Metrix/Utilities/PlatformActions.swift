@@ -23,15 +23,6 @@ import SwiftUI
 /// The few things views ask of the system that AppKit and UIKit spell
 /// differently: copying text, and handing a URL to whichever app opens it.
 enum PlatformActions {
-    /// The corner radius of the banners over the conversation list.
-    static let bannerRadius: CGFloat = {
-        #if os(iOS)
-        18
-        #else
-        8
-        #endif
-    }()
-
     /// Puts plain text on the general pasteboard.
     ///
     /// A secret — a recovery key — is marked so it stays on this device: on
@@ -164,17 +155,6 @@ extension PrimitiveButtonStyle where Self == InlineLinkButtonStyle {
 }
 
 extension View {
-    /// A choice among a few options: radio buttons on the Mac; on iOS, which
-    /// has none, the options listed inline with a checkmark on the chosen one.
-    @ViewBuilder
-    func radioGroupPickerStyle() -> some View {
-        #if os(macOS)
-        pickerStyle(.radioGroup)
-        #else
-        pickerStyle(.inline)
-        #endif
-    }
-
     /// Keyboard focus section on the Mac; iOS moves focus without them.
     @ViewBuilder
     func focusSectionOnMac() -> some View {

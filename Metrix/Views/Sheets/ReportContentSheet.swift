@@ -40,42 +40,34 @@ struct ReportContentSheet: View {
     @State private var isSending = false
 
     var body: some View {
-        NavigationStack {
+        SheetStack(
+            title: "Report Message",
+            action: SheetAction(
+                title: "Send Report",
+                isDisabled: reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                isBusy: isSending,
+                perform: { Task { await send() } }
+            )
+        ) {
             Form {
                 reasonField
                 blockToggle
             }
             .formStyle(.grouped)
-            .navigationTitle("Report Content")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { header }
         }
         #if os(iOS)
         .presentationDetents([.medium, .large])
         #endif
-        .sheetFrame(width: 420, height: 380)
-
+        .sheetFrame(width: 420, height: 440)
+        .interactiveDismissDisabled(isSending)
     }
 
     // MARK: - Sections
 
-    @ToolbarContentBuilder
-    private var header: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            Button("Cancel", role: .close) { dismiss() }.disabled(isSending)
-        }
-        ToolbarItem(placement: .confirmationAction) {
-            Button("Send", role: .confirm) { Task { await send() } }
-                .disabled(isSending || reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .overlay { if isSending { ProgressView().controlSize(.small) } }
-        }
-    }
-
     private var reasonField: some View {
         Section {
-            TextField("Reason for reporting this content", text: $reason, axis: .vertical)
+            TextField("Reason", text: $reason, prompt: Text("What is wrong with this message?"), axis: .vertical)
+                .labelsHidden()
                 .lineLimit(4...8)
         } footer: {
             Text("This message will be reported to your homeserver's administrator. They will not be able to read any encrypted message.")
@@ -84,9 +76,9 @@ struct ReportContentSheet: View {
 
     private var blockToggle: some View {
         Section {
-            Toggle("Block user", isOn: $blockSender)
+            Toggle("Block Sender", isOn: $blockSender)
         } footer: {
-            Text("Check if you would like to hide all current and future messages from this user.")
+            Text("Hides everything this person has sent and will send.")
         }
     }
 

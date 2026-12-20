@@ -151,6 +151,7 @@ struct SettingsNotificationsTab: View {
                     customRoomsSection
                 }
             }
+            LocalReminderSection()
         }
         .formStyle(.grouped)
         .task {
@@ -264,7 +265,7 @@ struct SettingsNotificationsTab: View {
             ForEach(viewModel.roomsWithCustomSettings, id: \.self) { roomId in
                 if let room = matrixService.rooms.first(where: { $0.id == roomId }) {
                     HStack(spacing: 10) {
-                        AvatarView(name: room.name, mxcURL: room.avatarURL, size: 24)
+                        AvatarView(name: room.name, mxcURL: room.avatarURL, size: 24, symbol: room.avatarSymbol)
                         Text(room.name)
                             .lineLimit(1)
                         Spacer()
@@ -360,10 +361,13 @@ private struct KeywordsEditor: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 TextField("Add keyword…", text: $newKeyword)
-                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+                    .sheetField()
                     .onSubmit { addKeyword() }
 
                 Button("Add", action: addKeyword)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
                     .disabled(newKeyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
@@ -399,73 +403,24 @@ private struct KeywordTag: View {
             Text(keyword)
                 .font(.callout)
 
-            Button("Remove keyword", systemImage: "xmark", action: onRemove)
-                .font(.caption2)
+            Button(action: onRemove) {
+                Image(systemName: "xmark")
+                    .font(.caption)
+                    #if os(iOS)
+                    .frame(width: 44, height: 44)
+                    #else
+                    .frame(width: 24, height: 24)
+                    #endif
+                    .contentShape(.rect)
+            }
+                .accessibilityLabel("Remove keyword \(keyword)")
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
                 .labelStyle(.iconOnly)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(.quaternary, in: Capsule())
-    }
-}
-
-// MARK: - Flow Layout
-
-/// A custom `Layout` that arranges subviews in a horizontal flow, wrapping to
-/// the next line when the available width is exceeded.
-private struct FlowLayout: Layout {
-    var spacing: CGFloat = 4
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = computeRows(proposal: proposal, subviews: subviews)
-        var height: CGFloat = 0
-        var maxRowWidth: CGFloat = 0
-        // swiftlint:disable:next identifier_name
-        for (i, row) in rows.enumerated() {
-            let rowHeight = row.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
-            let rowWidth = row.reduce(CGFloat(0)) { $0 + $1.sizeThatFits(.unspecified).width }
-            + CGFloat(max(0, row.count - 1)) * spacing
-            height += rowHeight + (i > 0 ? spacing : 0)
-            maxRowWidth = max(maxRowWidth, rowWidth)
-        }
-        return CGSize(width: maxRowWidth, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let rows = computeRows(proposal: proposal, subviews: subviews)
-        // swiftlint:disable:next identifier_name
-        var y = bounds.minY
-        // swiftlint:disable:next identifier_name
-        for (i, row) in rows.enumerated() {
-            if i > 0 { y += spacing }
-            // swiftlint:disable:next identifier_name
-            var x = bounds.minX
-            let rowHeight = row.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
-            for subview in row {
-                let size = subview.sizeThatFits(.unspecified)
-                subview.place(at: CGPoint(x: x, y: y), proposal: .init(size))
-                x += size.width + spacing
-            }
-            y += rowHeight
-        }
-    }
-
-    private func computeRows(proposal: ProposedViewSize, subviews: Subviews) -> [[LayoutSubviews.Element]] {
-        let maxWidth = proposal.width ?? .infinity
-        var rows: [[LayoutSubviews.Element]] = [[]]
-        var currentWidth: CGFloat = 0
-        for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if currentWidth + size.width + spacing > maxWidth, !rows[rows.count - 1].isEmpty {
-                rows.append([])
-                currentWidth = 0
-            }
-            rows[rows.count - 1].append(subview)
-            currentWidth += size.width + spacing
-        }
-        return rows
+        .background(.quaternary, in: .capsule)
     }
 }
 
@@ -530,6 +485,49 @@ private struct NotificationPreviewSection: View {
             ForEach(NotificationPreview.allCases) { option in
                 Text(option.title).tag(option)
             }
+        }
+    }
+}
+
+/// Device-local, one-shot reminders. Only the interval is kept in preferences.
+private struct LocalReminderSection: View {
+    @AppStorage("reminder.hours") private var hours = 1
+    @AppStorage("reminder.minutes") private var minutes = 0
+    @State private var note = ""
+    @State private var status = ""
+    @State private var saving = false
+
+    var body: some View {
+        Section("Remind Later") {
+            TextField("What should I remind you about?", text: $note, axis: .vertical)
+                .lineLimit(1...5)
+            Stepper("Hours: \(hours)", value: $hours, in: 0...168)
+            Stepper("Minutes: \(minutes)", value: $minutes, in: 0...59)
+            Button("Schedule Reminder", systemImage: "bell.badge") {
+                let seconds = TimeInterval(hours * 3600 + minutes * 60)
+                let body = note.trimmingCharacters(in: .whitespacesAndNewlines)
+                saving = true
+                Task {
+                    defer { saving = false }
+                    do {
+                        let center = UNUserNotificationCenter.current()
+                        guard try await center.requestAuthorization(options: [.alert, .sound]) else {
+                            status = "Allow notifications in system settings."
+                            return
+                        }
+                        let content = UNMutableNotificationContent()
+                        content.title = "Metrix"
+                        content.body = body
+                        content.sound = .default
+                        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false)
+                        try await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: trigger))
+                        status = "Scheduled for " + Date.now.addingTimeInterval(seconds).formatted(date: .abbreviated, time: .shortened)
+                        note = ""
+                    } catch { status = error.localizedDescription }
+                }
+            }
+            .disabled(saving || hours + minutes == 0 || note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
         }
     }
 }

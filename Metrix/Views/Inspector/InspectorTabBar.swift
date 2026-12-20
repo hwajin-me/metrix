@@ -24,37 +24,47 @@ struct InspectorTabBar: View {
     @Namespace private var tabNamespace
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 2) {
             ForEach(tabs) { tab in
                 tabButton(tab)
             }
         }
         .padding(3)
-        .background(.fill.secondary, in: Capsule())
+        .background(.fill.tertiary, in: .capsule)
     }
 
+    /// The open tab carries its name; the others are told by their symbol.
     private func tabButton(_ tab: InspectorTab) -> some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                selection = tab
-            }
+        let isSelected = selection == tab
+        return Button {
+            withAnimation(.snappy(duration: 0.25)) { selection = tab }
         } label: {
-            Image(systemName: tab.icon)
-                .font(.body)
-                .frame(maxWidth: .infinity, minHeight: 28)
-                .foregroundStyle(selection == tab ? .white : .secondary)
-                .background {
-                    if selection == tab {
-                        Capsule()
-                            .fill(.tint)
-                            .matchedGeometryEffect(id: "activeTab", in: tabNamespace)
-                    }
+            HStack(spacing: 5) {
+                Image(systemName: tab.icon)
+                    .symbolVariant(isSelected ? .fill : .none)
+                if isSelected {
+                    Text(tab.shortLabel)
+                        .fixedSize()
                 }
-                .contentShape(Capsule())
+            }
+            .font(.callout.weight(isSelected ? .semibold : .regular))
+            .padding(.horizontal, isSelected ? 10 : 0)
+            .frame(maxWidth: isSelected ? nil : .infinity, minHeight: 26)
+            .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(.background)
+                        .shadow(color: .black.opacity(0.15), radius: 1.5, y: 0.5)
+                        .matchedGeometryEffect(id: "activeTab", in: tabNamespace)
+                }
+            }
+            .contentShape(.capsule)
         }
         .buttonStyle(.plain)
         .help(tab.label)
         .accessibilityLabel(tab.label)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

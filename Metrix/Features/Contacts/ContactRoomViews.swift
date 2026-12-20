@@ -154,29 +154,27 @@ struct ContactAvatarView: View {
     let room: RoomSummary
     let size: CGFloat
     @Environment(\.matrixService) private var matrixService
-    @State private var photo: PlatformImage?
+    @State private var photo: (id: String, image: PlatformImage)?
 
     var body: some View {
         let person = ContactLinks.person(for: room, ownServer: matrixService.ownServer)
         Group {
-            if let photo, person?.hasImage == true {
-                Image(nsImage: photo)
+            if let photo, photo.id == person?.id, person?.hasImage == true {
+                Image(nsImage: photo.image)
                     .resizable()
                     .scaledToFill()
                     .frame(width: size, height: size)
                     .clipShape(.circle)
                     .accessibilityHidden(true)
             } else {
-                AvatarView(name: person?.name ?? room.name, mxcURL: room.avatarURL, size: size)
+                AvatarView(name: person?.name ?? room.name, mxcURL: room.avatarURL, size: size, symbol: room.avatarSymbol)
             }
         }
-        .task(id: person?.id) {
-            guard let person, person.hasImage,
-                  let data = await ContactsDirectory.shared.thumbnail(for: person.id) else {
-                photo = nil
-                return
-            }
-            photo = PlatformImage(data: data)
+        .task(id: person?.hasImage == true ? person?.id : nil) {
+            guard let person, person.hasImage else { photo = nil; return }
+            guard let data = await ContactsDirectory.shared.thumbnail(for: person.id),
+                  !Task.isCancelled, let image = PlatformImage(data: data) else { return }
+            photo = (person.id, image)
         }
     }
 }
@@ -265,7 +263,7 @@ struct ContactPickerSheet: View {
         let term = query.trimmingCharacters(in: .whitespaces)
         let matching = term.isEmpty ? people : people.filter { $0.name.localizedStandardContains(term) }
         let current = ContactLinks.person(for: room, ownServer: matrixService.ownServer)
-        NavigationStack {
+        SheetStack(title: "Choose Contact", search: $query, searchPrompt: "Find a contact") {
             List {
                 if current != nil {
                     Section {
@@ -297,17 +295,15 @@ struct ContactPickerSheet: View {
                     Text("\(room.name) will show this contact's name and photo, and share a row with their other conversations.")
                 }
             }
+            #if os(macOS)
+            .listStyle(.inset)
+            #endif
             .overlay {
                 if people.isEmpty {
                     ContentUnavailableView("No Contacts", systemImage: "person.crop.circle.badge.questionmark")
                 } else if matching.isEmpty {
                     ContentUnavailableView.search(text: term)
                 }
-            }
-            .searchable(text: $query, prompt: "Search contacts")
-            .navigationTitle("Choose Contact")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             }
         }
         .sheetFrame(width: 420, height: 520)

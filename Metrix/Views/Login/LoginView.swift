@@ -20,11 +20,15 @@ import SwiftUI
 /// homeservers to create an account on, and can sign in via an OAuth browser flow.
 /// Existing users can go directly to the sign-in form with their Matrix ID and password.
 struct LoginView: View {
-    @State private var step: LoginStep = .welcome
+    @State private var step: LoginStep
+    @State private var initialHint: AppActions.SignInHint?
 
-    #if os(iOS)
-    /// The pages as the system's own navigation, with its back button and
-    /// the swipe from the edge.
+    init(hint: AppActions.SignInHint? = nil) {
+        _step = State(initialValue: hint == nil ? .welcome : .signIn)
+        _initialHint = State(initialValue: hint)
+    }
+
+    /// The pages as the system's own navigation, with its back button.
     private var path: Binding<[LoginStep]> {
         Binding(
             get: { step == .welcome ? [] : [step] },
@@ -35,39 +39,34 @@ struct LoginView: View {
     var body: some View {
         NavigationStack(path: path) {
             WelcomePage(step: $step)
-                .background { LoginBackdrop() }
+                .loginPageChrome()
                 .navigationDestination(for: LoginStep.self) { page in
                     Group {
                         switch page {
                         case .welcome: EmptyView()
                         case .pickServer: ServerPickerPage(step: $step)
-                        case .signIn: SignInPage(step: $step)
+                        case .signIn: SignInPage(step: $step, hint: initialHint)
                         }
                     }
-                    .background { LoginBackdrop() }
-                    .navigationBarTitleDisplayMode(.inline)
+                    .loginPageChrome()
                 }
         }
     }
-    #else
-    var body: some View {
-        Group {
-            switch step {
-            case .welcome:
-                WelcomePage(step: $step)
-                    .transition(.push(from: .leading))
-            case .pickServer:
-                ServerPickerPage(step: $step)
-                    .transition(.push(from: .trailing))
-            case .signIn:
-                SignInPage(step: $step)
-                    .transition(.push(from: .trailing))
-            }
-        }
-        .animation(.default, value: step)
-        .background { LoginBackdrop() }
+}
+
+private extension View {
+    /// One surface from the window's top edge to its bottom: no title, and no
+    /// bar drawn behind the back button.
+    func loginPageChrome() -> some View {
+        background { LoginBackdrop() }
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #else
+            .navigationTitle("")
+            .toolbar(removing: .title)
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+            #endif
     }
-    #endif
 }
 
 #Preview {

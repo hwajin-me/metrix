@@ -22,7 +22,7 @@ import SwiftUI
 /// A horizontally scrollable capsule of recently used emoji for quick reactions.
 ///
 /// Displays emoji from ``RecentEmojiStore`` with a trailing button to open the
-/// system Character Palette for the full emoji catalog. Styled as a material
+/// system Character Palette for the full emoji catalog. A glass
 /// capsule intended to float above a message bubble inside ``ReactionPickerOverlay``.
 struct ReactionPickerCapsule: View {
     /// Called with the selected emoji string when the user taps an emoji.
@@ -43,10 +43,6 @@ struct ReactionPickerCapsule: View {
             }
             .scrollIndicators(.hidden)
 
-            Divider()
-                .frame(height: 20)
-                .padding(.horizontal, 2)
-
             Button {
                 openCharacterPalette = true
             } label: {
@@ -54,15 +50,14 @@ struct ReactionPickerCapsule: View {
                     .font(.title3)
                     .foregroundStyle(.secondary)
                     .frame(width: 32, height: 32)
-                    .contentShape(Circle())
+                    .contentShape(.circle)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("More Emoji")
         }
         .padding(.horizontal, 4)
         .padding(.vertical, 4)
-        .background(.ultraThinMaterial, in: Capsule())
-        .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
+        .glassEffect(.regular, in: .capsule)
         .fixedSize(horizontal: true, vertical: true)
         .background {
             EmojiCaptureField(activate: $openCharacterPalette) { text in

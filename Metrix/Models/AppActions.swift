@@ -13,6 +13,7 @@
 // limitations under the License.
 
 
+import Foundation
 import Observation
 
 /// Shared observable state that bridges menu commands with the main view hierarchy.
@@ -22,6 +23,12 @@ import Observation
 /// observes these flags and presents the corresponding UI.
 @Observable
 final class AppActions {
+    /// One-shot form defaults only; never persist credentials or a session.
+    struct SignInHint {
+        let userID: String
+        let homeserver: String
+    }
+    var signInHint: SignInHint?
     var showNewMessage = false
     var showCreateRoom = false
     var showCreateSpace = false
@@ -31,7 +38,15 @@ final class AppActions {
     /// A room to open, asked for from outside the window: a notification, a
     /// share from another app or a Share menu suggestion. The main view
     /// takes it and clears it.
-    var pendingRoomId: String?
+    var pendingRoomId: String? {
+        // What is asked for from outside is in the account, not in the demo.
+        didSet { if pendingRoomId != nil { endDemo() } }
+    }
+    struct ProfileDestination: Equatable {
+        let space: String
+        let room: String
+    }
+    var profileDestination: ProfileDestination?
     var showQuickSwitch = false
     /// Opens the switcher on the conversations opened last (⌘E). Set again
     /// while it is open, it moves on to the next one.
@@ -41,4 +56,36 @@ final class AppActions {
     var roomStep = 0
     /// Asks the open room's compose bar to present the poll composer.
     var showCreatePoll = false
+    /// What the inspector column of the open room shows, asked for from its
+    /// toolbar or its info.
+    var roomPanel: RoomPanel?
+    /// The demo's account while the demo runs, in place of a real one.
+    private(set) var demo: DemoMatrixService?
+    /// The room the account had open, for when the demo is over.
+    @ObservationIgnored private var roomBeforeDemo: String?
+
+    func startDemo() {
+        guard demo == nil else { return }
+        let service = DemoMatrixService()
+        service.onExit = { [weak self] in self?.endDemo() }
+        roomBeforeDemo = UserDefaults.standard.string(forKey: Self.openRoomKey)
+        UserDefaults.standard.removeObject(forKey: Self.openRoomKey)
+        demo = service
+    }
+
+    /// Back to the account, or to signing in, as it was.
+    func endDemo() {
+        guard demo != nil else { return }
+        UserDefaults.standard.set(roomBeforeDemo, forKey: Self.openRoomKey)
+        roomBeforeDemo = nil
+        demo = nil
+    }
+
+    private static let openRoomKey = "selectedRoomId"
+}
+
+/// What can stand beside a conversation apart from its info.
+enum RoomPanel: String, Identifiable {
+    case threads, media, widgets
+    var id: String { rawValue }
 }

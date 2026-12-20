@@ -66,9 +66,13 @@ final class SyncManager {
         case systemDidWake
         case sdkState(SyncServiceState)
         case reconnectTimerFired
+        case observedSDK(UInt, SyncServiceState)
+        case scheduledRetry(UInt)
 
         var description: String {
             switch self {
+            case .observedSDK(_, let state): "sdkState(\(state))"
+            case .scheduledRetry: "scheduledRetry"
             case .networkOnline: "networkOnline"
             case .networkOffline: "networkOffline"
             case .systemWillSleep: "systemWillSleep"
@@ -171,6 +175,30 @@ final class SyncManager {
 
     private var client: (any ClientProxyProtocol)?
     private var syncStateHandle: TaskHandle?
+    @ObservationIgnored private var observerGeneration: UInt = 0
+    @ObservationIgnored private var firstState: SyncServiceState?
+    @ObservationIgnored private var retryGeneration: UInt = 0
+    @ObservationIgnored private var suspended = false
+    @ObservationIgnored private var requiresSignIn = false
+
+    private func invalidateObserver() {
+        observerGeneration &+= 1
+        syncStateHandle = nil
+        firstState = nil
+    }
+
+    private func cancelRetry() {
+        retryGeneration &+= 1
+        reconnectTask?.cancel()
+        reconnectTask = nil
+    }
+
+    func retryNow() {
+        guard syncState == .offline, !requiresSignIn, !suspended, networkMonitor.isConnected,
+              phase == .offline || phase == .pendingRestore else { return }
+        cancelRetry()
+        inputContinuation?.yield(.scheduledRetry(retryGeneration))
+    }
     private var phase: LifecyclePhase = .idle
 
     /// Counts calls to ``stop()``, so a start that was waiting meanwhile can
@@ -229,27 +257,37 @@ final class SyncManager {
             summary: "Starting sync"
         )
 
-        try await buildAndStartSyncService(client: client)
-        try Task.checkCancellation()
+        cancelRetry()
+        do {
+            try await buildAndStartSyncService(client: client)
+            try Task.checkCancellation()
+        } catch {
+            guard session == stops, !Task.isCancelled else { throw CancellationError() }
+            guard NetworkErrorClassifier.isOfflineShaped(error) else {
+                syncState = .error(error.readableDescription)
+                if NetworkErrorClassifier.isAuthenticationError(error) { await onAuthenticationFailure?() }
+                throw error
+            }
+            transitionPhase(to: .offline)
+            syncState = .offline
+            if inputContinuation == nil { startEventLoop() }
+            scheduleReconnect()
+            return
+        }
 
-        // Wait for the first .running state (up to 15 seconds)
         let reachedRunning = await waitForFirstSync()
-        guard session == stops else { throw CancellationError() }
+        guard session == stops, !Task.isCancelled else { throw CancellationError() }
         reconnectAttempt = 0
-        transitionPhase(to: .active)
-        activityLog.log(
-            category: .sync, severity: reachedRunning ? .info : .warning, source: "SyncManager",
-            summary: reachedRunning ? "Initial sync reached running state" : "Initial sync did not reach running state"
-        )
-
-        // Begin the unified event loop for connectivity management
-        startEventLoop()
-
-        // Re-wire the initial sync service's SDK state listener into the
-        // event loop so SDK state changes are processed by processInput
-        // rather than applied directly.
-        if let syncService {
-            wireSdkStateObserver(for: syncService)
+        // Restoring a saved session can run inside the consumer itself.
+        // Replacing that loop here would cancel the rest of MatrixService.performSync().
+        if inputContinuation == nil { startEventLoop() }
+        if reachedRunning && networkMonitor.isConnected {
+            transitionPhase(to: .active)
+            syncState = .running
+        } else {
+            await tearDownSyncForOffline()
+            guard session == stops else { throw CancellationError() }
+            scheduleReconnect()
         }
     }
 
@@ -265,6 +303,12 @@ final class SyncManager {
         // connectivity comes back.
         networkMonitor.start()
         startEventLoop()
+        schedulePendingRestoreRetry()
+    }
+
+    func schedulePendingRestoreRetry() {
+        guard phase == .pendingRestore else { return }
+        scheduleReconnect()
     }
 
     /// Stops the sync service, tears down the event loop, and resets all
@@ -275,9 +319,10 @@ final class SyncManager {
         eventLoopTask = nil
         inputContinuation?.finish()
         inputContinuation = nil
-        reconnectTask?.cancel()
-        reconnectTask = nil
-        syncStateHandle = nil
+        cancelRetry()
+        invalidateObserver()
+        suspended = false
+        requiresSignIn = false
 
         if let syncService {
             await syncService.stop()
@@ -307,10 +352,13 @@ final class SyncManager {
 
         // --- Producer 1: Network connectivity ---
         let monitor = networkMonitor
+        let initialPath = monitor.isConnected
         let networkTask = Task {
-            // Ends when cancelled, unlike waiting for the next change in a
-            // continuation. The first value is what it is already.
-            for await isConnected in Observations({ monitor.isConnected }).dropFirst() {
+            // Include a path change between starting the loop and subscribing.
+            var previous = initialPath
+            for await isConnected in Observations({ monitor.isConnected }) {
+                guard isConnected != previous else { continue }
+                previous = isConnected
                 guard !Task.isCancelled else { return }
                 continuation.yield(isConnected ? .networkOnline : .networkOffline)
             }
@@ -403,9 +451,9 @@ final class SyncManager {
 
         // ── Offline ─────────────────────────────────────────────────
 
-        case (.offline, .networkOnline), (.offline, .reconnectTimerFired): .rebuildAfterOnline
+        case (.offline, .networkOnline), (.offline, .systemDidWake), (.offline, .reconnectTimerFired): .rebuildAfterOnline
         case (.offline, .networkOffline), (.offline, .sdkState),
-             (.offline, .systemWillSleep), (.offline, .systemDidWake): .ignore
+             (.offline, .systemWillSleep): .ignore
 
         // ── Rebuilding ──────────────────────────────────────────────
 
@@ -419,10 +467,10 @@ final class SyncManager {
 
         // ── Pending Restore ─────────────────────────────────────────
 
-        case (.pendingRestore, .networkOnline): .retryPendingRestore
+        case (.pendingRestore, .networkOnline), (.pendingRestore, .systemDidWake),
+             (.pendingRestore, .reconnectTimerFired): .retryPendingRestore
         case (.pendingRestore, .networkOffline), (.pendingRestore, .sdkState),
-             (.pendingRestore, .systemWillSleep), (.pendingRestore, .systemDidWake),
-             (.pendingRestore, .reconnectTimerFired): .ignore
+             (.pendingRestore, .systemWillSleep): .ignore
 
         // ── Idle (event loop should not be running) ──────────────────
 
@@ -436,7 +484,28 @@ final class SyncManager {
     }
 
     /// Executes the ``Action`` the table chooses for `input`.
-    private func processInput(_ input: ConnectivityInput) async {
+    private func processInput(_ event: ConnectivityInput) async {
+        let input: ConnectivityInput
+        switch event {
+        case .observedSDK(let generation, let state):
+            guard generation == observerGeneration else { return }
+            input = .sdkState(state)
+        case .scheduledRetry(let generation):
+            guard generation == retryGeneration else { return }
+            input = .reconnectTimerFired
+        case .systemWillSleep:
+            suspended = true
+            cancelRetry()
+            input = event
+        case .systemDidWake:
+            suspended = false
+            input = event
+        case .networkOffline:
+            cancelRetry()
+            input = event
+        default: input = event
+        }
+        guard !requiresSignIn else { return }
         switch Self.action(for: input, in: phase) {
         case .ignore:
             break
@@ -490,6 +559,12 @@ final class SyncManager {
             )
 
         case .retryPendingRestore:
+            guard !suspended, networkMonitor.isConnected, onPendingOnlineRestore != nil else { return }
+            cancelRetry()
+            switch input {
+            case .networkOnline, .systemDidWake: reconnectAttempt = 0
+            default: break
+            }
             activityLog.log(
                 category: .sync, severity: .info, source: "SyncManager",
                 summary: "Retrying deferred session restore"
@@ -508,8 +583,7 @@ final class SyncManager {
         inputContinuation?.yield(.systemDidWake)
     }
 
-    /// Builds the sync service of a sleeping app, for databases that opened
-    /// later than the app returned. Nothing happens in any other phase.
+    /// Resume a sleeping service or recheck an offline server on foreground.
     func wake() {
         inputContinuation?.yield(.systemDidWake)
     }
@@ -525,18 +599,18 @@ final class SyncManager {
     /// network becomes unavailable or the SDK reports an error/offline
     /// state.
     private func tearDownSyncForOffline() async {
-        reconnectTask?.cancel()
-        reconnectTask = nil
+        let session = stops
+        cancelRetry()
+        invalidateObserver()
 
         // Disable send queues so the SDK stops trying to deliver messages
         await client?.enableAllSendQueues(enable: false)
 
-        syncStateHandle = nil
-        if let syncService {
-            await syncService.stop()
-        }
+        guard session == stops else { return }
+        let previous = syncService
         syncService = nil
-
+        await previous?.stop()
+        guard session == stops else { return }
         transitionPhase(to: .offline)
         syncState = .offline
 
@@ -550,16 +624,12 @@ final class SyncManager {
     /// `.offline`, so the UI doesn't flash a banner during routine
     /// sleep/wake cycles.
     private func tearDownSyncForSleep() async {
-        reconnectTask?.cancel()
-        reconnectTask = nil
-
-        syncStateHandle = nil
-        if let syncService {
-            await syncService.stop()
-        }
+        cancelRetry()
+        invalidateObserver()
+        let previous = syncService
         syncService = nil
-
         transitionPhase(to: .sleeping)
+        await previous?.stop()
 
         activityLog.log(
             category: .sync, severity: .info, source: "SyncManager",
@@ -601,19 +671,41 @@ final class SyncManager {
     /// on success. On failure, transitions to `.offline` and schedules
     /// a backoff retry.
     private func rebuildSyncService(client: any ClientProxyProtocol) async {
+        guard !suspended, !requiresSignIn else { return }
+        let recovering = syncState == .offline
+        cancelRetry()
+        guard networkMonitor.isConnected else {
+            transitionPhase(to: .offline)
+            syncState = .offline
+            return
+        }
+        let session = stops
         // In the background with the databases closed: the wake that follows
         // rebuilds it.
-        if let storesReady, await !storesReady() {
+        let ready = await storesReady?() ?? true
+        guard session == stops, !Task.isCancelled else { return }
+        if !ready {
             transitionPhase(to: .sleeping)
             return
         }
         transitionPhase(to: .rebuilding)
 
+        // SDK .running means the sync loop started. In offline mode that
+        // can precede the first response, even with a stopped server.
+        if recovering {
+            let reachable = await Self.responds(at: client.homeserver)
+            guard !Task.isCancelled, session == stops else { return }
+            if !reachable || !networkMonitor.isConnected {
+                transitionPhase(to: .offline)
+                scheduleReconnect()
+                return
+            }
+        }
+
         do {
             try await buildAndStartSyncService(client: client, offlineMode: true)
             try Task.checkCancellation()
 
-            let session = stops
             let reached = await waitForFirstSync()
             guard session == stops else { return }
 
@@ -622,25 +714,36 @@ final class SyncManager {
             // rebuild is moot — the new phase's handler already ran.
             guard phase == .rebuilding else { return }
 
-            guard reached else {
+            guard reached && networkMonitor.isConnected else {
                 activityLog.log(
                     category: .sync, severity: .warning, source: "SyncManager",
                     summary: "Rebuild did not reach running state"
                 )
-                transitionPhase(to: .offline)
-                syncState = .offline
+                await tearDownSyncForOffline()
+                guard session == stops else { return }
                 scheduleReconnect()
                 return
             }
 
-            await client.enableAllSendQueues(enable: true)
-            guard session == stops else { return }
-            transitionPhase(to: .active)
-            reconnectAttempt = 0
-
             if let syncService {
                 try await onSyncServiceRestarted?(syncService)
             }
+            guard session == stops, !Task.isCancelled else { return }
+            guard firstState == .running, networkMonitor.isConnected else {
+                await tearDownSyncForOffline()
+                if session == stops { scheduleReconnect() }
+                return
+            }
+            await client.enableAllSendQueues(enable: true)
+            guard session == stops, !Task.isCancelled else { return }
+            guard firstState == .running, networkMonitor.isConnected else {
+                await tearDownSyncForOffline()
+                if session == stops { scheduleReconnect() }
+                return
+            }
+            transitionPhase(to: .active)
+            syncState = .running
+            reconnectAttempt = 0
         } catch is CancellationError {
             // Shutdown in progress — don't overwrite state
         } catch {
@@ -656,8 +759,10 @@ final class SyncManager {
                 )
                 // The refresh token expired (e.g. during an extended
                 // sleep). This is unrecoverable without re-authentication.
-                // Notify MatrixService so it can clean up and return the
-                // user to the login screen.
+                // Keep cached rooms available for explicit recovery.
+                requiresSignIn = true
+                await tearDownSyncForOffline()
+                guard session == stops else { return }
                 await onAuthenticationFailure?()
             } else if NetworkErrorClassifier.isOfflineShaped(error) {
                 activityLog.log(
@@ -665,8 +770,8 @@ final class SyncManager {
                     summary: "Rebuild failed (server unreachable)",
                     detail: error.localizedDescription
                 )
-                transitionPhase(to: .offline)
-                syncState = .offline
+                await tearDownSyncForOffline()
+                guard session == stops else { return }
                 scheduleReconnect()
             } else {
                 activityLog.log(
@@ -681,6 +786,9 @@ final class SyncManager {
     }
 
     // MARK: - Helpers
+
+    /// The messages one answer of the server may bring for each room.
+    private static let messagesPerRoom: UInt32 = 50
 
     /// Builds the SDK `SyncService`, subscribes to its state, and starts
     /// it.
@@ -700,7 +808,9 @@ final class SyncManager {
         offlineMode: Bool = false
     ) async throws {
         let session = stops
-        var builder = client.syncService()
+        // The room list asks for one message per room unless told otherwise,
+        // and of several that arrive together only the last would be notified.
+        var builder = client.syncService().withRoomListTimelineLimit(limit: Self.messagesPerRoom)
         if offlineMode {
             builder = builder.withOfflineMode()
         }
@@ -708,7 +818,7 @@ final class SyncManager {
         try Task.checkCancellation()
         guard session == stops else { throw CancellationError() }
 
-        syncStateHandle = nil
+        invalidateObserver()
         wireSdkStateObserver(for: service)
 
         await service.start()
@@ -723,41 +833,18 @@ final class SyncManager {
 
     /// Subscribes to the SDK sync service's state changes.
     ///
-    /// The listener always applies `.running` directly to ``syncState``
-    /// so that ``waitForFirstSync()`` can observe it — even when the
-    /// event loop's consumer task is blocked inside `rebuildSyncService`.
-    /// The ``syncState`` setter's deduplication prevents double-firing
-    /// when the event loop also processes the same `.running` event.
-    ///
-    /// When the event loop is running, the listener also yields events
-    /// into the input stream so ``processInput(_:)`` can perform
-    /// phase-specific handling (logging suppressed states, scheduling
-    /// reconnects, etc.). During initial startup (no event loop), error
-    /// states are applied directly for `waitForFirstSync()` visibility.
+    /// Startup waits for a signal from this service only. A previous service's
+    /// published running state can remain visible across normal sleep.
     private func wireSdkStateObserver(for service: SyncService) {
-        let continuation = inputContinuation
+        let generation = observerGeneration
         let listener = SDKListener<SyncServiceState> { [weak self] state in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                switch state {
-                case .running:
-                    // Always apply directly so waitForFirstSync() sees it
-                    // even when the event loop is blocked in a rebuild.
-                    self.syncState = .running
-                case .error, .terminated:
-                    // Only apply directly when the event loop isn't running
-                    // (initial sync). Otherwise let processInput handle it
-                    // to avoid a brief .error flash before transitioning to
-                    // the correct offline/retry state.
-                    if continuation == nil {
-                        self.syncState = .error("Sync service error during initial sync.")
-                    }
-                case .idle, .offline:
-                    break
+                guard let self, generation == self.observerGeneration else { return }
+                self.firstState = state
+                if self.phase == .active {
+                    self.inputContinuation?.yield(.observedSDK(generation, state))
                 }
             }
-            // Route through the event loop for phase-aware handling.
-            continuation?.yield(.sdkState(state))
         }
         syncStateHandle = service.state(listener: listener)
     }
@@ -766,10 +853,13 @@ final class SyncManager {
     /// Yields `.reconnectTimerFired` into the input stream after the
     /// delay, so the retry is processed sequentially by the event loop.
     private func scheduleReconnect() {
-        reconnectTask?.cancel()
+        cancelRetry()
+        guard !suspended, networkMonitor.isConnected, !requiresSignIn,
+              phase == .offline || phase == .pendingRestore else { return }
+        let generation = retryGeneration
         let attempt = min(reconnectAttempt, maxBackoffExponent)
         let upperBound = Self.reconnectWindow(attempt: reconnectAttempt, maxExponent: maxBackoffExponent)
-        let slots = Int.random(in: 0..<upperBound)
+        let slots = Int.random(in: Self.retrySlots(attempt: reconnectAttempt, pending: phase == .pendingRestore))
         let delay = Double(slots) * baseSlotSeconds
         reconnectAttempt += 1
         activityLog.log(
@@ -780,7 +870,7 @@ final class SyncManager {
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard let self, !Task.isCancelled else { return }
-            self.inputContinuation?.yield(.reconnectTimerFired)
+            self.inputContinuation?.yield(.scheduledRetry(generation))
         }
     }
 
@@ -803,26 +893,47 @@ final class SyncManager {
         }
     }
 
-    /// Polls until ``syncState`` reaches `.running`, returning `true` on
-    /// success. Returns `false` if an `.error` state is observed or the
-    /// 15-second timeout elapses.
-    ///
-    /// Note: `.offline` is NOT treated as a terminal failure here because
-    /// during a rebuild the event loop suppresses `.offline` transitions
-    /// to ``syncState``, so the pre-existing `.offline` value may still
-    /// be present while the new sync service starts up.
+    // Only check the signed-in homeserver, without cookies, credentials
+    // or cached responses. A reverse proxy can block the public endpoint;
+    // leave authorization and unsupported routes to the SDK.
+    nonisolated static func responds(at homeserver: String) async -> Bool {
+        guard let url = URL(string: homeserver), url.host != nil,
+              ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+              url.user == nil, url.password == nil else { return false }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForRequest = 5
+        configuration.timeoutIntervalForResource = 7
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        do {
+            let (_, response) = try await session.bytes(from: url.appending(path: "_matrix/client/versions"))
+            guard let http = response as? HTTPURLResponse else { return false }
+            return acceptsResponse(http.statusCode)
+        } catch { return false }
+    }
+
+    nonisolated static func acceptsResponse(_ status: Int) -> Bool {
+        (200..<500).contains(status) && status != 408 && status != 429
+    }
+
+    nonisolated static func retrySlots(attempt: Int, pending: Bool) -> ClosedRange<Int> {
+        let cap = max(pending ? 2 : 1, reconnectWindow(attempt: attempt, maxExponent: 6))
+        return max(pending ? 2 : 1, cap / 2)...cap
+    }
+
     private func waitForFirstSync() async -> Bool {
-        for _ in 0..<30 {
-            switch syncState {
-            case .running:
-                return true
-            case .error:
-                return false
-            case .idle, .syncing, .offline:
-                break
+        for _ in 0..<60 {
+            guard !Task.isCancelled, networkMonitor.isConnected else { return false }
+            switch firstState {
+            case .running: return true
+            case .error, .terminated: return false
+            case .idle, .offline, nil: break
             }
-            try? await Task.sleep(for: .milliseconds(500))
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return false }
         }
-        return syncState == .running
+        return firstState == .running
     }
 }

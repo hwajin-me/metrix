@@ -150,6 +150,8 @@ struct AdminList<Item: Identifiable & Sendable, Row: View>: View {
             }
             if isLoading {
                 ProgressView().frame(maxWidth: .infinity)
+            } else if problem != nil {
+                Button("Retry") { Task { await read(from: next) } }
             } else if let next {
                 Button("Show More") { Task { await read(from: next) } }
             } else if items.filter(includes).isEmpty, problem == nil {
@@ -159,6 +161,12 @@ struct AdminList<Item: Identifiable & Sendable, Row: View>: View {
         }
         .searchable(text: $search, prompt: prompt)
         .task(id: "\(revision) \(search)") {
+            generation += 1
+            items = []
+            next = nil
+            total = nil
+            problem = nil
+            isLoading = true
             try? await Task.sleep(for: .milliseconds(search.isEmpty ? 0 : 300))
             guard !Task.isCancelled else { return }
             await read(from: nil)
@@ -167,7 +175,7 @@ struct AdminList<Item: Identifiable & Sendable, Row: View>: View {
 
     private func read(from start: String?) async {
         let asked = search
-        if start == nil { generation += 1 }
+        generation += 1
         let mine = generation
         isLoading = true
         problem = nil
@@ -176,8 +184,8 @@ struct AdminList<Item: Identifiable & Sendable, Row: View>: View {
             // An answer to what is no longer asked.
             guard mine == generation, asked == search, !Task.isCancelled else { return }
             // The server's pages may overlap when something changed between them.
-            let known = Set(start == nil ? [] : items.map(\.id))
-            items = (start == nil ? [] : items) + page.items.filter { !known.contains($0.id) }
+            var known = Set(start == nil ? [] : items.map(\.id))
+            items = (start == nil ? [] : items) + page.items.filter { known.insert($0.id).inserted }
             next = page.items.isEmpty ? nil : page.next
             total = page.total
         } catch {
@@ -276,7 +284,15 @@ private struct NewUserSheet: View {
     @State private var task = AdminTask()
 
     var body: some View {
-        NavigationStack {
+        SheetStack(
+            title: "New User",
+            action: SheetAction(
+                title: "Create",
+                isDisabled: name.isEmpty || password.isEmpty,
+                isBusy: task.isWorking,
+                perform: create
+            )
+        ) {
             Form {
                 TextField("Username", text: $name)
                     .autocorrectionDisabled()
@@ -289,24 +305,18 @@ private struct NewUserSheet: View {
                 if let problem = task.problem { Text(problem).foregroundStyle(.red) }
             }
             .formStyle(.grouped)
-            .navigationTitle("New User")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Create") {
-                        task.run {
-                            _ = try await service.adminCreateUser(
-                                name: name, displayName: displayName, password: password, isAdmin: isAdmin
-                            )
-                            onCreate()
-                            dismiss()
-                        }
-                    }
-                    .disabled(name.isEmpty || password.isEmpty || task.isWorking)
-                }
-            }
         }
-        .sheetFrame(width: 400, height: 320)
+        .sheetFrame(width: 440, height: 380)
+    }
+
+    private func create() {
+        task.run {
+            _ = try await service.adminCreateUser(
+                name: name, displayName: displayName, password: password, isAdmin: isAdmin
+            )
+            onCreate()
+            dismiss()
+        }
     }
 }
 

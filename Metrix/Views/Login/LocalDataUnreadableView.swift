@@ -34,6 +34,7 @@ struct LocalDataUnreadableView: View {
     @Environment(\.matrixService) private var matrixService
 
     @State private var isResetting = false
+    @State private var confirmReset = false
 
     var body: some View {
         VStack(spacing: 24) {
@@ -85,7 +86,7 @@ struct LocalDataUnreadableView: View {
 
             VStack(spacing: 8) {
                 Button {
-                    resetAndSignIn()
+                    confirmReset = true
                 } label: {
                     if isResetting {
                         ProgressView().controlSize(.small)
@@ -93,9 +94,15 @@ struct LocalDataUnreadableView: View {
                         Text("Clear Local Data and Sign In Again")
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .buttonStyle(.glassProminent)
+                .controlSize(.extraLarge)
                 .disabled(isResetting)
+                .alert("Clear local data?", isPresented: $confirmReset) {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Clear Local Data", role: .destructive) { resetAndSignIn() }
+                } message: {
+                    Text("This removes the local message cache and keys from this device. You may need your recovery key or another verified device to read encrypted messages.")
+                }
 
                 Text(userId)
                     .font(.caption)
@@ -104,8 +111,10 @@ struct LocalDataUnreadableView: View {
 
             Spacer()
         }
-        .padding(40)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .scrollableLoginPage()
     }
 
     /// The homeserver from the user ID, so the text names a place the user

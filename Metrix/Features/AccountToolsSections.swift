@@ -44,7 +44,7 @@ private struct EncryptionResetSheet: View {
     @State private var notice: String?
 
     var body: some View {
-        NavigationStack {
+        SheetStack(title: "Reset Encryption", cancelTitle: task == nil ? "Done" : "Cancel") {
             Form {
                 if recoveryEnabled {
                     Section {
@@ -71,12 +71,6 @@ private struct EncryptionResetSheet: View {
             }
             .formStyle(.grouped)
             .disabled(task != nil)
-            .navigationTitle("Reset Encryption")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(task == nil ? "Done" : "Cancel") { dismiss() }
-                }
-            }
             .confirmationDialog("Turn off recovery?", isPresented: $confirmsDisable, titleVisibility: .visible) {
                 Button("Turn Off and Delete Backup", role: .destructive) {
                     perform {
@@ -107,7 +101,7 @@ private struct EncryptionResetSheet: View {
                 abandon()
             }
         }
-        .sheetFrame(width: 380, height: 360)
+        .sheetFrame(width: 440, height: 380)
         // Closing the sheet ends whatever was not confirmed.
         .onDisappear(perform: abandon)
     }
@@ -203,16 +197,14 @@ private struct IgnoredUsersSheet: View {
     @State private var failure: String?
 
     var body: some View {
-        NavigationStack {
+        SheetStack(title: "Ignored People", cancelTitle: "Done") {
             List {
                 if let failure {
                     Text(failure).foregroundStyle(.red)
                 }
-                if let users, users.isEmpty {
-                    Text("You are not ignoring anyone.").foregroundStyle(.secondary)
-                }
                 ForEach(users ?? [], id: \.self) { user in
                     HStack {
+                        AvatarView(name: user, mxcURL: nil, size: 28, colorID: user)
                         Text(user).lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Button("Stop Ignoring") {
@@ -225,15 +217,25 @@ private struct IgnoredUsersSheet: View {
                                 }
                             }
                         }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
                     }
                 }
             }
-            .navigationTitle("Ignored People")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+            .listStyle(.inset)
+            .overlay {
+                if users?.isEmpty == true {
+                    ContentUnavailableView(
+                        "Nobody Ignored",
+                        systemImage: "person.slash",
+                        description: Text("People you ignore are listed here.")
+                    )
+                } else if users == nil, failure == nil {
+                    ProgressView()
+                }
             }
         }
-        .sheetFrame(width: 340, height: 320)
+        .sheetFrame(width: 440, height: 380)
         .task {
             do {
                 guard let service = matrixService as? MatrixService else { throw RoomToolError.unavailable }

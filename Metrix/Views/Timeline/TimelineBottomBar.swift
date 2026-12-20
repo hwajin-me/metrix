@@ -33,7 +33,6 @@ struct TimelineBottomBar: View {
     @Environment(\.matrixService) private var matrixService
     @Environment(\.errorReporter) private var errorReporter
 
-    @AppStorage("safety.sendTypingNotifications") private var sendTypingNotifications = true
 
     @State private var isJoiningSuccessor = false
 
@@ -56,6 +55,7 @@ struct TimelineBottomBar: View {
 
     private var composeBarSection: some View {
         VStack(spacing: 0) {
+            OfflineBanner()
             ComposeBar(
                 compose: compose,
                 onSend: {
@@ -63,7 +63,6 @@ struct TimelineBottomBar: View {
                         using: viewModel,
                         matrixService: matrixService,
                         roomId: roomId,
-                        sendTypingNotifications: sendTypingNotifications,
                         keepsRoomDraft: !isThread
                     ) {
                         onSendWillScroll()
@@ -123,11 +122,10 @@ struct TimelineBottomBar: View {
     // MARK: - Room Upgraded Banner
 
     private var roomUpgradedBanner: some View {
-        VStack(spacing: 6) {
-            Text("This room has been upgraded.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
+        HStack(spacing: 12) {
+            Label("This room has been upgraded.", systemImage: "arrow.up.circle.fill")
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
             Button {
                 guard let successorRoomId, !isJoiningSuccessor else { return }
                 isJoiningSuccessor = true
@@ -153,11 +151,14 @@ struct TimelineBottomBar: View {
                 }
             }
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
             .disabled(isJoiningSuccessor)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
+        .padding(.leading, 18)
+        .padding(.trailing, 10)
+        .padding(.vertical, 10)
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
         .padding(.horizontal, 16)
-        .background(.bar)
+        .padding(.bottom, 8)
     }
 }

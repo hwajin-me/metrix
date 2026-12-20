@@ -35,6 +35,7 @@ private let logger = Logger(subsystem: "RelayKit", category: "Media")
 /// (the "thundering herd" problem that occurs during room switches and fast scrolling).
 @MainActor
 final class MediaService {
+    weak var errorReporter: ErrorReporter?
     private let avatarCache: NSCache<NSString, PlatformImage> = {
         let cache = NSCache<NSString, PlatformImage>()
         cache.countLimit = 1_000
@@ -57,7 +58,7 @@ final class MediaService {
     private var avatarInflight: [String: Task<PlatformImage?, Never>] = [:]
 
     /// In-flight media download tasks keyed by cache key.
-    private var mediaInflight: [String: Task<Data?, Never>] = [:]
+    private let mediaInflight = MediaDownloads()
 
     /// The on-disk cache directory, which holds avatar thumbnails only.
     ///
@@ -267,7 +268,7 @@ final class MediaService {
 
         avatarInflight[cacheKey] = task
         let result = await task.value
-        avatarInflight[cacheKey] = nil
+        if avatarInflight[cacheKey] == task { avatarInflight[cacheKey] = nil }
         return result
     }
 
@@ -283,7 +284,7 @@ final class MediaService {
     ///   - client: The authenticated client proxy.
     /// - Returns: The raw media data, or `nil` if the download failed.
     func mediaContent(mxcURL: String, mediaSourceJSON: String? = nil, client: any ClientProxyProtocol) async -> Data? {
-        let cacheKey = mxcURL
+        let cacheKey = Self.mediaKey(mxcURL, mediaSourceJSON)
 
         // 1. In-memory cache hit.
         if let cached = mediaCache.object(forKey: cacheKey as NSString) {
@@ -294,13 +295,8 @@ final class MediaService {
             return cached as Data
         }
 
-        // 2. Join in-flight request.
-        if let inflight = mediaInflight[cacheKey] {
-            return await inflight.value
-        }
-
-        // 3. Start a new download task.
-        let task = Task<Data?, Never> { [weak self] in
+        return await mediaInflight.fetch(cacheKey) { [weak self] in
+            guard !Task.isCancelled else { return nil }
             guard let self else { return nil }
 
             let state = PerformanceSignposts.media.beginInterval(
@@ -332,6 +328,9 @@ final class MediaService {
                 )
                 return data
             } catch {
+                if !Task.isCancelled, ErrorReporter.rejectedRefresh(error.localizedDescription) {
+                    self.errorReporter?.report(.sessionExpired)
+                }
                 PerformanceSignposts.media.endInterval(
                     PerformanceSignposts.MediaName.mediaContent,
                     state,
@@ -340,11 +339,6 @@ final class MediaService {
                 return nil
             }
         }
-
-        mediaInflight[cacheKey] = task
-        let result = await task.value
-        mediaInflight[cacheKey] = nil
-        return result
     }
 
     // MARK: - Media Thumbnails
@@ -361,7 +355,7 @@ final class MediaService {
     ///   - client: The authenticated client proxy.
     /// - Returns: The thumbnail data, or `nil` if the download failed.
     func mediaThumbnail(mxcURL: String, mediaSourceJSON: String? = nil, width: UInt64, height: UInt64, client: any ClientProxyProtocol) async -> Data? {
-        let cacheKey = "\(mxcURL)_thumb_\(width)x\(height)"
+        let cacheKey = "\(Self.mediaKey(mxcURL, mediaSourceJSON))_thumb_\(width)x\(height)"
 
         if let cached = mediaCache.object(forKey: cacheKey as NSString) {
             PerformanceSignposts.media.emitEvent(
@@ -371,12 +365,8 @@ final class MediaService {
             return cached as Data
         }
 
-        // Join in-flight request.
-        if let inflight = mediaInflight[cacheKey] {
-            return await inflight.value
-        }
-
-        let task = Task<Data?, Never> { [weak self] in
+        return await mediaInflight.fetch(cacheKey) { [weak self] in
+            guard !Task.isCancelled else { return nil }
             guard let self else { return nil }
 
             let state = PerformanceSignposts.media.beginInterval(
@@ -406,6 +396,9 @@ final class MediaService {
                 )
                 return data
             } catch {
+                if !Task.isCancelled, ErrorReporter.rejectedRefresh(error.localizedDescription) {
+                    self.errorReporter?.report(.sessionExpired)
+                }
                 PerformanceSignposts.media.endInterval(
                     PerformanceSignposts.MediaName.avatarThumbnail,
                     state,
@@ -414,11 +407,12 @@ final class MediaService {
                 return nil
             }
         }
+    }
 
-        mediaInflight[cacheKey] = task
-        let result = await task.value
-        mediaInflight[cacheKey] = nil
-        return result
+    // Distinguish different encrypted sources and avoid retaining raw keys in cache names.
+    nonisolated static func mediaKey(_ url: String, _ json: String?) -> String {
+        let source = json.map { Data(SHA256.hash(data: Data($0.utf8))).base64EncodedString() } ?? ""
+        return "\(url.utf8.count):\(url):\(source)"
     }
 
     // MARK: - Media Source Construction
@@ -447,11 +441,10 @@ final class MediaService {
         // otherwise complete after this and repopulate the caches with the
         // session being signed out of.
         avatarInflight.values.forEach { $0.cancel() }
-        mediaInflight.values.forEach { $0.cancel() }
+        mediaInflight.cancelAll()
         avatarCache.removeAllObjects()
         mediaCache.removeAllObjects()
         avatarInflight.removeAll()
-        mediaInflight.removeAll()
 
         // Remove disk cache contents.
         let fm = FileManager.default
@@ -463,5 +456,58 @@ final class MediaService {
                 try? fm.removeItem(at: fileURL)
             }
         }
+    }
+}
+
+/// Each consumer can leave independently. A completion from an old session
+/// must never finish a replacement request for the same resource.
+@MainActor
+final class MediaDownloads {
+    private final class Flight {
+        var waiters: [UUID: CheckedContinuation<Data?, Never>] = [:]
+        var task: Task<Void, Never>?
+    }
+    private var active: [String: Flight] = [:]
+
+    func fetch(_ key: String, load: @escaping @MainActor () async -> Data?) async -> Data? {
+        guard !Task.isCancelled else { return nil }
+        let id = UUID()
+        let result: Data? = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if let flight = active[key] {
+                    flight.waiters[id] = continuation
+                    return
+                }
+                let flight = Flight()
+                active[key] = flight
+                flight.waiters[id] = continuation
+                flight.task = Task { [weak self, weak flight] in
+                    guard !Task.isCancelled else { return }
+                    let data = await load()
+                    guard let self, let flight, self.active[key] === flight else { return }
+                    self.active[key] = nil
+                    for waiter in flight.waiters.values { waiter.resume(returning: data) }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, let flight = self.active[key],
+                      let waiter = flight.waiters.removeValue(forKey: id) else { return }
+                if flight.waiters.isEmpty {
+                    self.active[key] = nil
+                    flight.task?.cancel()
+                }
+                waiter.resume(returning: nil)
+            }
+        }
+        return Task.isCancelled ? nil : result
+    }
+
+    func cancelAll() {
+        for flight in active.values {
+            flight.task?.cancel()
+            for waiter in flight.waiters.values { waiter.resume(returning: nil) }
+        }
+        active.removeAll()
     }
 }

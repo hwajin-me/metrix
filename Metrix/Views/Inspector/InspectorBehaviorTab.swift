@@ -39,44 +39,37 @@ struct InspectorBehaviorTab: View {
         .onAppear {
             overrides = store.overrides(for: roomId)
         }
+        .onChange(of: overrides) { persist() }
     }
 
     // MARK: - Media
 
-    private var mediaSection: some View {
-        Section {
-            BehaviorOverrideToggle(
-                label: "Show Media Previews",
-                icon: "photo",
-                override: $overrides.showMediaPreviews,
-                globalDefault: true,
-                globalLabel: "Default"
-            )
-            .padding(.leading, 8)
-            .onChange(of: overrides.showMediaPreviews) { persist() }
+    private static let onOff = [(true, "On"), (false, "Off")]
+    private static let shown = [(true, "Shown"), (false, "Hidden")]
 
-            BehaviorOverridePicker(
+    private var mediaSection: some View {
+        Section("Media & Links") {
+            OverridePicker(
+                label: "Media Previews",
+                icon: "photo",
+                selection: $overrides.showMediaPreviews,
+                standard: true,
+                options: Self.shown
+            )
+            OverridePicker(
                 label: "Animate GIFs",
                 icon: "play.circle",
-                override: $overrides.animateGIFs,
-                globalDefault: globalAnimateGIFs.rawValue,
+                selection: $overrides.animateGIFs,
+                standard: globalAnimateGIFs.rawValue,
                 options: GIFAnimationMode.allCases.map { ($0.rawValue, $0.label) }
             )
-            .padding(.leading, 8)
-            .onChange(of: overrides.animateGIFs) { persist() }
-
-            BehaviorOverrideToggle(
-                label: "Show URL Previews",
+            OverridePicker(
+                label: "Link Previews",
                 icon: "link",
-                override: $overrides.showURLPreviews,
-                globalDefault: globalShowURLPreviews,
-                globalLabel: globalShowURLPreviews ? "On" : "Off"
+                selection: $overrides.showURLPreviews,
+                standard: globalShowURLPreviews,
+                options: Self.onOff
             )
-            .padding(.leading, 8)
-            .onChange(of: overrides.showURLPreviews) { persist() }
-        } header: {
-            Label("Media & Links", systemImage: "photo.on.rectangle")
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -84,42 +77,36 @@ struct InspectorBehaviorTab: View {
 
     private var timelineEventsSection: some View {
         Section {
-            BehaviorOverrideToggle(
-                label: "Show Join & Part Events",
+            OverridePicker(
+                label: "Joins and Departures",
                 icon: "person.badge.plus",
-                override: $overrides.showMembershipEvents,
-                globalDefault: globalShowMembershipEvents,
-                globalLabel: globalShowMembershipEvents ? "Shown" : "Hidden"
+                selection: $overrides.showMembershipEvents,
+                standard: globalShowMembershipEvents,
+                options: Self.shown
             )
-            .padding(.leading, 8)
-            .onChange(of: overrides.showMembershipEvents) { persist() }
-
-            BehaviorOverrideToggle(
-                label: "Show Name Changes",
+            OverridePicker(
+                label: "Name Changes",
                 icon: "textformat.alt",
-                override: $overrides.showStateEvents,
-                globalDefault: globalShowStateEvents,
-                globalLabel: globalShowStateEvents ? "Shown" : "Hidden"
+                selection: $overrides.showStateEvents,
+                standard: globalShowStateEvents,
+                options: Self.shown
             )
-            .padding(.leading, 8)
-            .onChange(of: overrides.showStateEvents) { persist() }
         } header: {
-            Label("Timeline Events", systemImage: "list.bullet")
-                .foregroundStyle(.secondary)
+            Text("Timeline Events")
+        } footer: {
+            Text("What you choose here goes for this conversation only. Default follows the app\u{2019}s settings.")
         }
     }
 
     // MARK: - Reset
 
+    @ViewBuilder
     private var resetSection: some View {
-        Group {
-            if !overrides.isEmpty {
+        if !overrides.isEmpty {
+            Section {
                 Button("Restore All Defaults", systemImage: "arrow.uturn.backward") {
                     overrides = RoomBehaviorOverrides()
-                    persist()
                 }
-                .controlSize(.small)
-                .foregroundStyle(.secondary)
             }
         }
     }
@@ -131,104 +118,26 @@ struct InspectorBehaviorTab: View {
     }
 }
 
-// MARK: - Behavior Override Toggle
+// MARK: - Override Picker
 
-/// A toggle row that supports a tri-state: use global default (`nil`) or an explicit override.
-///
-/// When the override is `nil`, shows "Default (On/Off)" as the current value. Clicking the
-/// toggle switches to an explicit override. A reset button restores the global default.
-private struct BehaviorOverrideToggle: View {
-    let label: String
+/// A choice for one room: its own value, or the one of the app's settings,
+/// which the menu names.
+private struct OverridePicker<Value: Hashable>: View {
+    let label: LocalizedStringKey
     let icon: String
-    @Binding var override: Bool?
-    let globalDefault: Bool
-    let globalLabel: String
-
-    private var effectiveValue: Bool {
-        override ?? globalDefault
-    }
+    @Binding var selection: Value?
+    let standard: Value
+    let options: [(value: Value, label: String)]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Toggle(
-                isOn: Binding(
-                    get: { effectiveValue },
-                    set: { override = $0 }
-                )
-            ) {
-                Label(label, systemImage: icon)
-            }
-            .pickerStyle(.menu)
-
-            HStack(spacing: 4) {
-                if override != nil {
-                    Text("Overridden")
-                        .foregroundStyle(.tint)
-
-                    Button("Reset") {
-                        override = nil
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                } else {
-                    Text("Using default (\(globalLabel))")
-                        .foregroundStyle(.tertiary)
-                }
-            }
+        Picker(selection: $selection) {
+            Text("Default (\(options.first { $0.value == standard }?.label ?? ""))").tag(Value?.none)
+            Divider()
+            ForEach(options, id: \.value) { Text($0.label).tag(Optional($0.value)) }
+        } label: {
+            Label(label, systemImage: icon)
         }
-    }
-}
-
-// MARK: - Behavior Override Picker
-
-/// A picker row that supports an optional override with fallback to a global default.
-private struct BehaviorOverridePicker: View {
-    let label: String
-    let icon: String
-    @Binding var override: String?
-    let globalDefault: String
-    let options: [(value: String, label: String)]
-
-    private var effectiveValue: String {
-        override ?? globalDefault
-    }
-
-    private var globalLabel: String {
-        options.first { $0.value == globalDefault }?.label ?? globalDefault
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Picker(
-                selection: Binding(
-                    get: { effectiveValue },
-                    set: { override = $0 }
-                )
-            ) {
-                ForEach(options, id: \.value) { option in
-                    Text(option.label).tag(option.value)
-                }
-            } label: {
-                Label(label, systemImage: icon)
-            }
-            .pickerStyle(.menu)
-
-            HStack(spacing: 4) {
-                if override != nil {
-                    Text("Overridden")
-                        .foregroundStyle(.tint)
-
-                    Button("Reset") {
-                        override = nil
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                } else {
-                    Text("Using default (\(globalLabel))")
-                        .foregroundStyle(.tertiary)
-                }
-            }
-        }
+        .pickerStyle(.menu)
     }
 }
 

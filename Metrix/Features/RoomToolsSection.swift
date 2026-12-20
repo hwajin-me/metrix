@@ -18,6 +18,7 @@ struct RoomToolsForm<Content: View>: View {
     @AppStorage(EncryptionWarnings.storageKey) private var hidesEncryptionWarnings = false
     @State private var permissions = RoomToolPermissions()
     @State private var requests: [JoinRequest] = []
+    @State private var banRequest: JoinRequest?
     @State private var banned: [ToolPerson] = []
     @State private var confirmsEncryption = false
     @State private var isReporting = false
@@ -49,10 +50,7 @@ struct RoomToolsForm<Content: View>: View {
                                 Button("Decline", role: .destructive) { perform { try await request.decline() } }
                                 if permissions.canBan {
                                     Button("Decline and Ban", role: .destructive) {
-                                        perform {
-                                            try await request.declineAndBan()
-                                            await loadBanned()
-                                        }
+                                        banRequest = request
                                     }
                                 }
                             }
@@ -118,6 +116,19 @@ struct RoomToolsForm<Content: View>: View {
             Text(
                 "This cannot be undone. Bots and bridges may stop working, and new members cannot read earlier messages."
             )
+        }
+        .confirmationDialog("Decline and ban this person?",
+            isPresented: Binding(get: { banRequest != nil }, set: { if !$0 { banRequest = nil } }),
+            titleVisibility: .visible, presenting: banRequest
+        ) { request in
+            Button("Decline and Ban", role: .destructive) {
+                perform {
+                    try await request.declineAndBan()
+                    await loadBanned()
+                }
+            }
+        } message: { request in
+            Text("\(request.person.name) (\(request.person.id)) will not be able to join this room until unbanned.")
         }
         .alert("Report Room", isPresented: $isReporting) {
             TextField("Reason", text: $reportReason)

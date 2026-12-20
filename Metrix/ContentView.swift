@@ -15,8 +15,33 @@
 import RelayInterface
 import SwiftUI
 
-/// The root view that switches between login, loading, and main content based on ``AuthState``.
+/// The root view: the demo while it runs, else login, loading or the main content, by ``AuthState``.
 struct ContentView: View {
+    @Environment(AppActions.self) private var actions: AppActions?
+    /// The demo's own, so that the account's drafts are there after it.
+    @State private var demoDrafts = ComposeDraftStore()
+
+    var body: some View {
+        Group {
+            if let demo = actions?.demo {
+                // The app as it is, on the demo's account.
+                MainView()
+                    .environment(\.matrixService, demo)
+                    .environment(\.composeDraftStore, demoDrafts)
+            } else {
+                AccountContent()
+            }
+        }
+        .onChange(of: actions?.demo == nil) {
+            demoDrafts.removeAll()
+        }
+        .relayErrorAlert()
+    }
+}
+
+/// What the signed-in account, or its absence, calls for.
+private struct AccountContent: View {
+    @Environment(AppActions.self) private var actions: AppActions?
     @Environment(\.matrixService) private var matrixService
 
     var body: some View {
@@ -32,7 +57,8 @@ struct ContentView: View {
                 // instead of the welcome page.
                 // Hidden and disabled while signing in, not covered: a
                 // field's focus ring shows through whatever lies over it.
-                LoginView()
+                LoginView(hint: actions?.signInHint)
+                    .onAppear { actions?.signInHint = nil }
                     .opacity(matrixService.authState == .loggingIn ? 0 : 1)
                     .disabled(matrixService.authState == .loggingIn)
                     .overlay {
@@ -43,7 +69,6 @@ struct ContentView: View {
                                 .glassEffect(.regular, in: .rect(cornerRadius: 28))
                         }
                     }
-                    .background { LoginBackdrop() }
             case .loggedIn:
                 switch matrixService.syncState {
                 case .idle:
@@ -70,7 +95,6 @@ struct ContentView: View {
                 KeychainUnavailableView()
             }
         }
-        .relayErrorAlert()
     }
 }
 

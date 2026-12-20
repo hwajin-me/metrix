@@ -13,32 +13,81 @@
 // limitations under the License.
 
 
+import RelayInterface
 import SwiftUI
 
-/// Under the user's own message: who has read this far, as Messages shows
-/// "Read". Names are the user IDs' local parts; the full IDs are in the
-/// tooltip.
-struct SeenByLabel: View {
-    let userIds: [String]
+@Observable
+final class ReaderProfiles {
+    var byID: [String: RoomMemberDetails] = [:]
 
-    private var text: String {
-        let names = userIds.map { id -> String in
-            let local = id.dropFirst().split(separator: ":").first.map(String.init) ?? id
-            return local
-        }
-        switch names.count {
-        case 1: return "Seen by \(names[0])"
-        case 2: return "Seen by \(names[0]) and \(names[1])"
-        default: return "Seen by \(names[0]) and \(names.count - 1) others"
-        }
+    func name(_ id: String) -> String {
+        if let name = byID[id]?.displayName, !name.isEmpty { return name }
+        return id.hasPrefix("@") ? (id.dropFirst().split(separator: ":").first.map(String.init) ?? id) : id
     }
 
+    func avatar(_ id: String, size: CGFloat) -> some View {
+        AvatarView(name: name(id), mxcURL: byID[id]?.avatarURL, size: size, colorID: id)
+    }
+}
+
+struct SeenByLabel: View {
+    let userIds: [String]
+    let profiles: ReaderProfiles
+    let show: () -> Void
+
     var body: some View {
-        Text(text)
-            .scaledChromeFont(.caption2)
-            .foregroundStyle(.tertiary)
-            .padding(.horizontal, BubbleStyle.horizontalPadding)
-            .help(userIds.joined(separator: "\n"))
-            .accessibilityLabel(text)
+        Button(action: show) {
+            HStack(spacing: -3) {
+                ForEach(userIds.prefix(3), id: \.self) { id in
+                    profiles.avatar(id, size: 17)
+                        .overlay(Circle().stroke(.background, lineWidth: 1))
+                }
+                if userIds.count > 3 {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary).padding(.leading, 7)
+                }
+            }
+            .frame(minWidth: 32, minHeight: 24)
+            .padding(.horizontal, 5)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Read by")
+        .accessibilityValue(userIds.prefix(3).map { profiles.name($0) }.joined(separator: ", ")
+                            + (userIds.count > 3 ? "…" : ""))
+    }
+}
+
+struct ReaderList: View {
+    let ids: [String]
+    let profiles: ReaderProfiles
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        SheetStack(title: "Read By", message: "^[\(ids.count) person](inflect: true)", cancelTitle: "Done") {
+            List(ids, id: \.self) { id in
+                HStack(spacing: 12) {
+                    profiles.avatar(id, size: 36)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(profiles.name(id))
+                        Text(id).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            .listStyle(.inset)
+            .overlay {
+                if ids.isEmpty {
+                    ContentUnavailableView("No Read Receipts", systemImage: "person.2")
+                }
+            }
+        }
+        #if os(macOS)
+        .sheetFrame(width: 400, height: 440)
+        #else
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        #endif
     }
 }

@@ -26,15 +26,14 @@ struct ConversationGround: View {
     /// How much of the darker ground is mixed in, from ``Depth/range``.
     let depth: Double
 
-    @AppStorage("appearance.mode") private var appearanceMode: AppAppearance = .system
+    @Environment(\.usesGlassTheme) private var usesGlass
 
     var body: some View {
         ZStack {
-            if appearanceMode.usesGlass {
+            if usesGlass {
                 // Under Liquid Glass the page cannot be opaque, or the glass
-                // behind it disappears: a light black tint instead, scaled so
-                // the standard depth lands on the shade a glass surface gets.
-                Color.black.opacity(depth * Self.glassTintScale)
+                // behind it disappears.
+                Color(PlatformColor.underPageBackground).opacity(depth * Self.glassTintScale)
             } else {
                 Color(PlatformColor.windowBackground)
                 Color(PlatformColor.underPageBackground).opacity(depth)
@@ -42,8 +41,8 @@ struct ConversationGround: View {
         }
     }
 
-    /// Maps the depth range onto the tint a surface gets over glass, 0…0.27.
-    static let glassTintScale = 0.45
+    /// Maps the depth range onto a tint that leaves the glass visible, 0…0.24.
+    static let glassTintScale = 0.4
 
     /// The stored setting behind ``ConversationGround``.
     enum Depth {

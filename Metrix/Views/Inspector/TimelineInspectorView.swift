@@ -56,6 +56,17 @@ enum InspectorTab: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Short enough to stand in the tab bar of a narrow column.
+    var shortLabel: String {
+        switch self {
+        case .general: "Info"
+        case .notifications: "Alerts"
+        case .security: "Security"
+        case .permissions: "Roles"
+        case .members, .behavior: label
+        }
+    }
+
     /// Whether this tab is always available in the given inspector context
     /// (i.e. does not require a dynamic capability check).
     func supports(_ context: InspectorContext) -> Bool {
@@ -177,7 +188,8 @@ struct TimelineInspectorView: View {
             InspectorGeneralTab(
                 viewModel: viewModel,
                 context: context,
-                onPinnedMessageTap: onScrollToMessage
+                onPinnedMessageTap: onScrollToMessage,
+                onShowMembers: { selectedTab = .members }
             )
         case .members:
             InspectorMembersTab(

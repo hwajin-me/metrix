@@ -19,6 +19,12 @@ import UniformTypeIdentifiers
 
 private let logger = Logger(subsystem: "Relay", category: "Timeline")
 
+struct SearchJump: Equatable {
+    let roomID: String
+    let eventID: String
+    let id = UUID()
+}
+
 /// The main chat view for a selected room, displaying the message timeline and compose bar.
 ///
 /// ``TimelineView`` loads the room timeline, supports backward pagination, manages
@@ -31,12 +37,14 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @Environment(\.scrollAnchorStore) private var scrollAnchorStore
     /// What floats over the conversation's top, below the title bar.
     @Environment(\.timelineTopInset) private var topInset
+    @Environment(\.usesGlassTheme) private var usesGlassTheme
 
     /// The Matrix room identifier for the displayed room.
     let roomId: String
 
     /// The display name of the room, shown in navigation context.
     let roomName: String
+    private let oneToOne: Bool
 
     /// The `mxc://` URL of the room's avatar, if available.
     var roomAvatarURL: String?
@@ -47,6 +55,10 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     /// A binding that, when set to a message event ID, causes the timeline to scroll
     /// to that message. Used by ``PinnedMessagesView`` to jump to pinned messages.
     @Binding var focusedMessageId: String?
+    @Binding private var searchJump: SearchJump?
+    @State private var timelineReady = false
+    @State private var showLoadingIndicator = false
+    @State private var missingResult = false
 
     /// Called when a user's profile should be shown (e.g. after double-tapping an avatar).
     var onUserTap: ((UserProfile) -> Void)?
@@ -73,6 +85,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var compose = ComposeViewModel()
     @State private var messageToDelete: TimelineMessage?
     @State private var messageToReport: TimelineMessage?
+    @State private var selectionTarget: MessageSelection?
+    @State private var readerTarget: TimelineMessage?
     @State private var messageToForward: TimelineMessage?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppActions.self) private var appActions
@@ -83,10 +97,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var reachedEndAt = Date.distantPast
     @State private var composeBarHeight: CGFloat = 0
     @State private var identityBannerHeight: CGFloat = 0
-    /// Keeps the last non-empty user list so the typing indicator
-    /// content stays stable while the removal animation runs.
-    @State private var displayedTypingUsers: [TypingUser] = []
-    @State private var isTypingRevealed = false
+    private var isTypingRevealed: Bool { !viewModel.typingUsers.isEmpty }
     @State private var pendingScrollToBottom = false
     @State private var showUnreadMarker = true
     @State private var unreadMarkerDismissTask: Task<Void, Never>?
@@ -94,9 +105,12 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var lastFullyReadEventId: String?
     @State private var isDirectRoom = false
     @State private var roomPermissions: RoomPermissions?
-    @State private var highlightedMessageId: String?
+    private var highlightedMessageId: String? {
+        get { timelineActionsRef.highlight.eventID }
+        nonmutating set { timelineActionsRef.highlight.eventID = newValue }
+    }
     @State private var memberRefreshTask: Task<Void, Never>?
-    @State private var cachedMessageRows: [MessageRow]
+    @State private var rowCache = TimelineRowCache()
     @State private var isTimelineDropTargeted = false
     @State private var timelineActionsRef: TimelineActions
     @State private var successorRoomId: String?
@@ -109,6 +123,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         roomAvatarURL: String? = nil,
         viewModel: any TimelineViewModelProtocol,
         focusedMessageId: Binding<String?>,
+        searchJump: Binding<SearchJump?> = .constant(nil),
         onUserTap: ((UserProfile) -> Void)? = nil,
         onRoomTap: ((MatrixURI) -> Void)? = nil,
         readOnly: Bool = false,
@@ -121,34 +136,43 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         _timelineActionsRef = State(wrappedValue: actions)
         self.roomId = roomId
         self.roomName = roomName
+        self.oneToOne = isOneToOne
         self.roomAvatarURL = roomAvatarURL
         _viewModel = State(wrappedValue: viewModel)
         _focusedMessageId = focusedMessageId
+        _searchJump = searchJump
         self.onUserTap = onUserTap
         self.onRoomTap = onRoomTap
         self.readOnly = readOnly
         self.threadRootEventId = threadRootEventId
         self.onOpenThread = onOpenThread
-
-        // Seed the row cache from the view model's cached messages so
-        // the first body evaluation already has content to render.
-        // This avoids the empty frame that occurs when the table is
-        // created before .task has a chance to call rebuildCachedRows().
-        // The messages are passed unfiltered; .task applies the full
-        // filter (membership/state event preferences) immediately after.
-        _cachedMessageRows = State(initialValue: MessageRowBuilder.buildRows(
-            for: viewModel.messages,
-            hasReachedStart: viewModel.hasReachedStart
-        ))
     }
 
-    /// Number of membership events observed in the timeline, used to trigger
-    /// a member list refresh when new joins/leaves arrive.
-    private var membershipEventCount: Int {
-        viewModel.messages.lazy.filter { $0.kind == .membership }.count
+    @AppStorage(ReaderFilter.bridgeKey) private var hideBridgeReaders = true
+    @AppStorage(ReaderFilter.customKey) private var hiddenReaderIDs = ""
+    private var readerFilter: ReaderFilter {
+        ReaderFilter(hideBridges: hideBridgeReaders, custom: hiddenReaderIDs)
+    }
+
+    private var rowSnapshot: TimelineRowCache.Snapshot {
+        rowCache.snapshot(.init(version: viewModel.messagesVersion, reachedStart: viewModel.hasReachedStart,
+                                membership: showMembershipEvents, state: showStateEvents, readerFilter: readerFilter),
+                          messages: viewModel.messages)
+    }
+
+    private var cachedMessageRows: [MessageRow] { rowSnapshot.rows }
+
+    private struct TimelineUpdate: Equatable {
+        let version: UInt
+        let newest: String?
+    }
+
+    private var timelineUpdate: TimelineUpdate {
+        TimelineUpdate(version: viewModel.messagesVersion, newest: cachedMessageRows.last?.newestEventID)
     }
 
     @AppStorage("safety.sendReadReceipts") private var sendReadReceipts = true
+    @Environment(\.scenePhase) private var typingScenePhase
     @AppStorage("safety.sendTypingNotifications") private var sendTypingNotifications = true
     @AppStorage("safety.mediaPreviewMode") private var mediaPreviewMode = "privateOnly"
     @AppStorage(ConversationGround.Depth.key)
@@ -160,8 +184,6 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     #if os(macOS)
     @AppStorage("labs.timelineUseLazyVStack") private var timelineUseLazyVStack = false
     #else
-    /// iOS draws the conversation in an upside-down table, as the Mac does:
-    /// it opens on the latest message without scrolling or estimating rows.
     private let timelineUseLazyVStack = false
     #endif
 
@@ -200,7 +222,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     private var shouldAutoRevealMedia: Bool {
         if let override = roomOverrides.showMediaPreviews { return override }
-        if mediaPreviewMode == "allRooms" { return true }
+        if mediaPreviewMode == "allRooms" || matrixService is DemoMatrixService { return true }
         return isDirectRoom
     }
 
@@ -211,7 +233,13 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             // translucent against, so the field it contains had no visible
             // edge at all.
             //
-            .background { ConversationGround(depth: conversationGroundDepth).ignoresSafeAreaOnPhone() }
+            .background {
+                ConversationGround(depth: conversationGroundDepth)
+                    .reachesUnderBars()
+                    #if os(macOS)
+                    .onChange(of: usesGlassTheme, initial: true) { tableProxy.setToolbarFade(usesGlassTheme) }
+                    #endif
+            }
             .opacity(successorRoomId != nil ? 0.5 : 1)
             .threadList(roomId: roomId, isThread: threadRootEventId != nil, onOpenThread: onOpenThread)
             .environment(\.mediaAutoReveal, shouldAutoRevealMedia)
@@ -249,30 +277,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                     updateIdentityBannerHeight(0)
                 }
             }
-            .overlay {
-                if !readOnly, let reply = compose.replyingTo {
-                    ZStack {
-                        Rectangle()
-                            .fill(.ultraThinMaterial)
-                            .ignoresSafeArea()
-                            .onTapGesture {
-                                withAnimation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.15)) {
-                                    compose.cancelReply()
-                                }
-                            }
-
-                        MessageView(
-                            message: reply,
-                            isLastInGroup: true,
-                            showSenderName: !reply.isOutgoing
-                        )
-                        .environment(\.timelineActions, timelineActionsRef)
-                        .allowsHitTesting(false)
-                        .padding(.horizontal, 16)
-                    }
-                    .transition(.opacity)
-                }
-            }
+            // The inline reply banner leaves the timeline and latest button
+            // interactive while the user composes a response.
             .overlay(alignment: .bottom) {
                 if successorRoomId != nil || (!readOnly && (roomPermissions?.canSendMessages ?? true)) {
                     TimelineBottomBar(
@@ -299,7 +305,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                             // (e.g. typing indicator appearing). When it
                             // shrinks, the content margin reduction naturally
                             // keeps the scroll position stable.
-                            if changed, height > previous, isNearBottom {
+                            if changed, height > previous, shouldFollowLatest {
                                 if timelineUseLazyVStack {
                                     withAnimation(.easeInOut(duration: 0.3)) {
                                         lazyVStackScrollPosition.scrollTo(edge: .bottom)
@@ -313,23 +319,18 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 }
             }
             .overlay(alignment: .bottom) {
-                // Stays in the hierarchy so it can fade out, but must not
-                // animate while hidden: it would redraw every frame for as
-                // long as the room is open.
-                TypingIndicatorRowView(users: displayedTypingUsers, isAnimating: isTypingRevealed)
-                    .offset(x: isTypingRevealed ? 0 : -60)
-                    .opacity(isTypingRevealed ? 1 : 0)
-                    .animation(.easeInOut(duration: 0.25), value: isTypingRevealed)
-                    .padding(.bottom, composeBarHeight)
-            }
-            .onChange(of: viewModel.typingUsers) {
-                let users = viewModel.typingUsers
-                if !users.isEmpty {
-                    displayedTypingUsers = users
+                ZStack {
+                    if isTypingRevealed {
+                        TypingIndicatorRowView(users: viewModel.typingUsers,
+                                               isAnimating: !reduceMotion && typingScenePhase == .active)
+                            .transition(.opacity)
+                    }
                 }
-                let shouldShow = !users.isEmpty
-                guard shouldShow != isTypingRevealed else { return }
-                isTypingRevealed = shouldShow
+                .allowsHitTesting(false)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isTypingRevealed)
+                .padding(.bottom, composeBarHeight)
+            }
+            .onChange(of: isTypingRevealed) { _, shouldShow in
                 // Scroll to keep the bottom visible when the typing
                 // indicator changes the content margin.
                 if shouldShow, isNearBottom, timelineUseLazyVStack {
@@ -375,15 +376,27 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                     .transition(.opacity)
                 }
             }
+        .onChange(of: oneToOne) { _, value in
+            timelineActionsRef.isOneToOne = value
+        }
+        .task(id: roomId) {
+            // Fetching room details can require network I/O. It must not gate
+            // cached rows, the live timeline or a jump from search.
+            let details = await matrixService.roomDetails(roomId: roomId)
+            guard !Task.isCancelled else { return }
+            roomPermissions = details?.permissions
+            timelineActionsRef.permissions = roomPermissions
+        }
+        .task(id: draftKey) {
+            guard !readOnly, threadRootEventId == nil else { return }
+            let draft = composeDraftStore.draft(for: draftKey)
+            await draft.restoreDraftIfNeeded(roomId: roomId, matrixService: matrixService)
+        }
         .task {
-            // Restore the compose view model from the draft store so unsent
-            // text, reply/edit context, and staged attachments survive room
-            // switches.
+            timelineReady = false
             if !readOnly {
                 compose = composeDraftStore.draft(for: draftKey)
-                if threadRootEventId == nil {
-                    await compose.restoreDraftIfNeeded(roomId: roomId, matrixService: matrixService)
-                }
+                configureTyping()
             }
 
             // Bind the timeline action callbacks once. The closures capture
@@ -395,29 +408,26 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             isDirectRoom = roomSummary?.isDirect ?? false
             successorRoomId = roomSummary?.successorRoomId
 
-            // Fetch room permissions to determine moderator capabilities.
-            let details = await matrixService.roomDetails(roomId: roomId)
-            roomPermissions = details?.permissions
-            timelineActionsRef.permissions = roomPermissions
-
-            // Seed the row cache immediately so cached messages from a
-            // previously visited room render in the first frame, before
-            // the async loadTimeline call reconnects to the SDK.
-            rebuildCachedRows()
+            if !readOnly, threadRootEventId == nil, let roomSummary {
+                viewModel.beginUnreadTracking(count: Int(clamping: roomSummary.lastKnownUnreadCount))
+            }
 
             if let threadRootEventId {
                 await viewModel.loadThreadTimeline(rootEventId: threadRootEventId)
+                guard !Task.isCancelled, !readOnly else { return }
+                await refreshMembers()
                 return
             }
 
             // Always load the live timeline first — it is reliable and fast.
             await viewModel.loadTimeline()
+            guard !Task.isCancelled else { return }
 
             // If the user has opted out of "always load newest", focus on
             // their last-read position using focusOnEvent (which properly
             // tears down the live timeline and rebuilds with event context).
             var focusEventId: String?
-            if !readOnly, !alwaysLoadNewest {
+            if searchJump?.roomID != roomId, !readOnly, !alwaysLoadNewest {
                 focusEventId = await matrixService.fullyReadEventId(roomId: roomId)
                 if let focusEventId {
                     await viewModel.focusOnEvent(eventId: focusEventId)
@@ -428,9 +438,9 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             // Restore scroll position from a previous visit to this room.
             // If the user was scrolled up reading history, jump back to
             // that position instead of snapping to the bottom.
-            if focusEventId == nil {
+            if focusEventId == nil, searchJump?.roomID != roomId {
                 let savedAnchor = scrollAnchorStore.take(roomId: roomId)
-                if let savedAnchor, !savedAnchor.isNearBottom {
+                if !alwaysLoadNewest, let savedAnchor, !savedAnchor.isNearBottom {
                     // Yield briefly so the table view has applied its initial
                     // snapshot before we attempt the scroll.
                     try? await Task.sleep(for: .milliseconds(50))
@@ -438,7 +448,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                         tableProxy.scrollToRow(id: savedAnchor.eventId, animated: false)
                     }
                     isNearBottom = false
-                } else if timelineUseLazyVStack {
+                } else if timelineUseLazyVStack, isNearBottom {
                     // Let the onChange(of: messagesVersion) handler perform
                     // the scroll reactively once fresh diffs arrive, instead
                     // of racing layout with a fixed delay.
@@ -446,15 +456,16 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 }
             }
 
-            guard !readOnly else { return }
+            guard !Task.isCancelled, !readOnly else { return }
+            timelineReady = true
 
             // Only mark as read when the user can see the latest messages.
             // If we restored to a saved scroll position mid-history, wait
             // until they scroll to the bottom (handled by onNearBottomChanged).
-            markAsReadIfNeeded()
+            if searchJump?.roomID != roomId { markAsReadIfNeeded() }
 
             // Fetch room members for mention autocomplete
-            compose.members = await matrixService.roomMembers(roomId: roomId)
+            await refreshMembers()
 
         }
         .onDisappear {
@@ -467,9 +478,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 )
             }
 
-            if !readOnly, sendTypingNotifications {
-                Task { await matrixService.sendTypingNotice(roomId: roomId, isTyping: false) }
-            }
+            if !readOnly { compose.setTypingSink(nil) }
             if !readOnly, threadRootEventId == nil {
                 compose.persistDraft(roomId: roomId, matrixService: matrixService)
             }
@@ -487,7 +496,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             guard oldValue == nil, newValue != nil else { return }
             showUnreadMarker = true
         }
-        .onChange(of: membershipEventCount) {
+        .onChange(of: rowSnapshot.membershipCount) {
             guard !readOnly else { return }
             // A membership event appeared in the timeline (join, leave, etc.).
             // Debounce slightly so rapid-fire events (e.g. a server burst) only
@@ -496,18 +505,29 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             memberRefreshTask = Task {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard !Task.isCancelled else { return }
-                compose.members = await matrixService.roomMembers(roomId: roomId)
+                await refreshMembers()
             }
         }
-        .onChange(of: compose.text) { oldValue, newValue in
-            guard !readOnly, sendTypingNotifications else { return }
-            let wasEmpty = oldValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let isEmpty = newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if wasEmpty && !isEmpty {
-                Task { await matrixService.sendTypingNotice(roomId: roomId, isTyping: true) }
-            } else if !wasEmpty && isEmpty {
-                Task { await matrixService.sendTypingNotice(roomId: roomId, isTyping: false) }
+        .onChange(of: canAnnounceTyping) { configureTyping() }
+        .task(id: highlightedMessageId) {
+            guard let target = highlightedMessageId else { return }
+            do { try await Task.sleep(for: .seconds(1.4)) } catch { return }
+            if highlightedMessageId == target { highlightedMessageId = nil }
+        }
+        .task(id: timelineReady ? searchJump?.id : nil) {
+            guard timelineReady, let jump = searchJump, jump.roomID == roomId else { return }
+            pendingScrollToBottom = false
+            if !viewModel.messages.contains(where: { $0.eventID == jump.eventID }) {
+                await viewModel.focusOnEvent(eventId: jump.eventID)
             }
+            guard !Task.isCancelled, searchJump == jump else { return }
+            let found = await scrollToEventWhenAvailable(jump.eventID)
+            guard !Task.isCancelled, searchJump == jump else { return }
+            missingResult = !found
+            searchJump = nil
+        }
+        .alert("Message unavailable", isPresented: $missingResult) {
+            Button("OK", role: .cancel) {}
         }
         .onChange(of: focusedMessageId) {
             guard let eventId = focusedMessageId else { return }
@@ -541,6 +561,11 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         } message: {
             Text("Are you sure you want to delete this message? This cannot be undone.")
         }
+        .sheet(item: $selectionTarget) { MessageSelectionSheet(text: $0.text) }
+        .sheet(item: $readerTarget) { target in
+            ReaderList(ids: MessageReaders.all(for: target, in: viewModel.messages, filter: readerFilter),
+                       profiles: timelineActionsRef.readerProfiles)
+        }
         .sheet(item: $messageToForward) { message in
             ForwardMessageSheet(message: message, fromRoomId: roomId)
         }
@@ -552,42 +577,27 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     // MARK: - Message List
 
-    /// Rebuilds the cached `messageRows` from the current messages and user
-    /// preferences.  Called from `onChange` handlers so the expensive
-    /// `filteredMessages` + `buildRows` pipeline only runs when the underlying
-    /// data actually changes, not on every `body` evaluation.
-    private func rebuildCachedRows() {
-        let newRows = MessageRowBuilder.buildRows(
-            for: filteredMessages,
-            hasReachedStart: viewModel.hasReachedStart
-        )
-        if newRows != cachedMessageRows {
-            cachedMessageRows = newRows
-        }
-    }
-
     /// The message list area containing the timeline renderer, overlays,
     /// and shared scroll/pagination change handlers.
     private var messageList: some View {
         timelineRenderer
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .coordinateSpace(name: "timeline")
-            .overlay(alignment: .top) { loadingMoreOverlay }
-            .onChange(of: viewModel.messagesVersion) {
-                let previousLastID = cachedMessageRows.last?.id
-                rebuildCachedRows()
-                let newLastID = cachedMessageRows.last?.id
+            .overlay(alignment: .top) { loadingMoreOverlay.allowsHitTesting(false) }
+            .onChange(of: timelineUpdate) { previous, current in
+                guard previous.version != current.version, current.newest != nil else { return }
+                let previousLastID = previous.newest
+                let newLastID = current.newest
+                guard searchJump?.roomID != roomId else { return }
 
-                // A pending scroll-to-bottom (set during .task after a
-                // room switch) is consumed unconditionally on the first
-                // messagesVersion bump so the viewport lands at the
-                // latest content as soon as diffs arrive.
-                if pendingScrollToBottom {
+                // A user scroll can supersede an initial load or a queued send.
+                // Receipt and reaction updates do not consume a pending send.
+                if pendingScrollToBottom, newLastID != previousLastID {
                     pendingScrollToBottom = false
                     scrollToBottom()
                 } else if newLastID != previousLastID {
                     if viewModel.timelineFocus == .live, !viewModel.isLoadingMore {
-                        if isNearBottom {
+                        if shouldFollowLatest {
                             scrollToBottom()
                         }
                     }
@@ -596,15 +606,6 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 if newLastID != previousLastID {
                     markAsReadIfNeeded()
                 }
-            }
-            .onChange(of: viewModel.hasReachedStart) {
-                rebuildCachedRows()
-            }
-            .onChange(of: showMembershipEvents) {
-                rebuildCachedRows()
-            }
-            .onChange(of: showStateEvents) {
-                rebuildCachedRows()
             }
             .onChange(of: viewModel.timelineFocus) {
                 if viewModel.timelineFocus == .live {
@@ -628,6 +629,12 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             }
             .overlay(alignment: .bottomTrailing) { scrollToBottomButton }
             .overlay { loadingOrEmptyOverlay }
+            .task(id: viewModel.isLoading && viewModel.messages.isEmpty) {
+                showLoadingIndicator = false
+                guard viewModel.isLoading, viewModel.messages.isEmpty else { return }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                showLoadingIndicator = true
+            }
             .overlay {
                 if reactionPickerMessageId != nil {
                     ReactionPickerOverlay(
@@ -656,6 +663,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     /// does not invalidate child views.
     private func configureTimelineActions() {
         let actions = timelineActionsRef
+        actions.showReaders = { readerTarget = $0 }
         actions.toggleReaction = { messageId, key in
             Task { await self.viewModel.toggleReaction(messageId: messageId, key: key) }
         }
@@ -688,9 +696,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             self.onUserTap?(profile)
         }
         actions.roomTap = onRoomTap
-        actions.mediaNeighbours = { id in
-            MediaNeighbours(messages: self.viewModel.messages, selectedID: id, service: self.matrixService)
-        }
+        actions.mediaNeighbours.timeline = viewModel
+        actions.mediaNeighbours.service = matrixService
         actions.openThread = { rootEventId in
             onOpenThread?(rootEventId)
         }
@@ -717,9 +724,6 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             // follows the message across layout changes (e.g. window resize).
             guard messageId == self.reactionPickerMessageId else { return }
             self.reactionPickerBubbleFrame = bubbleFrame
-        }
-        actions.highlightDismissed = {
-            self.highlightedMessageId = nil
         }
         actions.permissions = roomPermissions
         actions.currentUserID = matrixService.userId()
@@ -771,6 +775,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 showURLPreviews: showURLPreviews,
                 actions: timelineActionsRef,
                 onNearBottomChanged: { nearBottom in
+                    if !nearBottom { pendingScrollToBottom = false }
                     isNearBottom = nearBottom
                     markAsReadIfNeeded()
                 },
@@ -779,10 +784,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                     Task { await viewModel.loadMoreHistory() }
                 },
                 onPaginateForward: { loadMoreFuture() },
-                onVisibleMessagesChanged: { visibleIDs in
-                    guard let newestVisibleID = visibleIDs.last,
-                          let row = cachedMessageRows.first(where: { $0.id == newestVisibleID })
-                    else { return }
+                onNewestVisibleRow: { row in
                     advanceFullyReadMarker(to: row.message.eventID)
                 },
                 onScrollSettled: { markAsReadIfNeeded() },
@@ -807,6 +809,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 typingIndicatorShown: isTypingRevealed,
                 onAppear: { row in advanceFullyReadMarker(to: row.message.eventID) },
                 onNearBottomChanged: { nearBottom in
+                    if !nearBottom { pendingScrollToBottom = false }
                     isNearBottom = nearBottom
                     markAsReadIfNeeded()
                 },
@@ -826,9 +829,10 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         if viewModel.isLoadingMore {
             ProgressView()
                 .controlSize(.small)
-                .frame(maxWidth: .infinity)
+                .padding(8)
+                .glassEffect(.regular, in: .circle)
                 .padding(.vertical, 8)
-                .background(.bar)
+                .frame(maxWidth: .infinity)
         }
     }
 
@@ -852,7 +856,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             }
             .buttonStyle(.plain)
             .accessibilityLabel(viewModel.timelineFocus != .live ? "Return to Latest Messages" : "Scroll to Latest Messages")
-            .padding(.bottom, 56)
+            .padding(.bottom, max(56, composeBarHeight + 16))
             .padding(.trailing, 16)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
@@ -860,7 +864,15 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     @ViewBuilder
     private var loadingOrEmptyOverlay: some View {
-        if viewModel.isLoading && viewModel.messages.isEmpty {
+        if viewModel.messages.isEmpty && errorReporter.needsSignIn {
+            ContentUnavailableView {
+                Label("Session expired", systemImage: "person.crop.circle.badge.exclamationmark")
+            } description: {
+                Text("Sign in again to load this conversation.")
+            } actions: {
+                SignInAgainButton().buttonStyle(.borderedProminent)
+            }
+        } else if viewModel.isLoading && viewModel.messages.isEmpty && showLoadingIndicator {
             ProgressView()
                 .controlSize(.large)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -871,6 +883,24 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 description: Text("Send a message to get the conversation started.")
             )
         }
+    }
+
+    private var canAnnounceTyping: Bool {
+        !readOnly && sendTypingNotifications && typingScenePhase == .active && matrixService.isNetworkConnected
+    }
+
+    private func configureTyping() {
+        guard canAnnounceTyping else { compose.setTypingSink(nil); return }
+        compose.setTypingSink { [matrixService, roomId] active in
+            Task { await matrixService.sendTypingNotice(roomId: roomId, isTyping: active) }
+        }
+    }
+
+    private var shouldFollowLatest: Bool {
+        #if os(iOS)
+        if !timelineUseLazyVStack { return tableProxy.pinnedToLatest }
+        #endif
+        return isNearBottom
     }
 
     // MARK: - Scroll Dispatch
@@ -909,48 +939,23 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     // MARK: - Scroll-to-Event Helpers
 
-    /// Waits until a message with the given event ID appears in the view
-    /// model's `messages` array, then scrolls to it and highlights it.
-    ///
-    /// Uses `withObservationTracking` to react as soon as the `@Observable`
-    /// view model publishes the target message, avoiding a fixed-duration
-    /// sleep that may fire before or after the data is ready.
-    private func scrollToEventWhenAvailable(_ eventId: String) async {
-        // If the message is already present, scroll immediately.
-        if let message = viewModel.messages.first(where: { $0.eventID == eventId }) {
-            // Allow the renderer one layout pass to apply the update.
-            try? await Task.sleep(for: .milliseconds(100))
-            scrollToRow(id: message.id)
-            highlightedMessageId = eventId
-            return
-        }
-
-        // Poll via observation tracking until the message appears or we time out.
+    /// Bound the wait even when no more timeline diffs arrive.
+    @discardableResult
+    private func scrollToEventWhenAvailable(_ eventId: String) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(5)
-        while ContinuousClock.now < deadline {
-            let found = await withCheckedContinuation { continuation in
-                withObservationTracking {
-                    _ = viewModel.messages   // Access to register tracking
-                } onChange: {
-                    continuation.resume(returning: true)
-                }
-            }
-            guard found else { break }
+        while !Task.isCancelled, ContinuousClock.now < deadline {
             if let message = viewModel.messages.first(where: { $0.eventID == eventId }) {
-                // Give the renderer time to lay out the new content.
-                try? await Task.sleep(for: .milliseconds(100))
+                guard cachedMessageRows.contains(where: { $0.id == message.id }) else { return false }
+                // Allow the table to apply the new snapshot before scrolling.
+                do { try await Task.sleep(for: .milliseconds(80)) } catch { return false }
+                guard !Task.isCancelled else { return false }
                 scrollToRow(id: message.id)
                 highlightedMessageId = eventId
-                return
+                return true
             }
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return false }
         }
-
-        // Best-effort fallback: if the message never appeared within the
-        // timeout, try scrolling anyway in case it arrived just now.
-        if let message = viewModel.messages.first(where: { $0.eventID == eventId }) {
-            scrollToRow(id: message.id)
-        }
-        highlightedMessageId = eventId
+        return false
     }
 
     // MARK: - Fully-Read Marker
@@ -962,6 +967,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     /// across devices. It is separate from `markAsRead` which sends `m.read` to
     /// clear the room's unread badge.
     private func advanceFullyReadMarker(to eventId: String) {
+        guard eventId.hasPrefix("$"), eventId != lastFullyReadEventId else { return }
         // Only advance if this event is later in the timeline than the last
         // marker. Searched from the end, where the marker nearly always is:
         // this runs for every row that scrolls into view.
@@ -1007,6 +1013,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             onOpenThread?(message.eventID)
         case .forward(let message):
             messageToForward = message
+        case .selectText(let text):
+            selectionTarget = MessageSelection(text: text)
         case .copy(let text):
             PlatformActions.copy(text)
         case .togglePin(let eventId):
@@ -1072,20 +1080,14 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     // MARK: - Filtering
 
-    /// The messages to display, with system events filtered based on user preferences.
-    private var filteredMessages: [TimelineMessage] {
-        if showMembershipEvents && showStateEvents { return viewModel.messages }
-        return viewModel.messages.filter { message in
-            switch message.kind {
-            case .membership, .profileChange:
-                return showMembershipEvents
-            case .stateEvent:
-                return showStateEvents
-            default:
-                return true
-            }
-        }
+    private func refreshMembers() async {
+        let members = await matrixService.roomMembers(roomId: roomId)
+        guard !Task.isCancelled else { return }
+        compose.members = members
+        timelineActionsRef.readerProfiles.byID = Dictionary(members.map { ($0.userId, $0) },
+                                                            uniquingKeysWith: { _, latest in latest })
     }
+
 
 }
 
@@ -1095,13 +1097,13 @@ extension EnvironmentValues {
 }
 
 private extension View {
-    /// The iPhone's conversation runs to the edges of the screen.
-    @ViewBuilder
-    func ignoresSafeAreaOnPhone() -> some View {
+    /// The iPhone's conversation runs to the edges of the screen, the Mac's
+    /// under the toolbar.
+    func reachesUnderBars() -> some View {
         #if os(iOS)
         ignoresSafeArea()
         #else
-        self
+        ignoresSafeArea(edges: .top)
         #endif
     }
 }

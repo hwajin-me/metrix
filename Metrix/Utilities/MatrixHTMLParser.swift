@@ -116,6 +116,8 @@ enum MatrixMessageLimits {
 
 // MARK: - NSAttributedString + Matrix HTML
 
+private let messageLinkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
 extension NSAttributedString {
 
     /// Creates an attributed string by parsing a Matrix `org.matrix.custom.html`
@@ -174,9 +176,7 @@ extension NSAttributedString {
 
         // 2. Detect bare URLs with NSDataDetector.
         let plainString = String(source.characters)
-        if let detector = try? NSDataDetector(
-            types: NSTextCheckingResult.CheckingType.link.rawValue
-        ) {
+        if let detector = messageLinkDetector {
             let matches = detector.matches(
                 in: plainString,
                 range: NSRange(plainString.startIndex..., in: plainString)

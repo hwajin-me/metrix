@@ -49,17 +49,16 @@ struct QuickRoomSwitchView: View {
     var body: some View {
         VStack(spacing: 0) {
             filterField
-            Divider()
-            roomList
+            if filteredRooms.isEmpty {
+                ContentUnavailableView.search(text: filterText)
+                    .frame(height: 200)
+            } else {
+                roomList
+            }
         }
-        .frame(width: 500)
-        .frame(maxHeight: 400)
-        .background(.ultraThinMaterial, in: .rect(cornerRadius: 12))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(.quaternary, lineWidth: 0.5)
-        }
-        .shadow(color: .black.opacity(0.3), radius: 20, y: 10)
+        .frame(width: 560)
+        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+        .shadow(color: .black.opacity(0.2), radius: 30, y: 12)
         .onAppear {
             highlightedIndex = initialIndex
             isTextFieldFocused = true
@@ -73,8 +72,7 @@ struct QuickRoomSwitchView: View {
         .onChange(of: appActions.showRecentRooms) { _, again in
             guard again else { return }
             appActions.showRecentRooms = false
-            let count = filteredRooms.count
-            if count > 0 { highlightedIndex = (highlightedIndex + 1) % count }
+            moveHighlight(by: 1, wraps: true)
         }
     }
 
@@ -90,7 +88,9 @@ struct QuickRoomSwitchView: View {
     private var filterField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
+                .font(.title2)
                 .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
             TextField(showsRecent ? "Recent Conversations" : "Quick Switch\u{2026}", text: $filterText)
                 .textFieldStyle(.plain)
                 .font(.title2)
@@ -100,7 +100,8 @@ struct QuickRoomSwitchView: View {
                 .onKeyPress(.downArrow) { moveHighlight(by: 1); return .handled }
                 .onKeyPress(.escape) { dismiss(); return .handled }
         }
-        .padding()
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
     }
 
     // MARK: - Room List
@@ -110,34 +111,44 @@ struct QuickRoomSwitchView: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(filteredRooms.enumerated(), id: \.element.id) { index, room in
-                        QuickSwitchRow(room: room, isHighlighted: highlightedRoomId.map { $0 == room.id } ?? (index == highlightedIndex))
-                            .id(room.id)
-                            .contentShape(.rect)
-                            .onTapGesture { selectRoom(room) }
+                        let active = highlightedRoomId.map { $0 == room.id } ?? (index == highlightedIndex)
+                        Button { selectRoom(room) } label: {
+                            QuickSwitchRow(room: room, isHighlighted: active).contentShape(.rect)
+                        }
+                        .id(room.id)
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
             }
             .scrollIndicators(.hidden)
+            // As tall as what it lists, up to seven and a half rows.
+            .frame(height: min(CGFloat(filteredRooms.count) * QuickSwitchRow.height + 10, QuickSwitchRow.height * 7.5))
+            .onChange(of: highlightedRoomId) { _, id in
+                if let id { proxy.scrollTo(id, anchor: .center) }
+            }
             .onChange(of: highlightedIndex, initial: true) { _, newIndex in
                 guard newIndex >= 0, newIndex < filteredRooms.count else {
                     highlightedRoomId = nil
                     return
                 }
                 highlightedRoomId = filteredRooms[newIndex].id
-                withAnimation {
-                    proxy.scrollTo(filteredRooms[newIndex].id, anchor: .center)
-                }
+
             }
         }
     }
 
     // MARK: - Actions
 
-    private func moveHighlight(by offset: Int) {
-        let count = filteredRooms.count
-        guard count > 0 else { return }
-        highlightedIndex = max(0, min(count - 1, highlightedIndex + offset))
+    private func moveHighlight(by offset: Int, wraps: Bool = false) {
+        let rooms = filteredRooms
+        guard !rooms.isEmpty else { return }
+        let current = rooms.firstIndex { $0.id == highlightedRoomId } ?? min(highlightedIndex, rooms.count - 1)
+        let next = wraps ? (current + offset + rooms.count) % rooms.count : max(0, min(rooms.count - 1, current + offset))
+        highlightedIndex = next
+        highlightedRoomId = rooms[next].id
     }
 
     private func confirmSelection() {
@@ -168,9 +179,11 @@ private struct QuickSwitchRow: View {
     let room: RoomSummary
     let isHighlighted: Bool
 
+    static let height: CGFloat = 48
+
     var body: some View {
         HStack(spacing: 12) {
-            AvatarView(name: room.name, mxcURL: room.avatarURL, size: 32)
+            AvatarView(name: room.name, mxcURL: room.avatarURL, size: 32, symbol: room.avatarSymbol)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(room.name)
@@ -181,7 +194,7 @@ private struct QuickSwitchRow: View {
                 if let alias = room.canonicalAlias {
                     Text(alias)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .opacity(0.7)
                         .lineLimit(1)
                 }
             }
@@ -191,14 +204,13 @@ private struct QuickSwitchRow: View {
             if isHighlighted {
                 Image(systemName: "return")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
         }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(isHighlighted ? Color.accentColor : .clear, in: .rect(cornerRadius: 8))
+        .padding(.horizontal, 12)
+        .frame(height: Self.height)
+        .background(isHighlighted ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 18))
         .foregroundStyle(isHighlighted ? .white : .primary)
-        .padding(.horizontal, 4)
     }
 }
 

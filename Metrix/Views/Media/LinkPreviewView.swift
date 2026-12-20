@@ -33,10 +33,14 @@ actor LinkMetadataCache {
 
     private var cache: [URL: LPLinkMetadata] = [:]
     private var inFlight: [URL: Task<LPLinkMetadata?, Never>] = [:]
+    private var failedUntil: [URL: ContinuousClock.Instant] = [:]
+    private let failureBackoff: Duration = .seconds(60)
 
     /// Returns cached metadata immediately, or fetches it asynchronously.
     func metadata(for url: URL) async -> LPLinkMetadata? {
         if let cached = cache[url] { return cached }
+        if let until = failedUntil[url], until > .now { return nil }
+        failedUntil[url] = nil
 
         // Coalesce concurrent requests for the same URL.
         if let existing = inFlight[url] {
@@ -50,6 +54,7 @@ actor LinkMetadataCache {
                 cache[url] = metadata
                 return metadata
             } catch {
+                failedUntil[url] = .now + failureBackoff
                 return nil
             }
         }
@@ -57,6 +62,9 @@ actor LinkMetadataCache {
         inFlight[url] = task
         let result = await task.value
         inFlight[url] = nil
+        // Bound metadata and negative-cache growth during long sessions.
+        if cache.count > 256, let oldest = cache.keys.first { cache[oldest] = nil }
+        if failedUntil.count > 128, let oldest = failedUntil.keys.first { failedUntil[oldest] = nil }
         return result
     }
 }
@@ -122,15 +130,15 @@ struct LinkPreviewView: View {
     /// does not grow the cache without bound.
     static let cardCache = ParseCache<URL, LinkPreviewCard>(capacity: 256)
 
-    /// Fixed card width in points. Only the image height varies.
-    private static let cardWidth: CGFloat = 260
+    /// Maximum card width. Narrow conversations constrain the image too.
+    nonisolated private static let cardWidth: CGFloat = 260
     /// Image height shown before the card resolves.
-    private static let placeholderImageHeight: CGFloat = 150
+    nonisolated private static let placeholderImageHeight: CGFloat = 150
     /// Clamp so extreme aspect ratios don't produce absurdly short/tall cards.
-    private static let minImageHeight: CGFloat = 90
-    private static let maxImageHeight: CGFloat = 340
+    nonisolated private static let minImageHeight: CGFloat = 90
+    nonisolated private static let maxImageHeight: CGFloat = 340
     /// Compact image height for links with no Open-Graph banner (favicon/globe).
-    private static let iconImageHeight: CGFloat = 72
+    nonisolated private static let iconImageHeight: CGFloat = 72
     /// Maximum favicon edge within the compact card. Small favicons are drawn at
     /// their native size rather than upscaled to this.
     private static let faviconMaxSize: CGFloat = 40
@@ -148,15 +156,24 @@ struct LinkPreviewView: View {
     /// Whether this is a compact (favicon/globe) card rather than a banner.
     private var isCompact: Bool { resolvedCard == .compact }
 
-    /// The image area height, derived from the resolved card.
-    private var imageHeight: CGFloat {
-        switch resolvedCard {
-        case .banner(let aspect) where aspect > 0:
-            return min(max(Self.cardWidth / aspect, Self.minImageHeight), Self.maxImageHeight)
-        case .compact:
-            return Self.iconImageHeight
-        default:
-            return Self.placeholderImageHeight
+    /// Size from the width proposed by the bubble, including offscreen measurement.
+    private struct ImageLayout: Layout {
+        let card: LinkPreviewCard?
+
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            let width = min(proposal.width ?? LinkPreviewView.cardWidth, LinkPreviewView.cardWidth)
+            let height: CGFloat
+            switch card {
+            case .banner(let aspect) where aspect > 0:
+                height = min(max(width / aspect, LinkPreviewView.minImageHeight), LinkPreviewView.maxImageHeight)
+            case .compact: height = LinkPreviewView.iconImageHeight
+            default: height = LinkPreviewView.placeholderImageHeight
+            }
+            return CGSize(width: width, height: height)
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews.first?.place(at: CGPoint(x: bounds.midX, y: bounds.midY), anchor: .center, proposal: .init(bounds.size))
         }
     }
 
@@ -178,13 +195,12 @@ struct LinkPreviewView: View {
 
     private var cardBody: some View {
         VStack(spacing: 0) {
-            imageArea
-                .frame(width: Self.cardWidth, height: imageHeight)
+            ImageLayout(card: resolvedCard) { imageArea }
                 .clipped()
 
             textArea
         }
-        .frame(width: Self.cardWidth)
+        .frame(idealWidth: Self.cardWidth, maxWidth: Self.cardWidth)
         .background(.fill.tertiary)
         .clipShape(.rect(cornerRadius: 12))
         .overlay(
@@ -192,9 +208,10 @@ struct LinkPreviewView: View {
                 .strokeBorder(.quaternary, lineWidth: 0.5)
         )
         .contentShape(.rect(cornerRadius: 12))
-        .onTapGesture {
-            PlatformActions.open(url)
-        }
+        .onTapGesture { PlatformActions.open(url) }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isLink)
+        .accessibilityAction { PlatformActions.open(url) }
     }
 
     @ViewBuilder

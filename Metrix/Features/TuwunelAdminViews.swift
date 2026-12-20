@@ -225,10 +225,14 @@ private struct JSONSheet: View {
     @State private var type = ""
     @State private var key = ""
     @State private var content = "{}"
+    @State private var confirmDeletion = false
     @State private var task = AdminTask()
 
     var body: some View {
-        NavigationStack {
+        SheetStack(
+            title: LocalizedStringKey(title),
+            action: SheetAction(title: "Save", isDisabled: type.isEmpty, isBusy: task.isWorking) { run(content) }
+        ) {
             Form {
                 TextField("Type", text: $type)
                     .autocorrectionDisabled()
@@ -251,7 +255,13 @@ private struct JSONSheet: View {
                 if let problem = task.problem { Text(problem).foregroundStyle(.red) }
                 Section {
                     if canDelete {
-                        Button("Delete This Type", role: .destructive) { run(nil) }.disabled(type.isEmpty)
+                        Button("Delete This Type…", role: .destructive) { confirmDeletion = true }
+                            .disabled(type.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .confirmationDialog("Delete this type?", isPresented: $confirmDeletion, titleVisibility: .visible) {
+                                Button("Delete", role: .destructive) { run(nil) }
+                            } message: {
+                                Text(hasKey ? "Delete \(type) with state key \(key)?" : "Delete account data for \(type)?")
+                            }
                     }
                 } footer: {
                     Text("This replaces what is there now, unchecked.")
@@ -259,13 +269,6 @@ private struct JSONSheet: View {
             }
             .formStyle(.grouped)
             .disabled(task.isWorking)
-            .navigationTitle(title)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { run(content) }.disabled(type.isEmpty || task.isWorking)
-                }
-            }
         }
         .sheetFrame(width: 480, height: 460)
     }
@@ -441,7 +444,7 @@ private struct TuwunelMembers: View {
                 }
             }
             HStack {
-                TextField("Unban @user:server", text: $banned).textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                TextField("Unban", text: $banned, prompt: Text("@user:server")).labelsHidden().autocorrectionDisabled()
                 Button("Unban") {
                     act(.unban, banned.trimmingCharacters(in: .whitespacesAndNewlines), "")
                     banned = ""

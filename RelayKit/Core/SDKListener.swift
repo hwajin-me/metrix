@@ -17,6 +17,32 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import Synchronization
+
+/// The SDK sends positional diffs. Only wakeups may be coalesced, never the
+/// diffs themselves. A single consumer takes everything queued during mapping.
+nonisolated final class OrderedUpdateBuffer<Element: Sendable>: Sendable {
+    private let pending = Mutex<[[Element]]>([])
+    private let signal = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    var wakeups: AsyncStream<Void> { signal.stream }
+
+    func append(_ batch: [Element]) {
+        let wake = pending.withLock { queue in
+            queue.append(batch)
+            return queue.count == 1
+        }
+        if wake { signal.continuation.yield() }
+    }
+
+    func take() -> [[Element]] {
+        pending.withLock { queue in
+            let batches = queue
+            queue = []
+            return batches
+        }
+    }
+}
+
 /// A generic adapter that bridges Matrix SDK callback-based listener
 /// protocols to a single Swift closure.
 ///

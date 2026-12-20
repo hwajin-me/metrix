@@ -31,217 +31,146 @@ struct VerificationSheet: View {
     @State private var recoveryKeyInput = ""
 
     var body: some View {
-        NavigationStack {
+        SheetStack(
+            title: "Verify Session",
+            action: mainAction,
+            secondaryAction: otherAction,
+            cancelTitle: cancelTitle,
+            onCancel: cancel
+        ) {
             ScrollView {
                 switch viewModel.state {
                 case .idle:
-                    idleView
+                    SheetStep(
+                        symbol: "checkmark.shield.fill",
+                        title: "Prove This Is You",
+                        detail: viewModel.hasOtherDevices
+                            ? "Choose how to verify this session."
+                            : "Enter your security key to verify this session."
+                    )
                 case .requesting, .waitingForOtherDevice, .sasStarted:
-                    waitingView
+                    SheetStep(
+                        title: "Waiting for Other Device",
+                        detail: "Accept the verification request on your other device."
+                    )
                 case .waitingForApproval:
-                    approvingView
+                    SheetStep(title: "Completing Verification", detail: "Waiting for the other device to confirm.")
                 case .showingEmojis:
                     emojiView
                 case .enteringRecoveryKey:
                     recoveryKeyView
                 case .recoveringWithKey:
-                    recoveringView
+                    SheetStep(
+                        title: "Verifying with Security Key",
+                        detail: "Recovering encryption keys from the server."
+                    )
                 case .verified:
-                    resultView(
-                        icon: "checkmark.circle.fill",
-                        color: .green,
-                        title: "Verified!",
+                    SheetStep(
+                        symbol: "checkmark.circle.fill",
+                        tint: .green,
+                        title: "Verified",
                         detail: "This session has been successfully verified."
                     )
                 case .cancelled:
-                    resultView(
-                        icon: "xmark.circle.fill",
-                        color: .secondary,
+                    SheetStep(
+                        symbol: "xmark.circle.fill",
+                        tint: .secondary,
                         title: "Cancelled",
                         detail: "Verification was cancelled."
                     )
                 case .failed(let message):
-                    resultView(
-                        icon: "exclamationmark.triangle.fill",
-                        color: .red,
+                    SheetStep(
+                        symbol: "exclamationmark.triangle.fill",
+                        tint: .red,
                         title: "Verification Failed",
-                        detail: message
+                        detail: "\(message)"
                     )
                 }
             }
             .contentMargins(24, for: .scrollContent)
             .scrollBounceBehavior(.basedOnSize)
-            .navigationTitle("Verify Session")
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-            #endif
         }
-        .sheetFrame(width: 380, height: 340)
+        .sheetFrame(width: 460, height: 440)
     }
 
-    // MARK: - Idle
+    // MARK: - Buttons
 
-    private var idleView: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "checkmark.shield")
-                .font(.system(size: 48))
-                .foregroundStyle(.tint)
-            Text("Verify Session")
-                .font(.title2)
-                .fontWeight(.semibold)
-
-            if viewModel.hasOtherDevices {
-                Text("Choose how to verify this session.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            } else {
-                Text("Enter your security key to verify this session.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+    private var mainAction: SheetAction? {
+        switch viewModel.state {
+        case .idle: viewModel.hasOtherDevices ? anotherDevice : securityKey
+        case .enteringRecoveryKey:
+            SheetAction(title: "Verify", isDisabled: recoveryKeyInput.isEmpty) {
+                Task { await viewModel.submitRecoveryKey(recoveryKeyInput) }
             }
-        }
-        .frame(maxWidth: .infinity)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel", role: .close) { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            ToolbarItemGroup(placement: .confirmationAction) {
-                if viewModel.hasOtherDevices {
-                    Button("Use Security Key") {
-                        viewModel.startRecoveryKeyEntry()
-                    }
-                    Button("Another Device") {
-                        Task { await viewModel.requestVerification() }
-                    }
-                    .keyboardShortcut(.defaultAction)
-                } else {
-                    Button("Another Device") {
-                        Task { await viewModel.requestVerification() }
-                    }
-                    Button("Use Security Key") {
-                        viewModel.startRecoveryKeyEntry()
-                    }
-                    .keyboardShortcut(.defaultAction)
-                }
-            }
+        case .showingEmojis:
+            SheetAction(title: "They Match") { Task { await viewModel.approveVerification() } }
+        case .verified, .cancelled, .failed:
+            SheetAction(title: "Done") { dismiss() }
+        default: nil
         }
     }
 
-    // MARK: - Waiting
+    private var otherAction: SheetAction? {
+        guard case .idle = viewModel.state else { return nil }
+        return viewModel.hasOtherDevices ? securityKey : anotherDevice
+    }
 
-    private var waitingView: some View {
-        VStack(spacing: 14) {
-            ProgressView()
-                .controlSize(.large)
-            Text("Waiting for Other Device")
-                .font(.title3)
-                .fontWeight(.medium)
-            Text("Accept the verification request on your other device.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
+    private var anotherDevice: SheetAction {
+        SheetAction(title: "Another Device", role: nil) { Task { await viewModel.requestVerification() } }
+    }
 
-                Button("Cancel") {
-                    Task { await viewModel.cancelVerification() }
-                }
-            }
+    private var securityKey: SheetAction {
+        SheetAction(title: "Use Security Key", role: nil) { viewModel.startRecoveryKeyEntry() }
+    }
+
+    private var cancelTitle: LocalizedStringKey? {
+        switch viewModel.state {
+        case .enteringRecoveryKey: "Back"
+        case .showingEmojis: "They Don\u{2019}t Match"
+        case .verified, .cancelled, .failed: nil
+        default: "Cancel"
         }
     }
 
-    // MARK: - Approving
-
-    private var approvingView: some View {
-        VStack(spacing: 14) {
-            ProgressView()
-                .controlSize(.large)
-            Text("Completing Verification")
-                .font(.title3)
-                .fontWeight(.medium)
-            Text("Waiting for the other device to confirm.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+    private func cancel() {
+        switch viewModel.state {
+        case .enteringRecoveryKey:
+            recoveryKeyInput = ""
+            viewModel.resetToIdle()
+        case .showingEmojis: Task { await viewModel.declineVerification() }
+        case .requesting, .waitingForOtherDevice, .sasStarted: Task { await viewModel.cancelVerification() }
+        default: dismiss()
         }
-        .frame(maxWidth: .infinity)
     }
 
-    // MARK: - Recovery Key Entry
+    // MARK: - Steps
 
     private var recoveryKeyView: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "key.fill")
-                .font(.system(size: 48))
-                .foregroundStyle(.tint)
-            Text("Enter Security Key")
-                .font(.title2)
-                .fontWeight(.semibold)
-            Text("Enter the security key you received when setting up account recovery.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-
+        VStack(spacing: 20) {
+            SheetStep(
+                symbol: "key.fill",
+                title: "Enter Security Key",
+                detail: "Enter the security key you received when setting up account recovery."
+            )
             SecureField("Security Key", text: $recoveryKeyInput)
-                .font(.system(.body, design: .monospaced))
-                .textFieldStyle(.roundedBorder)
+                .font(.body.monospaced())
+                .sheetField()
                 .onSubmit {
                     guard !recoveryKeyInput.isEmpty else { return }
                     Task { await viewModel.submitRecoveryKey(recoveryKeyInput) }
                 }
         }
-        .frame(maxWidth: .infinity)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-
-                Button("Back") {
-                    recoveryKeyInput = ""
-                    viewModel.resetToIdle()
-                }
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Verify", role: .confirm) {
-                    Task { await viewModel.submitRecoveryKey(recoveryKeyInput) }
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(recoveryKeyInput.isEmpty)
-            }
-        }
-    }
-
-    // MARK: - Recovering with Key
-
-    private var recoveringView: some View {
-        VStack(spacing: 14) {
-            ProgressView()
-                .controlSize(.large)
-            Text("Verifying with Security Key")
-                .font(.title3)
-                .fontWeight(.medium)
-            Text("Recovering encryption keys from the server.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
     }
 
     // MARK: - Emoji Comparison
 
     private var emojiView: some View {
         VStack(spacing: 14) {
-            Text("Compare Emoji")
-                .font(.title2)
-                .fontWeight(.semibold)
-            Text("Confirm that the following emoji appear on both devices, in the same order.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
+            SheetStep(
+                symbol: "face.smiling",
+                title: "Compare Emoji",
+                detail: "Confirm that the following emoji appear on both devices, in the same order."
+            )
 
             VStack(spacing: 12) {
                 let topRow = Array(viewModel.emojis.prefix(4))
@@ -263,20 +192,6 @@ struct VerificationSheet: View {
             .padding(.vertical, 12)
         }
         .frame(maxWidth: .infinity)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-
-                Button("They Don\u{2019}t Match", role: .destructive) {
-                    Task { await viewModel.declineVerification() }
-                }
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                Button("They Match", role: .confirm) {
-                    Task { await viewModel.approveVerification() }
-                }
-                .keyboardShortcut(.defaultAction)
-            }
-        }
     }
 
     private func emojiCell(_ emoji: VerificationEmoji) -> some View {
@@ -291,30 +206,4 @@ struct VerificationSheet: View {
         }
 
     }
-
-    // MARK: - Result
-
-    private func resultView(icon: String, color: Color, title: String, detail: String) -> some View {
-        VStack(spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(size: 48))
-                .foregroundStyle(color)
-            Text(title)
-                .font(.title2)
-                .fontWeight(.semibold)
-            Text(detail)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-
-                Button("Done", role: .confirm) { dismiss() }
-                    .keyboardShortcut(.defaultAction)
-            }
-        }
-    }
-
 }

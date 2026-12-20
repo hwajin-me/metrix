@@ -21,11 +21,10 @@ struct SpaceBreadcrumb: Equatable {
     let name: String
 }
 
-/// The detail view shown when a space is selected in the sidebar rail.
+/// The dashboard of a space: what it is, what waits in it, and its rooms.
 ///
-/// ``SpaceDetailView`` displays the space's metadata and a grouped list of
-/// child rooms and sub-spaces. Tapping a sub-space navigates deeper into the
-/// hierarchy with a breadcrumb bar for navigation back up.
+/// Opening a sub-space goes deeper into the hierarchy, with a breadcrumb bar
+/// for the way back up.
 struct SpaceDetailView: View {
     @Environment(\.matrixService) private var matrixService
     @Environment(\.errorReporter) private var errorReporter
@@ -33,17 +32,20 @@ struct SpaceDetailView: View {
     let spaceSummary: RoomSummary
     @Binding var selectedRoomId: String?
 
-    /// Called when the user taps the Settings button. The parent view should
-    /// open the inspector to the Settings tab.
-    var onOpenSettings: (() -> Void)?
+    /// Opens the panel beside the dashboard on one of its tabs.
+    var onOpenPanel: ((InspectorTab) -> Void)?
 
     @State private var path: [SpaceBreadcrumb] = []
     @State private var viewModel: (any SpaceHierarchyViewModelProtocol)?
     @State private var hasLoaded = false
     @State private var leaveSpaceItem: LeaveSpaceItem?
     @State private var showAddRoomSheet = false
+    @State private var showInviteSheet = false
     @State private var childToRemove: SpaceChild?
     @State private var showCreateSubSpaceSheet = false
+    @State private var filter = RoomFilter.all
+
+    private enum RoomFilter: Hashable { case all, unread, joinable }
 
     /// The space ID currently being displayed (last in path, or root).
     private var currentSpaceId: String {
@@ -51,98 +53,52 @@ struct SpaceDetailView: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                spaceHeader
-            }
+        let children = viewModel?.children ?? []
+        let rooms = joinedRooms(children)
+        let recent = rooms.values
+            .filter { $0.lastMessageTimestamp != nil && !$0.isMuted }
+            .sorted { ($0.lastMessageTimestamp ?? .distantPast) > ($1.lastMessageTimestamp ?? .distantPast) }
+        let mentions = rooms.values.filter { $0.highlightCount > 0 }.sorted { $0.name < $1.name }
+        let unread = rooms.values.filter { !$0.isMuted && ($0.notificationCount > 0 || $0.isMarkedUnread) }
 
-            if path.count > 0 {
-                Section {
-                    breadcrumbBar
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                if !path.isEmpty { breadcrumbBar }
+                header
+
+                DashboardTiles {
+                    DashboardTile(title: "Unread", value: unread.count, symbol: "bubble.left.fill", color: .blue) { filter = .unread }
+                    DashboardTile(title: "Mentions", value: mentions.count, symbol: "at", color: .red) { filter = .unread }
+                    DashboardTile(
+                        title: "Rooms", value: children.count { $0.roomType != .space }, symbol: "number", color: .green
+                    ) { filter = .all }
+                    DashboardTile(
+                        title: "Members", value: Int(clamping: viewModel?.spaceMemberCount ?? 0), symbol: "person.2.fill", color: .orange,
+                        action: path.isEmpty ? onOpenPanel.map { open in { open(.members) } } : nil
+                    )
+                }
+
+                DashboardSection(title: "Needs Attention", rooms: Array(mentions.prefix(5)), selectedRoomId: $selectedRoomId)
+
+                if !hasLoaded {
+                    ProgressView("Loading rooms\u{2026}")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 24)
+                } else if children.isEmpty {
+                    emptySpace
+                } else {
+                    if children.count > 6 {
+                        DashboardSection(title: "Recent Activity", rooms: Array(recent.prefix(4)), selectedRoomId: $selectedRoomId)
+                    }
+                    subSpaces(children.filter { $0.roomType == .space })
+                    roomList(children.filter { $0.roomType != .space }, joined: rooms)
                 }
             }
-
-            if !hasLoaded {
-                Section {
-                    HStack {
-                        Spacer()
-                        ProgressView("Loading rooms\u{2026}")
-                        Spacer()
-                    }
-                    .padding(.vertical)
-                }
-            } else if let viewModel, viewModel.children.isEmpty {
-                Section {
-                    ContentUnavailableView {
-                        Label("No Rooms", systemImage: "square.stack.3d.up.slash")
-                    } description: {
-                        Text("This space doesn\u{2019}t have any rooms yet.")
-                    } actions: {
-                        if viewModel.canManageChildren {
-                            Button("Add Room\u{2026}", systemImage: "plus") {
-                                showAddRoomSheet = true
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(.accentColor)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .center)
-                }
-            } else if let viewModel {
-                Section {
-                    ForEach(viewModel.children) { child in
-                        SpaceChildRow(
-                            child: child,
-                            onJoin: !child.isJoined ? { joinChild(child, viewModel: viewModel) } : nil,
-                            onTap: { handleChildTap(child) }
-                        )
-                        .contextMenu {
-                            if viewModel.canManageChildren {
-                                Button("Remove from Space", systemImage: "minus.circle", role: .destructive) {
-                                    childToRemove = child
-                                }
-                            }
-                        }
-                        .contentShape(.rect)
-                    }
-
-                    if !viewModel.isAtEnd {
-                        HStack {
-                            Spacer()
-                            ProgressView()
-                                .controlSize(.small)
-                            Spacer()
-                        }
-                        .onAppear {
-                            Task { await viewModel.loadMore() }
-                        }
-                    }
-                } header: {
-                    HStack {
-                        Text("Rooms")
-
-                        Spacer()
-
-                        if viewModel.canManageChildren {
-                            Menu {
-                                Button("Add Existing Room\u{2026}", systemImage: "plus.square.on.square") {
-                                    showAddRoomSheet = true
-                                }
-                                Button("Create Sub-Space\u{2026}", systemImage: "square.stack.3d.up") {
-                                    showCreateSubSpaceSheet = true
-                                }
-                            } label: {
-                                Label("Add\u{2026}", systemImage: "plus")
-                            }
-                            .textCase(nil)
-                            .font(.subheadline)
-                        }
-                    }
-                }
-            }
-
+            .padding(24)
+            .frame(maxWidth: 820, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
-        .formStyle(.grouped)
+        .scrollBounceBehavior(.basedOnSize)
         .task(id: currentSpaceId) {
             hasLoaded = false
             let vm = matrixService.makeSpaceHierarchyViewModel(spaceId: currentSpaceId)
@@ -153,9 +109,13 @@ struct SpaceDetailView: View {
         .onChange(of: spaceId) {
             // Reset path when a different top-level space is selected in the rail
             path = []
+            filter = .all
         }
         .sheet(item: $leaveSpaceItem) { item in
             LeaveSpaceSheet(spaceName: item.name, spaceId: item.id, children: item.children)
+        }
+        .sheet(isPresented: $showInviteSheet) {
+            InviteToSpaceSheet(spaceId: currentSpaceId, spaceName: viewModel?.spaceName ?? currentDisplayName)
         }
         .sheet(isPresented: $showAddRoomSheet) {
             AddRoomToSpaceSheet(
@@ -191,64 +151,178 @@ struct SpaceDetailView: View {
         }
     }
 
+    /// The rooms of this space the account is in, by ID.
+    private func joinedRooms(_ children: [SpaceChild]) -> [String: RoomSummary] {
+        let listed = Set(children.map(\.roomId))
+        return Dictionary(
+            matrixService.rooms
+                .filter { !$0.isInvited && !$0.isSpace && (listed.contains($0.id) || $0.parentSpaceIds.contains(currentSpaceId)) }
+                .map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+
     // MARK: - Header
 
-    private var spaceHeader: some View {
-        let name = viewModel?.spaceName ?? currentDisplayName
-        return VStack(spacing: 12) {
-            AvatarView(
-                name: viewModel?.spaceName ?? spaceSummary.name,
-                mxcURL: viewModel?.spaceAvatarURL ?? spaceSummary.avatarURL,
-                size: 88,
-                shape: AnyShape(.rect(cornerRadius: 88 * 0.28, style: .continuous))
-            )
-            .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
-
-            VStack(spacing: 4) {
-                Text(name)
-                    .font(.title2)
-                    .bold()
-                    .multilineTextAlignment(.center)
-
-                Text(spaceFacts)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 16) {
+                AvatarView(
+                    name: viewModel?.spaceName ?? currentDisplayName,
+                    mxcURL: viewModel?.spaceAvatarURL ?? (path.isEmpty ? spaceSummary.avatarURL : nil),
+                    size: 72,
+                    shape: AnyShape(.rect(cornerRadius: 20, style: .continuous)), symbol: "square.grid.2x2.fill"
+                )
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(viewModel?.spaceName ?? currentDisplayName)
+                        .font(.largeTitle)
+                        .bold()
+                        .lineLimit(2)
+                    Text(spaceFacts)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
             }
+            .accessibilityElement(children: .combine)
 
-            if let topic = viewModel?.spaceTopic ?? spaceSummary.topic, !topic.isEmpty {
+            if let topic = viewModel?.spaceTopic ?? (path.isEmpty ? spaceSummary.topic : nil), !topic.isEmpty {
                 Text(topic)
-                    .font(.callout)
                     .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(3)
+                    .lineLimit(4)
+                    .textSelection(.enabled)
             }
 
-            if let viewModel {
-                // One glass, so the buttons blend as they come near.
-                GlassEffectContainer(spacing: 12) {
-                    HStack(spacing: 12) {
-                        if let onOpenSettings {
-                            Button("Settings", systemImage: "gearshape", action: onOpenSettings)
+            if let viewModel { actions(viewModel) }
+        }
+    }
+
+    private func actions(_ viewModel: any SpaceHierarchyViewModelProtocol) -> some View {
+        // One glass, so the buttons blend as they come near.
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                if viewModel.isJoined {
+                    Button("Invite", systemImage: "person.badge.plus") { showInviteSheet = true }
+                    if viewModel.canManageChildren {
+                        Menu("Add", systemImage: "plus") { addActions }
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                    }
+                    if path.isEmpty {
+                        if let onOpenPanel {
+                            Button("Settings", systemImage: "gearshape") { onOpenPanel(.general) }
                         }
-                        if viewModel.isJoined {
-                            Button("Leave", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                        Menu("More", systemImage: "ellipsis") {
+                            Button("Leave Space\u{2026}", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                                 leaveCurrentSpace()
                             }
-                        } else {
-                            Button("Join", systemImage: "plus", action: joinCurrentSpace)
-                                .buttonStyle(.glassProminent)
                         }
+                        .labelStyle(.iconOnly)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
                     }
+                } else {
+                    Button("Join", systemImage: "plus", action: joinCurrentSpace)
+                        .buttonStyle(.glassProminent)
+                }
+            }
+            .menuStyle(.button)
+            .buttonStyle(.glass)
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
+        }
+    }
+
+    @ViewBuilder
+    private var addActions: some View {
+        Button("Add Existing Room\u{2026}", systemImage: "plus.square.on.square") { showAddRoomSheet = true }
+        Button("Create Sub-Space\u{2026}", systemImage: "square.stack.3d.up") { showCreateSubSpaceSheet = true }
+    }
+
+    // MARK: - Rooms
+
+    private var emptySpace: some View {
+        ContentUnavailableView {
+            Label("No Rooms", systemImage: "square.stack.3d.up.slash")
+        } description: {
+            Text("This space doesn\u{2019}t have any rooms yet.")
+        } actions: {
+            if viewModel?.canManageChildren == true {
+                Button("Add Room\u{2026}", systemImage: "plus") { showAddRoomSheet = true }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.capsule)
-                    .controlSize(.large)
-                }
-                .padding(.top, 4)
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .listRowBackground(Color.clear)
+        .padding(.vertical, 24)
+    }
+
+    @ViewBuilder
+    private func subSpaces(_ spaces: [SpaceChild]) -> some View {
+        if !spaces.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Sub-Spaces")
+                    .font(.headline)
+                    .padding(.horizontal, 4)
+                    .accessibilityAddTraits(.isHeader)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], spacing: 10) {
+                    ForEach(spaces) { child in
+                        row(child, summary: nil)
+                            .groupedCard()
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func roomList(_ all: [SpaceChild], joined: [String: RoomSummary]) -> some View {
+        let shown = all.filter { child in
+            switch filter {
+            case .all: true
+            case .unread: joined[child.roomId].map { $0.notificationCount > 0 || $0.isMarkedUnread } ?? false
+            case .joinable: !child.isJoined
+            }
+        }
+        if !all.isEmpty {
+            DashboardCard(title: "Rooms") {
+                Picker("Show", selection: $filter) {
+                    Text("All").tag(RoomFilter.all)
+                    Text("Unread").tag(RoomFilter.unread)
+                    Text("Not Joined").tag(RoomFilter.joinable)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            } rows: {
+                if shown.isEmpty {
+                    Text(filter == .unread ? "Nothing unread here." : "You\u{2019}re in every room of this space.")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 24)
+                }
+                ForEach(shown) { row($0, summary: joined[$0.roomId]) }
+                if let viewModel, !viewModel.isAtEnd {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .task(id: all.count) { await viewModel.loadMore() }
+                }
+            }
+        }
+    }
+
+    private func row(_ child: SpaceChild, summary: RoomSummary?) -> some View {
+        SpaceChildRow(
+            child: child, summary: summary,
+            onJoin: child.isJoined ? nil : { if let viewModel { joinChild(child, viewModel: viewModel) } },
+            onTap: { handleChildTap(child) }
+        )
+        .contextMenu {
+            if viewModel?.canManageChildren == true {
+                Button("Remove from Space", systemImage: "minus.circle", role: .destructive) { childToRemove = child }
+            }
+        }
     }
 
     /// How many members and rooms, as one line.
@@ -257,7 +331,7 @@ struct SpaceDetailView: View {
         if let members = viewModel?.spaceMemberCount, members > 0 {
             facts.append(members == 1 ? "1 member" : "\(members) members")
         }
-        if let rooms = viewModel?.children.count, rooms > 0 {
+        if let rooms = viewModel?.children.count(where: { $0.roomType != .space }), rooms > 0 {
             facts.append(rooms == 1 ? "1 room" : "\(rooms) rooms")
         }
         return facts.isEmpty ? "Space" : facts.joined(separator: " · ")

@@ -19,7 +19,8 @@ import SwiftUI
 /// (grey vs. colored), styled after Apple's System Settings appearance picker.
 struct SettingsAppearanceTab: View {
     @AppStorage("appearance.mode") private var appearanceMode: AppAppearance = .system
-    @AppStorage(MessageBubbleStyle.key) private var bubbleStyle = MessageBubbleStyle.standard
+    @AppStorage(InterfaceStyle.key) private var interfaceStyle = InterfaceStyle.standard
+    @AppStorage(InterfaceStyle.tintKey) private var glassTint = InterfaceStyle.standardTint
     @AppStorage(ConversationGround.Depth.key)
     private var groundDepth = ConversationGround.Depth.standard
     @AppStorage(ConversationGround.FieldDepth.key)
@@ -27,6 +28,7 @@ struct SettingsAppearanceTab: View {
     @AppStorage(ConversationGround.BarShadow.key)
     private var barShadow = ConversationGround.BarShadow.standard
 
+    @AppStorage(MessageFontStyle.key) private var messageFont = MessageFontStyle.system
     @AppStorage(MessageTextScale.userDefaultsKey) private var textScale = Double(MessageTextScale.defaultScale)
 
     var body: some View {
@@ -34,7 +36,7 @@ struct SettingsAppearanceTab: View {
             Section {
                 HStack(spacing: 12) {
                     Spacer()
-                    ForEach(AppAppearance.available) { mode in
+                    ForEach(AppAppearance.allCases) { mode in
                         AppearanceOption(
                             mode: mode,
                             isSelected: appearanceMode == mode
@@ -45,16 +47,52 @@ struct SettingsAppearanceTab: View {
                     Spacer()
                 }
                 .padding(.vertical, 4)
+                #if os(macOS)
+                Picker("Windows", selection: $interfaceStyle) {
+                    ForEach(InterfaceStyle.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                if interfaceStyle == .glass {
+                    Slider(value: $glassTint, in: InterfaceStyle.tintRange) {
+                        Text("Glass")
+                    } minimumValueLabel: {
+                        Text("Clear")
+                    } maximumValueLabel: {
+                        Text("Tinted")
+                    }
+                }
+                #endif
             } header: {
                 Text("Appearance")
+            } footer: {
+                #if os(macOS)
+                if interfaceStyle == .glass {
+                    Text("Every window shows what is behind it. Reduce Transparency in System Settings turns this off.")
+                }
+                #endif
             }
+
+            ProfilePictureSection()
 
             Section {
                 ListSizePicker()
+                Picker("Message Font", selection: $messageFont) {
+                    ForEach(MessageFontStyle.allCases, id: \.self) { style in
+                        Text(LocalizedStringKey(style.rawValue)).font(.system(.body, design: style.design)).tag(style)
+                    }
+                }
+                .onChange(of: messageFont) {
+                    MessageBubbleContent.invalidateParseCaches()
+                    NotificationCenter.default.post(name: MessageTextScale.didChangeNotification, object: nil)
+                }
+                Text("Aa · 안녕하세요 · こんにちは")
+                    .font(.system(size: MessageTextScale.baseFontSize, design: messageFont.design))
+                    .fixedSize(horizontal: false, vertical: true)
                 Stepper {
-                    LabeledContent("Message Text") {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Message Text")
                         Text(Double(textScale), format: .percent.precision(.fractionLength(0)))
-                            .monospacedDigit()
+                            .monospacedDigit().font(.callout).foregroundStyle(.secondary)
                     }
                 } onIncrement: {
                     MessageTextScale.increase()
@@ -67,39 +105,7 @@ struct SettingsAppearanceTab: View {
                 Text("List Size sets the pictures and the preview in the conversation list.")
             }
 
-            Section {
-                HStack(spacing: 16) {
-                    Spacer()
-                    BubbleStyleOption(
-                        title: MessageBubbleStyle.grey.title,
-                        isSelected: bubbleStyle == .grey,
-                        content: { GreyBubblePreview() }
-                    ) {
-                        bubbleStyle = .grey
-                    }
-
-                    BubbleStyleOption(
-                        title: MessageBubbleStyle.colored.title,
-                        isSelected: bubbleStyle == .colored,
-                        content: { ColoredBubblePreview() }
-                    ) {
-                        bubbleStyle = .colored
-                    }
-
-                    BubbleStyleOption(
-                        title: MessageBubbleStyle.none.title,
-                        isSelected: bubbleStyle == .none,
-                        content: { PlainBubblePreview() }
-                    ) {
-                        bubbleStyle = .none
-                    }
-                    Spacer()
-                }
-                .padding(.vertical, 4)
-            } header: {
-                Text("Message Bubbles")
-                Text("Choose how incoming messages appear in the timeline.")
-            }
+            BubbleAppearanceControls()
 
             Section {
                 VStack(alignment: .leading, spacing: 12) {
@@ -199,15 +205,7 @@ private struct AppearanceThumbnail: View {
             singleVariant(isDark: true)
         case .system:
             systemThumbnail
-        case .glass:
-            glassThumbnail
         }
-    }
-
-    /// The dark desktop, with windows that let the wallpaper through.
-    private var glassThumbnail: some View {
-        desktopScene(isDark: true, windowFill: AnyShapeStyle(.white.opacity(0.18)))
-            .frame(width: Self.thumbnailWidth, height: Self.thumbnailHeight)
     }
 
     private func singleVariant(isDark: Bool) -> some View {
@@ -233,7 +231,7 @@ private struct AppearanceThumbnail: View {
     }
 
     /// A miniature desktop with wallpaper gradient and two overlapping windows.
-    private func desktopScene(isDark: Bool, windowFill: AnyShapeStyle? = nil) -> some View {
+    private func desktopScene(isDark: Bool) -> some View {
         let wallpaper = isDark
             ? LinearGradient(
                 colors: [
@@ -257,21 +255,19 @@ private struct AppearanceThumbnail: View {
         return ZStack {
             wallpaper
 
-            miniWindow(isDark: isDark, fill: windowFill)
+            miniWindow(isDark: isDark)
                 .scaleEffect(0.85)
                 .offset(x: -6, y: -4)
 
-            miniWindow(isDark: isDark, fill: windowFill)
+            miniWindow(isDark: isDark)
                 .scaleEffect(0.85)
                 .offset(x: 6, y: 4)
         }
     }
 
     /// A tiny window with a title bar containing traffic-light circles.
-    private func miniWindow(isDark: Bool, fill: AnyShapeStyle? = nil) -> some View {
-        let background = fill ?? AnyShapeStyle(isDark
-            ? Color(white: 0.18)
-            : Color(white: 0.96))
+    private func miniWindow(isDark: Bool) -> some View {
+        let background = isDark ? Color(white: 0.18) : Color(white: 0.96)
 
         return ZStack(alignment: .topLeading) {
             Rectangle()
@@ -287,132 +283,6 @@ private struct AppearanceThumbnail: View {
         .frame(width: 56, height: 40)
         .clipShape(.rect(cornerRadius: 4))
         .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-    }
-}
-
-// MARK: - Bubble Style Option
-
-/// A selectable thumbnail option in the Appearance settings, styled after Apple's
-/// Appearance picker in System Settings.
-private struct BubbleStyleOption<Content: View>: View {
-    let title: String
-    let isSelected: Bool
-    @ViewBuilder var content: Content
-    var action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                // Sized so three fit without widening the settings window.
-                // Two used to sit at 140; a third at that width pushed the
-                // sheet past its natural size and every other tab with it.
-                content
-                    .frame(width: 104, height: 68)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(
-                                isSelected ? Color.accentColor : Color.clear,
-                                lineWidth: 3
-                            )
-                    }
-                    .shadow(color: .black.opacity(0.15), radius: 2, y: 1)
-
-                Text(title)
-                    .font(.caption)
-                    .foregroundStyle(isSelected ? .primary : .secondary)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-// MARK: - Bubble Previews
-
-/// Miniature chat preview showing grey (default) incoming bubbles.
-/// The bubble-less style: sender names carry the structure that fills
-/// otherwise would, which is why they appear here and not in the other two.
-private struct PlainBubblePreview: View {
-    var body: some View {
-        ZStack {
-            Color(PlatformColor.windowBackground)
-
-            VStack(alignment: .leading, spacing: 3) {
-                plainLine(text: "How's it going?", outgoing: true)
-                plainLine(text: "Pretty good!", outgoing: false)
-                plainLine(text: "You?", outgoing: false)
-                plainLine(text: "Great!", outgoing: true)
-            }
-            .padding(6)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }
-    }
-
-    /// Outgoing right, incoming left — dropping the fill does not drop the
-    /// alignment, which comes from who sent the message. Showing every line
-    /// flush left would have advertised a layout the style does not produce.
-    private func plainLine(text: String, outgoing: Bool) -> some View {
-        HStack(spacing: 0) {
-            if outgoing { Spacer(minLength: 0) }
-            Text(text)
-                .font(.system(size: 6))
-                .foregroundStyle(.primary)
-            if !outgoing { Spacer(minLength: 0) }
-        }
-        .frame(maxWidth: .infinity)
-    }
-}
-
-private struct GreyBubblePreview: View {
-    var body: some View {
-        ZStack {
-            Color(PlatformColor.windowBackground)
-
-            VStack(alignment: .leading, spacing: 3) {
-                MiniOutgoingBubble(text: "How's it going?")
-                MiniIncomingBubble(
-                    text: "Pretty good!",
-                    color: Color(.systemGray).opacity(0.25),
-                    whiteText: false
-                )
-                MiniIncomingBubble(
-                    text: "You?",
-                    color: Color(.systemGray).opacity(0.25),
-                    whiteText: false
-                )
-                MiniOutgoingBubble(text: "Great!")
-            }
-            .padding(8)
-        }
-    }
-}
-
-/// Miniature chat preview showing colored incoming bubbles.
-private struct ColoredBubblePreview: View {
-    var body: some View {
-        ZStack {
-            Color(PlatformColor.windowBackground)
-
-            VStack(alignment: .leading, spacing: 3) {
-                MiniOutgoingBubble(
-                    text: "How's it going?",
-                    color: Color(stableColorFor: "@me:matrix.org")
-                )
-                MiniIncomingBubble(
-                    text: "Pretty good!",
-                    color: Color(stableColorFor: "@alice:matrix.org")
-                )
-                MiniIncomingBubble(
-                    text: "You?",
-                    color: Color(stableColorFor: "@steve:matrix.org")
-                )
-                MiniOutgoingBubble(
-                    text: "Great!",
-                    color: Color(stableColorFor: "@me:matrix.org")
-                )
-            }
-            .padding(8)
-        }
     }
 }
 

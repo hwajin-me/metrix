@@ -90,6 +90,7 @@ struct TimelineRowView: View, Equatable {
         lhs.row.message == rhs.row.message
             && lhs.row.info == rhs.row.info
             && lhs.row.isPaginationTrigger == rhs.row.isPaginationTrigger
+            && lhs.row.collapsedSystemEvents == rhs.row.collapsedSystemEvents
             && lhs.isNewlyAppended == rhs.isNewlyAppended
             && lhs.swipeOffset == rhs.swipeOffset
             && lhs.swipeIsLocked == rhs.swipeIsLocked
@@ -99,10 +100,14 @@ struct TimelineRowView: View, Equatable {
     }
 
     private var message: TimelineMessage { row.message }
+    private var showsHighlight: Bool {
+        guard let injectedActions else { return isHighlighted }
+        return injectedActions.highlight.eventID == message.eventID
+    }
     private var info: MessageGroupInfo { row.info }
 
     #if os(iOS)
-    /// Set by the upside-down table, which shows the menu itself.
+    /// Set by the iOS table, which shows the menu itself.
     @Environment(\.timelineMenuIsTheTables) private var menuIsTheTables
     #endif
 
@@ -117,7 +122,7 @@ struct TimelineRowView: View, Equatable {
         .environment(\.timelineActions, injectedActions ?? environmentActions)
         // Asked when a picture is opened: the first rows are drawn before the
         // conversation has set it.
-        .environment(\.mediaNeighbours) { [actions] id in actions.mediaNeighbours(id) }
+        .environment(\.mediaNeighbours, actions.mediaNeighbours)
         .environment(\.swipeOffset, swipeOffset)
         .environment(\.swipeIsLocked, swipeIsLocked)
         .opacity(shouldAnimate ? 0 : 1)
@@ -163,15 +168,14 @@ struct TimelineRowView: View, Equatable {
                 .id(message.id)
                 .help(message.formattedTime)
                 .onAppear { onAppear(row) }
-                .messageHighlight(isHighlighted) {
-                    actions.highlightDismissed()
-                }
+                .messageHighlight(showsHighlight)
         } else {
             MessageView(
                 message: message,
                 isLastInGroup: info.isLastInGroup,
                 showSenderName: info.showSenderName,
                 replyIsAdjacentAbove: info.replyIsAdjacentAbove,
+                readerPreview: info.readerPreview,
                 // Track the precise bubble frame (MessageView is the single
                 // source — capturing here would report the whole row including
                 // the avatar gutter and fight the bubble's own updates).
@@ -187,9 +191,7 @@ struct TimelineRowView: View, Equatable {
                 contextMenu
             }
             #endif
-            .messageHighlight(isHighlighted) {
-                actions.highlightDismissed()
-            }
+            .messageHighlight(showsHighlight)
 
             if showURLPreviews, message.kind == .text,
                let url = URLPreviewExtractor.firstPreviewURL(in: message.body) {
@@ -209,6 +211,11 @@ struct TimelineRowView: View, Equatable {
     @ViewBuilder
     private var contextMenu: some View {
         let entries = TimelineMessageContextMenu.entries(for: message, permissions: actions.permissions, inThread: actions.inThread)
+        if !info.readerPreview.isEmpty {
+            Button { actions.showReaders(message) } label: {
+                Label("Read by", systemImage: "person.2")
+            }
+        }
         #if os(iOS)
         if entries.contains(.addReaction) {
             quickReactions
@@ -264,6 +271,10 @@ struct TimelineRowView: View, Equatable {
                 actions.contextAction(.forward(message))
             } label: {
                 Label("Forward\u{2026}", systemImage: "arrowshape.turn.up.right")
+            }
+        case .selectText:
+            Button("Select", systemImage: "text.cursor") {
+                actions.contextAction(.selectText(message.body))
             }
         case .copyMessage:
             Button {

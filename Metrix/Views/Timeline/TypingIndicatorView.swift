@@ -39,6 +39,9 @@ struct TypingIndicatorRowView: View {
         .frame(maxWidth: 500, alignment: .leading)
         .padding(.horizontal, 16)
         .padding(.top, 8)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Typing: \(users.map(\.displayName).formatted(.list(type: .and)))"))
+        .accessibilityIdentifier("timeline.typing")
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -92,7 +95,7 @@ struct BreathingColorBackground: View {
         if colors.isEmpty {
             Color.clear
         } else {
-            SwiftUI.TimelineView(.animation(minimumInterval: nil, paused: !isAnimating)) { context in
+            SwiftUI.TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isAnimating)) { context in
                 let elapsed = context.date.timeIntervalSince(startDate)
                 let breatheDuration = 3.0
                 let cycleDuration = breatheDuration * Double(colors.count)
@@ -118,7 +121,7 @@ struct TypingBubble: View {
     var isAnimating = true
 
     var body: some View {
-        SwiftUI.TimelineView(.animation(minimumInterval: nil, paused: !isAnimating)) { context in
+        SwiftUI.TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isAnimating)) { context in
             let elapsed = context.date.timeIntervalSince(startDate)
             let breatheDuration = 3.0
             let cycleDuration = breatheDuration * Double(max(colors.count, 1))

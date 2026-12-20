@@ -32,6 +32,7 @@ public struct RoomNotificationEvent: Sendable {
     public let isDirect: Bool
     /// The room's per-room notification mode override, or `nil` if using the default.
     public let notificationMode: RelayInterface.RoomNotificationMode?
+    public var isCatchUp: Bool = false
 }
 
 /// Maintains the sorted list of joined rooms using the SDK's reactive `RoomListService`.
@@ -65,11 +66,20 @@ final class RoomListManager {
 
     /// Internal room entries that wrap SDK `Room` objects and manage `subscribeToRoomInfoUpdates`.
     private var roomEntries: [RoomEntry] = []
+    @ObservationIgnored private var entriesByID: [String: RoomEntry] = [:]
+    @ObservationIgnored private var sessionStarted = Date.now
+    @ObservationIgnored private var publicationTask: Task<Void, Never>?
     /// Rooms just left, and until when each is kept out of the list.
     @ObservationIgnored private var departedRooms: [String: Date] = [:]
+    /// Rooms in which the user's own membership is still to be looked up.
+    @ObservationIgnored private var roomsToPrepare: [Room] = []
+    @ObservationIgnored private var preparationTask: Task<Void, Never>?
 
-    /// Debounce task for re-sorting after room info updates.
-    private var resortTask: Task<Void, Never>?
+    @ObservationIgnored private var resortTask: Task<Void, Never>?
+    @ObservationIgnored private var initialOrderDeadline: ContinuousClock.Instant?
+    @ObservationIgnored private var publishedInitialOrder = false
+    @ObservationIgnored private var expiryTask: Task<Void, Never>?
+    @ObservationIgnored private var nextExpiry: Date?
 
     /// The diagnostic activity log for capturing service-level events.
     var activityLog: ActivityLog?
@@ -96,6 +106,7 @@ final class RoomListManager {
     /// Used by ``MatrixService`` to re-apply space membership (`parentSpaceIds`)
     /// to newly arrived rooms.
     var onRoomsRebuilt: (() -> Void)?
+    var onPreviewsUpdated: (() -> Void)?
 
     /// Starts the reactive room list using the sync service's `RoomListService`.
     ///
@@ -104,6 +115,7 @@ final class RoomListManager {
     ///
     /// - Parameter syncService: The active SDK sync service.
     func start(syncService: SyncService) async throws {
+        sessionStarted = .now
         let rls = syncService.roomListService()
         roomListService = rls
 
@@ -121,10 +133,8 @@ final class RoomListManager {
         }
 
         // Subscribe to room list entries with dynamic adapters
-        let (entriesStream, entriesContinuation) = AsyncStream<[RoomListEntriesUpdate]>.makeStream()
-        let entriesListener = SDKListener<[RoomListEntriesUpdate]> { updates in
-            entriesContinuation.yield(updates)
-        }
+        let entries = OrderedUpdateBuffer<RoomListEntriesUpdate>()
+        let entriesListener = SDKListener<[RoomListEntriesUpdate]> { entries.append($0) }
         let session = resets
         let allRooms = try await rls.allRooms()
         // Signed out meanwhile: subscribing now would outlive the session.
@@ -141,9 +151,11 @@ final class RoomListManager {
         #endif
 
         entriesTask = Task { [weak self] in
-            for await updates in entriesStream {
-                guard let self else { break }
-                self.applyEntryUpdates(updates)
+            for await _ in entries.wakeups {
+                guard let self, !Task.isCancelled, session == self.resets else { break }
+                let batches = entries.take()
+                guard let first = batches.first else { continue }
+                self.applyEntryUpdates(batches.count == 1 ? first : batches.flatMap { $0 })
                 #if os(iOS)
                 self.hasLoadedRooms = true
                 #endif
@@ -186,10 +198,8 @@ final class RoomListManager {
         }
 
         // Re-subscribe to room list entries
-        let (entriesStream, entriesContinuation) = AsyncStream<[RoomListEntriesUpdate]>.makeStream()
-        let entriesListener = SDKListener<[RoomListEntriesUpdate]> { updates in
-            entriesContinuation.yield(updates)
-        }
+        let entries = OrderedUpdateBuffer<RoomListEntriesUpdate>()
+        let entriesListener = SDKListener<[RoomListEntriesUpdate]> { entries.append($0) }
         let session = resets
         let allRooms = try await rls.allRooms()
         // Signed out meanwhile: subscribing now would outlive the session.
@@ -199,9 +209,11 @@ final class RoomListManager {
         entriesHandle = handle
 
         entriesTask = Task { [weak self] in
-            for await updates in entriesStream {
-                guard let self else { break }
-                self.applyEntryUpdates(updates)
+            for await _ in entries.wakeups {
+                guard let self, !Task.isCancelled, session == self.resets else { break }
+                let batches = entries.take()
+                guard let first = batches.first else { continue }
+                self.applyEntryUpdates(batches.count == 1 ? first : batches.flatMap { $0 })
             }
         }
 
@@ -214,6 +226,9 @@ final class RoomListManager {
 
     /// Stops listening and clears state.
     func reset() {
+        publicationTask?.cancel()
+        publicationTask = nil
+        entriesByID = [:]
         resets += 1
         stateObservationTask?.cancel()
         stateObservationTask = nil
@@ -221,11 +236,19 @@ final class RoomListManager {
         entriesTask = nil
         resortTask?.cancel()
         resortTask = nil
+        initialOrderDeadline = nil
+        publishedInitialOrder = false
+        expiryTask?.cancel()
+        expiryTask = nil
+        nextExpiry = nil
         entriesHandle = nil
         serviceStateHandle = nil
         roomListService = nil
         roomEntries = []
         departedRooms = [:]
+        roomsToPrepare = []
+        preparationTask?.cancel()
+        preparationTask = nil
         rooms = []
         hasLoadedRooms = false
         roomListServiceState = nil
@@ -235,21 +258,37 @@ final class RoomListManager {
 
     // MARK: - Room Lookup
 
+    /// Passes on a message of the sync to the room it is in.
+    func announce(_ item: NotificationItem, roomId: String) {
+        entriesByID[roomId]?.announce(item)
+    }
+
     /// Returns the SDK `Room` for a given room ID, if known.
     func sdkRoom(id: String) -> Room? {
-        roomEntries.first { $0.id == id }?.room
+        entriesByID[id]?.room
     }
 
     // MARK: - Private
 
     /// Called by individual `RoomEntry` instances when their room info updates.
-    /// Debounces re-sorting to avoid excessive work when many rooms update at once.
+    /// Batch updates without delaying publication indefinitely on busy accounts.
     fileprivate func scheduleResort() {
-        resortTask?.cancel()
+        guard resortTask == nil else { return }
         resortTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
             guard let self, !Task.isCancelled else { return }
-            self.rebuildRoomSummaries()
+            self.resortTask = nil
+            // Keep the SDK's initial order until previews settle. A room
+            // with no response must not hold up live updates indefinitely.
+            if let limit = self.initialOrderDeadline, .now < limit,
+               self.roomEntries.contains(where: { !$0.hasLatestEventBaseline }) {
+                self.scheduleResort()
+                return
+            }
+            self.initialOrderDeadline = nil
+            if !self.roomEntries.isEmpty { self.publishedInitialOrder = true }
+            for entry in self.roomEntries { entry.summary.publishListOrder() }
+            self.onPreviewsUpdated?()
         }
     }
 
@@ -257,9 +296,40 @@ final class RoomListManager {
         departedRooms[roomId].map { $0 > .now } ?? false
     }
 
+    /// Makes sure the SDK knows the user's own membership of a room, without
+    /// which it notifies of nothing there. Most servers send it with the sync;
+    /// for those that do not, the members are asked for, one room at a time.
+    private func prepareNotifications(in room: Room) {
+        roomsToPrepare.append(room)
+        guard preparationTask == nil else { return }
+        preparationTask = Task(priority: .utility) { [weak self] in
+            while !Task.isCancelled, let room = self?.nextRoomToPrepare() { await Self.loadOwnMember(of: room) }
+        }
+    }
+
+    private func nextRoomToPrepare() -> Room? {
+        guard !roomsToPrepare.isEmpty else {
+            preparationTask = nil
+            return nil
+        }
+        return roomsToPrepare.removeFirst()
+    }
+
+    @concurrent private static func loadOwnMember(of room: Room) async {
+        guard room.membership() == .joined, let known = try? await room.membersNoSync() else { return }
+        let userId = room.ownUserId()
+        while let members = known.nextChunk(chunkSize: 200), !members.isEmpty {
+            if members.contains(where: { $0.userId == userId }) { return }
+        }
+        guard !Task.isCancelled else { return }
+        _ = try? await room.member(userId: userId)
+    }
+
     private func makeEntry(room: Room) -> RoomEntry {
+        prepareNotifications(in: room)
         let entry = RoomEntry(
             room: room,
+            sessionStarted: sessionStarted,
             activityLog: activityLog,
             onInfoUpdated: { [weak self] in self?.scheduleResort() },
             // A room just left is still in the list the SDK keeps, and may
@@ -294,33 +364,46 @@ final class RoomListManager {
         // an immediate rebuild — the debounced scheduleResort() path
         // handles those once the room info and latest event are updated.
         var structurallyChanged = false
+        // The SDK represents a move as removal + insertion. Reuse the entry
+        // within this ordered batch so its preview and notification baseline
+        // do not disappear while the new room reference is being refreshed.
+        var removed: [String: RoomEntry] = [:]
+        func remember(_ old: RoomEntry) { removed[old.id] = old }
+        func entry(for room: Room) -> RoomEntry {
+            guard let existing = removed.removeValue(forKey: room.id()) else {
+                return makeEntry(room: room)
+            }
+            existing.updateRoom(room)
+            return existing
+        }
 
         for update in updates {
             switch update {
             case .append(let values):
-                let entries = values.map { makeEntry(room: $0) }
+                let entries = values.map { entry(for: $0) }
                 roomEntries.append(contentsOf: entries)
                 structurallyChanged = true
             case .clear:
+                for old in roomEntries { remember(old) }
                 roomEntries.removeAll()
                 structurallyChanged = true
             case .pushFront(let value):
-                roomEntries.insert(makeEntry(room: value), at: 0)
+                roomEntries.insert(entry(for: value), at: 0)
                 structurallyChanged = true
             case .pushBack(let value):
-                roomEntries.append(makeEntry(room: value))
+                roomEntries.append(entry(for: value))
                 structurallyChanged = true
             case .popFront:
-                if !roomEntries.isEmpty { roomEntries.removeFirst() }
+                if !roomEntries.isEmpty { remember(roomEntries.removeFirst()) }
                 structurallyChanged = true
             case .popBack:
-                if !roomEntries.isEmpty { roomEntries.removeLast() }
+                if !roomEntries.isEmpty { remember(roomEntries.removeLast()) }
                 structurallyChanged = true
             case .insert(let index, let value):
                 // swiftlint:disable:next identifier_name
                 let i = Int(index)
                 if i <= roomEntries.count {
-                    roomEntries.insert(makeEntry(room: value), at: i)
+                    roomEntries.insert(entry(for: value), at: i)
                     structurallyChanged = true
                 }
             case .set(let index, let value):
@@ -333,7 +416,8 @@ final class RoomListManager {
                         // subscription will trigger scheduleResort().
                         existing.updateRoom(value)
                     } else {
-                        roomEntries[i] = makeEntry(room: value)
+                        remember(existing)
+                        roomEntries[i] = entry(for: value)
                         structurallyChanged = true
                     }
                 }
@@ -341,30 +425,22 @@ final class RoomListManager {
                 // swiftlint:disable:next identifier_name
                 let i = Int(index)
                 if i < roomEntries.count {
-                    roomEntries.remove(at: i)
+                    remember(roomEntries.remove(at: i))
                     structurallyChanged = true
                 }
             case .truncate(let length):
                 let len = Int(length)
                 if len < roomEntries.count {
+                    for old in roomEntries[len...] { remember(old) }
                     roomEntries.removeSubrange(len..<roomEntries.count)
                     structurallyChanged = true
                 }
             case .reset(let values):
-                let existingById = Dictionary(roomEntries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                var hasNewRooms = false
-                roomEntries = values.map { room in
-                    if let existing = existingById[room.id()] {
-                        existing.updateRoom(room)
-                        return existing
-                    }
-                    hasNewRooms = true
-                    return makeEntry(room: room)
-                }
-                // A reset is structural if the count changed or new rooms appeared.
-                if hasNewRooms || roomEntries.count != entryCountBefore {
-                    structurallyChanged = true
-                }
+                let previousOrder = roomEntries.map(\.id)
+                for old in roomEntries { remember(old) }
+                roomEntries = values.map { entry(for: $0) }
+                // A same-size reset may be a move, including rooms with no timestamps.
+                if !roomEntries.lazy.map(\.id).elementsEqual(previousOrder) { structurallyChanged = true }
             }
         }
 
@@ -376,7 +452,7 @@ final class RoomListManager {
         )
 
         // Log the diff batch to the activity log.
-        let diffSummary = updates.map { update -> String in
+        let diffSummary = updates.prefix(20).map { update -> String in
             switch update {
             case .append(let v): "append(\(v.count))"
             case .clear: "clear"
@@ -398,12 +474,25 @@ final class RoomListManager {
         )
 
         if structurallyChanged {
-            rebuildRoomSummaries()
+            entriesByID = Dictionary(roomEntries.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            if rooms.isEmpty { rebuildRoomSummaries() }
+            else if publicationTask == nil {
+                publicationTask = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(200))
+                    guard let self, !Task.isCancelled else { return }
+                    self.publicationTask = nil
+                    self.rebuildRoomSummaries()
+                }
+            }
         }
     }
 
     private func rebuildRoomSummaries() {
         let entryCount = roomEntries.count
+        if !publishedInitialOrder, initialOrderDeadline == nil, entryCount > 0 {
+            initialOrderDeadline = .now + .milliseconds(1500)
+            scheduleResort()
+        }
         let state = PerformanceSignposts.roomList.beginInterval(
             PerformanceSignposts.RoomListName.rebuildSummaries,
             "\(entryCount) entries"
@@ -418,9 +507,17 @@ final class RoomListManager {
         // changed from here: a room removed by hand would shift every
         // position after it, and the SDK's own removal would then take the
         // wrong room.
-        let present = Set(roomEntries.map(\.id))
-        departedRooms = departedRooms.filter { present.contains($0.key) && $0.value > .now }
-        rooms = roomEntries.filter { departedRooms[$0.id] == nil }.map(\.summary)
+        if !departedRooms.isEmpty {
+            let now = Date.now
+            let present = Set(roomEntries.lazy.map(\.id))
+            departedRooms = departedRooms.filter { $0.value > now && present.contains($0.key) }
+        }
+        scheduleExpiry()
+        if departedRooms.isEmpty {
+            rooms = roomEntries.map(\.summary)
+        } else {
+            rooms = roomEntries.compactMap { departedRooms[$0.id] == nil ? $0.summary : nil }
+        }
         let roomCount = rooms.count
         PerformanceSignposts.roomList.endInterval(
             PerformanceSignposts.RoomListName.rebuildSummaries,
@@ -434,16 +531,36 @@ final class RoomListManager {
         onRoomsRebuilt?()
     }
 
-    /// Eagerly removes rooms from the list after a leave operation.
-    ///
-    /// The SDK will eventually deliver a diff that removes these rooms, but
-    /// calling this immediately after `Room.leave()` avoids a visible delay.
+    // A failed leave may produce no further SDK updates to unhide the room.
+    private func scheduleExpiry() {
+        let deadline = departedRooms.values.min()
+        guard deadline != nextExpiry else { return }
+        expiryTask?.cancel()
+        nextExpiry = deadline
+        guard let deadline else {
+            expiryTask = nil
+            return
+        }
+        expiryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
+            catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.nextExpiry = nil
+            self.expiryTask = nil
+            self.rebuildRoomSummaries()
+        }
+    }
+
     /// Shows a room again that was left moments ago and is joined anew.
     func roomJoined(id: String) {
         guard departedRooms.removeValue(forKey: id) != nil else { return }
         rebuildRoomSummaries()
     }
 
+    /// Eagerly removes rooms from the list after a leave operation.
+    ///
+    /// The SDK will eventually deliver a diff that removes these rooms, but
+    /// calling this immediately after `Room.leave()` avoids a visible delay.
     func removeRooms(ids: Set<String>) {
         // Not for good: if the leave did not take after all, the room shows again.
         let until = Date.now.addingTimeInterval(30)
@@ -478,7 +595,10 @@ private final class RoomEntry: Identifiable {
     @ObservationIgnored private var highlightContextProvider: (() -> (userId: String?, keywords: [String]))?
     /// The timestamp (ms) of the last event we fired a notification for.
     @ObservationIgnored private var lastNotifiedEventTimestamp: UInt64 = 0
+    @ObservationIgnored private let sessionStarted: Date
+    @ObservationIgnored private var announced = AnnouncedMessages()
     @ObservationIgnored private var hasReceivedInitialInfo = false
+    @ObservationIgnored private var hasReceivedLiveInfo = false
     /// Counts the room references this entry has had.
     @ObservationIgnored private var roomGeneration = 0
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
@@ -489,7 +609,7 @@ private final class RoomEntry: Identifiable {
     /// yet was to check it for a notification.
     @ObservationIgnored private var owesNotificationCheck = false
     /// Whether a fetch has set what the latest event was, be it none.
-    @ObservationIgnored private var hasLatestEventBaseline = false
+    @ObservationIgnored private(set) var hasLatestEventBaseline = false
     /// The events seen so far at ``lastNotifiedEventTimestamp``: more than
     /// one may carry it, and an earlier of them shows again as the latest
     /// when a later one is removed.
@@ -503,12 +623,14 @@ private final class RoomEntry: Identifiable {
 
     init(
         room: Room,
+        sessionStarted: Date = .now,
         activityLog: ActivityLog? = nil,
         onInfoUpdated: (() -> Void)? = nil,
         onNotificationEvent: ((RoomNotificationEvent) -> Void)? = nil,
         onCallStarted: ((String) -> Void)? = nil,
         highlightContextProvider: (() -> (userId: String?, keywords: [String]))? = nil
     ) {
+        self.sessionStarted = sessionStarted
         self.id = room.id()
         self.room = room
         self.activityLog = activityLog
@@ -521,11 +643,16 @@ private final class RoomEntry: Identifiable {
             name: room.displayName() ?? room.id()
         )
 
+        summary.publishListOrder()
+
         // Fetch initial room info and start listening. Tracked like every
         // later refresh, so that one for a newer reference replaces it.
         let generation = roomGeneration
         refreshTask = Task { [weak self] in
             guard let self else { return }
+            await RoomRefreshGate.shared.acquire()
+            defer { RoomRefreshGate.shared.release() }
+            guard !Task.isCancelled else { return }
             await self.fetchAndApplyRoomInfo(generation: generation)
             guard generation == self.roomGeneration, !Task.isCancelled else { return }
             self.listenToRoomInfo()
@@ -551,6 +678,9 @@ private final class RoomEntry: Identifiable {
         // Re-fetch info and re-subscribe on the new room reference
         refreshTask = Task { [weak self] in
             guard let self else { return }
+            await RoomRefreshGate.shared.acquire()
+            defer { RoomRefreshGate.shared.release() }
+            guard !Task.isCancelled else { return }
             await self.fetchAndApplyRoomInfo(checkNotification: hasBaseline, generation: generation)
             guard generation == self.roomGeneration, !Task.isCancelled else { return }
             self.listenToRoomInfo()
@@ -562,10 +692,7 @@ private final class RoomEntry: Identifiable {
         // Answered for a reference since replaced: its counts are older.
         if let generation, generation != roomGeneration { return }
         applyRoomInfo(info, isInitialFetch: true)
-        // Await the latest event inline so the timestamp and preview are
-        // populated before we trigger the first resort.  This avoids the
-        // race where the initial rebuildRoomSummaries() runs while all
-        // rooms still have nil timestamps, causing incorrect sort order.
+        // Establish the baseline before the subscription can announce new activity.
         await fetchAndApplyLatestEvent(checkNotification: checkNotification)
     }
 
@@ -601,16 +728,16 @@ private final class RoomEntry: Identifiable {
             onReturned?(id)
         }
         let previousNotifications = summary.notificationCount
-        summary.name = info.displayName ?? room.displayName() ?? id
-        summary.topic = info.topic
+        if summary.name != info.displayName ?? room.displayName() ?? id { summary.name = info.displayName ?? room.displayName() ?? id }
+        if summary.topic != info.topic { summary.topic = info.topic }
         // For DM rooms without an explicit room avatar, fall back to the
         // first hero's avatar so the sidebar shows the other user's picture.
         if let explicit = info.avatarUrl {
-            summary.avatarURL = explicit
+            if summary.avatarURL != explicit { summary.avatarURL = explicit }
         } else if info.isDirect, let heroAvatar = info.heroes.first?.avatarUrl {
-            summary.avatarURL = heroAvatar
+            if summary.avatarURL != heroAvatar { summary.avatarURL = heroAvatar }
         } else {
-            summary.avatarURL = nil
+            if summary.avatarURL != nil { summary.avatarURL = nil }
         }
 
         // Use the SDK's client-side unread counts. The server-side
@@ -624,7 +751,7 @@ private final class RoomEntry: Identifiable {
         // Skip overwriting the cleared values in that case.
         let sdkNotifications = UInt(info.numUnreadMessages)
         let sdkHighlights = UInt(info.numUnreadMentions)
-        summary.lastKnownUnreadCount = sdkNotifications
+        if summary.lastKnownUnreadCount != sdkNotifications { summary.lastKnownUnreadCount = sdkNotifications }
         if summary.isOptimisticallyCleared {
             let cooldownElapsed = summary.optimisticClearedAt
                 .map { Date.now.timeIntervalSince($0) >= 3 } ?? true
@@ -636,37 +763,38 @@ private final class RoomEntry: Identifiable {
             let hasExpired = summary.optimisticClearedAt.map { Date.now.timeIntervalSince($0) >= 60 } ?? true
             if sdkNotifications == 0 && sdkHighlights == 0 && cooldownElapsed {
                 // Server confirmed and cooldown elapsed — safe to clear the guard.
-                summary.isOptimisticallyCleared = false
-                summary.optimisticClearedAt = nil
-                summary.highlightCount = 0
+                if summary.isOptimisticallyCleared != false { summary.isOptimisticallyCleared = false }
+                if summary.optimisticClearedAt != nil { summary.optimisticClearedAt = nil }
+                if summary.highlightCount != 0 { summary.highlightCount = 0 }
             } else if sdkNotifications > summary.optimisticClearedBaseline || (isConfirmed && cooldownElapsed) || hasExpired {
                 // New messages arrived after the read receipt was sent.
                 // Accept the SDK's values and clear the optimistic flag.
-                summary.isOptimisticallyCleared = false
-                summary.optimisticClearedAt = nil
-                summary.notificationCount = sdkNotifications
-                summary.highlightCount = sdkHighlights
+                if summary.isOptimisticallyCleared != false { summary.isOptimisticallyCleared = false }
+                if summary.optimisticClearedAt != nil { summary.optimisticClearedAt = nil }
+                if summary.notificationCount != sdkNotifications { summary.notificationCount = sdkNotifications }
+                if summary.highlightCount != sdkHighlights { summary.highlightCount = sdkHighlights }
             }
             // Otherwise keep the optimistically-cleared zeros — the SDK
             // is still echoing stale counts from before the read receipt.
         } else {
-            summary.notificationCount = sdkNotifications
-            summary.highlightCount = sdkHighlights
+            if summary.notificationCount != sdkNotifications { summary.notificationCount = sdkNotifications }
+            if summary.highlightCount != sdkHighlights { summary.highlightCount = sdkHighlights }
         }
-        summary.isDirect = info.isDirect
-        summary.directUserId = info.heroes.count == 1 ? info.heroes.first?.userId : nil
-        summary.canonicalAlias = info.canonicalAlias
-        summary.pinnedEventIds = info.pinnedEventIds
-        summary.isFavourite = info.isFavourite
-        summary.isLowPriority = info.isLowPriority
-        summary.isMarkedUnread = info.isMarkedUnread
-        summary.successorRoomId = info.successorRoom?.roomId
+        if summary.isDirect != info.isDirect { summary.isDirect = info.isDirect }
+        if summary.directUserId != (info.heroes.count == 1 ? info.heroes.first?.userId : nil) { summary.directUserId = info.heroes.count == 1 ? info.heroes.first?.userId : nil }
+        if summary.canonicalAlias != info.canonicalAlias { summary.canonicalAlias = info.canonicalAlias }
+        if summary.pinnedEventIds != info.pinnedEventIds { summary.pinnedEventIds = info.pinnedEventIds }
+        if summary.isFavourite != info.isFavourite { summary.isFavourite = info.isFavourite }
+        if summary.isLowPriority != info.isLowPriority { summary.isLowPriority = info.isLowPriority }
+        if summary.isMarkedUnread != info.isMarkedUnread { summary.isMarkedUnread = info.isMarkedUnread }
+        if summary.successorRoomId != info.successorRoom?.roomId { summary.successorRoomId = info.successorRoom?.roomId }
         // A call that was not there a moment ago is one to announce; one
         // found already running at launch is not.
-        if info.hasRoomCall, !summary.hasRoomCall, hasReceivedInitialInfo, !isInitialFetch {
+        if info.hasRoomCall, !summary.hasRoomCall, hasReceivedLiveInfo, !isInitialFetch, Date.now.timeIntervalSince(sessionStarted) >= 15 {
             onCallStarted?(id)
         }
-        summary.hasRoomCall = info.hasRoomCall
+        if summary.hasRoomCall != info.hasRoomCall { summary.hasRoomCall = info.hasRoomCall }
+        if !isInitialFetch { hasReceivedLiveInfo = true }
 
         // Map SDK membership to RelayInterface type
         switch info.membership {
@@ -696,7 +824,7 @@ private final class RoomEntry: Identifiable {
             case .mute: summary.notificationMode = .mute
             }
         } else {
-            summary.notificationMode = nil
+            if summary.notificationMode != nil { summary.notificationMode = nil }
         }
 
         // Log significant room info changes (notification count transitions).
@@ -751,7 +879,14 @@ private final class RoomEntry: Identifiable {
             var next: Bool? = checkNotification
             while let check = next {
                 guard let self else { return }
-                await self.fetchAndApplyLatestEvent(checkNotification: check)
+                if check {
+                    // May be a message to announce, so it does not queue.
+                    await self.fetchAndApplyLatestEvent(checkNotification: true)
+                } else {
+                    await RoomRefreshGate.shared.acquire()
+                    if !Task.isCancelled { await self.fetchAndApplyLatestEvent(checkNotification: false) }
+                    RoomRefreshGate.shared.release()
+                }
                 next = self.nextLatestEventCheck
                 self.nextLatestEventCheck = nil
             }
@@ -772,7 +907,8 @@ private final class RoomEntry: Identifiable {
         // what that one was to check for a notification, this one checks.
         // Before any fetch has set what the latest event was, there is
         // nothing to tell a new message by: an old one would be announced.
-        let checkNotification = hasLatestEventBaseline && (checkNotification || owesNotificationCheck)
+        let hadEarlierEvent = lastNotifiedEventTimestamp > 0
+        let checkNotification = checkNotification || owesNotificationCheck
         owesNotificationCheck = checkNotification
         var latest = await room.latestEvent()
         var eventInfo = Self.extractEventInfo(from: latest)
@@ -793,28 +929,34 @@ private final class RoomEntry: Identifiable {
                 }
             }
         }
-        let preview = Self.extractPreview(from: latest)
-
-        // The event carries the sender's profile only once the SDK has
-        // resolved it; until then the author is the bare user ID. The
-        // room's own member state usually already knows the name.
+        guard !Task.isCancelled, generation == latestEventGeneration else { return }
+        let preview = await Self.extractPreview(from: latest)
+        guard !Task.isCancelled, generation == latestEventGeneration else { return }
+        // The event is ready. Resolving an author's display name may need
+        // additional I/O and must not delay showing the text or timestamp.
+        let sender = eventInfo?.senderId
         var author = eventInfo?.author
-        if let senderId = eventInfo?.senderId, author == senderId,
-           let name = try? await room.memberDisplayName(userId: senderId), !name.isEmpty {
+        if let sender, sender == summary.lastSenderId, author == sender,
+           let known = summary.lastAuthor, known != sender {
+            author = known
+        }
+        if summary.lastSenderId != sender { summary.lastSenderId = sender }
+        if summary.lastMessage != preview.text { summary.lastMessage = preview.text }
+        if summary.lastMessageTimestamp != preview.date { summary.lastMessageTimestamp = preview.date }
+        if summary.lastAuthor != author { summary.lastAuthor = author }
+        onInfoUpdated?()
+
+        if let sender, author == sender,
+           let name = try? await room.memberDisplayName(userId: sender), !name.isEmpty {
             author = name
         }
 
         // A fetch begun after this one has the newer answer, or will have.
-        guard generation == latestEventGeneration else { return }
+        guard !Task.isCancelled, generation == latestEventGeneration else { return }
         owesNotificationCheck = false
         hasLatestEventBaseline = true
 
-        // Update message preview for the room list.
-        summary.lastAuthor = author
-        summary.lastSenderId = eventInfo?.senderId
-        summary.lastMessage = preview.text
-        summary.lastMessageTimestamp = preview.date
-        onInfoUpdated?()
+        if summary.lastAuthor != author { summary.lastAuthor = author }
 
         guard let eventInfo else { return }
 
@@ -822,7 +964,12 @@ private final class RoomEntry: Identifiable {
         // Two messages may carry the same millisecond: then who sent what
         // tells them apart.
         let eventKey = "\(eventInfo.senderId ?? "")|\(eventInfo.body ?? "")"
-        guard checkNotification else {
+        let timing = RelayInterface.RoomNotificationTiming.classify(
+            timestampMilliseconds: eventInfo.timestamp, sessionStarted: sessionStarted,
+            hasEarlierEvent: hadEarlierEvent
+        )
+        let isCatchUp = timing == .catchUp
+        guard checkNotification, timing != .baseline else {
             lastNotifiedEventTimestamp = eventInfo.timestamp
             eventKeysAtLastTimestamp = [eventKey]
             return
@@ -854,6 +1001,11 @@ private final class RoomEntry: Identifiable {
             return
         }
 
+        // The sync may have announced it already.
+        guard announced.admitLatest(
+            timestamp: eventInfo.timestamp, sender: eventInfo.senderId ?? "", body: eventInfo.body ?? ""
+        ) else { return }
+
         // Determine whether this message is a mention or keyword match.
         var isMention = false
         if let mentions = eventInfo.mentions,
@@ -875,7 +1027,8 @@ private final class RoomEntry: Identifiable {
             messageBody: eventInfo.body,
             isMention: isMention,
             isDirect: isDirect,
-            notificationMode: mode
+            notificationMode: mode,
+            isCatchUp: isCatchUp
         ))
     }
 
@@ -889,7 +1042,7 @@ private final class RoomEntry: Identifiable {
     }
 
     /// Preview information extracted from the latest event.
-    struct PreviewInfo {
+    nonisolated struct PreviewInfo: Sendable {
         let text: AttributedString?
         let date: Date?
     }
@@ -932,18 +1085,7 @@ private final class RoomEntry: Identifiable {
         if case .msgLike(let msgLike) = content,
            case .message(let mc) = msgLike.kind {
             mentions = mc.mentions
-            body = switch mc.msgType {
-            case .text(let t): t.body
-            case .image: "Sent an image"
-            case .video: "Sent a video"
-            case .audio: "Sent audio"
-            case .file: "Sent a file"
-            case .emote(let e): "* \(e.body)"
-            case .notice(let n): n.body
-            case .location: "Shared a location"
-            case .gallery: "Sent a gallery"
-            case .other: nil
-            }
+            body = notificationBody(mc.msgType)
         }
 
         return LatestEventInfo(
@@ -952,9 +1094,56 @@ private final class RoomEntry: Identifiable {
         )
     }
 
+    /// What a banner says of a message; `nil` for what is not announced.
+    nonisolated private static func notificationBody(_ type: MessageType) -> String? {
+        switch type {
+        case .text(let content): content.body
+        case .image: "Sent an image"
+        case .video: "Sent a video"
+        case .audio: "Sent audio"
+        case .file: "Sent a file"
+        case .emote(let content): "* \(content.body)"
+        case .notice(let content): content.body
+        case .location: "Shared a location"
+        case .gallery: "Sent a gallery"
+        case .other: nil
+        }
+    }
+
+    /// Announces a message as the sync brings it. The latest event alone
+    /// would skip all but the last of several that arrive together.
+    ///
+    /// Messages from before the session are left to the catch-up, and one that
+    /// cannot be read yet to the latest event, which changes once it can.
+    func announce(_ item: NotificationItem) {
+        guard case .timeline(let event) = item.event,
+              case .messageLike(.roomMessage(let type, _)) = try? event.content(),
+              let body = Self.notificationBody(type) else { return }
+        let timestamp = UInt64(event.timestamp())
+        let sender = event.senderId()
+        guard RelayInterface.RoomNotificationTiming.classify(
+            timestampMilliseconds: timestamp, sessionStarted: sessionStarted, hasEarlierEvent: true
+        ) == .live else { return }
+        let context = highlightContextProvider?()
+        guard sender != context?.userId, announced.admitSynced(
+            eventID: event.eventId(), timestamp: timestamp, sender: sender, body: body
+        ) else { return }
+        onNotificationEvent?(RoomNotificationEvent(
+            roomId: id,
+            roomName: summary.name,
+            messageAuthor: item.senderInfo.displayName ?? sender,
+            messageBody: body,
+            isMention: item.hasMention == true || HighlightMatcher.bodyMatchesHighlightRules(
+                body, currentUserId: context?.userId, keywords: context?.keywords ?? []
+            ),
+            isDirect: summary.isDirect,
+            notificationMode: summary.notificationMode
+        ))
+    }
+
     /// Extracts a message preview from a latest event snapshot.
     // swiftlint:disable:next identifier_name
-    private static func extractPreview(from latest: LatestEventValue) -> PreviewInfo {
+    @concurrent private static func extractPreview(from latest: LatestEventValue) async -> PreviewInfo {
         let content: TimelineItemContent
         let timestamp: Timestamp
 
@@ -978,7 +1167,7 @@ private final class RoomEntry: Identifiable {
     }
 
     // swiftlint:disable:next cyclomatic_complexity
-    private static func contentPreview(_ content: TimelineItemContent) -> AttributedString? {
+    nonisolated private static func contentPreview(_ content: TimelineItemContent) -> AttributedString? {
         // swiftlint:disable identifier_name
         switch content {
         case .msgLike(let msgLike):
@@ -1032,7 +1221,7 @@ private final class RoomEntry: Identifiable {
     }
 
     /// Parses a raw message body as inline Markdown, falling back to plain text on failure.
-    private static func parseMarkdown(_ body: String) -> AttributedString {
+    nonisolated private static func parseMarkdown(_ body: String) -> AttributedString {
         // swiftlint:disable:next identifier_name
         if let md = try? AttributedString(
             markdown: body,
@@ -1041,5 +1230,21 @@ private final class RoomEntry: Identifiable {
             return md
         }
         return AttributedString(body)
+    }
+}
+
+/// FIFO admission keeps early rooms responsive without flooding the SDK with fetches.
+@MainActor
+private final class RoomRefreshGate {
+    static let shared = RoomRefreshGate()
+    private var active = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func acquire() async {
+        if active < 8 { active += 1; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func release() {
+        if waiters.isEmpty { active -= 1 }
+        else { waiters.removeFirst().resume() }
     }
 }

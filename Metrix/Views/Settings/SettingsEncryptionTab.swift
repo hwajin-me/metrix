@@ -189,30 +189,35 @@ private struct RecoveryKeySheet: View {
     @State private var didCopy = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Label("Your Recovery Key", systemImage: "key.fill")
-                .font(.title3.bold())
-            Text("Write it down or store it in a password manager. Metrix does not keep a copy and cannot show it again. Anyone with this key can read your encrypted history, so keep it to yourself.")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(recoveryKey)
-                .font(.system(.body, design: .monospaced))
-                .textSelection(.enabled)
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary, in: .rect(cornerRadius: 8))
-            HStack {
-                Button(didCopy ? "Copied" : "Copy", systemImage: didCopy ? "checkmark" : "doc.on.doc") {
-                    PlatformActions.copy(recoveryKey, isSecret: true)
-                    didCopy = true
+        SheetStack(
+            title: "Your Recovery Key",
+            action: SheetAction(title: "I\u{2019}ve Saved It", perform: done),
+            secondaryAction: SheetAction(title: didCopy ? "Copied" : "Copy", role: nil) {
+                PlatformActions.copy(recoveryKey, isSecret: true)
+                didCopy = true
+            },
+            cancelTitle: nil
+        ) {
+            ScrollView {
+                VStack(spacing: 20) {
+                    SheetStep(
+                        symbol: "key.fill",
+                        title: "Keep It Somewhere Safe",
+                        detail: "Write it down or store it in a password manager. Metrix does not keep a copy and cannot show it again. Anyone with this key can read your encrypted history, so keep it to yourself."
+                    )
+                    Text(recoveryKey)
+                        .font(.body.monospaced())
+                        .textSelection(.enabled)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.fill.tertiary, in: .rect(cornerRadius: 18))
                 }
-                Spacer()
-                Button("I’ve Saved It", action: done)
-                    .keyboardShortcut(.defaultAction)
+                .padding(24)
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .padding(20)
-        .sheetFrame(width: 460)
+        .interactiveDismissDisabled()
+        .sheetFrame(width: 460, height: 420)
     }
 }
 
@@ -226,39 +231,42 @@ private struct EnterRecoveryKeySheet: View {
     @FocusState private var isFieldFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Label("Enter Recovery Key", systemImage: "key")
-                .font(.title3.bold())
-            Text("The key you saved when recovery was set up on another session. It unlocks the backed-up message keys for this one.")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            TextField("Recovery key", text: $key, prompt: Text("EsTx xxxx xxxx …"))
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-                .autocorrectionDisabled()
-                .focused($isFieldFocused)
-                .onSubmit(submit)
-            if let failure {
-                Text(failure)
-                    .foregroundStyle(.red)
-                    .font(.callout)
+        SheetStack(
+            title: "Enter Recovery Key",
+            action: SheetAction(
+                title: "Recover",
+                isDisabled: key.trimmingCharacters(in: .whitespaces).isEmpty,
+                isBusy: isWorking,
+                perform: submit
+            )
+        ) {
+            ScrollView {
+                VStack(spacing: 20) {
+                    SheetStep(
+                        symbol: "key.fill",
+                        title: "Unlock Your History",
+                        detail: "The key you saved when recovery was set up on another session. It unlocks the backed-up message keys for this one."
+                    )
+                    TextField("Recovery key", text: $key, prompt: Text("EsTx xxxx xxxx …"))
+                        .font(.body.monospaced())
+                        .autocorrectionDisabled()
+                        .sheetField()
+                        .focused($isFieldFocused)
+                        .onSubmit(submit)
+                    if let failure {
+                        Text(failure).foregroundStyle(.red)
+                    }
+                }
+                .padding(24)
             }
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Recover", action: submit)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty || isWorking)
-            }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .padding(20)
-        .sheetFrame(width: 460)
+        .sheetFrame(width: 460, height: 400)
         .onAppear { isFieldFocused = true }
     }
 
     private func submit() {
-        guard !isWorking else { return }
+        guard !isWorking, !key.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         isWorking = true
         failure = nil
         Task {

@@ -23,12 +23,17 @@ struct RoomListRow: View {
     var foldedCount = 0
     /// Shows or hides those conversations under this row.
     var onToggleFolded: (() -> Void)?
+    /// The Space to show the room as part of, where the list has all of them.
+    var space: RoomSummary?
 
+    @AppStorage(SpaceMark.key) private var spaceMark = SpaceMark.standard
+    @AppStorage(SpaceMarkCorner.key) private var spaceCorner = SpaceMarkCorner.standard
     @Environment(\.hasSpaceRail) private var hasSpaceRail
     @Environment(\.matrixService) private var matrixService
     @AppStorage(ListSize.key) private var listSize = ListSize.standard
     /// The picture grows with the text beside it.
     @ScaledMetric(relativeTo: .headline) private var textScale: CGFloat = 1
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var rowWidth: CGFloat = 0
 
     private static let compactThreshold: CGFloat = 100
@@ -40,7 +45,8 @@ struct RoomListRow: View {
         return false
         #else
         let effectiveWidth = hasSpaceRail ? rowWidth : rowWidth - SpaceRail.width
-        return effectiveWidth < Self.compactThreshold
+        // Not yet measured is not narrow: the row would be made twice.
+        return rowWidth > 0 && effectiveWidth < Self.compactThreshold
         #endif
     }
 
@@ -60,40 +66,40 @@ struct RoomListRow: View {
 
     /// The color of the unread notification badge.
     ///
-    /// - Red: highlights (mentions/keywords) or any notifications in a DM
-    /// - Accent (blue): plain notifications in group rooms
+    /// - Red: highlights (mentions/keywords), what asks for the user
+    /// - Accent (blue): any other new message, as in Messages
     private var badgeColor: Color {
-        if room.highlightCount > 0 || room.isDirect {
+        if room.highlightCount > 0 {
             return .red
         }
         return .accentColor
     }
 
     var body: some View {
-        Group {
-            #if os(iOS)
-            phoneBody
-            #else
-            if isCompact {
-                compactBody
-            } else {
-                fullBody
-            }
-            #endif
+        #if os(iOS)
+        phoneBody
+        #else
+        // One view whatever is in it, with nothing animated around it: the
+        // list would otherwise make every row to learn how many there are.
+        ZStack {
+            if isCompact { compactBody } else { fullBody }
         }
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { newValue in
             rowWidth = newValue
         }
-        .animation(.default, value: isCompact)
+        #endif
     }
 
     #if os(iOS)
     /// The row of Messages: the unread dot, the picture, the name and time,
     /// and two lines of the last message.
     private var phoneBody: some View {
-        HStack(alignment: .center, spacing: 0) {
+        let avatar = (listSize.avatarSize * min(max(textScale, 0.95), 1.25)).rounded()
+        let gutter: CGFloat = 22
+        let gap: CGFloat = 12
+        return HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 0) {
             ZStack {
                 Color.clear
                 if showBadge {
@@ -105,21 +111,24 @@ struct RoomListRow: View {
                         )
                 }
             }
-            .frame(width: 20, height: 20)
+            .frame(width: gutter, height: typeSize.isAccessibilitySize ? avatar : 20)
 
-            ContactAvatarView(room: room, size: (listSize.avatarSize * min(textScale, 1.5)).rounded())
-                .padding(.trailing, 12)
+            ContactAvatarView(room: room, size: avatar)
+                .spaceBadge(spaceMark == .badge ? space : nil, corner: spaceCorner, size: avatar)
+                .padding(.trailing, gap)
 
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
+                spaceLine
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    spaceNameIcon
                     ContactNameText(room: room)
                         .font(.headline)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     foldedButton
                     Spacer(minLength: 8)
-                    if let time = room.lastMessageTimestamp {
+                    if !typeSize.isAccessibilitySize, let time = room.lastMessageTimestamp {
                         Text(Self.formatTimestamp(time))
-                            .font(.subheadline)
+                            .font(.subheadline.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .layoutPriority(1)
@@ -128,6 +137,10 @@ struct RoomListRow: View {
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
+                }
+                if typeSize.isAccessibilitySize, let time = room.lastMessageTimestamp {
+                    Text(Self.formatTimestamp(time))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 HStack(alignment: .top, spacing: 8) {
                     Text(phonePreview)
@@ -145,16 +158,22 @@ struct RoomListRow: View {
                     }
                 }
             }
-            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, listSize.rowPadding)
+        .alignmentGuide(.listRowSeparatorLeading) { _ in gutter + avatar + gap }
+        .contentShape(Rectangle())
+        .padding(.vertical, max(4, listSize.rowPadding + 2))
+        .frame(minHeight: 48)
         .opacity(room.successorRoomId != nil ? 0.5 : 1)
     }
 
     /// The last message, after its sender's name in a group.
     private var phonePreview: AttributedString {
         guard let message = room.lastMessage else { return AttributedString(" ") }
-        let text = message.visualizeLinksOnly()
+        // Rich text can override line heights and turn previews into tappable links.
+        let preview = String(message.characters.prefix(320))
+            .split(whereSeparator: { $0.isNewline }).joined(separator: " ")
+        let text = AttributedString(preview.isEmpty ? " " : preview)
         if let sender = room.lastSenderId, sender == matrixService.userId() {
             return room.isDirect ? text : AttributedString("You: ") + text
         }
@@ -164,8 +183,10 @@ struct RoomListRow: View {
     #endif
 
     private var compactBody: some View {
+        // With no name beside the picture, its corner is the one place for a Space.
         ContactAvatarView(room: room, size: 60)
-            .overlay(alignment: .topTrailing) {
+            .spaceBadge(space, corner: spaceCorner, size: 60)
+            .overlay(alignment: statusCorner(hasBadge: space != nil)) {
                 if showBadge {
                     Circle()
                         .fill(badgeColor)
@@ -184,12 +205,15 @@ struct RoomListRow: View {
     private var fullBody: some View {
         HStack(spacing: 10) {
             ContactAvatarView(room: room, size: listSize.avatarSize - 2)
-                .overlay(alignment: .topTrailing) {
+                .spaceBadge(spaceMark == .badge ? space : nil, corner: spaceCorner, size: listSize.avatarSize - 2)
+                .overlay(alignment: statusCorner(hasBadge: spaceMark == .badge && space != nil)) {
                     muteIndicator
                 }
 
             VStack(alignment: .leading, spacing: 4) {
+                spaceLine
                 HStack {
+                    spaceNameIcon
                     ContactNameText(room: room)
                         .font(.headline)
                         .fontWeight(hasVisibleUnread ? .semibold : .regular)
@@ -233,8 +257,30 @@ struct RoomListRow: View {
             .padding(4)
             .transition(.opacity)
         }
-        .padding(.vertical, listSize.rowPadding)
+        .padding(.vertical, max(4, listSize.rowPadding + 2))
+        .frame(minHeight: 48)
         .opacity(room.successorRoomId != nil ? 0.5 : 1)
+    }
+
+    /// The unread and mute marks keep to the corner the Space leaves free.
+    private func statusCorner(hasBadge: Bool) -> Alignment {
+        hasBadge && spaceCorner == .topTrailing ? spaceCorner.opposite.alignment : .topTrailing
+    }
+
+    @ViewBuilder
+    private var spaceLine: some View {
+        if let space, spaceMark.hasLine { SpaceMarkLine(space: space, mark: spaceMark) }
+    }
+
+    @ViewBuilder
+    private var spaceNameIcon: some View {
+        if let space, spaceMark == .icon {
+            SpaceAvatar(space: space, size: 16)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+                .help(space.name)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Space: \(space.name)")
+        }
     }
 
     /// How many other conversations with this person there are, which shows
@@ -312,12 +358,9 @@ extension RoomListRow {
     
     /// Formats an author for preview in the roomlist, always adds a ": " at the end of the name, for easier concatination with the message
     static func formatAuthor(_ author: String?) -> AttributedString {
-        let authorName = author ?? "Unknown Sender"
-        if let markdown = try? AttributedString(markdown: "**\(authorName)**: ",
-                        options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-            return markdown
-        }
-        return AttributedString("\(authorName): ")
+        var name = AttributedString(author.map(MatrixName.short) ?? "Unknown Sender")
+        name.inlinePresentationIntent = .stronglyEmphasized
+        return name + AttributedString(": ")
     }
 }
 
@@ -444,4 +487,3 @@ extension AttributedString {
     }
     .frame(width: 240)
 }
-

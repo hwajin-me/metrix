@@ -47,14 +47,52 @@ final class PreviewTimelineViewModel: TimelineViewModelProtocol {
         self.typingUsers = typingUsers
     }
 
-    func loadTimeline() async {}
+    var submit: ((String) async -> Bool)?
+
+    #if DEBUG && targetEnvironment(simulator)
+    private let streaming = ProcessInfo.processInfo.arguments.contains("-metrix-stream-fixture")
+    private func sample(_ body: String, number: Int, outgoing: Bool = false) -> TimelineMessage {
+        TimelineMessage(id: UUID().uuidString, senderID: outgoing ? "@me:matrix.org" : "@mina:matrix.org",
+                        senderDisplayName: outgoing ? "You" : "Mina", body: body,
+                        timestamp: Date.now.addingTimeInterval(Double(number)), isOutgoing: outgoing)
+    }
+    #endif
+
+    func loadTimeline() async {
+        #if DEBUG && targetEnvironment(simulator)
+        guard streaming else { return }
+        hasReachedStart = true
+        isLoading = true
+        messages = (1...24).map { sample("History row \($0)", number: $0 - 25) }
+        messagesVersion &+= 1
+        defer { isLoading = false }
+        for tick in 1...180 {
+            do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+            if tick.isMultiple(of: 5) {
+                let older = (0..<2).map { sample("Page \(tick) item \($0)", number: -200 - tick * 10 + $0) }
+                messages.insert(contentsOf: older, at: 0)
+            }
+            messages.append(sample("Live update \(tick)", number: 0))
+            messagesVersion &+= 1
+        }
+        #endif
+    }
     func loadThreadTimeline(rootEventId: String) async {}
     func loadMoreHistory() async {}
     func loadMoreFuture() async {}
     func focusOnEvent(eventId: String) async { timelineFocus = .focusedOnEvent(eventId) }
     func returnToLive() async { timelineFocus = .live }
     func sendFullyReadReceipt(upTo eventId: String) async {}
-    func send(text: String, inReplyTo eventId: String?, mentionedUserIds: [String]) async -> Bool { acceptsSends }
+    func send(text: String, inReplyTo eventId: String?, mentionedUserIds: [String]) async -> Bool {
+        if let submit { return await submit(text) }
+        #if DEBUG && targetEnvironment(simulator)
+        if streaming, acceptsSends {
+            messages.append(sample(text, number: 0, outgoing: true))
+            messagesVersion &+= 1
+        }
+        #endif
+        return acceptsSends
+    }
     func sendAttachment(url: URL, caption: String?, inReplyTo: String?) async -> Bool { acceptsSends }
 
     func sendVoiceMessage(

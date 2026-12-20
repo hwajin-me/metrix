@@ -18,25 +18,24 @@ import SwiftUI
 extension View {
     /// The title of a conversation as Messages has it: the picture in the
     /// bar, and the name under it, both opening the conversation's info.
-    func conversationHeader(for room: RoomSummary, onTap: @escaping () -> Void) -> some View {
-        modifier(ConversationHeader(room: room, onTap: onTap))
+    func conversationHeader(for room: RoomSummary, onAvatar: @escaping () -> Void, onTap: @escaping () -> Void) -> some View {
+        modifier(ConversationHeader(room: room, onAvatar: onAvatar, onTap: onTap))
     }
 }
 
 private struct ConversationHeader: ViewModifier {
     let room: RoomSummary
+    let onAvatar: () -> Void
     let onTap: () -> Void
 
     /// How far the name reaches into the conversation.
-    @State private var nameHeight: CGFloat = 0
+    @ScaledMetric(relativeTo: .footnote) private var initialHeight: CGFloat = 44
+    @State private var measuredHeight: CGFloat?
+    private var nameHeight: CGFloat { measuredHeight ?? initialHeight }
 
     func body(content: Content) -> some View {
         content
             .environment(\.timelineTopInset, nameHeight)
-            .overlay(alignment: .top) {
-                // A fixed height would not reach up into the safe area.
-                Color.clear.frame(height: nameHeight + 8).background { fade }.allowsHitTesting(false)
-            }
             .overlay(alignment: .top) {
                 Button(action: onTap) {
                     HStack(spacing: 3) {
@@ -46,41 +45,27 @@ private struct ConversationHeader: ViewModifier {
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
-                    .font(.footnote.weight(.medium))
+                    .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .contentShape(.capsule)
+                    .padding(.vertical, 6)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .capsule)
-                .frame(maxWidth: 240)
+                .frame(maxWidth: 280)
                 .accessibilityHint("Shows the conversation\u{2019}s info")
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { nameHeight = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredHeight = $0 }
             }
+            .toolbarBackground(.hidden, for: .navigationBar)
             .navigationTitle(room.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Button(action: onTap) { ContactAvatarView(room: room, size: 44) }
+                    Button(action: onAvatar) { ContactAvatarView(room: room, size: 44) }
                         .buttonStyle(.plain)
-                        .accessibilityHidden(true)
+                        .accessibilityLabel(room.isOneToOne ? "Show profile" : "Conversation info")
                 }
             }
-    }
-
-    /// The conversation fades out under the bar, where the system's own edge
-    /// effect cannot be had: the table is upside down.
-    private var fade: some View {
-        Rectangle()
-            .fill(.background)
-            .mask {
-                LinearGradient(
-                    stops: [.init(color: .black.opacity(0.95), location: 0), .init(color: .black.opacity(0.8), location: 0.5),
-                            .init(color: .clear, location: 1)],
-                    startPoint: .top, endPoint: .bottom
-                )
-            }
-            .ignoresSafeArea(edges: .top)
-            .allowsHitTesting(false)
     }
 }

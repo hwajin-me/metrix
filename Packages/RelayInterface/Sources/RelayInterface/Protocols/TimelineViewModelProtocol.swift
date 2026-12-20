@@ -58,6 +58,9 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
     /// Cleared after the room is marked as read.
     var firstUnreadMessageId: String? { get set }
 
+    /// Start a fresh divider for this visit, including on cached timelines.
+    func beginUnreadTracking(count: Int)
+
     /// Users who are currently typing in this room.
     var typingUsers: [TypingUser] { get }
 
@@ -223,6 +226,7 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
 }
 
 public extension TimelineViewModelProtocol {
+    func beginUnreadTracking(count: Int) {}
     var identityChanges: [IdentityChange] { [] }
     func acknowledgeIdentityChange(userId: String) async {}
     func respondToPoll(pollStartEventId: String, answerIds: [String]) async {}

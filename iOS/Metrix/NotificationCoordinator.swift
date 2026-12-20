@@ -46,6 +46,8 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     @ObservationIgnored private weak var callManager: CallManager?
     @ObservationIgnored private weak var push: PushRegistration?
 
+    private let catchUpDigest = CatchUpDigest()
+
     /// Registers the banner actions and listens to the engine's message and
     /// call events. Permission is asked once the user has signed in.
     ///
@@ -68,6 +70,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         let center = UNUserNotificationCenter.current()
         center.delegate = self
 
+        observeAuthentication()
         registerCategories()
 
         matrixService.onNotificationEvent = { [weak self] event in
@@ -75,6 +78,15 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         }
         matrixService.onCallStarted = { [weak self] room in
             Task { @MainActor in self?.announceCall(in: room) }
+        }
+    }
+
+    private func observeAuthentication() {
+        guard let matrixService else { return }
+        withObservationTracking {
+            if matrixService.authState == .loggedOut { catchUpDigest.reset() }
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeAuthentication() }
         }
     }
 
@@ -121,6 +133,11 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         // too would show it twice.
         if push?.isDelivering == true, UIApplication.shared.applicationState != .active { return }
 
+        // Only what came before this session is gathered into one.
+        guard !event.isCatchUp else {
+            catchUpDigest.add(roomID: event.roomId)
+            return
+        }
         let preview = UserDefaults.standard.string(forKey: NotificationPreview.key)
             .flatMap(NotificationPreview.init(rawValue:)) ?? .standard
         let banner = preview.banner(

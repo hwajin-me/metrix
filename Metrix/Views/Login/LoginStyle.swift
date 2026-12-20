@@ -5,45 +5,48 @@
 
 import SwiftUI
 
-/// What sits behind the sign-in pages: soft colour for their glass to bend.
+/// What sits behind the sign-in pages: the window itself on the Mac, where
+/// glass belongs to the controls, and a glow at the top of a plain page on
+/// the iPhone.
 struct LoginBackdrop: View {
     var body: some View {
-        MeshGradient(
-            width: 3, height: 3,
-            points: [
-                [0, 0], [0.5, 0], [1, 0],
-                [0, 0.5], [0.6, 0.4], [1, 0.5],
-                [0, 1], [0.5, 1], [1, 1],
-            ],
-            colors: [
-                .indigo.opacity(0.55), .blue.opacity(0.35), .teal.opacity(0.35),
-                .purple.opacity(0.40), .accentColor.opacity(0.30), .cyan.opacity(0.30),
-                .pink.opacity(0.30), .indigo.opacity(0.35), .blue.opacity(0.50),
-            ]
-        )
-        #if os(iOS)
-        // A glow at the top of a plain page.
-        .mask { LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .init(x: 0.5, y: 0.6)) }
-        #endif
-        .background(.background)
+        Group {
+            #if os(iOS)
+            LinearGradient(
+                colors: [.accentColor.opacity(0.22), .clear],
+                startPoint: .top, endPoint: .init(x: 0.5, y: 0.6)
+            )
+            .background(.background)
+            #else
+            Rectangle().fill(GlassAdaptiveFill(solid: Color(PlatformColor.windowBackground), glass: .clear))
+            #endif
+        }
         .ignoresSafeArea()
         .accessibilityHidden(true)
     }
 }
 
 extension View {
-    /// The pane of glass a sign-in page's content rests on.
-    func loginCard(maxWidth: CGFloat = 400) -> some View {
-        #if os(iOS)
-        // The page itself: a pane on a phone is a window in a window.
-        frame(maxWidth: max(maxWidth, 420))
-            .padding(.horizontal, 24)
-        #else
+    /// Center short pages, but let the entire form scroll on small screens
+    /// and when Dynamic Type or the keyboard uses the available height.
+    func scrollableLoginPage() -> some View {
+        GeometryReader { proxy in
+            ScrollView {
+                self.frame(maxWidth: .infinity, minHeight: proxy.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            #if os(iOS)
+            .scrollDismissesKeyboard(.interactively)
+            #endif
+        }
+    }
+
+    /// The column a sign-in page's content is set in.
+    func loginColumn(maxWidth: CGFloat = 400) -> some View {
         frame(maxWidth: maxWidth)
-            .padding(28)
-            .glassEffect(.regular, in: .rect(cornerRadius: 32))
-            .padding()
-        #endif
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity)
     }
 
     /// A text field of a sign-in page.

@@ -23,7 +23,7 @@ import UIKit
 /// fails at once otherwise, so scrolling keeps its momentum. It also leaves
 /// the screen's left edge to the navigation back gesture.
 struct RightSwipeGesture: UIGestureRecognizerRepresentable {
-    /// The horizontal distance dragged so far, never negative.
+    /// The horizontal distance dragged so far, negative for the timestamp reveal.
     var onChanged: (CGFloat) -> Void
     /// The drag ended or was cancelled.
     var onEnded: () -> Void
@@ -41,8 +41,11 @@ struct RightSwipeGesture: UIGestureRecognizerRepresentable {
     func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
         switch recognizer.state {
         case .began, .changed:
-            onChanged(max(0, recognizer.translation(in: recognizer.view).x))
-        case .ended, .cancelled, .failed:
+            onChanged(recognizer.translation(in: recognizer.view).x)
+        case .ended:
+            onEnded()
+        case .cancelled, .failed:
+            onChanged(0)
             onEnded()
         default:
             break
@@ -57,7 +60,7 @@ struct RightSwipeGesture: UIGestureRecognizerRepresentable {
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
             let velocity = pan.velocity(in: pan.view)
-            guard velocity.x > 0, abs(velocity.x) > abs(velocity.y) * 1.5 else { return false }
+            guard abs(velocity.x) > abs(velocity.y) * 1.5 else { return false }
             let start = pan.location(in: nil).x - pan.translation(in: nil).x
             return start > edgeWidth
         }

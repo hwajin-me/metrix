@@ -79,14 +79,16 @@ struct KeychainUnavailableView: View {
                     Text("Try Again")
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .buttonStyle(.glassProminent)
+            .controlSize(.extraLarge)
             .disabled(isRetrying)
 
             Spacer()
         }
-        .padding(40)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .scrollableLoginPage()
     }
 
     private func retry() {

@@ -18,80 +18,43 @@ import SwiftUI
 
 /// The server picker page where users choose a homeserver to create an account.
 ///
-/// Displays a curated list of Matrix homeservers with "Log in with Browser"
-/// buttons that trigger an OAuth/OIDC flow. Each server also has a "Learn more"
-/// link. Additional servers and a directory link are available behind a
-/// disclosure group.
+/// A curated list of homeservers, each with its own way to an account, and a
+/// link to the public directory of the rest.
 struct ServerPickerPage: View {
     @Binding var step: LoginStep
     @Environment(\.matrixService) private var matrixService
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
     @Environment(\.errorReporter) private var errorReporter
-    @State private var moreExpanded = false
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 24) {
+        Form {
+            Section {
+                ForEach(HomeServer.primary) { server in
+                    HomeServerRow(server: server) { logInWithBrowser(server: server) }
+                }
+            } header: {
                 ServerPickerHeader()
-
-                VStack(spacing: 0) {
-                    ForEach(HomeServer.primary) { server in
-                        HomeServerRow(server: server, oauthAction: { logInWithBrowser(server: server) })
-
-                        if server.id != HomeServer.primary.last?.id {
-                            Divider()
-                                .padding(.leading, 52)
-                        }
-                    }
-                }
-                .background(.quinary, in: .rect(cornerRadius: 10))
-
-                DisclosureGroup(isExpanded: $moreExpanded) {
-                    VStack(spacing: 0) {
-                        ForEach(HomeServer.more) { server in
-                            HomeServerRow(server: server, oauthAction: { logInWithBrowser(server: server) })
-                        }
-
-                        Divider()
-                            .padding(.leading, 52)
-
-                        DirectoryLinkRow()
-                    }
-                    .background(.quinary, in: .rect(cornerRadius: 10))
-                    .padding(.top, 8)
-                } label: {
-                    // Not wrapped in withAnimation: animating the group's
-                    // height change inside this ScrollView desynchronised
-                    // hit-testing from drawing on macOS — after expanding,
-                    // buttons rendered in their new positions but responded at
-                    // their old ones, so most of the page went dead until the
-                    // next scroll event realigned the two.
-                    Button("More providers") {
-                        moreExpanded.toggle()
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                }
-                .font(.headline)
-
-                Button("I already have an account", action: goToSignIn)
-                    .foregroundStyle(.tint)
+                    .textCase(nil)
             }
-            .frame(maxWidth: 440)
-            .padding(.vertical, 32)
-            .padding([.leading, .trailing], 2)
+
+            Section("More Providers") {
+                ForEach(HomeServer.more) { server in
+                    HomeServerRow(server: server) { logInWithBrowser(server: server) }
+                }
+                DirectoryLinkRow()
+            }
+
+            Section {
+            } footer: {
+                Button("I already have an account", action: goToSignIn)
+                    .buttonStyle(.borderless)
+                    .font(.body)
+                    .frame(maxWidth: .infinity)
+            }
         }
-        .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize)
-        // No .defaultScrollAnchor(.center): the centre anchor makes the scroll
-        // view reposition the whole content whenever its height changes, and
-        // the disclosure group changes it on every toggle. That reposition is
-        // what shifted every button away from its hit area. Top alignment
-        // matches the sign-in page and never moves existing content.
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaInset(edge: .top) {
-            BackBar(label: "Welcome") { step = .welcome }
-        }
+        .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .readableContentWidth(560)
     }
 
     // MARK: - Actions
@@ -132,35 +95,35 @@ private struct ServerPickerHeader: View {
     var body: some View {
         VStack(spacing: 8) {
             Image(systemName: "network")
-                .font(.system(size: 40))
+                .font(.largeTitle)
                 .foregroundStyle(.tint)
-                .symbolRenderingMode(.hierarchical)
                 .accessibilityHidden(true)
 
             Text("Choose a provider")
-                .font(.title2)
+                .font(.title)
                 .bold()
+                .foregroundStyle(.primary)
 
             Text(
                 "Pick a server to create your account. You can message anyone on Matrix, no matter which provider they use."
             )
-            .font(.subheadline)
+            .font(.body)
             .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
-            .padding([.leading, .trailing], 52)
             .fixedSize(horizontal: false, vertical: true)
         }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 400)
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 16)
     }
 }
 
 // MARK: - Server Row
 
-/// A single homeserver row with an icon, name, description, action button,
-/// and a "Learn more" link.
+/// A single homeserver: what it is, and the way to an account on it.
 ///
-/// Servers that support OAuth show a "Sign in with Browser" button that triggers
-/// the OAuth flow. Servers that don't support OAuth show a "Sign Up" button that
-/// opens the server's web registration page in the browser.
+/// Servers that support OAuth continue in the browser's sign-in session.
+/// Those that don't open their own registration page.
 private struct HomeServerRow: View {
     let server: HomeServer
     let oauthAction: () -> Void
@@ -168,43 +131,53 @@ private struct HomeServerRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: server.icon)
-                .font(.title2)
-                .foregroundStyle(.tint)
-                .frame(width: 36)
+            ProviderIcon(symbol: server.icon)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(server.name)
-                    .font(.body)
-                    .bold()
-
+                    .font(.headline)
                 Text(server.description)
-                    .font(.caption)
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            VStack(alignment: .trailing, spacing: 4) {
+            Button("About \(server.name)", systemImage: "info.circle") { openURL(server.learnMoreURL) }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("About \(server.name)")
+
+            Group {
                 if let signUpURL = server.signUpURL {
-                    Button("Sign Up", action: { openURL(signUpURL) })
-                        .controlSize(.small)
-                        .buttonStyle(.borderedProminent)
+                    Button("Sign Up") { openURL(signUpURL) }
+                        .help("Opens the registration page in your browser")
                 } else {
-                    Button("Sign in with Browser", action: oauthAction)
-                        .controlSize(.small)
-                        .buttonStyle(.borderedProminent)
+                    Button("Continue", action: oauthAction)
+                        .help("Sign in with your browser")
                 }
-
-                Button("Learn more", action: { openURL(server.learnMoreURL) })
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .buttonStyle(.plain)
             }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .accessibilityLabel(server.signUpURL == nil ? "Continue with \(server.name)" : "Sign up with \(server.name)")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, 4)
+    }
+}
+
+/// A provider's symbol on a tile, as in System Settings.
+private struct ProviderIcon: View {
+    let symbol: String
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.body)
+            .foregroundStyle(.tint)
+            .frame(width: 34, height: 34)
+            .background(.tint.opacity(0.14), in: .rect(cornerRadius: 9, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
@@ -212,36 +185,25 @@ private struct HomeServerRow: View {
 
 /// A row that links to the full homeserver directory.
 private struct DirectoryLinkRow: View {
-    @Environment(\.openURL) private var openURL
-
     var body: some View {
-        Button(action: { openURL(HomeServer.directoryURL) }) {
+        Link(destination: HomeServer.directoryURL) {
             HStack(spacing: 12) {
-                Image(systemName: "list.bullet.rectangle")
-                    .font(.title2)
-                    .foregroundStyle(.tint)
-                    .frame(width: 36)
-
+                ProviderIcon(symbol: "list.bullet")
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Browse more servers")
-                        .font(.body)
-                        .bold()
-
+                        .font(.headline)
                     Text("Find more servers at joinmatrix.org.")
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-
                 Spacer()
-
                 Image(systemName: "arrow.up.right")
-                    .font(.caption)
                     .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .padding(.vertical, 4)
     }
 }
 

@@ -49,6 +49,7 @@ public final class ClientProxy: ClientProxyProtocol, @unchecked Sendable {
 
     /// Retained task handles for active subscriptions.
     @ObservationIgnored nonisolated(unsafe) private var sendQueueTaskHandle: TaskHandle?
+    private var observesNotifications = false
     private var _sendQueueListener: SendQueueUpdateListenerAdapter?
 
     // MARK: - Observable Properties
@@ -106,6 +107,20 @@ public final class ClientProxy: ClientProxyProtocol, @unchecked Sendable {
     public func loadProfile() async {
         self.avatarURL = try? await client.avatarUrl()?.matrixURL
         self.displayName = try? await client.displayName()
+    }
+
+    /// Reports every message the sync brings that the account's push rules
+    /// notify about, in order. Once per client: the SDK keeps its handlers.
+    func observeNotifications(_ handler: @escaping @MainActor (NotificationItem, String) -> Void) async {
+        guard !observesNotifications else { return }
+        observesNotifications = true
+        let (items, continuation) = AsyncStream.makeStream(of: (NotificationItem, String).self)
+        await client.registerNotificationHandler(listener: SyncNotificationListenerAdapter { item, roomId in
+            continuation.yield((item, roomId))
+        })
+        Task { @MainActor in
+            for await (item, roomId) in items { handler(item, roomId) }
+        }
     }
 
     /// Starts observing SDK events.

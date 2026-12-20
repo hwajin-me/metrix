@@ -30,13 +30,23 @@ struct StickerPicker: View {
     }
 
     var body: some View {
-        NavigationStack {
+        SheetStack(title: "Stickers") {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     if let failure { Text(failure).foregroundStyle(.red) }
                     ForEach(packs ?? []) { pack in
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(pack.name).font(.headline)
+                            HStack {
+                                Text(pack.name).font(.headline)
+                                Spacer()
+                                if pack.isOwn {
+                                    PhotosPicker(selection: $picked, matching: .images) {
+                                        Label("Add Sticker", systemImage: "plus")
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .buttonBorderShape(.capsule)
+                                }
+                            }
                             if pack.stickers.isEmpty {
                                 Text("Add a picture to make your first sticker.").foregroundStyle(.secondary)
                             }
@@ -55,17 +65,10 @@ struct StickerPicker: View {
                         }
                     }
                 }
-                .padding()
+                .padding(20)
             }
             .overlay { if packs == nil, failure == nil || isWorking { ProgressView() } }
             .disabled(isWorking)
-            .navigationTitle("Stickers")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
-                    PhotosPicker("Add", selection: $picked, matching: .images)
-                }
-            }
         }
         .sheetFrame(width: 440, height: 480)
         .task { await load() }
@@ -166,7 +169,7 @@ private struct StickerImage: View {
                     Image(systemName: "face.smiling").foregroundStyle(.secondary)
                 }
             }
-            .contentShape(Rectangle())
+            .contentShape(.rect)
             .task {
                 let data = await matrixService.mediaThumbnail(
                     mxcURL: sticker.url, mediaSourceJSON: nil, width: 200, height: 200

@@ -303,6 +303,8 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// Encrypted rooms are excluded from results by the server.
     ///
     /// - Returns: A ``MessageSearchServiceProtocol`` instance, or `nil` if not available.
+    var searchIndexStatus: String { get }
+    func rebuildSearchIndexOnNextLaunch()
     func makeMessageSearchService() -> (any MessageSearchServiceProtocol)?
 
     /// Creates a view model for previewing a room before joining.
@@ -436,6 +438,8 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// - Returns: The list of joined room members, or an empty array if the room
     ///   is not found.
     func roomMembers(roomId: String) async -> [RoomMemberDetails]
+    /// Unlike the best-effort completion list, distinguish a failed lookup from an empty room.
+    func fetchJoinedMembers(roomId: String) async throws -> [RoomMemberDetails]
 
     /// Fetches the pinned messages for a room.
     ///
@@ -933,6 +937,12 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
 }
 
 public extension MatrixServiceProtocol {
+    var searchIndexStatus: String { "Unavailable" }
+    func rebuildSearchIndexOnNextLaunch() {}
+    func fetchJoinedMembers(roomId: String) async throws -> [RoomMemberDetails] {
+        await roomMembers(roomId: roomId)
+    }
+
     /// How a room notifies: by its own setting, or by the account's default
     /// for its kind when it has none.
     func effectiveNotificationMode(_ own: RoomNotificationMode?, isDirect: Bool) -> DefaultNotificationMode {

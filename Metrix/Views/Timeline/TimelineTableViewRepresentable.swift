@@ -54,6 +54,7 @@ struct TimelineTableViewRepresentable: NSViewControllerRepresentable {
         vc.isLive = isLive
         configureCallbacks(vc, context: context)
         vc.updateRows(rows, typingIndicatorShown: typingIndicatorShown)
+        vc.updatePresentation(.init(unreadID: showUnreadMarker ? firstUnreadMessageId : nil, previews: showURLPreviews))
         scrollProxy.controller = vc
         return vc
     }
@@ -63,6 +64,7 @@ struct TimelineTableViewRepresentable: NSViewControllerRepresentable {
         vc.isLive = isLive
         configureCallbacks(vc, context: context)
         vc.updateRows(rows, typingIndicatorShown: typingIndicatorShown)
+        vc.updatePresentation(.init(unreadID: showUnreadMarker ? firstUnreadMessageId : nil, previews: showURLPreviews))
         // Ensure the proxy always points to the current controller.
         scrollProxy.controller = vc
     }

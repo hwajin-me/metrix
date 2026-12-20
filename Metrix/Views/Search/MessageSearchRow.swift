@@ -15,64 +15,71 @@
 import RelayInterface
 import SwiftUI
 
-/// A single row in the message search results list.
-///
-/// Displays the sender name, message body with highlighted search terms,
-/// and the timestamp of the matching event. Styled to match the density
-/// and typography of ``RoomListRow``.
+/// A message that matches: the conversation it is in, when it was sent, and
+/// who said what, with the words searched for standing out.
 struct MessageSearchRow: View {
     let result: MessageSearchResult
+    var query = ""
+    var roomTitle: String? = nil
     let onSelect: () -> Void
+
+    private var sender: String { result.senderDisplayName ?? MatrixName.short(result.sender) }
 
     var body: some View {
         Button(action: onSelect) {
             HStack(alignment: .top, spacing: 10) {
                 AvatarView(
-                    name: result.senderDisplayName ?? result.sender,
+                    name: sender,
                     mxcURL: result.senderAvatarURL,
-                    size: 36,
+                    size: 32,
                     colorID: result.sender
                 )
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(alignment: .firstTextBaseline) {
-                        Text(result.senderDisplayName ?? result.sender)
-                            .font(.headline)
+                        Text(roomTitle ?? result.roomName ?? sender)
                             .lineLimit(1)
-
-                        Spacer()
-
-                        Text(result.timestamp, format: .relative(presentation: .named))
-                            .font(.caption2)
+                        Spacer(minLength: 8)
+                        Text(result.timestamp, format: .relative(presentation: .named, unitsStyle: .abbreviated))
+                            .font(.caption)
                             .foregroundStyle(.tertiary)
+                            .fixedSize()
                     }
-
-                    Text(highlightedBody)
-                        .font(.body)
+                    Text("\(sender): \(Text(highlightedBody))")
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .lineLimit(3)
+                        .lineLimit(2)
                 }
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, 3)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
     }
 
     private var highlightedBody: AttributedString {
-        var attributed = AttributedString(result.body)
-        for highlight in result.highlights {
-            var searchRange = attributed.startIndex..<attributed.endIndex
-            while let range = attributed[searchRange].range(
-                of: highlight,
-                options: [.caseInsensitive, .diacriticInsensitive]
-            ) {
-                attributed[range].foregroundColor = .primary
-                attributed[range].font = .body.bold()
-                searchRange = range.upperBound..<attributed.endIndex
+        let terms = result.highlights.isEmpty ? [query] : result.highlights
+        return terms.prefix(8).reduce(AttributedString(result.body)) { SearchHighlight.mark($1, in: $0) }
+    }
+}
+
+/// Makes the words searched for stand out in what was found.
+enum SearchHighlight {
+    static func mark(_ query: String, in text: String) -> AttributedString {
+        mark(query, in: AttributedString(text))
+    }
+
+    static func mark(_ query: String, in text: AttributedString) -> AttributedString {
+        var text = text
+        for term in query.split(whereSeparator: \.isWhitespace).prefix(8) {
+            var rest = text.startIndex..<text.endIndex
+            while let range = text[rest].range(of: String(term), options: [.caseInsensitive, .diacriticInsensitive]) {
+                text[range].foregroundColor = .primary
+                text[range].inlinePresentationIntent = .stronglyEmphasized
+                rest = range.upperBound..<text.endIndex
             }
         }
-        return attributed
+        return text
     }
 }
 

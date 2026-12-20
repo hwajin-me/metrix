@@ -30,14 +30,20 @@ struct InviteListRow: View {
     let onDecline: () -> Void
 
     @State private var isAccepting = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.hasSpaceRail) private var hasSpaceRail
     @State private var rowWidth: CGFloat = 0
 
     private static let compactThreshold: CGFloat = 140
 
     private var isCompact: Bool {
+        #if os(iOS)
+        false
+        #else
         let effectiveWidth = hasSpaceRail ? rowWidth : rowWidth - SpaceRail.width
-        return effectiveWidth < Self.compactThreshold
+        // Not yet measured is not narrow: the row would be made twice.
+        return rowWidth > 0 && effectiveWidth < Self.compactThreshold
+        #endif
     }
 
     var body: some View {
@@ -57,7 +63,7 @@ struct InviteListRow: View {
     }
 
     private var compactBody: some View {
-        AvatarView(name: room.name, mxcURL: room.avatarURL, size: 60)
+        AvatarView(name: room.name, mxcURL: room.avatarURL, size: 60, symbol: room.avatarSymbol)
             .overlay(alignment: .bottomTrailing) {
                 Image(systemName: "envelope.fill")
                     .font(.system(size: 7))
@@ -71,8 +77,32 @@ struct InviteListRow: View {
     }
 
     private var fullBody: some View {
-        HStack(spacing: 10) {
-            AvatarView(name: room.name, mxcURL: room.avatarURL, size: 48)
+        HStack(alignment: .top, spacing: 10) {
+            AvatarView(name: room.name, mxcURL: room.avatarURL, size: 48, symbol: room.avatarSymbol)
+            // Under the text: beside it a sidebar has no room for either.
+            answerLayout {
+                descriptionLabel
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if isAccepting {
+                    ProgressView().controlSize(.small)
+                } else {
+                    inviteActions.fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 4)
+                }
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private var answerLayout: AnyLayout {
+        #if os(iOS)
+        if !typeSize.isAccessibilitySize { return AnyLayout(HStackLayout(spacing: 10)) }
+        #endif
+        return AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+    }
+
+    private var descriptionLabel: some View {
+        Group {
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 4) {
@@ -83,34 +113,24 @@ struct InviteListRow: View {
                     }
                     Text(room.name)
                         .font(.headline)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 }
 
                 if let inviterName = room.inviterName {
                     Text("Invited by **\(inviterName)**")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 } else {
                     Text("Pending invitation")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 }
             }
             .padding(4)
             .transition(.opacity)
-
-            Spacer()
-
-            if isAccepting {
-                ProgressView()
-                    .controlSize(.small)
-            } else {
-                inviteActions
-            }
         }
-        .padding(.vertical, 8)
     }
 
     /// Accept and decline, inline on the row.

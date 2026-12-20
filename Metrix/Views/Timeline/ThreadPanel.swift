@@ -27,19 +27,9 @@ struct ThreadPanel: View {
     @State private var viewModel: (any TimelineViewModelProtocol)?
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Label("Thread", systemImage: "bubble.left.and.text.bubble.right")
-                    .font(.headline)
-                Spacer()
-                Button("Close Thread", systemImage: "xmark", action: onClose)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .help("Close Thread")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            Divider()
+        RoomPanelFrame(title: "Thread", onClose: onClose) {
+            EmptyView()
+        } content: {
             if let viewModel {
                 TimelineView(
                     roomId: roomId,

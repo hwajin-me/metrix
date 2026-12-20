@@ -77,28 +77,58 @@ struct MessageBubbleContent: View {
         .message(for: message, style: bubbleStyle)
     }
 
+    @ViewBuilder
+    private func messageText(_ body: NSAttributedString) -> some View {
+        #if os(iOS)
+        // A single plain run needs neither UITextView's selection machinery
+        // nor a second TextKit layout stack. Preserve rich text and links.
+        if let font = plainFont(body) {
+            Text(verbatim: body.string)
+                .font(Font(font))
+                .foregroundStyle(Color(uiColor: style.usesWhiteText ? .white : .label))
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            richText(body)
+        }
+        #else
+        richText(body)
+        #endif
+    }
+
+    #if os(iOS)
+    private func plainFont(_ body: NSAttributedString) -> UIFont? {
+        guard body.length > 0, message.highlightKeywords.isEmpty,
+              message.highlightedMentionUserId == nil else { return nil }
+        var range = NSRange()
+        let attributes = body.attributes(at: 0, effectiveRange: &range)
+        guard range.length == body.length, attributes.count == 1 else { return nil }
+        return attributes[.font] as? UIFont
+    }
+    #endif
+
+    private func richText(_ body: NSAttributedString) -> some View {
+        MessageTextView(
+            attributedString: body,
+            isOutgoing: style.usesWhiteText,
+            onUserTap: { actions.userTap($0) },
+            onRoomTap: actions.roomTap,
+            contextMessage: onPresentReactionPicker != nil ? message : nil,
+            onMessageContextAction: { actions.contextAction($0) },
+            onPresentReactionPicker: onPresentReactionPicker,
+            permissions: actions.permissions,
+            inThread: actions.inThread,
+            highlightedUserId: message.highlightedMentionUserId,
+            highlightKeywords: message.highlightKeywords
+        )
+    }
+
     private var textContent: some View {
         VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 2) {
             VStack(alignment: .leading, spacing: 4) {
-                MessageTextView(
-                    attributedString: parsedBody,
-                    isOutgoing: style.usesWhiteText,
-                    onUserTap: { actions.userTap($0) },
-                    onRoomTap: actions.roomTap,
-                    contextMessage: onPresentReactionPicker != nil ? message : nil,
-                    onMessageContextAction: { actions.contextAction($0) },
-                    onPresentReactionPicker: onPresentReactionPicker,
-                    permissions: actions.permissions,
-                    inThread: actions.inThread,
-                    highlightedUserId: message.highlightedMentionUserId,
-                    highlightKeywords: message.highlightKeywords
-                )
+                messageText(parsedBody)
             }
-            .padding(.horizontal, BubbleStyle.horizontalPadding)
-            .padding(.vertical, BubbleStyle.verticalPadding)
-            .background(style.backgroundColor)
-            .clipShape(BubbleStyle.shape)
-            .bubbleTail(bubbleEndsRun && style.drawsBubble, isOutgoing: message.isOutgoing, fill: style.backgroundColor)
+            .modifier(BubbleSurface(fill: style.backgroundColor, outgoing: message.isOutgoing,
+                                    glass: bubbleStyle == .glass, endsRun: bubbleEndsRun))
 
             if case .sendingFailed(let reason) = message.sendState {
                 sendFailedLabel(reason)
@@ -122,7 +152,7 @@ struct MessageBubbleContent: View {
         VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
             HStack(spacing: 4) {
                 Image(systemName: "exclamationmark.circle")
-                Text(reason)
+                Text(ErrorReporter.rejectedRefresh(reason) ? "Session expired. Sign in again to send." : reason)
             }
             .font(.caption2)
             .foregroundStyle(.red)
@@ -228,10 +258,7 @@ struct MessageBubbleContent: View {
                 highlightedUserId: message.highlightedMentionUserId,
                 highlightKeywords: message.highlightKeywords
             )
-            .padding(.horizontal, BubbleStyle.horizontalPadding)
-            .padding(.vertical, BubbleStyle.verticalPadding)
-            .background(BubbleStyle.emote.backgroundColor)
-            .clipShape(BubbleStyle.shape)
+            .modifier(BubbleSurface(fill: BubbleStyle.emote.backgroundColor, outgoing: false, glass: bubbleStyle == .glass))
 
             if case .sendingFailed(let reason) = message.sendState {
                 sendFailedLabel(reason)
@@ -252,10 +279,7 @@ struct MessageBubbleContent: View {
                     .font(.callout)
             }
             .foregroundStyle(specialStyle.foregroundStyle)
-            .padding(.horizontal, BubbleStyle.horizontalPadding)
-            .padding(.vertical, BubbleStyle.verticalPadding)
-            .background(specialStyle.backgroundColor)
-            .clipShape(BubbleStyle.shape)
+            .modifier(BubbleSurface(fill: specialStyle.backgroundColor, outgoing: false, glass: bubbleStyle == .glass))
 
             if case .sendingFailed(let reason) = message.sendState {
                 sendFailedLabel(reason)

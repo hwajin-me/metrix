@@ -33,12 +33,13 @@ struct NewMessageSheet: View {
     @State private var query = ""
     @State private var results: [UserSearchResult] = []
     @State private var isSearching = false
+    @State private var searchFailed = false
     @State private var isOpening = false
     @State private var searchTask: Task<Void, Never>?
     @FocusState private var isFieldFocused: Bool
 
     private var trimmedQuery: String {
-        query.trimmingCharacters(in: .whitespaces)
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// A complete Matrix ID typed by hand, offered even when the directory
@@ -51,52 +52,79 @@ struct NewMessageSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
+        SheetStack(title: "New Message") {
+            VStack(spacing: 0) {
+                #if os(macOS)
                 searchField
-                if trimmedQuery.isEmpty {
-                    Section {
-                        Button("New Room", systemImage: "square.and.pencil") { presentNext { appActions.showCreateRoom = true } }
-                        Button("Join Room", systemImage: "person.badge.plus") { presentNext { appActions.showJoinRoom = true } }
-                        Button("Public Rooms", systemImage: "globe") { presentNext { appActions.showRoomDirectory = true } }
-                    }
-                    let people = matrixService.rooms.filter { $0.isDirect && !$0.isInvited && !$0.isSpace }
-                    if !people.isEmpty { Section("Suggestions") {
-                        ForEach(people) { room in
-                            Button {
-                                selectedRoomId = room.id
-                                dismiss()
-                            } label: {
-                                HStack {
-                                    ContactAvatarView(room: room, size: 40)
-                                    ContactNameText(room: room)
-                                }
-                            }
-                            .tint(.primary)
-                            .accessibilityHint("Opens the conversation")
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(.fill.tertiary, in: .capsule)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+                #endif
+                List {
+                    #if os(iOS)
+                    searchField
+                    #endif
+                    if trimmedQuery.isEmpty {
+                        Section {
+                            startRow("New Room", systemImage: "square.and.pencil") { appActions.showCreateRoom = true }
+                            startRow("Join Room", systemImage: "person.badge.plus") { appActions.showJoinRoom = true }
+                            startRow("Public Rooms", systemImage: "globe") { appActions.showRoomDirectory = true }
                         }
-                    } }
-                } else {
-                    resultsList
+                        let people = matrixService.rooms.filter { $0.isDirect && $0.membership == .joined && !$0.isSpace }
+                        if !people.isEmpty { Section("Suggestions") {
+                            ForEach(people) { room in
+                                Button {
+                                    selectedRoomId = room.id
+                                    dismiss()
+                                } label: {
+                                    HStack {
+                                        ContactAvatarView(room: room, size: 40)
+                                        ContactNameText(room: room)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHint("Opens the conversation")
+                            }
+                        } }
+                    } else {
+                        resultsList
+                    }
                 }
+                .disabled(isOpening)
+                #if os(iOS)
+                .listSectionSpacing(.compact)
+                .contentMargins(.top, 12, for: .scrollContent)
+                .scrollDismissesKeyboard(.interactively)
+                #endif
             }
-            .disabled(isOpening)
-            .navigationTitle("New Message")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { header }
         }
-        .sheetFrame(width: 440, height: 420)
+        .sheetFrame(width: 440, height: 500)
         .onAppear { isFieldFocused = true }
         .onDisappear { searchTask?.cancel() }
     }
 
-    private var header: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            Button("Cancel", role: .close) { dismiss() }
-                .keyboardShortcut(.cancelAction)
+    private func startRow(
+        _ title: LocalizedStringKey,
+        systemImage: String,
+        action: @escaping @MainActor () -> Void
+    ) -> some View {
+        Button { presentNext(action) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .foregroundStyle(.tint)
+                    .frame(width: 40, height: 32)
+                    .background(.tint.quaternary, in: .capsule)
+                    .accessibilityHidden(true)
+                Text(title)
+                Spacer(minLength: 0)
+            }
+            .contentShape(.rect)
         }
+        .buttonStyle(.plain)
     }
 
     private func presentNext(_ action: @escaping @MainActor () -> Void) {
@@ -120,13 +148,29 @@ struct NewMessageSheet: View {
                     .controlSize(.small)
             }
         }
+        #if os(iOS)
+        .font(.body)
+        .frame(minHeight: 44)
+        .textInputAutocapitalization(.never)
+        #endif
         .onChange(of: query) { scheduleSearch() }
     }
 
     @ViewBuilder
     private var resultsList: some View {
         if results.isEmpty && typedUserId == nil {
-            if !isSearching {
+            if errorReporter.needsSignIn {
+                SignInAgainButton()
+            } else if searchFailed {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Directory search unavailable").font(.headline)
+                    Button("Try Again", systemImage: "arrow.clockwise") { scheduleSearch() }
+                        .buttonStyle(.borderless)
+                        .frame(minHeight: 44)
+                }
+            } else if trimmedQuery.count < 2 {
+                Text("Enter at least two characters to search the directory.").foregroundStyle(.secondary)
+            } else if !isSearching {
                 ContentUnavailableView.search(text: trimmedQuery)
             }
         } else {
@@ -146,6 +190,7 @@ struct NewMessageSheet: View {
 
     private func scheduleSearch() {
         searchTask?.cancel()
+        searchFailed = false
         // What was found belongs to what was typed before.
         results = []
         let term = trimmedQuery
@@ -158,9 +203,15 @@ struct NewMessageSheet: View {
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
-            let found = (try? await matrixService.searchUsers(term: term, limit: 20)) ?? []
-            guard !Task.isCancelled else { return }
-            results = found.filter { $0.userId != matrixService.userId() }
+            do {
+                let found = try await matrixService.searchUsers(term: term, limit: 20)
+                guard !Task.isCancelled, term == trimmedQuery else { return }
+                let me = matrixService.userId()
+                results = found.filter { $0.userId != me }
+            } catch {
+                guard !Task.isCancelled, term == trimmedQuery else { return }
+                searchFailed = true
+            }
             isSearching = false
         }
     }
@@ -196,7 +247,7 @@ private struct UserResultRow: View {
     var body: some View {
         Button(action: open) {
             HStack(spacing: 10) {
-                AvatarView(name: user.displayName ?? user.userId, mxcURL: user.avatarURL, size: 32, colorID: user.userId)
+                AvatarView(name: user.displayName ?? user.userId, mxcURL: user.avatarURL, size: 40, colorID: user.userId)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(user.displayName ?? user.userId)
                         .lineLimit(1)
@@ -209,6 +260,7 @@ private struct UserResultRow: View {
                 }
                 Spacer(minLength: 0)
             }
+            .frame(minHeight: 44)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

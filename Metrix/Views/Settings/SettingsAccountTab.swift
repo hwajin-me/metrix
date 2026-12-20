@@ -15,6 +15,10 @@
 import RelayInterface
 import SwiftUI
 import UniformTypeIdentifiers
+import ImageIO
+#if os(iOS)
+import PhotosUI
+#endif
 
 /// The Account tab of the Settings window, displaying the user's profile avatar,
 /// display name, user ID, account info, and logout/cache actions.
@@ -28,6 +32,12 @@ struct SettingsAccountTab: View {
     @State private var isEditingDisplayName = false
     @State private var editedDisplayName = ""
     @State private var showImagePicker = false
+    @State private var confirmingRemoval = false
+    @State private var updatingAvatar = false
+    #if os(iOS)
+    @State private var photoItem: PhotosPickerItem?
+    @State private var showPhotos = false
+    #endif
     @State private var showLogoutConfirmation = false
     @State private var showClearCacheConfirmation = false
     @State private var profileURL: URL?
@@ -89,31 +99,30 @@ struct SettingsAccountTab: View {
                         colorID: userId
                     )
                     .overlay(alignment: .bottomTrailing) {
-                        Button { showImagePicker = true } label: {
-                            Image(systemName: "camera.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.white)
-                                .frame(width: 22, height: 22)
-                                .background(.tint, in: .circle)
-                        }
-                        .buttonStyle(.plain)
-                        .help("Change photo")
-                    }
-                    .overlay(alignment: .bottomLeading) {
-                        if avatarURL != nil {
-                            Button {
-                                Task { await removeAvatar() }
-                            } label: {
-                                Image(systemName: "trash.fill")
-                                    .font(.caption2)
-                                    .fontWeight(.semibold)
-                                    .foregroundStyle(.white)
-                                    .frame(width: 22, height: 22)
-                                    .background(.red, in: .circle)
+                        Menu {
+                            #if os(iOS)
+                            Button("Photo Library", systemImage: "photo.on.rectangle") { showPhotos = true }
+                            #endif
+                            Button("Choose File", systemImage: "folder") { showImagePicker = true }
+                            if avatarURL != nil {
+                                Button("Remove Photo", systemImage: "trash", role: .destructive) {
+                                    confirmingRemoval = true
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .help("Remove photo")
+                        } label: {
+                            Group {
+                                if updatingAvatar { ProgressView().controlSize(.small) }
+                                else { Image(systemName: "pencil").font(.body.weight(.medium)) }
+                            }
+                            .frame(width: 34, height: 34)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                            .frame(width: 44, height: 44).contentShape(.circle)
                         }
+                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                        .disabled(updatingAvatar)
+                        .accessibilityLabel("Change photo").accessibilityIdentifier("account.avatar")
+                        .help("Change photo")
+                        .offset(x: 10, y: 8)
                     }
 
                     VStack(spacing: 2) {
@@ -133,13 +142,14 @@ struct SettingsAccountTab: View {
                 .padding(.vertical, 8)
             }
 
-            Section("Account Info") {
+            Section {
+
                 LabeledContent("Display Name") {
                     if isEditingDisplayName {
                         HStack(spacing: 6) {
                             TextField("Display Name", text: $editedDisplayName)
-                                .textFieldStyle(.roundedBorder)
                                 .labelsHidden()
+                                .sheetField()
                                 .onSubmit { saveDisplayName() }
 
                             Button("Save Display Name", systemImage: "checkmark.circle.fill") {
@@ -169,32 +179,41 @@ struct SettingsAccountTab: View {
                     CopyableLabeledContent("User ID", value: userId)
                 }
                 if let homeserver = matrixService.homeserverAddress() {
+                    ServerAliasField(server: homeserver)
+                        .id(homeserver)
                     CopyableLabeledContent("Homeserver", value: homeserver)
                 }
                 if let deviceId = matrixService.deviceId() {
                     CopyableLabeledContent("Device ID", value: deviceId)
                 }
+            } header: {
+                HStack {
+                    Text("Account Info")
+                    Spacer()
+                    if let server = matrixService.homeserverAddress() { ServerAliasLabel(server: server) }
+                }
+            }
+
+            Section("Search Index") {
+                LabeledContent("Status", value: matrixService.searchIndexStatus)
+                Text("The message search index is stored on this device and is not included in iCloud sync. Korean initial-consonant and Japanese kana searches cover messages currently loaded on this device.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Rebuild Search Index on Next Launch", systemImage: "arrow.clockwise") {
+                    matrixService.rebuildSearchIndexOnNextLaunch()
+                }
             }
 
             AccountSecuritySection()
 
-            Section {
-                HStack {
-                    Button("Clear Cache…") {
-                        showClearCacheConfirmation = true
-                    }
-                    Spacer()
-                    Button("Log Out…", role: .destructive) {
-                        showLogoutConfirmation = true
-                    }
-                    .tint(.red)
-                }
-                #if os(iOS)
-                // In an iOS list, a row's buttons would all answer a tap
-                // anywhere in the row.
-                .buttonStyle(.borderless)
-                #endif
+            Section { SignInAgainButton() }
 
+            Section {
+                Button("Clear Cache…", systemImage: "arrow.triangle.2.circlepath") { showClearCacheConfirmation = true }
+                Button("Log Out…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                    showLogoutConfirmation = true
+                }
+                .foregroundStyle(.red)
             }
 
             manageAccountSection
@@ -212,9 +231,27 @@ struct SettingsAccountTab: View {
             profileURL = await accountURL(for: .profile)
             deactivateURL = await accountURL(for: .deactivate)
         }
+        .confirmationDialog("Remove profile photo?", isPresented: $confirmingRemoval, titleVisibility: .visible) {
+            Button("Remove Photo", role: .destructive) { Task { await removeAvatar() } }
+        }
+        #if os(iOS)
+        .photosPicker(isPresented: $showPhotos, selection: $photoItem, matching: .images)
+        .onChange(of: photoItem) { _, item in
+            guard let item else { return }
+            photoItem = nil
+            Task {
+                await updateAvatar {
+                    guard let data = try await item.loadTransferable(type: Data.self) else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    return try await Task.detached(priority: .userInitiated) { try AvatarUpload(data) }.value
+                }
+            }
+        }
+        #endif
         .fileImporter(
             isPresented: $showImagePicker,
-            allowedContentTypes: [.png, .jpeg, .gif],
+            allowedContentTypes: [.png, .jpeg, .gif, .heic, .heif],
             allowsMultipleSelection: false
         ) { result in
             handleImageSelection(result)
@@ -225,7 +262,7 @@ struct SettingsAccountTab: View {
                 Task { await matrixService.logout() }
             }
         } message: {
-            Text("Are you sure you want to log out? You will need to sign in again.")
+            Text("Logging out removes local messages and encryption keys from this device. Make sure you have your recovery key or another verified device before continuing.")
         }
         .alert("Clear Cache", isPresented: $showClearCacheConfirmation) {
             Button("Cancel", role: .cancel) {}
@@ -272,27 +309,38 @@ struct SettingsAccountTab: View {
     }
 
     private func handleImageSelection(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let url = urls.first else { return }
-        guard url.startAccessingSecurityScopedResource() else { return }
-        defer { url.stopAccessingSecurityScopedResource() }
-        guard let data = try? Data(contentsOf: url) else { return }
-        let ext = url.pathExtension.lowercased()
-        let mimeType: String = switch ext {
-        case "png": "image/png"
-        case "gif": "image/gif"
-        default: "image/jpeg"
-        }
         Task {
-            do {
-                try await matrixService.uploadUserAvatar(mimeType: mimeType, data: data)
-                avatarURL = await matrixService.userAvatarURL()
-            } catch {
-                errorReporter.report(.avatarUpdateFailed(error.readableDescription))
+            await updateAvatar {
+                guard let url = try result.get().first else { throw CancellationError() }
+                return try await Task.detached(priority: .userInitiated) {
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    return try AvatarUpload(Data(contentsOf: url, options: .mappedIfSafe))
+                }.value
             }
         }
     }
 
+    private func updateAvatar(_ load: () async throws -> AvatarUpload) async {
+        guard !updatingAvatar else { return }
+        updatingAvatar = true
+        defer { updatingAvatar = false }
+        do {
+            let payload = try await load()
+            try Task.checkCancellation()
+            try await matrixService.uploadUserAvatar(mimeType: payload.mimeType, data: payload.data)
+            avatarURL = await matrixService.userAvatarURL()
+        } catch is CancellationError {
+        } catch CocoaError.userCancelled {
+        } catch {
+            errorReporter.report(.avatarUpdateFailed(error.readableDescription))
+        }
+    }
+
     private func removeAvatar() async {
+        guard !updatingAvatar else { return }
+        updatingAvatar = true
+        defer { updatingAvatar = false }
         do {
             try await matrixService.removeUserAvatar()
             avatarURL = nil
@@ -341,4 +389,112 @@ private struct CopyableLabeledContent: View {
     }
     .environment(\.matrixService, PreviewMatrixService())
     .frame(width: 480)
+}
+
+/// A local display label. Connection and authentication always use the original URL.
+struct ServerAliasField: View {
+    @AppStorage private var alias: String
+    let server: String
+
+    init(server: String) {
+        self.server = server
+        _alias = AppStorage(wrappedValue: "", "server.alias." + server)
+    }
+
+    var body: some View {
+        HStack {
+            TextField("Server Name", text: $alias, prompt: Text("A name of your own"))
+                .multilineTextAlignment(.trailing)
+                .onSubmit { alias = alias.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if !alias.isEmpty {
+                Button("Reset Server Name", systemImage: "xmark.circle.fill") { alias = "" }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+struct ServerAliasLabel: View {
+    @AppStorage private var alias: String
+    init(server: String) { _alias = AppStorage(wrappedValue: "", "server.alias." + server) }
+    var body: some View {
+        if !alias.isEmpty { Text(alias).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+    }
+}
+
+
+/// Matrix creates a new device on sign-in. Make local key removal explicit
+/// and never start sign-out merely because the session expired.
+struct SignInAgainButton: View {
+    @Environment(\.matrixService) private var service
+    @Environment(AppActions.self) private var actions: AppActions?
+    @State private var confirming = false
+    @State private var requestedID: String?
+
+    private var accountID: String? {
+        if case .loggedIn(let id) = service.authState { return id }
+        return nil
+    }
+
+    var body: some View {
+        Button {
+            requestedID = accountID
+            confirming = true
+        } label: {
+            Label("Sign In Again", systemImage: "person.crop.circle.badge.checkmark")
+                .font(.body.weight(.semibold))
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+        }
+            .accessibilityIdentifier("account.signInAgain")
+            .disabled(accountID == nil)
+            .alert("Sign in again?", isPresented: $confirming) {
+                Button("Cancel", role: .cancel) {}
+                Button("Log Out and Sign In Again", role: .destructive) {
+                    guard let userID = requestedID, userID == accountID else { return }
+                    let server = service.homeserverAddress() ?? ""
+                    Task {
+                        guard service.authState == .loggedIn(userId: userID) else { return }
+                        actions?.signInHint = .init(userID: userID, homeserver: server)
+                        await service.logout()
+                    }
+                }
+            } message: {
+                Text("This logs you out and removes local messages and encryption keys from this device before opening sign-in. Have your recovery key or another verified device ready to restore encrypted history.")
+            }
+    }
+}
+
+/// Inspect the bytes rather than trusting a filename supplied by a picker.
+nonisolated struct AvatarUpload: Sendable {
+    let mimeType: String
+    let data: Data
+
+    init(_ input: Data) throws {
+        guard let source = CGImageSourceCreateWithData(input as CFData, nil),
+              let type = CGImageSourceGetType(source), CGImageSourceGetCount(source) > 0,
+              CGImageSourceGetStatus(source) == .statusComplete else { throw CocoaError(.fileReadCorruptFile) }
+        if type as String == UTType.gif.identifier {
+            mimeType = "image/gif"
+            data = input
+            return
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1024
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let output = NSMutableData()
+        let png = type as String == UTType.png.identifier
+        let format: UTType = png ? .png : .jpeg
+        guard let destination = CGImageDestinationCreateWithData(output, format.identifier as CFString, 1, nil)
+        else { throw CocoaError(.fileWriteUnknown) }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
+        mimeType = png ? "image/png" : "image/jpeg"
+        data = output as Data
+    }
 }

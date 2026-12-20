@@ -629,7 +629,8 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
             isEdited: content.isEdited,
             sendState: Self.mapSendState(event.localSendState),
             location: content.location,
-            poll: content.poll
+            poll: content.poll,
+            readByUserIds: readers(of: event)
         )
     }
 

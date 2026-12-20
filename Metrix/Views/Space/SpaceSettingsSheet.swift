@@ -32,6 +32,8 @@ struct SpaceSettingsSheet: View {
 
     @State private var name: String
     @State private var topic: String
+    @State private var savedName: String
+    @State private var savedTopic: String
     @State private var joinRule: String
     @State private var isPublic: Bool
     @State private var historyVisibility: String
@@ -46,19 +48,19 @@ struct SpaceSettingsSheet: View {
         self.initialDetails = details
         _name = State(initialValue: details.name)
         _topic = State(initialValue: details.topic ?? "")
+        _savedName = State(initialValue: details.name)
+        _savedTopic = State(initialValue: details.topic ?? "")
         _joinRule = State(initialValue: details.joinRule ?? "invite")
         _isPublic = State(initialValue: details.isPublic)
         _historyVisibility = State(initialValue: details.historyVisibility ?? "shared")
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
+        SheetStack(title: "Space Settings", cancelTitle: "Done", onCancel: close) {
             settingsForm
+                .disabled(isSaving)
         }
-        .sheetFrame(width: 460, height: 520)
-        .disabled(isSaving)
+        .sheetFrame(width: 500, height: 620)
         .fileImporter(
             isPresented: $showImagePicker,
             allowedContentTypes: [.png, .jpeg, .gif],
@@ -72,39 +74,18 @@ struct SpaceSettingsSheet: View {
         }
     }
 
-    // MARK: - Header
-
-    private var header: some View {
-        HStack {
-            Text("Space Settings")
-                .font(.headline)
-
-            Spacer()
-
-            Button("Done") { dismiss() }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-        }
-        .padding()
-    }
-
     // MARK: - Form
 
     private var settingsForm: some View {
         Form {
-            Section("Identity") {
+            Section {
+                avatarSection
                 identitySection
             }
 
             Section("Access") {
                 accessSection
-            }
-
-            Section("Visibility") {
                 visibilitySection
-            }
-
-            Section("History") {
                 historySection
             }
 
@@ -116,12 +97,6 @@ struct SpaceSettingsSheet: View {
                 notificationMode: $notificationMode,
                 isLoading: $isLoadingNotificationMode
             )
-
-            Section {
-                avatarSection
-            } header: {
-                Text("Avatar")
-            }
         }
         .formStyle(.grouped)
     }
@@ -147,7 +122,6 @@ struct SpaceSettingsSheet: View {
             Label("Invite Only", systemImage: "envelope").tag("invite")
             Label("Request to Join", systemImage: "hand.raised").tag("knock")
         }
-        .radioGroupPickerStyle()
         .onChange(of: joinRule) {
             saveJoinRule()
         }
@@ -178,9 +152,8 @@ struct SpaceSettingsSheet: View {
             Label("Since Joined", systemImage: "person.badge.key").tag("joined")
             Label("Since Invited", systemImage: "envelope").tag("invited")
             Label("Full History", systemImage: "person.2").tag("shared")
-            Label("Anyone (World Readable)", systemImage: "globe").tag("world_readable")
+            Label("Anyone", systemImage: "globe").tag("world_readable")
         }
-        .radioGroupPickerStyle()
         .onChange(of: historyVisibility) {
             saveHistoryVisibility()
         }
@@ -193,54 +166,58 @@ struct SpaceSettingsSheet: View {
             AvatarView(
                 name: name,
                 mxcURL: initialDetails.avatarURL,
-                size: 48
+                size: 64,
+                shape: AnyShape(.rect(cornerRadius: 18, style: .continuous)), symbol: "square.grid.2x2.fill"
             )
 
-            VStack(alignment: .leading, spacing: 4) {
-                Button("Choose Image\u{2026}", systemImage: "photo") {
-                    showImagePicker = true
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+            Spacer()
 
-                Button("Choose Icon\u{2026}", systemImage: "square.grid.2x2") {
-                    showIconPicker = true
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .sheet(isPresented: $showIconPicker) {
-                    SpaceIconPicker { data in
-                        performUpdate {
-                            try await matrixService.uploadRoomAvatar(roomId: spaceId, mimeType: "image/png", data: data)
-                        }
-                    }
-                }
-
+            Menu("Change Picture") {
+                Button("Choose Image\u{2026}", systemImage: "photo") { showImagePicker = true }
+                Button("Choose Icon\u{2026}", systemImage: "square.grid.2x2") { showIconPicker = true }
                 if initialDetails.avatarURL != nil {
-                    Button("Remove Avatar", systemImage: "trash", role: .destructive) {
-                        removeAvatar()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    Button("Remove Picture", systemImage: "trash", role: .destructive, action: removeAvatar)
                 }
             }
-
-            Spacer()
+            .menuStyle(.button)
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .fixedSize()
+            .sheet(isPresented: $showIconPicker) {
+                SpaceIconPicker { data in
+                    performUpdate {
+                        try await matrixService.uploadRoomAvatar(roomId: spaceId, mimeType: "image/png", data: data)
+                    }
+                }
+            }
         }
     }
 
     // MARK: - Save Actions
 
+    /// Also saves what was typed but not confirmed with Return.
+    private func close() {
+        saveName()
+        saveTopic()
+        dismiss()
+    }
+
     private func saveName() {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != initialDetails.name else { return }
-        performUpdate { try await matrixService.setRoomName(roomId: spaceId, name: trimmed) }
+        guard !trimmed.isEmpty, trimmed != savedName else { return }
+        performUpdate {
+            try await matrixService.setRoomName(roomId: spaceId, name: trimmed)
+            savedName = trimmed
+        }
     }
 
     private func saveTopic() {
         let trimmed = topic.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != (initialDetails.topic ?? "") else { return }
-        performUpdate { try await matrixService.setRoomTopic(roomId: spaceId, topic: trimmed) }
+        guard trimmed != savedTopic else { return }
+        performUpdate {
+            try await matrixService.setRoomTopic(roomId: spaceId, topic: trimmed)
+            savedTopic = trimmed
+        }
     }
 
     private func saveJoinRule() {

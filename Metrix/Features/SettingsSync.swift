@@ -50,7 +50,9 @@ final class SettingsSync {
     /// Settings of the person, the same for every account.
     static let general = [
         "roomSortOrder", "roomSortDirection", "roomTypeFilter", "showArchivedRooms", PinnedStyle.storageKey,
-        EncryptionWarnings.storageKey, "appearance.mode", ListSize.key, MessageBubbleStyle.key, ConversationGround.Depth.key,
+        EncryptionWarnings.storageKey, VerificationReminder.storageKey, "appearance.mode", InterfaceStyle.key, InterfaceStyle.tintKey, ListSize.key, MessageBubbleStyle.key,
+        AvatarStyle.key, AvatarContent.key, SpaceMark.key, SpaceMarkCorner.key,
+        BubbleSize.key, BubbleSpacing.key, ConversationGround.Depth.key,
         ConversationGround.FieldDepth.key, ConversationGround.BarShadow.key, "behavior.alwaysLoadNewest",
         "behavior.animateGIFs", "behavior.showMembershipEvents", "behavior.showStateEvents", LinkPreviewSetting.key, ContactGrouping.key,
         "safety.mediaPreviewMode", "safety.sendReadReceipts", "safety.sendTypingNotifications", NotificationPreview.key
@@ -138,6 +140,7 @@ final class SettingsSync {
             agreed[local] = value
             guard defaults.object(forKey: local) as? NSObject != value else { continue }
             defaults.set(value, forKey: local)
+            InterfaceStyle.migrateAppearance(in: defaults)
             if local == RoomBehaviorStore.storageKey, defaults === UserDefaults.standard { RoomBehaviorStore.shared.reload() }
         }
     }

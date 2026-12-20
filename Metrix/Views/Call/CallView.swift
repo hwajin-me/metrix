@@ -109,13 +109,13 @@ fileprivate func captionStrip(_ text: String) -> some View {
     .padding(.vertical, 8)
     .background(
         Color.black.opacity(0.85),
-        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
     )
     .overlay(
-        RoundedRectangle(cornerRadius: 10, style: .continuous)
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
             .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
     )
-    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     .frame(maxWidth: 540)
     .fixedSize(horizontal: false, vertical: true)
 }
@@ -139,6 +139,7 @@ fileprivate func captionLineText(_ text: String) -> some View {
 /// When connected, the remote participant's video fills the window with
 /// a small self-view PiP overlay and a translucent floating control bar.
 struct CallView: View {
+    @Environment(\.usesGlassTheme) private var usesGlass
     // `let` — not `@State`. The view model is a reference-typed
     // `@Observable` class owned by `CallManager`; wrapping it in `@State`
     // caused SwiftUI's `StoredLocationBase` to reinitialise the storage on
@@ -169,7 +170,7 @@ struct CallView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            Rectangle().fill(.mediaGround).ignoresSafeArea()
 
             switch viewModel.state {
             case .idle:
@@ -204,7 +205,9 @@ struct CallView: View {
             }
         }
         .frame(minWidth: 320, minHeight: 480)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .clipShape(.rect(cornerRadius: 26, style: .continuous))
+        // Over video and black whatever the system looks like.
+        .environment(\.colorScheme, .dark)
     }
 
     // MARK: - Connected View (FaceTime-style)
@@ -214,12 +217,14 @@ struct CallView: View {
         ZStack {
             // Background gradient gives tiles something nicer to float on
             // than pure black; keeps the FaceTime-on-Mac feel.
-            LinearGradient(
-                colors: [Color(white: 0.08), Color(white: 0.02)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
+            if !usesGlass {
+                LinearGradient(
+                    colors: [Color(white: 0.08), Color(white: 0.02)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
+            }
 
             // 1 remote → primary video fills.
             // 2+ remotes → polished tile grid of remotes only.
@@ -369,7 +374,7 @@ struct CallView: View {
     @ViewBuilder
     private func selfViewPiP(id: String) -> some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            Rectangle()
                 .fill(Color(nsColor: .darkGray))
 
             if viewModel.isLocalCameraEnabled {
@@ -386,7 +391,7 @@ struct CallView: View {
             }
         }
         .frame(width: 120, height: 90)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(.rect(cornerRadius: 18, style: .continuous))
         .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
     }
 
@@ -408,7 +413,7 @@ struct CallView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(.ultraThinMaterial.opacity(0.8), in: Capsule())
+            .glassEffect(.regular, in: .capsule)
             .padding(.top, 12)
         }
     }
@@ -417,7 +422,7 @@ struct CallView: View {
 
     @ViewBuilder
     private var controlBar: some View {
-        HStack(spacing: 20) {
+        HStack(spacing: 12) {
             // Microphone: split control (toggle + source menu) when more than
             // one input is available, otherwise a plain toggle.
             if viewModel.availableAudioInputs.count > 1 {
@@ -457,7 +462,7 @@ struct CallView: View {
                     .frame(width: 44, height: 44)
                     .background(
                         viewModel.isCaptionsEnabled ? Color.white : Color.white.opacity(0.15),
-                        in: Circle()
+                        in: .circle
                     )
             }
             .buttonStyle(.plain)
@@ -472,15 +477,15 @@ struct CallView: View {
                 Image(systemName: "phone.down.fill")
                     .font(.title3)
                     .foregroundStyle(.white)
-                    .frame(width: 48, height: 48)
-                    .background(Color.red, in: Circle())
+                    .frame(width: 56, height: 44)
+                    .background(.red, in: .capsule)
             }
             .buttonStyle(.plain)
             .help("End Call")
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 12)
-        .background(.ultraThinMaterial, in: Capsule())
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .glassEffect(.regular, in: .capsule)
     }
 
     /// A split control: the camera on/off toggle on the left and a disclosure
@@ -497,7 +502,7 @@ struct CallView: View {
                     .font(.title3)
                     .foregroundStyle(.white)
                     .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                    .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .help(viewModel.isLocalCameraEnabled ? "Camera Off" : "Camera On")
@@ -520,7 +525,7 @@ struct CallView: View {
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(.white)
                     .frame(width: 34, height: 44)
-                    .contentShape(Rectangle())
+                    .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
@@ -529,7 +534,7 @@ struct CallView: View {
         }
         .background(
             viewModel.isLocalCameraEnabled ? Color.white.opacity(0.15) : Color.red.opacity(0.8),
-            in: Capsule()
+            in: .capsule
         )
     }
 
@@ -565,7 +570,7 @@ struct CallView: View {
                     .font(.title3)
                     .foregroundStyle(.white)
                     .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                    .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .help(viewModel.isLocalMicrophoneEnabled ? "Mute" : "Unmute")
@@ -588,7 +593,7 @@ struct CallView: View {
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(.white)
                     .frame(width: 34, height: 44)
-                    .contentShape(Rectangle())
+                    .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
@@ -597,7 +602,7 @@ struct CallView: View {
         }
         .background(
             viewModel.isLocalMicrophoneEnabled ? Color.white.opacity(0.15) : Color.red.opacity(0.8),
-            in: Capsule()
+            in: .capsule
         )
     }
 
@@ -622,7 +627,7 @@ struct CallView: View {
                 .frame(width: 44, height: 44)
                 .background(
                     isActive ? Color.white.opacity(0.15) : Color.red.opacity(0.8),
-                    in: Circle()
+                    in: .circle
                 )
         }
         .buttonStyle(.plain)
@@ -739,8 +744,9 @@ struct CallView: View {
                     .padding(.horizontal, 32)
             }
             Button("Dismiss") { onDismiss() }
-                .buttonStyle(.borderedProminent)
-                .tint(isError ? .red : .accentColor)
+                .buttonStyle(.glass)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
                 .padding(.top, 4)
             Spacer()
         }
@@ -772,7 +778,7 @@ struct CallView: View {
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
                     TextField("wss://livekit.example.com", text: $serverURL)
-                        .textFieldStyle(.roundedBorder)
+                        .sheetField()
                         .autocorrectionDisabled()
 
                     Text("Access Token")
@@ -780,15 +786,14 @@ struct CallView: View {
                         .foregroundStyle(.white.opacity(0.7))
                         .padding(.top, 4)
                     TextField("JWT token", text: $accessToken)
-                        .textFieldStyle(.roundedBorder)
+                        .sheetField()
                         .autocorrectionDisabled()
                 }
                 .frame(maxWidth: 320)
 
                 HStack(spacing: 16) {
                     Button("Cancel") { onDismiss() }
-                        .buttonStyle(.bordered)
-                        .foregroundStyle(.white)
+                        .buttonStyle(.glass)
 
                     Button("Join") {
                         guard !serverURL.isEmpty, !accessToken.isEmpty else { return }
@@ -798,7 +803,7 @@ struct CallView: View {
                             isJoining = false
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.glassProminent)
                     .disabled(serverURL.isEmpty || accessToken.isEmpty || isJoining)
                 }
             }
@@ -954,7 +959,7 @@ private struct ParticipantTile: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(Color.black.opacity(0.55), in: Capsule())
+        .background(Color.black.opacity(0.55), in: .capsule)
         .overlay(
             Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
         )

@@ -52,3 +52,18 @@ final class RoomAccountDataListenerAdapter: RoomAccountDataListener, @unchecked 
     }
 }
 
+
+/// Adapter for the `SyncNotificationListener` protocol which has two
+/// parameters (`notification` and `roomId`).
+final class SyncNotificationListenerAdapter: SyncNotificationListener, @unchecked Sendable {
+    private let closure: @Sendable (NotificationItem, String) -> Void
+
+    /// - Parameter closure: A closure called with the notification and room ID.
+    init(_ closure: @escaping @Sendable (NotificationItem, String) -> Void) {
+        self.closure = closure
+    }
+
+    nonisolated func onNotification(notification: NotificationItem, roomId: String) {
+        closure(notification, roomId)
+    }
+}

@@ -14,8 +14,8 @@
 
 import SwiftUI
 
-/// The appearance modes: follow the system, force light, force dark, or
-/// Liquid Glass — dark, on a translucent window that shows what is behind it.
+/// The appearance modes: follow the system, force light or force dark. What
+/// the windows are made of is ``InterfaceStyle``.
 ///
 /// Stored as a raw `String` in `@AppStorage("appearance.mode")`. The
 /// ``colorScheme`` property maps each case to a `ColorScheme?` suitable
@@ -24,7 +24,6 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     case system
     case light
     case dark
-    case glass
 
     var id: String { rawValue }
 
@@ -33,7 +32,6 @@ enum AppAppearance: String, CaseIterable, Identifiable {
         case .system: "Auto"
         case .light: "Light"
         case .dark: "Dark"
-        case .glass: "Liquid Glass"
         }
     }
 
@@ -41,20 +39,7 @@ enum AppAppearance: String, CaseIterable, Identifiable {
         switch self {
         case .system: nil
         case .light: .light
-        case .dark, .glass: .dark
+        case .dark: .dark
         }
-    }
-
-    /// Whether the window is see-through, with a Liquid Glass backdrop.
-    var usesGlass: Bool { self == .glass }
-
-    /// The modes offered. A see-through window is the Mac's: on iPhone and
-    /// iPad, Liquid Glass would only be Dark under another name.
-    static var available: [AppAppearance] {
-        #if os(iOS)
-        [.system, .light, .dark]
-        #else
-        allCases
-        #endif
     }
 }

@@ -48,12 +48,21 @@ final class MessageSearchService: MessageSearchServiceProtocol {
 
     private let client: ClientProxyProtocol
     private var iterator: GlobalSearchIterator?
+    @ObservationIgnored private var generation: UInt64 = 0
 
     /// Results per batch. Enough to fill the sidebar without walking the store
     /// further than the user is likely to scroll.
-    private static let batchSize: UInt32 = 30
+    nonisolated private static let batchSize: UInt32 = 30
 
-    init(client: ClientProxyProtocol) {
+    private let loadedMessages: @MainActor () -> [String: [TimelineMessage]]
+    private var seenEventIDs = Set<String>()
+    private var activeFilter: MessageSearchFilter?
+    private var cursor: LoadedSearchCursor?
+    private var indexedBuffer: [MessageSearchResult] = []
+    private var localBuffer: [MessageSearchResult] = []
+
+    init(client: ClientProxyProtocol, loadedMessages: @escaping @MainActor () -> [String: [TimelineMessage]] = { [:] }) {
+        self.loadedMessages = loadedMessages
         self.client = client
     }
 
@@ -65,24 +74,56 @@ final class MessageSearchService: MessageSearchServiceProtocol {
         let query = Self.normalized(term)
         guard !query.isEmpty else { return }
 
+        let request = generation
         isSearching = true
-        defer { isSearching = false }
+        defer { if request == generation { isSearching = false } }
 
-        let batch = try await withPresentableFailure {
-            let iterator = try await client.searchMessages(
-                query: query,
-                filter: Self.roomFilter(from: filter),
-                batchSize: Self.batchSize
-            )
-            self.iterator = iterator
-            return try await iterator.nextEvents()
+        activeFilter = filter
+        // Avoid snapshotting every open timeline for queries with no local matcher.
+        async let local = Self.localMatches(query, snapshot: loadedMessages, filter: filter)
+        if EastAsianSearch.usesInitials(query) {
+            let (continuation, matches) = await local
+            guard request == generation, !Task.isCancelled else { return }
+            cursor = continuation
+            queue([], supplemental: matches)
+            await continueIfEmpty(request, previousCount: 0)
+            return
         }
-        guard !Task.isCancelled else { return }
 
-        results = (batch ?? []).compactMap(Self.searchResult(from:))
-        // A non-nil batch means the iterator has not reached the end, even if
-        // every event in it mapped to nothing displayable.
-        hasMore = batch != nil
+        let batch: [GlobalSearchResult]?
+        do {
+            batch = try await withPresentableFailure {
+                let iterator = try await client.searchMessages(
+                    query: query,
+                    filter: Self.roomFilter(from: filter),
+                    batchSize: Self.batchSize
+                )
+                // An older SDK call may return after the next search already started.
+                guard request == generation, !Task.isCancelled else { throw CancellationError() }
+                self.iterator = iterator
+                return try await iterator.nextEvents()
+            }
+        } catch {
+            guard request == generation, !Task.isCancelled, !(error is CancellationError) else {
+                throw CancellationError()
+            }
+            let (continuation, fallback) = await local
+            guard request == generation, !Task.isCancelled else { throw CancellationError() }
+            iterator = nil
+            cursor = continuation
+            queue([], supplemental: fallback)
+            await continueIfEmpty(request, previousCount: 0)
+            guard request == generation else { throw CancellationError() }
+            // The caller can display the matches and explain their limited coverage.
+            throw error
+        }
+        let (continuation, supplemental) = await local
+        guard request == generation, !Task.isCancelled else { return }
+        if batch == nil { iterator = nil }
+        let indexed = (batch ?? []).compactMap(Self.searchResult(from:))
+        cursor = continuation
+        queue(indexed, supplemental: supplemental)
+        await continueIfEmpty(request, previousCount: 0)
 
         // Counts only. The search term is what the user is looking for in their
         // own messages, and the unified log is readable by anyone with access to
@@ -93,23 +134,102 @@ final class MessageSearchService: MessageSearchServiceProtocol {
         logger.debug("Search returned rawBatch=\(raw) mapped=\(mapped)")
     }
 
-    public func loadMore() async throws {
-        guard let iterator, hasMore, !isSearching else { return }
-
-        isSearching = true
-        defer { isSearching = false }
-
-        let batch = try await withPresentableFailure { try await iterator.nextEvents() }
-        guard !Task.isCancelled else { return }
-
-        guard let batch else {
-            hasMore = false
-            return
-        }
-        results.append(contentsOf: batch.compactMap(Self.searchResult(from:)))
+    @concurrent private static func localMatches(_ query: String, snapshot: @MainActor @Sendable () -> [String: [TimelineMessage]],
+                                                  filter: MessageSearchFilter?) async -> (LoadedSearchCursor?, [MessageSearchResult]) {
+        guard !Task.isCancelled, let matcher = EastAsianSearch(query) else { return (nil, []) }
+        let rooms = await snapshot()
+        guard !Task.isCancelled, !rooms.isEmpty else { return (nil, []) }
+        let cursor = LoadedSearchCursor(matcher, rooms: rooms, filter: filter)
+        let first = await cursor.next(limit: Int(Self.batchSize))
+        return (first.more ? cursor : nil, first.hits)
     }
 
-    /// Runs an SDK call, replacing whatever it throws with ``presentable(_:)``.
+    private func queue(_ candidates: [MessageSearchResult], supplemental: [MessageSearchResult]) {
+        indexedBuffer += candidates.filter { item in
+            (activeFilter?.roomIds?.contains(item.roomId) ?? true)
+                && (activeFilter?.senderIds?.contains(item.sender) ?? true)
+        }
+        localBuffer += supplemental
+        // Only merge the lookahead pages. Late SDK pages can arrive out of order.
+        var pending = (indexedBuffer + localBuffer).sorted(by: Self.newer)[...]
+        let page = Self.nextPage(pending: &pending, seen: &seenEventIDs, limit: Int(Self.batchSize))
+        indexedBuffer.removeAll { seenEventIDs.contains($0.eventId) }
+        localBuffer.removeAll { seenEventIDs.contains($0.eventId) }
+        if let last = results.last, let first = page.first, Self.newer(first, last) {
+            results = Self.merge(results, page)
+        } else {
+            results.append(contentsOf: page)
+        }
+        hasMore = !indexedBuffer.isEmpty || !localBuffer.isEmpty || iterator != nil || cursor != nil
+    }
+
+    nonisolated private static func newer(_ a: MessageSearchResult, _ b: MessageSearchResult) -> Bool {
+        a.timestamp == b.timestamp ? a.eventId < b.eventId : a.timestamp > b.timestamp
+    }
+
+    nonisolated static func merge(_ previous: [MessageSearchResult], _ page: [MessageSearchResult]) -> [MessageSearchResult] {
+        var joined = [MessageSearchResult]()
+        joined.reserveCapacity(previous.count + page.count)
+        var a = previous[...], b = page[...]
+        while let left = a.first, let right = b.first {
+            joined.append(newer(right, left) ? b.removeFirst() : a.removeFirst())
+        }
+        joined.append(contentsOf: a)
+        joined.append(contentsOf: b)
+        return joined
+    }
+
+    static func nextPage(pending: inout ArraySlice<MessageSearchResult>, seen: inout Set<String>,
+                         limit: Int) -> [MessageSearchResult] {
+        var page: [MessageSearchResult] = []
+        while let item = pending.first {
+            if seen.contains(item.eventId) { pending.removeFirst(); continue }
+            guard page.count < limit else { break }
+            seen.insert(item.eventId)
+            page.append(pending.removeFirst())
+        }
+        if pending.isEmpty { pending = [] }
+        return page
+    }
+
+    public func loadMore() async throws {
+        guard !Task.isCancelled, hasMore, !isSearching else { return }
+        let request = generation
+        isSearching = true
+        defer { if request == generation { isSearching = false } }
+
+        var indexed: [MessageSearchResult] = []
+        if let iterator, indexedBuffer.count < Int(Self.batchSize) {
+            let batch = try await withPresentableFailure { try await iterator.nextEvents() }
+            guard request == generation else { return }
+            if batch == nil { self.iterator = nil }
+            indexed = (batch ?? []).compactMap(Self.searchResult(from:))
+        }
+        var local: [MessageSearchResult] = []
+        if let cursor, localBuffer.count < Int(Self.batchSize) {
+            let page = await cursor.next(limit: Int(Self.batchSize) - localBuffer.count)
+            guard request == generation else { return }
+            local = page.hits
+            if !page.more { self.cursor = nil }
+        }
+        let previousCount = results.count
+        queue(indexed, supplemental: local)
+        await continueIfEmpty(request, previousCount: previousCount)
+    }
+
+    // Do not make users page manually through a run of empty local windows.
+    // Yield CPU between windows, and stop as soon as there is something to show.
+    private func continueIfEmpty(_ request: UInt64, previousCount: Int) async {
+        while request == generation, results.count == previousCount, let cursor, !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(2)) } catch { return }
+            guard request == generation else { return }
+            let page = await cursor.next(limit: Int(Self.batchSize))
+            guard request == generation else { return }
+            if !page.more { self.cursor = nil }
+            queue([], supplemental: page.hits)
+        }
+    }
+
     private func withPresentableFailure<T>(_ work: () async throws -> T) async throws -> T {
         do {
             return try await work()
@@ -130,6 +250,7 @@ final class MessageSearchService: MessageSearchServiceProtocol {
         if error is CancellationError { return error }
 
         let description = String(describing: error)
+        if ErrorReporter.rejectedRefresh(description) { return RelayError.sessionExpired }
         guard description.contains("IndexError") || description.contains("store key") else {
             logger.error("Search failed: \(description, privacy: .private)")
             return RelayError.searchFailed("Message search could not be completed.")
@@ -138,7 +259,9 @@ final class MessageSearchService: MessageSearchServiceProtocol {
         // The client holds the index open, so it cannot be replaced now.
         // Dropping the stamp makes the next launch rebuild it, which is what
         // the sentence below promises.
-        AuthenticationService.invalidateSearchIndexStamp()
+        guard AuthenticationService.invalidateSearchIndexStamp() else {
+            return RelayError.searchFailed("The message index could not be opened or scheduled for repair. Try rebuilding it in Settings.")
+        }
         logger.error("Search index unreadable; scheduled for rebuild on next launch")
         return RelayError.searchFailed(
             "The message index could not be opened. Metrix will rebuild it the next time it starts, "
@@ -147,6 +270,12 @@ final class MessageSearchService: MessageSearchServiceProtocol {
     }
 
     func cancel() {
+        generation &+= 1
+        seenEventIDs.removeAll()
+        activeFilter = nil
+        cursor = nil
+        indexedBuffer = []
+        localBuffer = []
         isSearching = false
         results = []
         hasMore = false
@@ -249,3 +378,145 @@ final class MessageSearchService: MessageSearchServiceProtocol {
         }
     }
 }
+
+/// Immutable room snapshots, with a max heap containing only the next
+/// message from each timeline. A page never materializes older matches.
+actor LoadedSearchCursor {
+    struct Page: Sendable {
+        let hits: [MessageSearchResult]
+        let more: Bool
+        let examined: Int
+    }
+
+    private struct Stream {
+        let room: String
+        let messages: [TimelineMessage]
+        let order: [Int]?
+        var position: Int
+        var index: Int { order?[position] ?? position }
+        var date: Date
+    }
+
+    private let matcher: EastAsianSearch
+    private let senders: Set<String>?
+    private var heap: [Stream] = []
+
+    init(_ matcher: EastAsianSearch, rooms: [String: [TimelineMessage]], filter: MessageSearchFilter?) {
+        self.matcher = matcher
+        senders = filter?.senderIds.map(Set.init)
+        let allowed = filter?.roomIds.map(Set.init)
+        for (room, messages) in rooms where !messages.isEmpty && (allowed?.contains(room) ?? true) {
+            if Task.isCancelled { return }
+            // A backfilled or clock-skewed event can be out of timeline order.
+            // Keep only offsets for these exceptional rooms.
+            var order: [Int]?
+            for i in 1..<messages.count {
+                if i.isMultiple(of: 1024), Task.isCancelled { return }
+                if messages[i].timestamp < messages[i - 1].timestamp {
+                    do {
+                        order = try messages.indices.sorted {
+                            try Task.checkCancellation()
+                            return messages[$0].timestamp < messages[$1].timestamp
+                        }
+                    } catch { return }
+                    break
+                }
+            }
+            heap.append(Stream(room: room, messages: messages, order: order, position: messages.count - 1,
+                               date: messages[order?.last ?? (messages.count - 1)].timestamp))
+        }
+    }
+
+    private var prepared = false
+    private func newer(_ a: Int, _ b: Int) -> Bool {
+        let lhs = heap[a].date, rhs = heap[b].date
+        return lhs == rhs ? heap[a].room < heap[b].room : lhs > rhs
+    }
+
+    private func sift(_ root: Int) {
+        var i = root
+        while i * 2 + 1 < heap.count {
+            var child = i * 2 + 1
+            if child + 1 < heap.count, newer(child + 1, child) { child += 1 }
+            if !newer(child, i) { break }
+            heap.swapAt(child, i)
+            i = child
+        }
+    }
+
+    func next(limit: Int, budget: Int = 8192) async -> Page {
+        if !prepared {
+            for i in (0..<(heap.count / 2)).reversed() {
+                if i.isMultiple(of: 256), Task.isCancelled { return Page(hits: [], more: false, examined: 0) }
+                sift(i)
+            }
+            prepared = true
+        }
+        var hits: [MessageSearchResult] = []
+        var ids = Set<String>()
+        var examined = 0
+        while !heap.isEmpty && hits.count < limit && examined < budget {
+            if examined.isMultiple(of: 64), Task.isCancelled { break }
+            // Drain an uninterrupted run without rebalancing after every miss.
+            let rival = heap.count < 2 ? nil : heap[heap.count > 2 && newer(2, 1) ? 2 : 1].date
+            var stream = heap[0]
+            repeat {
+                let i = stream.index
+                if senders?.contains(stream.messages[i].senderID) ?? true,
+                   let highlight = matcher.match(stream.messages[i].body) {
+                    let message = stream.messages[i]
+                    if message.eventID.hasPrefix("$"), ids.insert(message.eventID).inserted {
+                        hits.append(MessageSearchResult(eventId: message.eventID, roomId: stream.room,
+                            sender: message.senderID, senderDisplayName: message.senderDisplayName,
+                            senderAvatarURL: message.senderAvatarURL, body: message.body,
+                            timestamp: message.timestamp, highlights: [highlight]))
+                    }
+                }
+                examined += 1
+                stream.position -= 1
+                if stream.position < 0 { break }
+                stream.date = stream.messages[stream.index].timestamp
+                if let rival, rival >= stream.date { break }
+                if examined.isMultiple(of: 64), Task.isCancelled { break }
+            } while hits.count < limit && examined < budget
+            if stream.position < 0 {
+                heap.swapAt(0, heap.count - 1)
+                heap.removeLast()
+            } else {
+                heap[0] = stream
+            }
+            sift(0)
+        }
+        return Page(hits: hits, more: !heap.isEmpty, examined: examined)
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+/// Exercise the same loaded-event matcher used by the app without a login.
+public nonisolated enum MessageScaleProbe {
+    public static func matchBatch(start: Int, count: Int, firstPage: Bool = false) async -> Bool {
+        guard let matcher = EastAsianSearch(firstPage ? "ㅅㅇ" : "ㅈㅎ검증") else { return false }
+        let bodies = ["서울 회의", "東京 ガイド", "Daily sync", "부산 출장", "資料です", "Release notes"]
+        var rooms: [String: [TimelineMessage]] = [:]
+        for i in start..<(start + count) {
+            let id = "$event-\(i)"
+            let text = i == start ? "정확검증" : bodies[i % bodies.count]
+            let message = TimelineMessage(id: id, eventID: id, senderID: "@fixture",
+                                          body: "\(text) \(i)", timestamp: Date(timeIntervalSince1970: Double(i)),
+                                          isOutgoing: false)
+            rooms["!r\(i / 10)", default: []].append(message)
+        }
+        let cursor = LoadedSearchCursor(matcher, rooms: rooms, filter: nil)
+        let page = await cursor.next(limit: 30)
+        if firstPage {
+            let newest = (start + count - 1) / 6 * 6
+            let expected = (0..<30).map { "$event-\(newest - 6 * $0)" }
+            guard page.more, page.examined <= 180, page.hits.map(\.eventId) == expected else { return false }
+            return true
+        }
+        guard page.hits.isEmpty, page.more else { return false }
+        let tail = await cursor.next(limit: 30)
+        return !tail.more && tail.hits.count == 1 && tail.hits.first?.eventId == "$event-\(start)"
+    }
+}
+#endif

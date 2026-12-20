@@ -31,15 +31,17 @@ struct MessageBubbleStyleTests {
         return UserDefaults(suiteName: suite)!
     }
 
-    @Test("Three styles are offered")
+    @Test("Four styles are offered")
     func allCasesArePresent() {
-        #expect(MessageBubbleStyle.allCases.count == 3)
+        #expect(MessageBubbleStyle.allCases.count == 4)
         #expect(MessageBubbleStyle.allCases.contains(.none))
     }
 
     @Test("Only None drops the fill")
     func onlyNoneSkipsTheBubble() {
         #expect(MessageBubbleStyle.grey.drawsBubble)
+        #expect(MessageBubbleStyle.glass.drawsBubble)
+        #expect(!MessageBubbleStyle.glass.isSenderColored)
         #expect(MessageBubbleStyle.colored.drawsBubble)
         #expect(!MessageBubbleStyle.none.drawsBubble)
     }

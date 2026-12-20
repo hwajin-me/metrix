@@ -137,19 +137,9 @@ struct ImageMessageView: View {
                 .accessibilityLabel("Show Hidden Media")
             }
         }
-        .overlay {
-            if shouldShow, !isGIF, image != nil {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 48, weight: .semibold))
-                    .foregroundStyle(.ultraThinMaterial)
-                    .shadow(radius: 2)
-                    .opacity(isHovering ? 0.8 : 0)
-                    .scaleEffect(isHovering ? 1.25 : 0.85)
-            }
-        }
         .overlay(alignment: .bottomTrailing) {
             if shouldShow, image != nil {
-                downloadButton
+                MediaSaveButton { Task { await saveImage() } }
                     .padding(8)
                     .opacity(isHovering ? 1 : 0)
             }
@@ -157,17 +147,18 @@ struct ImageMessageView: View {
         .overlay(alignment: .bottomLeading) {
             if shouldShow, let caption = mediaInfo.caption, !caption.isEmpty {
                 Text(caption)
-                    .font(.caption)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(.ultraThinMaterial)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .mediaLabel()
                     .padding(8)
             }
         }
         .onTapGesture {
             if shouldShow {
                 Task { await openViewer() }
+            }
+        }
+        .accessibilityActions {
+            if shouldShow {
+                Button("Open Image") { Task { await openViewer() } }
             }
         }
         .overlay {
@@ -180,9 +171,11 @@ struct ImageMessageView: View {
         .onHover { isHovering = $0 }
         .animation(.easeInOut(duration: 0.15), value: isHovering)
         .task(id: shouldShow ? mediaInfo.mxcURL : nil) {
-            guard shouldShow else { return }
+            guard shouldShow, image == nil else { return }
+            do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
             isLoading = true
-            if isGIF {
+            defer { if !Task.isCancelled { isLoading = false } }
+            if isGIF && (mediaInfo.size ?? UInt64.max) <= 8_000_000 {
                 // Load full content for GIFs to preserve animation frames.
                 if let data = await matrixService.mediaContent(
                     mxcURL: mediaInfo.mxcURL,
@@ -202,28 +195,13 @@ struct ImageMessageView: View {
                     width: UInt64(displaySize.width * 2),
                     height: UInt64(displaySize.height * 2)
                 ) {
+                    guard !Task.isCancelled else { return }
                     let decoded = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: maxPixelSize)
                     guard !Task.isCancelled else { return }
                     image = decoded
                 }
             }
-            isLoading = false
         }
-    }
-
-    private var downloadButton: some View {
-        Button {
-            Task { await saveImage() }
-        } label: {
-            Image(systemName: "arrow.down.circle.fill")
-                .font(.title2)
-                .symbolRenderingMode(.palette)
-                .foregroundStyle(.white, .black.opacity(0.5))
-                .shadow(radius: 2)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Save…")
-        .help("Save…")
     }
 
     /// Opens the full image in Metrix's own viewer, from memory.
@@ -305,8 +283,23 @@ struct MediaNeighbours {
     }
 }
 
+/// Stable identity across cell updates. Only read the timeline when the
+/// viewer opens, and do not keep a dismissed conversation alive.
+@MainActor
+final class MediaNeighbourSource {
+    nonisolated static let empty = MediaNeighbourSource()
+    nonisolated init() {}
+    weak var timeline: (any TimelineViewModelProtocol)?
+    weak var service: (any MatrixServiceProtocol)?
+
+    func callAsFunction(_ id: String) -> MediaNeighbours? {
+        guard let timeline, let service else { return nil }
+        return MediaNeighbours(messages: timeline.messages, selectedID: id, service: service)
+    }
+}
+
 extension EnvironmentValues {
-    @Entry var mediaNeighbours: (String) -> MediaNeighbours? = { _ in nil }
+    @Entry var mediaNeighbours = MediaNeighbourSource.empty
 }
 
 struct MediaPagingViewer: View {
@@ -344,7 +337,7 @@ struct MediaPagingViewer: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                Color.black.ignoresSafeArea()
+                Rectangle().fill(.mediaGround).ignoresSafeArea()
                 #if os(iOS)
                 GeometryReader { geometry in
                     ScrollView(.horizontal) {
@@ -456,7 +449,7 @@ struct MediaPagingViewer: View {
         if let page = pages[number] {
             if let image = page.image {
                 #if os(iOS)
-                ZoomingImage(image: image, zoomed: $zoomed)
+                ZoomingImage(image: image, description: neighbours.items[number].title, zoomed: $zoomed)
                 #else
                 MediaMacImage(image: image).id(number)
                 #endif

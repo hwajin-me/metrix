@@ -31,10 +31,12 @@ struct IdentityChangeBanner: View {
                 IdentityChangeRow(change: change, acknowledge: acknowledge)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .frame(maxWidth: 680)
+        .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(.thickMaterial)
-        .overlay(alignment: .bottom) { Divider() }
     }
 }
 
@@ -50,6 +52,7 @@ private struct IdentityChangeRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: change.wasVerified ? "exclamationmark.shield.fill" : "exclamationmark.shield")
+                .font(.title2)
                 .foregroundStyle(change.wasVerified ? .red : .orange)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
@@ -78,6 +81,8 @@ private struct IdentityChangeRow: View {
                     isWorking = false
                 }
             }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
             .disabled(isWorking)
         }
         .accessibilityElement(children: .combine)

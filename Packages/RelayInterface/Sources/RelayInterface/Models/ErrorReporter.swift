@@ -29,12 +29,47 @@ public final class ErrorReporter {
 
     public init() {}
 
+    public private(set) var needsSignIn = false
+
+    /// A surface with its own inline recovery action needs no second modal alert.
+    public func noteExpiredSession() {
+        needsSignIn = true
+    }
+
+    public func resetSessionWarning() {
+        needsSignIn = false
+        if case .sessionExpired = currentError { currentError = nil }
+    }
+
+    /// Restrict this to refresh failures. A normal M_FORBIDDEN can be room permissions.
+    public static func rejectedRefresh(_ reason: String) -> Bool {
+        let text = reason.lowercased()
+        return text.contains("invalid refresh token")
+            || (text.contains("invalid_grant") && text.contains("refresh token"))
+    }
+
     /// Reports an error to be displayed to the user.
     ///
     /// If an error is already being displayed, the new error replaces it.
     ///
     /// - Parameter error: The error to present.
     public func report(_ error: RelayError) {
+        switch error {
+        case .sessionExpired:
+            guard !needsSignIn else { return }
+            needsSignIn = true
+        case .messageLoadFailed(let reason), .messageSendFailed(let reason),
+             .unreadUpdateFailed(let reason), .priorityUpdateFailed(let reason),
+             .pinFailed(let reason), .syncFailed(let reason), .attachmentSendFailed(_, let reason):
+            if Self.rejectedRefresh(reason) {
+                report(.sessionExpired)
+                return
+            }
+        case .mediaPreviewFailed, .mediaSaveFailed:
+            if needsSignIn { return }
+        default:
+            break
+        }
         currentError = error
     }
 }

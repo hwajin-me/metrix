@@ -20,6 +20,7 @@ import UIKit
 /// where the reader is.
 final class TimelineTableProxy {
     weak var controller: TimelineTableViewController?
+    var pinnedToLatest: Bool { controller?.pinnedToLatest ?? true }
 
     func scrollToBottom(animated: Bool = true) {
         controller?.scrollToBottom(animated: animated)
@@ -41,12 +42,9 @@ final class TimelineTableProxy {
     }
 }
 
-/// The conversation as a table turned upside down: the latest message is
-/// its first row, at the start of its content, so the conversation opens on
-/// it without scrolling or estimating a single row, and history loads at the
-/// far end without moving what is on screen. Each cell turns its content
-/// back the right way up.
-final class TimelineTableViewController: UIViewController, UITableViewDelegate {
+/// Keep UIKit's entire preview hierarchy upright, including while a menu
+/// reparents the message. Track the live edge independently of row sizing.
+final class TimelineTableViewController: UIViewController, UITableViewDelegate, UIContextMenuInteractionDelegate {
     struct Callbacks {
         var onNearBottomChanged: (Bool) -> Void = { _ in }
         var onPaginateBackward: () -> Void = {}
@@ -58,6 +56,20 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate {
         var makeRowView: ((MessageRow, Bool, CGFloat, Bool) -> TimelineRowView)?
     }
 
+    struct Services {
+        let matrix: any MatrixServiceProtocol
+        let errors: ErrorReporter
+        let playback: AudioPlaybackCoordinator
+        let autoReveal: Bool
+    }
+    struct Presentation: Equatable {
+        let unreadID: String?
+        let highlightedEvent: String?
+        let previews: Bool
+        let autoReveal: Bool
+    }
+    private var presentation: Presentation?
+    var services: Services?
     var callbacks = Callbacks()
     var hasReachedEnd = true
     var isLive = true
@@ -65,49 +77,99 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate {
 
     /// The bars' insets, from the conversation.
     var barInsets: UIEdgeInsets = .zero {
-        didSet { if barInsets != oldValue { applyInsets() } }
+        didSet {
+            if barInsets.top != oldValue.top { viewIfLoaded?.setNeedsLayout() }
+            if barInsets != oldValue { applyInsets() }
+        }
     }
     private var typingIndicatorShown = false
 
-    private let tableView = UITableView(frame: .zero, style: .plain)
+    private final class TimelineTable: UITableView {
+        var afterLayout: (() -> Void)?
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            afterLayout?()
+        }
+    }
+    private let tableView = TimelineTable(frame: .zero, style: .plain)
+    private var heldAnchor: Anchor?
     private var dataSource: UITableViewDiffableDataSource<Int, String>?
-    /// Newest first, as the table shows them.
-    private var rows: [MessageRow] = []
-    private var rowsByID: [String: MessageRow] = [:]
+    /// Chronological order, matching the diffable snapshot.
+    private var rows = TimelineRowOrder()
     private var isNearBottom = true
+    private var menuPresented = false
+    private var scrolling: Bool { tableView.isDragging || tableView.isDecelerating || menuPresented }
+    // A stationary touch can become a context menu before dragging begins.
+    // Unlike a drag, a tap has no UIScrollViewDelegate end callback.
+    private var checkingTouch = false
+    private var deferSnapshot: Bool {
+        if scrolling { return true }
+        guard tableView.isTracking else { return false }
+        if !checkingTouch {
+            checkingTouch = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(80)) { [weak self] in
+                self?.checkingTouch = false
+                self?.flushUpdates()
+            }
+        }
+        return true
+    }
+    private var liveTail: ([MessageRow], Bool, Presentation)?
+    private var pendingUpdate: ([MessageRow], Bool, Presentation)?
+    private var pendingMeasurements = Set<String>()
+    private var measured: [String: CGFloat] = [:]
+    private var measuredWidth: CGFloat = 0
+    private var restoringAnchor = false
+    private var followsLatest = true
+    private var latestOffset: CGFloat {
+        max(-tableView.contentInset.top, tableView.contentSize.height - tableView.bounds.height + tableView.contentInset.bottom)
+    }
 
-    private static let upsideDown = CGAffineTransform(scaleX: 1, y: -1)
+    var pinnedToLatest: Bool {
+        !scrolling && !tableView.isTracking && (followsLatest || latestOffset - tableView.contentOffset.y <= 4)
+    }
+
+
+
+    @objc private func messageFontChanged() {
+        measured.removeAll()
+        MessageBubbleContent.invalidateParseCaches()
+        guard let dataSource else { return }
+        var snapshot = dataSource.snapshot()
+        snapshot.reconfigureItems(snapshot.itemIdentifiers)
+        dataSource.apply(snapshot, animatingDifferences: false)
+    }
 
     override func loadView() {
-        tableView.transform = Self.upsideDown
+        NotificationCenter.default.addObserver(self, selector: #selector(messageFontChanged),
+                                               name: MessageTextScale.didChangeNotification, object: nil)
+        tableView.afterLayout = { [weak self] in self?.restoreReadingPosition() }
+
         tableView.separatorStyle = .none
+        tableView.estimatedRowHeight = 60
         tableView.backgroundColor = .clear
         tableView.allowsSelection = false
+        tableView.alwaysBounceVertical = false
         tableView.keyboardDismissMode = .interactive
         tableView.contentInsetAdjustmentBehavior = .never
         // A row whose content changes size on its own (a poll's results, a
         // picture arriving) is measured again.
         tableView.selfSizingInvalidation = .enabledIncludingConstraints
-        // The system blurs what scrolls under the bars from the table's own
-        // edges, which upside down puts the blur over the conversation. The
-        // conversation fades out under the title bar itself.
         tableView.topEdgeEffect.isHidden = true
         tableView.bottomEdgeEffect.isHidden = true
         tableView.delegate = self
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "row")
         dataSource = UITableViewDiffableDataSource(tableView: tableView) { [weak self] tableView, indexPath, id in
             let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: indexPath)
-            guard let self, let row = rowsByID[id] else { return cell }
+            guard let self, let row = rows[id] else { return cell }
             configure(cell, with: row)
             return cell
         }
         dataSource?.defaultRowAnimation = .none
         let container = UIView()
         container.clipsToBounds = true
-        // The table runs under both bars, with insets of its own. UIKit would
-        // add the safe areas to its rows as if it were the right way up, and
-        // pad the row at the top of the screen for the home indicator: in a
-        // controller that takes them back, the rows have none.
+        // The composer and keyboard are already accounted for by applyInsets.
+        // Keep UIKit from adding the host's safe areas a second time.
         tableHost.view.addSubview(tableView)
         addChild(tableHost)
         container.addSubview(tableHost.view)
@@ -132,14 +194,21 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        // Turned upside down, the table is placed by bounds and centre: its
-        // frame is undefined under a transform.
         let insets = view.safeAreaInsets
         tableHost.view.frame = view.bounds
         let cancelled = UIEdgeInsets(top: -insets.top, left: -insets.left, bottom: -insets.bottom, right: -insets.right)
         if tableHost.additionalSafeAreaInsets != cancelled { tableHost.additionalSafeAreaInsets = cancelled }
-        let size = CGSize(width: view.bounds.width - insets.left - insets.right, height: view.bounds.height)
-        let center = CGPoint(x: insets.left + size.width / 2, y: size.height / 2)
+        // Keep the visual bottom anchored. An inset alone allows scrolling
+        // cells to show through the transparent title and status bars.
+        let header = min(view.bounds.height, max(0, insets.top + barInsets.top))
+        let size = CGSize(width: max(0, view.bounds.width - insets.left - insets.right),
+                          height: view.bounds.height - header)
+        if measuredWidth != size.width {
+            heldAnchor = nil
+            measuredWidth = size.width
+            measured.removeAll()
+        }
+        let center = CGPoint(x: insets.left + size.width / 2, y: header + size.height / 2)
         let overlap = max(0, view.bounds.maxY - keyboardMarker.frame.maxY)
         if tableView.bounds.size != size || tableView.center != center || overlap != keyboardOverlap {
             tableView.bounds.size = size
@@ -157,44 +226,214 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate {
 
     // MARK: - Rows
 
-    func updateRows(_ newRows: [MessageRow], typingIndicatorShown: Bool) {
+    func updateRows(_ newRows: [MessageRow], typingIndicatorShown: Bool, presentation nextPresentation: Presentation) {
         // The first rows arrive before the table is shown: the data source is
         // made with the view.
         loadViewIfNeeded()
+        if deferSnapshot {
+            pendingUpdate = (newRows, typingIndicatorShown, nextPresentation)
+            return
+        }
+        pendingUpdate = nil
+        // Hold incoming messages while reading history. Keep edits and older pages live.
+        var newRows = newRows
+        liveTail = nil
+        if isLive, !isNearBottom, let edge = rows.last?.id, newRows.last?.id != edge,
+           let boundary = newRows.lastIndex(where: { $0.id == edge }),
+           !newRows[(boundary + 1)...].contains(where: { $0.message.isOutgoing }) {
+            liveTail = (newRows, typingIndicatorShown, nextPresentation)
+            newRows = Array(newRows[...boundary])
+        }
         if typingIndicatorShown != self.typingIndicatorShown {
             self.typingIndicatorShown = typingIndicatorShown
             applyInsets()
         }
-        let reversed = Array(newRows.reversed())
-        guard reversed != rows else { return }
-
-        let oldByID = rowsByID
-        rows = reversed
-        rowsByID = Dictionary(reversed.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-
+        let previous = presentation
+        presentation = nextPresentation
+        guard previous != nextPresentation || newRows != rows.source else { return }
+        let refreshAll = previous?.previews != nextPresentation.previews
+            || previous?.autoReveal != nextPresentation.autoReveal
+        let next = TimelineRowOrder(newRows)
+        let ids = next.ids
+        let changed = ids.filter { id in
+            guard let old = rows[id], let current = next[id] else { return false }
+            if refreshAll || old != current { return true }
+            guard previous != nextPresentation else { return false }
+            let message = current.message
+            return message.id == previous?.unreadID || message.id == nextPresentation.unreadID
+                || message.eventID == previous?.highlightedEvent || message.eventID == nextPresentation.highlightedEvent
+        }
+        let anchor = readingAnchor()
+        if refreshAll { measured.removeAll() }
+        for id in changed { measured[id] = nil }
+        if measured.count > next.count + 64 { measured = measured.filter { next.index(for: $0.key) != nil } }
+        let unchangedOrder = rows.ids == ids
+        rows = next
+        if unchangedOrder, let dataSource, dataSource.snapshot().numberOfItems == ids.count {
+            guard !changed.isEmpty else { return }
+            var snapshot = dataSource.snapshot()
+            snapshot.reconfigureItems(changed)
+            apply(snapshot, anchor: anchor)
+            return
+        }
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
-        snapshot.appendItems(reversed.map(\.id).uniqued())
-        let changed = reversed.filter { row in oldByID[row.id].map { $0 != row } ?? false }.map(\.id)
-        snapshot.reconfigureItems(changed.filter { snapshot.indexOfItem($0) != nil })
-        dataSource?.apply(snapshot, animatingDifferences: false)
+        snapshot.appendItems(ids)
+        // A small edit or receipt does not need a second copy of every ID.
+        snapshot.reconfigureItems(changed.filter { dataSource?.indexPath(for: $0) != nil })
+        apply(snapshot, anchor: anchor)
     }
 
     /// Lays a row out again after its content changed size on its own, as a
     /// link preview does once its image arrives.
     func remeasureRow(forMessageID id: String) {
-        guard let dataSource, dataSource.snapshot().indexOfItem(id) != nil else { return }
+        pendingMeasurements.insert(id)
+        guard !deferSnapshot, pendingMeasurements.count == 1 else { return }
+        DispatchQueue.main.async { [weak self] in self?.flushUpdates() }
+    }
+
+    private func flushUpdates() {
+        guard !deferSnapshot else { return }
+        if let update = pendingUpdate {
+            updateRows(update.0, typingIndicatorShown: update.1, presentation: update.2)
+        }
+        guard !pendingMeasurements.isEmpty, let dataSource else { return }
         var snapshot = dataSource.snapshot()
-        snapshot.reconfigureItems([id])
-        dataSource.apply(snapshot, animatingDifferences: false)
+        let ids = pendingMeasurements.filter { snapshot.indexOfItem($0) != nil }
+        pendingMeasurements.removeAll()
+        guard !ids.isEmpty else { return }
+        for id in ids { measured[id] = nil }
+        snapshot.reconfigureItems(Array(ids))
+        apply(snapshot, anchor: readingAnchor())
+    }
+
+    private struct Anchor {
+        let id: String
+        let distance: CGFloat
+    }
+
+    private func readingAnchor() -> Anchor? {
+        guard !pinnedToLatest, let dataSource,
+              let paths = tableView.indexPathsForVisibleRows, !paths.isEmpty else { return nil }
+        // The table extends behind the keyboard. Anchor the text
+        // the reader can see, and keep that exact row across successive diffs.
+        let lower = tableView.contentOffset.y + tableView.contentInset.top
+        let upper = tableView.contentOffset.y + tableView.bounds.height - tableView.contentInset.bottom
+        let center = (lower + upper) / 2
+        if let heldAnchor, let path = dataSource.indexPath(for: heldAnchor.id),
+           paths.contains(path), (lower..<max(lower, upper)).contains(tableView.rectForRow(at: path).midY) {
+            return heldAnchor
+        }
+        guard let path = paths.min(by: {
+            abs(tableView.rectForRow(at: $0).midY - center) < abs(tableView.rectForRow(at: $1).midY - center)
+        }), let id = dataSource.itemIdentifier(for: path) else { return nil }
+        return Anchor(id: id, distance: tableView.rectForRow(at: path).minY - tableView.contentOffset.y)
+    }
+
+    private func apply(_ snapshot: NSDiffableDataSourceSnapshot<Int, String>, anchor: Anchor?) {
+        guard let dataSource else { return }
+        let pinned = pinnedToLatest && isLive
+        heldAnchor = anchor
+        UIView.performWithoutAnimation {
+            restoringAnchor = true
+            dataSource.apply(snapshot, animatingDifferences: false)
+            restoringAnchor = false
+            if anchor != nil {
+                tableView.layoutIfNeeded()
+                restoreReadingPosition()
+            } else if pinned {
+                scrollToBottom(animated: false)
+            }
+        }
+    }
+
+    // Self-sizing can replace an estimate several layouts after apply().
+    // Restore against the same row until the reader chooses another position.
+    private func restoreReadingPosition() {
+        guard !restoringAnchor, !scrolling, !tableView.isTracking,
+              !UIAccessibility.isVoiceOverRunning else { return }
+        guard let anchor = heldAnchor else {
+            guard followsLatest, isLive, !tableView.isScrollAnimating, abs(tableView.contentOffset.y - latestOffset) > 0.5 else { return }
+            restoringAnchor = true
+            tableView.contentOffset.y = latestOffset
+            restoringAnchor = false
+            return
+        }
+        guard let path = dataSource?.indexPath(for: anchor.id),
+              path.row < tableView.numberOfRows(inSection: path.section) else {
+            heldAnchor = nil
+            return
+        }
+        restoringAnchor = true
+        defer { restoringAnchor = false }
+        let target = tableView.rectForRow(at: path).minY - anchor.distance
+        let lower = -tableView.contentInset.top
+        let upper = max(lower, tableView.contentSize.height - tableView.bounds.height + tableView.contentInset.bottom)
+        let y = min(upper, max(lower, target))
+        if abs(tableView.contentOffset.y - y) > 0.5 { tableView.contentOffset.y = y }
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        followsLatest = false
+        heldAnchor = nil
+    }
+
+    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        followsLatest = false
+        heldAnchor = nil
+        return true
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { finishScrolling() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { finishScrolling() }
+
+    private func finishScrolling() {
+        // The delegate may still see isDragging during the end callback.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !scrolling else { return }
+            followsLatest = latestOffset - tableView.contentOffset.y <= 4
+            flushUpdates()
+            if isNearBottom { revealLiveTail() }
+            guard !pinnedToLatest, let anchor = readingAnchor() else { return }
+            heldAnchor = anchor
+            // Resolve estimates on the newly exposed rows now, not on the
+            // next incoming message. This does not reload their content.
+            UIView.performWithoutAnimation {
+                for cell in tableView.visibleCells {
+                    cell.contentView.invalidateIntrinsicContentSize()
+                }
+                tableView.performBatchUpdates(nil)
+                tableView.layoutIfNeeded()
+                restoreReadingPosition()
+            }
+        }
+    }
+
+    func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
+        guard let id = dataSource?.itemIdentifier(for: indexPath) else { return 60 }
+        return measured[id] ?? 60
     }
 
     private func configure(_ cell: UITableViewCell, with row: MessageRow) {
+        guard let services else { return }
         let swipeState = swipeState
         let callbacks = callbacks
+        // Reuse the cell’s context menu
+        // interaction and resolve the message when the gesture begins.
+        if !cell.interactions.contains(where: { ($0 as? UIContextMenuInteraction)?.delegate === self }) {
+            cell.addInteraction(UIContextMenuInteraction(delegate: self))
+        }
         cell.backgroundColor = .clear
         cell.contentConfiguration = UIHostingConfiguration {
             SwipeableTimelineRow(row: row, swipeState: swipeState, callbacks: callbacks)
+                .id(row.id)
+                .environment(\.matrixService, services.matrix)
+                .environment(\.errorReporter, services.errors)
+                .environment(\.audioPlayback, services.playback)
+                .environment(\.mediaAutoReveal, services.autoReveal)
                 .environment(\.timelineMenuIsTheTables, true)
                 // Each row takes its ideal height, as in a stack: measured by
                 // the table, a flexible part would grow. A row that draws
@@ -205,84 +444,117 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate {
         }
         .margins(.all, 0)
         .minSize(height: 0)
-        // While its menu is open, the content view stands upright in the
-        // menu's preview, and goes back to the cell, turned as it was, once
-        // the menu has closed. A reaction picked there reconfigures the row
-        // before that: turned then, it would show upside down meanwhile.
-        if cell.contentView.superview === cell {
-            cell.contentView.transform = Self.upsideDown
-        }
     }
 
     // MARK: - Scrolling
 
+    private func revealLiveTail() {
+        guard let tail = liveTail, pendingUpdate == nil, !deferSnapshot else { return }
+        liveTail = nil
+        // Apply a backlog and move to its end as one nonanimated change.
+        // Incoming snapshots otherwise interrupt a long animated scroll.
+        let notify = !isNearBottom
+        isNearBottom = true
+        followsLatest = true
+        UIView.performWithoutAnimation {
+            updateRows(tail.0, typingIndicatorShown: tail.1, presentation: tail.2)
+            heldAnchor = nil
+            tableView.layoutIfNeeded()
+            tableView.setContentOffset(CGPoint(x: 0, y: latestOffset), animated: false)
+        }
+        if notify { callbacks.onNearBottomChanged(true) }
+    }
+
     func scrollToBottom(animated: Bool) {
-        tableView.setContentOffset(CGPoint(x: 0, y: -tableView.contentInset.top), animated: animated)
+        guard !tableView.isTracking, !scrolling else { return }
+        revealLiveTail()
+        heldAnchor = nil
+        followsLatest = true
+        let target = latestOffset
+        let distance = abs(tableView.contentOffset.y - target)
+        guard distance > 0.5 else { return }
+        tableView.setContentOffset(CGPoint(x: 0, y: target),
+                                   animated: animated && distance > 12 && !UIAccessibility.isReduceMotionEnabled)
     }
 
     func scrollToRow(id: String, animated: Bool) {
-        guard let indexPath = dataSource?.indexPath(for: id) else { return }
+        guard !scrolling, !tableView.isTracking, let indexPath = dataSource?.indexPath(for: id),
+              indexPath.section < tableView.numberOfSections,
+              indexPath.row < tableView.numberOfRows(inSection: indexPath.section) else { return }
+        heldAnchor = nil
+        followsLatest = false
         tableView.scrollToRow(at: indexPath, at: .middle, animated: animated)
     }
 
     func topVisibleEventId() -> String? {
-        // Upside down, the top of the screen is the highest row on it, less
-        // those behind the bar.
-        let edge = tableView.contentOffset.y + tableView.bounds.height - tableView.contentInset.bottom
-        guard let last = tableView.indexPathsForVisibleRows?.filter({ tableView.rectForRow(at: $0).minY < edge }).max(),
-              let id = dataSource?.itemIdentifier(for: last) else { return nil }
-        return rowsByID[id]?.message.eventID
+        let edge = tableView.contentOffset.y + tableView.contentInset.top
+        guard let first = tableView.indexPathsForVisibleRows?.filter({ tableView.rectForRow(at: $0).maxY > edge }).min(),
+              let id = dataSource?.itemIdentifier(for: first) else { return nil }
+        return rows[id]?.message.eventID
     }
 
-    /// The table is upside down, so the space below the conversation on
-    /// screen is the content's top inset, and the space above it the bottom.
     private func applyInsets() {
         // The keyboard, when up, covers the bottom safe area too.
         // The last message stands as far above the compose bar as it
         // stands below the message before it.
         let below = max(keyboardOverlap, view.safeAreaInsets.bottom) + barInsets.bottom
             + (typingIndicatorShown ? 44 : 0) + 7
-        let above = view.safeAreaInsets.top + barInsets.top
-        let wasAtBottom = isNearBottom
-        tableView.contentInset = UIEdgeInsets(top: below, left: 0, bottom: above, right: 0)
-        tableView.verticalScrollIndicatorInsets = UIEdgeInsets(top: below, left: 0, bottom: above, right: 0)
-        if wasAtBottom { scrollToBottom(animated: false) }
+        let next = UIEdgeInsets(top: 0, left: 0, bottom: below, right: 0)
+        guard tableView.contentInset != next else { return }
+        let wasPinned = pinnedToLatest && isLive
+        tableView.contentInset = next
+        tableView.verticalScrollIndicatorInsets = next
+        if wasPinned { scrollToBottom(animated: false) }
     }
 
     // MARK: - UITableViewDelegate
 
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        guard let id = dataSource?.itemIdentifier(for: indexPath), let row = rowsByID[id] else { return }
+        guard let id = dataSource?.itemIdentifier(for: indexPath), let row = rows[id] else { return }
+        measured[id] = cell.bounds.height
         callbacks.onMessageAppeared(row)
     }
 
-    // The menu is the table's: a SwiftUI menu inside an upside-down table
-    // lifts its preview off screen and never shows its items.
-    func tableView(
-        _ tableView: UITableView,
-        contextMenuConfigurationForRowAt indexPath: IndexPath,
-        point: CGPoint
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
-        guard let id = dataSource?.itemIdentifier(for: indexPath),
-              let row = rowsByID[id], !row.message.isSystemEvent,
-              let cell = tableView.cellForRow(at: indexPath) else { return nil }
+        guard let cell = interaction.view as? UITableViewCell, let path = tableView.indexPath(for: cell),
+              let id = dataSource?.itemIdentifier(for: path),
+              let row = rows[id], !row.message.isSystemEvent else { return nil }
         let frame = cell.contentView.convert(cell.contentView.bounds, to: nil)
         guard let menu = callbacks.makeMenu?(row, frame) else { return nil }
         return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { _ in menu }
     }
 
-    func tableView(
-        _ tableView: UITableView,
-        previewForHighlightingContextMenuWithConfiguration configuration: UIContextMenuConfiguration
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        previewForHighlightingMenuWithConfiguration configuration: UIContextMenuConfiguration
     ) -> UITargetedPreview? {
         preview(for: configuration)
     }
 
-    func tableView(
-        _ tableView: UITableView,
-        previewForDismissingContextMenuWithConfiguration configuration: UIContextMenuConfiguration
+    func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        previewForDismissingMenuWithConfiguration configuration: UIContextMenuConfiguration
     ) -> UITargetedPreview? {
         preview(for: configuration)
+    }
+
+    // Keep the lifted cell alive until UIKit finishes its dismissal animation.
+    // Only the latest pending snapshot is needed when messages arrive in bursts.
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration,
+                   animator: UIContextMenuInteractionAnimating?) {
+        menuPresented = true
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,
+                   animator: UIContextMenuInteractionAnimating?) {
+        let finish: () -> Void = { [weak self] in
+            self?.menuPresented = false
+            self?.flushUpdates()
+        }
+        if let animator { animator.addCompletion(finish) } else { finish() }
     }
 
     /// The row lifted the right way up, where it stands on screen.
@@ -292,33 +564,45 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate {
               let cell = tableView.cellForRow(at: indexPath),
               let window = tableView.window else { return nil }
         let content = cell.contentView
+        guard !content.bounds.isEmpty, content.window === window else { return nil }
         let parameters = UIPreviewParameters()
         parameters.backgroundColor = .clear
-        let center = content.convert(CGPoint(x: content.bounds.midX, y: content.bounds.midY), to: window)
-        let target = UIPreviewTarget(container: window, center: center)
-        return UITargetedPreview(view: content, parameters: parameters, target: target)
+        return UITargetedPreview(view: content, parameters: parameters)
+    }
+
+    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+                                   targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+        let latest = latestOffset
+        if velocity.y > 0, targetContentOffset.pointee.y > latest {
+            targetContentOffset.pointee.y = latest
+        }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        // Upside down, the latest message is at the content's start.
-        let fromLatest = scrollView.contentOffset.y + scrollView.contentInset.top
+        let fromLatest = latestOffset - scrollView.contentOffset.y
+        guard !restoringAnchor else { return }
         let nearBottom = fromLatest < 100
         if nearBottom != isNearBottom {
             isNearBottom = nearBottom
             callbacks.onNearBottomChanged(nearBottom)
+            if nearBottom, liveTail != nil {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, isNearBottom else { return }
+                    revealLiveTail()
+                }
+            }
         }
         if !hasReachedEnd, fromLatest < 50 {
             callbacks.onPaginateForward()
         }
-        let toHistoryEnd = scrollView.contentSize.height + scrollView.contentInset.bottom
-            - (scrollView.contentOffset.y + scrollView.bounds.height)
-        if !rows.isEmpty, toHistoryEnd < 600 {
+        let toHistoryEnd = scrollView.contentOffset.y + scrollView.contentInset.top
+        if !rows.isEmpty, toHistoryEnd < 600, !followsLatest || latestOffset < 600 {
             callbacks.onPaginateBackward()
         }
     }
 }
 
-/// Bridges the upside-down table into the conversation, with the same
+/// Bridges the table into the conversation, with the same
 /// interface as the Mac's table.
 struct TimelineTableViewRepresentable: UIViewControllerRepresentable {
     let rows: [MessageRow]
@@ -346,7 +630,13 @@ struct TimelineTableViewRepresentable: UIViewControllerRepresentable {
         update(vc)
     }
 
+    @Environment(\.matrixService) private var service
+    @Environment(\.errorReporter) private var errors
+    @Environment(\.audioPlayback) private var playback
+    @Environment(\.mediaAutoReveal) private var autoReveal
+
     private func update(_ vc: TimelineTableViewController) {
+        vc.services = .init(matrix: service, errors: errors, playback: playback, autoReveal: autoReveal)
         vc.hasReachedEnd = hasReachedEnd
         vc.isLive = isLive
         let actions = actions
@@ -362,7 +652,7 @@ struct TimelineTableViewRepresentable: UIViewControllerRepresentable {
             onPaginateForward: onPaginateForward,
             onMessageAppeared: onAppear,
             onSwipeReply: { row in actions.reply(row.message) },
-            makeMenu: { row, frame in TimelineMessageMenu.make(for: row.message, frame: frame, actions: actions) },
+            makeMenu: { row, frame in TimelineMessageMenu.make(for: row.message, hasReaders: !row.info.readerPreview.isEmpty, frame: frame, actions: actions) },
             makeRowView: { [showUnreadMarker, firstUnreadMessageId, highlightedMessageId, showURLPreviews, onAppear] row, isNew, offset, locked in
                 TimelineRowView(
                     row: row,
@@ -377,7 +667,10 @@ struct TimelineTableViewRepresentable: UIViewControllerRepresentable {
                 )
             }
         )
-        vc.updateRows(rows, typingIndicatorShown: typingIndicatorShown)
+        vc.updateRows(rows, typingIndicatorShown: typingIndicatorShown,
+                      presentation: .init(unreadID: showUnreadMarker ? firstUnreadMessageId : nil,
+                                          highlightedEvent: highlightedMessageId,
+                                          previews: showURLPreviews, autoReveal: autoReveal))
         scrollProxy.controller = vc
     }
 }
@@ -389,16 +682,37 @@ private struct SwipeableTimelineRow: View {
     let callbacks: TimelineTableViewController.Callbacks
 
     @State private var isArmed = false
+    @State private var timeReveal: CGFloat = 0
+    @ScaledMetric(relativeTo: .caption) private var timeWidth: CGFloat = 98
 
     var body: some View {
         let isSwiped = swipeState.swipingMessageId == row.id
         callbacks.makeRowView?(row, false, isSwiped ? swipeState.offset : 0, isSwiped && swipeState.isLocked)
+            .offset(x: -timeReveal)
+            .overlay(alignment: .trailing) {
+                if timeReveal > 0 {
+                    Text(row.message.timestamp, format: .dateTime.hour().minute().second())
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                        .frame(width: timeWidth - 12).padding(.trailing, 6)
+                        .offset(x: timeWidth - timeReveal)
+                        .allowsHitTesting(false)
+                }
+            }
+            .clipped()
             .gesture(RightSwipeGesture { width in
                 guard !row.message.isSystemEvent else { return }
+                timeReveal = min(timeWidth, max(0, -width))
+                if width <= 0 {
+                    isArmed = false
+                    if swipeState.swipingMessageId == row.id { TimelineSwipeController.dismissActionBar(swipeState) }
+                    return
+                }
                 swipeState.swipingMessageId = row.id
                 swipeState.offset = TimelineSwipeController.clampedOffset(width)
                 isArmed = swipeState.offset >= TimelineSwipeController.lockThreshold
             } onEnded: {
+                withAnimation(.snappy(duration: 0.2)) { timeReveal = 0 }
                 guard swipeState.swipingMessageId == row.id else { return }
                 let replies = isArmed
                 isArmed = false
@@ -409,18 +723,10 @@ private struct SwipeableTimelineRow: View {
     }
 }
 
-private extension Array where Element == String {
-    /// The IDs once each, as a diffable snapshot requires.
-    func uniqued() -> [String] {
-        var seen = Set<String>()
-        return filter { seen.insert($0).inserted }
-    }
-}
-
 /// The same entries as the Mac's message menu, as a UIKit menu, with the
 /// most used reactions on top as Messages offers its tapbacks.
 private enum TimelineMessageMenu {
-    static func make(for message: TimelineMessage, frame: CGRect, actions: TimelineActions) -> UIMenu {
+    static func make(for message: TimelineMessage, hasReaders: Bool, frame: CGRect, actions: TimelineActions) -> UIMenu {
         let entries = TimelineMessageContextMenu.entries(
             for: message, permissions: actions.permissions, inThread: actions.inThread
         )
@@ -438,6 +744,11 @@ private enum TimelineMessageMenu {
             sections.append(UIMenu(options: [.displayInline, .displayAsPalette], children: reactions))
         }
         var current: [UIMenuElement] = []
+        if hasReaders {
+            current.append(UIAction(title: String(localized: "Read by"), image: UIImage(systemName: "person.2")) { _ in
+                actions.showReaders(message)
+            })
+        }
         for entry in entries where entry != .addReaction {
             switch entry {
             case .separatorBeforeReport, .separatorBeforeDelete:
@@ -467,6 +778,7 @@ private enum TimelineMessageMenu {
         case .replyInThread:
             return item("Reply in Thread", "bubble.left.and.text.bubble.right") { actions.contextAction(.replyInThread(message)) }
         case .forward: return item("Forward\u{2026}", "arrowshape.turn.up.right") { actions.contextAction(.forward(message)) }
+        case .selectText: return item(String(localized: "Select"), "text.cursor") { actions.contextAction(.selectText(message.body)) }
         case .copyMessage: return item("Copy Message", "doc.on.doc") { actions.contextAction(.copy(message.body)) }
         case .saveMedia: return item("Save as\u{2026}", "square.and.arrow.down") { actions.contextAction(.saveMedia(message)) }
         case .addReaction:

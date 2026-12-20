@@ -37,14 +37,21 @@ extension Color {
     /// gentler chroma.
     ///
     /// The same input always produces the same hue, even across app restarts.
-    init(stableColorFor name: String) {
-        let hash = Self.djb2Hash(name)
-        let hueDegrees = Double(hash % 360)
-
+    nonisolated init(stableColorFor name: String) {
         // Dark mode: moderate lightness, slightly higher chroma.
-        let dark = Self.oklchToSRGB(L: 0.55, C: 0.12, H: hueDegrees)
         // Light mode: higher lightness, gentler chroma.
-        let light = Self.oklchToSRGB(L: 0.72, C: 0.11, H: hueDegrees)
+        self.init(hue: Self.stableHue(for: name), light: (0.72, 0.11), dark: (0.55, 0.12))
+    }
+
+    /// The hue, in degrees, that a string always has.
+    nonisolated static func stableHue(for name: String) -> Double {
+        Double(djb2Hash(name) % 360)
+    }
+
+    /// A color of one hue with a lightness and chroma for each appearance.
+    nonisolated init(hue: Double, light: (l: Double, c: Double), dark: (l: Double, c: Double)) {
+        let dark = Self.oklchToSRGB(L: dark.l, C: dark.c, H: hue)
+        let light = Self.oklchToSRGB(L: light.l, C: light.c, H: hue)
 
         #if os(macOS)
         let nsColor = NSColor(name: nil) { appearance in
@@ -53,7 +60,8 @@ extension Color {
         }
         self.init(nsColor: nsColor)
         #else
-        let uiColor = UIColor { traits in
+        // SwiftUI resolves dynamic colors on its asynchronous rendering queue.
+        let uiColor = UIColor { @Sendable traits in
             let (r, g, b) = traits.userInterfaceStyle == .dark ? dark : light
             return UIColor(red: r, green: g, blue: b, alpha: 1)
         }
@@ -70,7 +78,7 @@ extension Color {
     ///   - C: Chroma (0–~0.4, though values above ~0.15 may clip at some hues).
     ///   - H: Hue in degrees (0–360).
     /// - Returns: A tuple of (red, green, blue) each in the range 0–1.
-    fileprivate static func oklchToSRGB(L: Double, C: Double, H: Double) -> (CGFloat, CGFloat, CGFloat) {
+    nonisolated static func oklchToSRGB(L: Double, C: Double, H: Double) -> (CGFloat, CGFloat, CGFloat) {
         // OKLCH → OKLab (polar to cartesian).
         let hRad = H * .pi / 180.0
         let a = C * cos(hRad)
@@ -99,7 +107,7 @@ extension Color {
     }
 
     /// Applies the sRGB gamma transfer function and clamps to [0, 1].
-    private static func linearToSRGB(_ x: Double) -> Double {
+    private nonisolated static func linearToSRGB(_ x: Double) -> Double {
         let clamped = min(1, max(0, x))
         if clamped <= 0.0031308 {
             return 12.92 * clamped
@@ -108,7 +116,7 @@ extension Color {
     }
 
     /// DJB2 hash — a simple, fast, deterministic string hash.
-    private static func djb2Hash(_ string: String) -> UInt {
+    private nonisolated static func djb2Hash(_ string: String) -> UInt {
         var hash: UInt = 5381
         for byte in string.utf8 {
             hash = ((hash &<< 5) &+ hash) &+ UInt(byte)

@@ -61,8 +61,25 @@ public final class RoomSummary: Identifiable {
     /// strikethrough, links) so the sidebar can render a styled single-line preview.
     public var lastMessage: AttributedString?
 
-    /// The timestamp of the most recent message, used for sorting the room list.
+    /// Updated immediately for the visible preview.
     public var lastMessageTimestamp: Date?
+
+    /// Live lists publish ordering keys together. A late preview can fill in
+    /// its row without moving the rows the user is already reading.
+    public struct ListOrder: Equatable {
+        public let timestamp: Date?
+        public let muted: Bool
+    }
+
+    private var publishedOrder: ListOrder?
+    public var listOrder: ListOrder {
+        publishedOrder ?? ListOrder(timestamp: lastMessageTimestamp, muted: isMuted)
+    }
+
+    public func publishListOrder() {
+        let next = ListOrder(timestamp: lastMessageTimestamp, muted: isMuted)
+        if publishedOrder != next { publishedOrder = next }
+    }
 
     /// The number of unread notifications in this room.
     ///

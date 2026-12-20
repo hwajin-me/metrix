@@ -26,6 +26,14 @@ enum NetworkErrorClassifier {
     /// "Wi-Fi off" and "homeserver down" feel the same — both produce the
     /// same offline UX (banner + cached data + auto-retry).
     static func isOfflineShaped(_ error: Error) -> Bool {
+        if let url = error as? URLError {
+            switch url.code {
+            case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost,
+                 .cannotConnectToHost, .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff:
+                return true
+            default: return false
+            }
+        }
         if let build = error as? ClientBuildError {
             switch build {
             case .ServerUnreachable, .WellKnownLookupFailed:

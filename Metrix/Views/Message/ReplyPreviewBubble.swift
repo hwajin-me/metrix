@@ -20,12 +20,9 @@ import UIKit
 import RelayInterface
 import SwiftUI
 
-/// A clear-background outlined bubble showing a truncated preview of the
-/// replied-to message, styled after iMessage's inline reply context.
-///
-/// For text messages, the bubble shows muted preview text with a thin border.
-/// For image messages, a small thumbnail is shown instead. Tapping the bubble
-/// scrolls the timeline to the original message.
+/// A quotation of the replied-to message, set above the reply: a bar in the
+/// sender's colour, their name, and the start of what they said, or a
+/// thumbnail for a picture. Choosing it scrolls to the original.
 struct ReplyPreviewBubble: View {
     /// The reply detail containing the original message's content and sender.
     let reply: TimelineMessage.ReplyDetail
@@ -36,19 +33,35 @@ struct ReplyPreviewBubble: View {
     @State private var thumbnailImage: NSImage?
 
     /// The size of the thumbnail in the reply preview.
-    private static let thumbnailSize: CGFloat = 48
+    private static let thumbnailSize: CGFloat = 36
 
     var body: some View {
         Button {
             actions.tapReply(reply.eventID)
         } label: {
-            if reply.imageURL != nil {
-                imagePreview
-            } else {
-                textPreview
+            HStack(spacing: 8) {
+                Capsule()
+                    .fill(Color(stableColorFor: reply.senderID))
+                    .frame(width: 3)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(MatrixName.short(reply.displayName))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color(stableColorFor: reply.senderID))
+                        .lineLimit(1)
+                    Text(reply.imageURL != nil && reply.body.isEmpty ? "Photo" : Self.replyPreviewText(reply))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                if reply.imageURL != nil { thumbnail }
             }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 2)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        .help("Show the original message")
         .task(id: reply.imageURL) {
             guard let mxcURL = reply.imageURL else { return }
             let size = UInt64(Self.thumbnailSize * 2)
@@ -61,43 +74,16 @@ struct ReplyPreviewBubble: View {
         }
     }
 
-    /// Text reply preview: muted text in an outlined bubble.
-    private var textPreview: some View {
-        Text(Self.replyPreviewText(reply))
-            .font(.callout)
-            .foregroundStyle(.secondary)
-            .lineLimit(2)
-            .padding(.horizontal, BubbleStyle.horizontalPadding)
-            .padding(.vertical, BubbleStyle.verticalPadding)
-            .background {
-                BubbleStyle.shape
-                    .strokeBorder(Color(PlatformColor.separator), lineWidth: 1)
-            }
-    }
-
-    /// Image reply preview: a small thumbnail in an outlined bubble.
-    private var imagePreview: some View {
+    private var thumbnail: some View {
         Group {
             if let thumbnailImage {
-                Image(nsImage: thumbnailImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: Self.thumbnailSize, height: Self.thumbnailSize)
-                    .clipShape(BubbleStyle.shape)
-                    .opacity(0.5)
+                Image(nsImage: thumbnailImage).resizable().scaledToFill()
             } else {
-                RoundedRectangle(cornerRadius: BubbleStyle.cornerRadius, style: .continuous)
-                    .fill(Color(PlatformColor.separator).opacity(0.2))
-                    .frame(width: Self.thumbnailSize, height: Self.thumbnailSize)
-                    .overlay {
-                        Image(systemName: "photo")
-                            .foregroundStyle(.tertiary)
-                    }
+                Rectangle().fill(.fill.tertiary)
+                    .overlay { Image(systemName: "photo").foregroundStyle(.tertiary) }
             }
         }
-        .overlay {
-            BubbleStyle.shape
-                .strokeBorder(Color(PlatformColor.separator), lineWidth: 1)
-        }
+        .frame(width: Self.thumbnailSize, height: Self.thumbnailSize)
+        .clipShape(.rect(cornerRadius: 8, style: .continuous))
     }
 }

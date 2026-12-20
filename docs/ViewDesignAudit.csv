@@ -1,0 +1,301 @@
+﻿이름,유형,파일,선언 행,검사 방법,수정 내용,디자인 확인 지점,구현된 대응 요소
+ContentView,View,Metrix/ContentView.swift,19,정적 검사,,유리 효과 L45,상태 안내 L27
+AccountSecuritySection,View,Metrix/Features/AccountSecuritySection.swift,9,정적 검사,,—,—
+DeleteAccountSheet,View,Metrix/Features/AccountSecuritySection.swift,64,정적 검사,,색상 L93,"스크롤 L76, 상태 안내 L105, 탐색 L75"
+PasswordSheet,View,Metrix/Features/AccountSecuritySection.swift,140,정적 검사,,색상 L170,"스크롤 L153, 탐색 L152"
+StatusSheet,View,Metrix/Features/AccountSecuritySection.swift,206,정적 검사,,색상 L235,"스크롤 L216, 상태 안내 L218, 탐색 L215"
+EncryptionResetSection,View,Metrix/Features/AccountToolsSections.swift,11,정적 검사,,—,—
+EncryptionResetSheet,View,Metrix/Features/AccountToolsSections.swift,29,정적 검사,,—,"스크롤 L48, 상태 안내 L64, 탐색 L47"
+IgnoredUsersSection,View,Metrix/Features/AccountToolsSections.swift,188,정적 검사,,—,—
+IgnoredUsersSheet,View,Metrix/Features/AccountToolsSections.swift,199,정적 검사,,"줄 제한 L216, 색상 L209","스크롤 L207, 탐색 L206"
+AdminBadge,View,Metrix/Features/Admin/AdminPresentation.swift,4,정적 검사,,—,—
+AdminAvatar,View,Metrix/Features/Admin/AdminPresentation.swift,17,정적 검사,,"작은 프레임 L36, 아이콘 L30",접근성 L37
+ContactNameText,View,Metrix/Features/Contacts/ContactRoomViews.swift,142,정적 검사,,—,—
+ContactAvatarView,View,Metrix/Features/Contacts/ContactRoomViews.swift,153,정적 검사,,—,접근성 L168
+ContactSuggestionsSection,View,Metrix/Features/Contacts/ContactRoomViews.swift,213,정적 검사,,줄 제한 L227,—
+ContactPickerSheet,View,Metrix/Features/Contacts/ContactRoomViews.swift,255,정적 검사,,아이콘 L286,"스크롤 L267, 접근성 L287, 상태 안내 L300, 탐색 L266"
+ContactsSettingsSection,View,Metrix/Features/Contacts/ContactsSettingsSection.swift,10,정적 검사,,—,—
+SettingsContactsTab,View,Metrix/Features/Contacts/SettingsContactsTab.swift,20,정적 검사,,—,스크롤 L25
+EncryptionWarningsSection,View,Metrix/Features/EncryptionWarnings.swift,17,정적 검사,,—,—
+ManagedEncryptionSection,View,Metrix/Features/EncryptionWarnings.swift,32,정적 검사,,—,상태 안내 L61
+LocationComposerSheet,View,Metrix/Features/LocationComposerSheet.swift,12,정적 검사,,—,"스크롤 L31, 상태 안내 L62, 탐색 L30"
+MediaGallery,View,Metrix/Features/MediaGallery.swift,9,정적 검사,"미디어 목록 조회 객체 재사용, 셀마다 새 클로저 주입 방지",—,"스크롤 L41, 상태 안내 L67, 탐색 L40"
+GalleryTile,View,Metrix/Features/MediaGallery.swift,145,정적 검사,,아이콘 L167,"접근성 L176, 상태 안내 L170"
+MemberTrustSection,View,Metrix/Features/MemberTrustSection.swift,9,정적 검사,,"작은 프레임 L32, 줄 제한 L37, 색상 L45","접근성 L32, 상태 안내 L60"
+UserVerificationSheet,View,Metrix/Features/MemberTrustSection.swift,113,정적 검사,,"고정 폰트 L149, 아이콘 L149, 색상 L149","접근성 L138, 상태 안내 L159, 탐색 L121"
+PinnedRooms,View,Metrix/Features/PinnedRooms.swift,112,정적 검사,,"작은 프레임 L187, 애니메이션 L184","스크롤 L143, 접근성 L192"
+PinnedTile,View,Metrix/Features/PinnedRooms.swift,225,정적 검사,,"작은 프레임 L301, 줄 제한 L255, 고정 폰트 L299, 아이콘 L298, 색상 L300",접근성 L242
+PinnedStylePicker,View,Metrix/Features/PinnedRooms.swift,330,정적 검사,,애니메이션 L334,—
+PushServerSection,View,Metrix/Features/PushServerSection.swift,9,정적 검사,,색상 L36,—
+QrCodeImage,View,Metrix/Features/QrCodeViews.swift,13,정적 검사,,색상 L24,"접근성 L25, 상태 안내 L28"
+QrScanner,View,Metrix/Features/QrCodeViews.swift,42,정적 검사,,—,"접근성 L54, 상태 안내 L50"
+CameraPreview,NSViewRepresentable,Metrix/Features/QrCodeViews.swift,141,정적 검사,,—,—
+CameraPreview,UIViewRepresentable,Metrix/Features/QrCodeViews.swift,156,정적 검사,,—,—
+PreviewView,UIView,Metrix/Features/QrCodeViews.swift,157,정적 검사,,—,—
+QrLinkSheet,View,Metrix/Features/QrLinkSheet.swift,10,정적 검사,카메라에서 QR 선택 화면으로 복귀,"고정 폰트 L76, 아이콘 L76, 색상 L155, 유리 효과 L99","스크롤 L31, 접근성 L76, 상태 안내 L60, 탐색 L30"
+MoreWaysInButtons,View,Metrix/Features/QrLinkSheet.swift,205,정적 검사,"전체 화면 스크롤, 제목 줄바꿈, 큰 글자에서 QR·가입 버튼 세로 배치",—,가변 배치 L212
+LinkDeviceSection,View,Metrix/Features/QrLinkSheet.swift,232,정적 검사,,—,—
+RegistrationSheet,View,Metrix/Features/RegistrationSheet.swift,10,정적 검사,,색상 L48,"스크롤 L28, 상태 안내 L47, 탐색 L27"
+RoomToolsForm,View,Metrix/Features/RoomToolsSection.swift,12,정적 검사,차단 대상과 영향 확인 후 실행,아이콘 L57,"스크롤 L35, 상태 안내 L82"
+PersonRow,View,Metrix/Features/RoomToolsSection.swift,206,정적 검사,,줄 제한 L214,—
+ServerAdminSection,View,Metrix/Features/ServerAdminView.swift,12,정적 검사,,—,—
+ServerAdminView,View,Metrix/Features/ServerAdminView.swift,45,정적 검사,,폭 L84,"스크롤 L75, 탐색 L74"
+AdminList,View,Metrix/Features/ServerAdminView.swift,125,정적 검사,"검색 교체 시 이전 결과 초기화, 재시도와 중복 제거",색상 L144,"스크롤 L143, 상태 안내 L152"
+AdminUsers,View,Metrix/Features/ServerAdminView.swift,201,정적 검사,,줄 제한 L227,"가변 배치 L232, 탐색 L223"
+NewUserSheet,View,Metrix/Features/ServerAdminView.swift,276,정적 검사,,색상 L297,"스크롤 L288, 탐색 L287"
+AdminUserPage,View,Metrix/Features/ServerAdminView.swift,321,정적 검사,,색상 L344,"스크롤 L343, 상태 안내 L369, 탐색 L374"
+AdminRooms,View,Metrix/Features/ServerAdminView.swift,491,정적 검사,,줄 제한 L505,탐색 L501
+AdminRoomPage,View,Metrix/Features/ServerAdminView.swift,526,정적 검사,,색상 L541,"스크롤 L540, 상태 안내 L543, 탐색 L586"
+AdminTokens,View,Metrix/Features/ServerAdminView.swift,605,정적 검사,,"아이콘 L623, 색상 L614","스크롤 L613, 상태 안내 L635, 탐색 L644"
+SyncsSettings,ViewModifier,Metrix/Features/SettingsSync.swift,245,정적 검사,,—,—
+SettingsSyncSection,View,Metrix/Features/SettingsSync.swift,264,정적 검사,,—,상태 안내 L274
+StickerPicker,View,Metrix/Features/StickerPicker.swift,12,정적 검사,,색상 L36,"스크롤 L34, 접근성 L47, 상태 안내 L60, 탐색 L33"
+StickerImage,View,Metrix/Features/StickerPicker.swift,154,정적 검사,,아이콘 L166,—
+ThreadListModifier,ViewModifier,Metrix/Features/ThreadList.swift,16,정적 검사,,—,탐색 L33
+ThreadListSheet,View,Metrix/Features/ThreadList.swift,67,정적 검사,,—,"스크롤 L85, 상태 안내 L80, 탐색 L77"
+TuwunelUserSections,View,Metrix/Features/TuwunelAdminViews.swift,13,정적 검사,,"아이콘 L130, 색상 L38",상태 안내 L58
+JSONSheet,View,Metrix/Features/TuwunelAdminViews.swift,218,정적 검사,관리자 삭제 전 유형과 키 확인,색상 L252,"스크롤 L233, 상태 안내 L257, 탐색 L232"
+TuwunelRoomSections,View,Metrix/Features/TuwunelAdminViews.swift,290,정적 검사,,"아이콘 L343, 색상 L387",탐색 L361
+TuwunelMembers,View,Metrix/Features/TuwunelAdminViews.swift,417,정적 검사,,"줄 제한 L438, 아이콘 L445, 색상 L435","스크롤 L434, 상태 안내 L459, 탐색 L462"
+TuwunelEvents,View,Metrix/Features/TuwunelAdminViews.swift,488,정적 검사,,"줄 제한 L508, 색상 L504","스크롤 L503, 상태 안내 L527, 탐색 L535"
+TuwunelServerPane,View,Metrix/Features/TuwunelAdminViews.swift,567,정적 검사,,색상 L582,"스크롤 L581, 상태 안내 L584"
+TuwunelMedia,View,Metrix/Features/TuwunelAdminViews.swift,671,정적 검사,,"줄 제한 L683, 아이콘 L692, 색상 L697","상태 안내 L710, 탐색 L700"
+WidgetList,View,Metrix/Features/WidgetViews.swift,11,정적 검사,모든 참여자에게 반영되는 위젯 제거 전 확인,"아이콘 L53, 색상 L35","스크롤 L34, 상태 안내 L61, 탐색 L33"
+WidgetPage,View,Metrix/Features/WidgetViews.swift,149,정적 검사,,—,"상태 안내 L164, 탐색 L169"
+WidgetWebView,NSViewRepresentable,Metrix/Features/WidgetViews.swift,277,정적 검사,,—,—
+WidgetWebView,UIViewRepresentable,Metrix/Features/WidgetViews.swift,287,정적 검사,,—,—
+ListSizePicker,View,Metrix/Models/ListSize.swift,54,정적 검사,,—,—
+LiquidGlassBackdrop,NSViewRepresentable,Metrix/Utilities/LiquidGlass.swift,27,정적 검사,,—,—
+GlassWindowConfigurator,NSViewRepresentable,Metrix/Utilities/LiquidGlass.swift,78,정적 검사,,—,—
+MentionPillView,View,Metrix/Utilities/MentionPillView.swift,55,정적 검사,,—,—
+ScaledChromeFont,ViewModifier,Metrix/Utilities/MessageTextScale.swift,138,정적 검사,,—,—
+StableNameColorPreview,View,Metrix/Utilities/StableNameColor.swift,135,정적 검사,,"폭 L176, 작은 프레임 L166, 줄 제한 L169",—
+LegacyHSBPreview,View,Metrix/Utilities/StableNameColor.swift,181,정적 검사,,"폭 L229, 작은 프레임 L219, 줄 제한 L222",—
+ActivityLogView,View,Metrix/Views/ActivityLog/ActivityLogView.swift,29,정적 검사,,폭 L95,"스크롤 L102, 상태 안내 L123, 탐색 L87"
+ActivityLogRow,View,Metrix/Views/ActivityLog/ActivityLogView.swift,332,정적 검사,,"작은 프레임 L345, 줄 제한 L355, 아이콘 L343",—
+IdentityChangeBanner,View,Metrix/Views/Banners/IdentityChangeBanner.swift,24,정적 검사,,—,—
+IdentityChangeRow,View,Metrix/Views/Banners/IdentityChangeBanner.swift,41,정적 검사,,아이콘 L52,접근성 L54
+OfflineBanner,View,Metrix/Views/Banners/OfflineBanner.swift,24,정적 검사,,"아이콘 L62, 애니메이션 L103, 색상 L72",—
+SessionVerificationBanner,View,Metrix/Views/Banners/SessionVerificationBanner.swift,27,정적 검사,"인증 시작 오류 안내, 중복 탭 차단, 닫기 영역 확대","작은 프레임 L229, 줄 제한 L148, 고정 폰트 L175, 아이콘 L138, 애니메이션 L114, 색상 L139","접근성 L157, 상태 안내 L93"
+CallView,View,Metrix/Views/Call/CallView.swift,141,정적 검사,,"폭 L206, 작은 프레임 L507, 줄 제한 L407, 고정 폰트 L638, 아이콘 L377, 애니메이션 L692, 색상 L313","가변 배치 L324, 상태 안내 L308"
+VideoRendererView,View,Metrix/Views/Call/CallView.swift,830,정적 검사,,—,—
+ParticipantTile,View,Metrix/Views/Call/CallView.swift,853,정적 검사,,"줄 제한 L933, 고정 폰트 L928, 아이콘 L927, 색상 L929",—
+CallWindowView,View,Metrix/Views/Call/CallWindowView.swift,100,정적 검사,,—,—
+WindowStyler,NSViewRepresentable,Metrix/Views/Call/CallWindowView.swift,137,정적 검사,,—,—
+StylerView,NSView,Metrix/Views/Call/CallWindowView.swift,141,정적 검사,,—,—
+AttachmentStagingView,View,Metrix/Views/Compose/AttachmentStagingView.swift,22,정적 검사,,애니메이션 L33,스크롤 L26
+AttachmentThumbnail,View,Metrix/Views/Compose/AttachmentStagingView.swift,71,정적 검사,,"줄 제한 L118, 아이콘 L89, 색상 L92",—
+ComposeBar,View,Metrix/Views/Compose/ComposeBar.swift,28,정적 검사,,"작은 프레임 L277, 고정 폰트 L261, 아이콘 L239, 애니메이션 L89, 색상 L241, 유리 효과 L269","접근성 L306, 상태 안내 L255"
+ComposeBarContent,View,Metrix/Views/Compose/ComposeBar.swift,366,정적 검사,,"애니메이션 L388, 유리 효과 L474",—
+ComposeBarActions,View,Metrix/Views/Compose/ComposeBar.swift,518,정적 검사,,"작은 프레임 L539, 고정 폰트 L532, 아이콘 L531, 색상 L558, 유리 효과 L545",접근성 L548
+ComposeAttachButton,View,Metrix/Views/Compose/ComposeBar.swift,579,정적 검사,,"작은 프레임 L603, 고정 폰트 L602, 아이콘 L601, 유리 효과 L646",접근성 L644
+ComposeEmojiButton,View,Metrix/Views/Compose/ComposeBar.swift,652,정적 검사,,"작은 프레임 L663, 고정 폰트 L662, 아이콘 L661, 유리 효과 L667",—
+ComposeCamera,UIViewControllerRepresentable,Metrix/Views/Compose/ComposeBar.swift,789,정적 검사,,—,—
+ComposeTextView,NSViewRepresentable,Metrix/Views/Compose/ComposeTextView.swift,34,정적 검사,,—,—
+ComposeScrollView,NSScrollView,Metrix/Views/Compose/ComposeTextView.swift,626,정적 검사,,—,—
+ComposeInputTextView,NSTextView,Metrix/Views/Compose/ComposeTextView.swift,639,정적 검사,,—,—
+PollComposerSheet,View,Metrix/Views/Compose/PollComposerSheet.swift,20,정적 검사,,"줄 제한 L44, 아이콘 L56","스크롤 L41, 탐색 L40"
+ReplyEditBanner,View,Metrix/Views/Compose/ReplyEditBanner.swift,21,정적 검사,,아이콘 L41,—
+HomeDashboardView,View,Metrix/Views/Home/HomeDashboardView.swift,11,정적 검사,,유리 효과 L49,"스크롤 L32, 접근성 L88"
+HomeTile,View,Metrix/Views/Home/HomeDashboardView.swift,109,정적 검사,,"작은 프레임 L120, 아이콘 L117, 색상 L119, 유리 효과 L133",접근성 L134
+HomeSection,View,Metrix/Views/Home/HomeDashboardView.swift,139,정적 검사,,—,—
+HomeRoomRow,View,Metrix/Views/Home/HomeDashboardView.swift,165,정적 검사,,"줄 제한 L174, 색상 L196",—
+InspectorBehaviorTab,View,Metrix/Views/Inspector/InspectorBehaviorTab.swift,20,정적 검사,,—,스크롤 L33
+BehaviorOverrideToggle,View,Metrix/Views/Inspector/InspectorBehaviorTab.swift,140,정적 검사,,—,—
+BehaviorOverridePicker,View,Metrix/Views/Inspector/InspectorBehaviorTab.swift,185,정적 검사,,—,—
+InspectorGeneralTab,View,Metrix/Views/Inspector/InspectorGeneralTab.swift,26,정적 검사,,"줄 제한 L200, 아이콘 L178","스크롤 L85, 상태 안내 L60, 탐색 L111"
+InspectorAboutSection,View,Metrix/Views/Inspector/InspectorGeneralTab.swift,460,정적 검사,,—,—
+InspectorAliasSection,View,Metrix/Views/Inspector/InspectorGeneralTab.swift,485,정적 검사,,"줄 제한 L560, 아이콘 L535, 색상 L552",—
+InspectorPinnedSection,View,Metrix/Views/Inspector/InspectorGeneralTab.swift,708,정적 검사,,—,—
+InspectorFooterSection,View,Metrix/Views/Inspector/InspectorGeneralTab.swift,729,정적 검사,,—,—
+InspectorTile,View,Metrix/Views/Inspector/InspectorGeneralTab.swift,740,정적 검사,,아이콘 L748,—
+InspectorInfoRow,View,Metrix/Views/Inspector/InspectorGeneralTab.swift,766,정적 검사,,"줄 제한 L779, 아이콘 L792",—
+InspectorMemberRow,View,Metrix/Views/Inspector/InspectorMemberRow.swift,21,정적 검사,,"줄 제한 L37, 고정 폰트 L41, 아이콘 L40",—
+MemberRoleBadge,View,Metrix/Views/Inspector/InspectorMemberRow.swift,60,정적 검사,,"고정 폰트 L77, 아이콘 L76",—
+InspectorMembersTab,View,Metrix/Views/Inspector/InspectorMembersTab.swift,55,정적 검사,,"아이콘 L255, 애니메이션 L193","스크롤 L207, 상태 안내 L141"
+InspectorNotificationsTab,View,Metrix/Views/Inspector/InspectorNotificationsTab.swift,19,정적 검사,,—,"스크롤 L23, 상태 안내 L25"
+NotificationModeRow,View,Metrix/Views/Inspector/InspectorNotificationsTab.swift,95,정적 검사,,"작은 프레임 L105, 아이콘 L103",—
+InspectorPermissionsTab,View,Metrix/Views/Inspector/InspectorPermissionsTab.swift,27,정적 검사,,—,"스크롤 L64, 상태 안내 L40"
+InfoPopoverButton,View,Metrix/Views/Inspector/InspectorPermissionsTab.swift,264,정적 검사,,아이콘 L273,접근성 L277
+InspectorSecurityTab,View,Metrix/Views/Inspector/InspectorSecurityTab.swift,24,정적 검사,,—,"스크롤 L46, 상태 안내 L47"
+SecurityStatusRow,View,Metrix/Views/Inspector/InspectorSecurityTab.swift,209,정적 검사,,"작은 프레임 L220, 아이콘 L217",—
+InspectorTabBar,View,Metrix/Views/Inspector/InspectorTabBar.swift,21,정적 검사,"기본 글자색과 옅은 배경, 선택 상태 추가","아이콘 L42, 애니메이션 L38",접근성 L57
+MemberDetailPanel,View,Metrix/Views/Inspector/MemberDetailPanel.swift,45,정적 검사,,"폭 L172, 작은 프레임 L233, 아이콘 L230, 색상 L146","스크롤 L95, 접근성 L258, 상태 안내 L121, 탐색 L137"
+ModerationButton,View,Metrix/Views/Inspector/MemberDetailPanel.swift,473,정적 검사,,"작은 프레임 L484, 아이콘 L482",—
+TimelineInspectorView,View,Metrix/Views/Inspector/TimelineInspectorView.swift,84,정적 검사,,—,—
+BackBar,View,Metrix/Views/Login/BackBar.swift,18,정적 검사,,"아이콘 L29, 유리 효과 L30",—
+KeychainUnavailableView,View,Metrix/Views/Login/KeychainUnavailableView.swift,26,iOS 화면 확인,"설명과 버튼 스크롤, 로컬 데이터 초기화 전 재확인","고정 폰트 L36, 아이콘 L35","접근성 L39, 상태 안내 L77"
+ExplanationRow,View,Metrix/Views/Login/KeychainUnavailableView.swift,104,정적 검사,,"작은 프레임 L112, 아이콘 L110",접근성 L113
+LocalDataUnreadableView,View,Metrix/Views/Login/LocalDataUnreadableView.swift,31,iOS 화면 확인,"설명과 버튼 스크롤, 로컬 데이터 초기화 전 재확인","작은 프레임 L130, 고정 폰트 L44, 아이콘 L43","접근성 L47, 상태 안내 L92"
+LoginBackdrop,View,Metrix/Views/Login/LoginStyle.swift,9,정적 검사,,—,접근성 L30
+LoginView,View,Metrix/Views/Login/LoginView.swift,22,iOS 화면 확인,,애니메이션 L73,탐색 L42
+ServerPickerPage,View,Metrix/Views/Login/ServerPickerPage.swift,25,정적 검사,,—,스크롤 L33
+ServerPickerHeader,View,Metrix/Views/Login/ServerPickerPage.swift,131,정적 검사,,"고정 폰트 L135, 아이콘 L134",접근성 L138
+HomeServerRow,View,Metrix/Views/Login/ServerPickerPage.swift,164,정적 검사,,"작은 프레임 L174, 줄 제한 L184, 아이콘 L171",—
+DirectoryLinkRow,View,Metrix/Views/Login/ServerPickerPage.swift,214,정적 검사,,"작은 프레임 L223, 아이콘 L220",—
+SignInPage,View,Metrix/Views/Login/SignInPage.swift,25,iOS 화면 확인,"키보드와 큰 글자에서 스크롤, 브라우저·SSO 로그인 이름 줄바꿈",애니메이션 L105,스크롤 L45
+SignInHeader,View,Metrix/Views/Login/SignInPage.swift,319,iOS 화면 확인,"키보드와 큰 글자에서 스크롤, 브라우저·SSO 로그인 이름 줄바꿈","고정 폰트 L323, 아이콘 L322",접근성 L326
+MatrixIDField,View,Metrix/Views/Login/SignInPage.swift,346,정적 검사,,"아이콘 L362, 색상 L363",—
+OrDivider,View,Metrix/Views/Login/SignInPage.swift,379,정적 검사,,—,—
+WelcomePage,View,Metrix/Views/Login/WelcomePage.swift,22,iOS 화면 확인,"전체 화면 스크롤, 제목 줄바꿈, 큰 글자에서 QR·가입 버튼 세로 배치",—,—
+HeroSection,View,Metrix/Views/Login/WelcomePage.swift,61,iOS 화면 확인,"전체 화면 스크롤, 제목 줄바꿈, 큰 글자에서 QR·가입 버튼 세로 배치",—,접근성 L71
+ExplanationSection,View,Metrix/Views/Login/WelcomePage.swift,91,정적 검사,,—,—
+ActionSection,View,Metrix/Views/Login/WelcomePage.swift,104,정적 검사,,—,—
+MainView,View,Metrix/Views/MainView.swift,23,정적 검사,,"줄 제한 L585, 제스처 L135","접근성 L569, 상태 안내 L260, 탐색 L53"
+SheetModifiers,ViewModifier,Metrix/Views/MainView.swift,885,정적 검사,,폭 L931,—
+AnimatedImageView,NSViewRepresentable,Metrix/Views/Media/AnimatedImageView.swift,30,정적 검사,,—,—
+AudioMessageView,View,Metrix/Views/Media/AudioMessageView.swift,21,정적 검사,,"작은 프레임 L170, 줄 제한 L108, 아이콘 L176, 제스처 L69, 애니메이션 L75","접근성 L186, 상태 안내 L173"
+FileMessageView,View,Metrix/Views/Media/FileMessageView.swift,23,정적 검사,,"작은 프레임 L77, 줄 제한 L83, 아이콘 L68, 제스처 L104, 애니메이션 L115","접근성 L131, 상태 안내 L111"
+ImageMessageView,View,Metrix/Views/Media/ImageMessageView.swift,22,정적 검사,공개된 미디어에만 열기 접근성 동작 추가,"고정 폰트 L143, 아이콘 L109, 제스처 L168, 애니메이션 L186, 색상 L228","접근성 L91, 상태 안내 L107"
+MediaPagingViewer,View,Metrix/Views/Media/ImageMessageView.swift,334,정적 검사,확대 이미지의 파일 이름·발신자 등 문맥을 접근성 설명으로 전달,"줄 제한 L418, 아이콘 L388, 제스처 L398","스크롤 L372, 가변 배치 L371, 접근성 L389, 상태 안내 L490, 탐색 L367"
+MediaPageVideo,View,Metrix/Views/Media/ImageMessageView.swift,511,정적 검사,,—,—
+FittingMediaScrollView,NSScrollView,Metrix/Views/Media/ImageMessageView.swift,535,정적 검사,,—,—
+MediaMacImage,NSViewRepresentable,Metrix/Views/Media/ImageMessageView.swift,545,정적 검사,,—,—
+LinkPreviewView,View,Metrix/Views/Media/LinkPreviewView.swift,100,정적 검사,"제안된 폭과 이미지 비율에 맞춰 높이 계산, 링크 접근성 동작","줄 제한 L258, 아이콘 L243, 제스처 L211","접근성 L212, 상태 안내 L239"
+ImageLayout,Layout,Metrix/Views/Media/LinkPreviewView.swift,160,정적 검사,"제안된 폭과 이미지 비율에 맞춰 높이 계산, 링크 접근성 동작",—,—
+ViewerWindow,NSWindow,Metrix/Views/Media/MediaViewer.swift,132,정적 검사,,—,—
+ZoomingImageView,NSScrollView,Metrix/Views/Media/MediaViewer.swift,165,정적 검사,,—,—
+CenteringClipView,NSClipView,Metrix/Views/Media/MediaViewer.swift,214,정적 검사,,—,—
+VideoMessageView,View,Metrix/Views/Media/VideoMessageView.swift,22,정적 검사,공개된 미디어에만 열기 접근성 동작 추가,"고정 폰트 L92, 아이콘 L76, 제스처 L134, 애니메이션 L152, 색상 L110","접근성 L86, 상태 안내 L60"
+WaveformView,View,Metrix/Views/Media/WaveformView.swift,22,정적 검사,탐색 값을 범위 안에 제한하고 보조 기술에서 5% 단위 조절,제스처 L66,"가변 배치 L46, 접근성 L73"
+CollapsedSystemEventsView,View,Metrix/Views/Message/CollapsedSystemEventsView.swift,21,정적 검사,,"아이콘 L36, 애니메이션 L31",—
+LocationMessageView,View,Metrix/Views/Message/LocationMessageView.swift,27,정적 검사,,"아이콘 L75, 색상 L76",접근성 L77
+MessageBubbleContent,View,Metrix/Views/Message/MessageBubbleContent.swift,31,정적 검사,,"아이콘 L124, 색상 L128",—
+MessageReactionBadges,View,Metrix/Views/Message/MessageReactionBadges.swift,25,iOS 화면 확인,"iOS 반응 메뉴 및 선택 안내, macOS 마우스 영역에 맞춘 배치","아이콘 L70, 애니메이션 L98","접근성 L48, 동작 줄이기 L48"
+ReactionBadge,View,Metrix/Views/Message/MessageReactionBadges.swift,113,정적 검사,"iOS 반응 메뉴 및 선택 안내, macOS 마우스 영역에 맞춘 배치",고정 폰트 L135,접근성 L148
+MessageTextContent,NSTextView,Metrix/Views/Message/MessageTextContent.swift,29,정적 검사,,—,—
+MessageTextView,NSViewRepresentable,Metrix/Views/Message/MessageTextView.swift,32,정적 검사,,—,—
+BubblePreview,View,Metrix/Views/Message/MessageTextView.swift,324,정적 검사,,—,—
+HTMLBubblePreview,View,Metrix/Views/Message/MessageTextView.swift,340,정적 검사,,색상 L350,—
+MessageView,View,Metrix/Views/Message/MessageView.swift,24,iOS 화면 확인,"프로필 접근성 동작, 짧은 말풍선의 반응 배치","작은 프레임 L124, 아이콘 L254, 제스처 L121",접근성 L68
+PollMessageView,View,Metrix/Views/Message/PollMessageView.swift,25,정적 검사,,아이콘 L47,접근성 L48
+PollAnswerRow,View,Metrix/Views/Message/PollMessageView.swift,115,정적 검사,,아이콘 L126,"가변 배치 L143, 접근성 L128"
+ReplyPreviewBubble,View,Metrix/Views/Message/ReplyPreviewBubble.swift,29,정적 검사,,"줄 제한 L69, 아이콘 L93",—
+SeenByLabel,View,Metrix/Views/Message/SeenByLabel.swift,33,iOS 화면 확인,,"작은 프레임 L51, 고정 폰트 L47, 아이콘 L46",접근성 L56
+ReaderList,View,Metrix/Views/Message/SeenByLabel.swift,62,iOS 화면 확인,,폭 L92,"스크롤 L69, 상태 안내 L81, 탐색 L68"
+SystemEventView,View,Metrix/Views/Message/SystemEventView.swift,24,정적 검사,,아이콘 L31,—
+ThreadSummaryButton,View,Metrix/Views/Message/ThreadSummaryButton.swift,21,정적 검사,,"줄 제한 L40, 아이콘 L33",접근성 L34
+MentionSuggestionView,View,Metrix/Views/Pickers/MentionSuggestionView.swift,27,정적 검사,,애니메이션 L74,스크롤 L47
+MentionRow,View,Metrix/Views/Pickers/MentionSuggestionView.swift,93,정적 검사,,줄 제한 L114,—
+MentionRowButtonStyle,ButtonStyle,Metrix/Views/Pickers/MentionSuggestionView.swift,149,정적 검사,,—,—
+ReactionPickerCapsule,View,Metrix/Views/Pickers/ReactionPickerCapsule.swift,27,정적 검사,,"작은 프레임 L56, 아이콘 L53","스크롤 L36, 접근성 L60"
+EmojiCaptureField,NSViewRepresentable,Metrix/Views/Pickers/ReactionPickerCapsule.swift,80,정적 검사,,—,—
+EmojiCell,View,Metrix/Views/Pickers/ReactionPickerCapsule.swift,129,정적 검사,,작은 프레임 L138,—
+ReactionPickerOverlay,View,Metrix/Views/Pickers/ReactionPickerOverlay.swift,23,정적 검사,,제스처 L51,가변 배치 L57
+QuickRoomSwitchView,View,Metrix/Views/QuickRoomSwitchView.swift,23,정적 검사,"동기화 후 선택된 방 기준으로 키보드 이동, 버튼 및 선택 상태 노출","폭 L55, 아이콘 L91","스크롤 L109, 접근성 L118"
+QuickSwitchRow,View,Metrix/Views/QuickRoomSwitchView.swift,173,정적 검사,"동기화 후 선택된 방 기준으로 키보드 이동, 버튼 및 선택 상태 노출","줄 제한 L185, 아이콘 L198",—
+PinnedMessagesView,View,Metrix/Views/RoomDirectory/PinnedMessagesView.swift,23,정적 검사,,"폭 L75, 줄 제한 L100, 아이콘 L151","스크롤 L71, 상태 안내 L48"
+RoomDirectoryView,View,Metrix/Views/RoomDirectory/RoomDirectoryView.swift,23,정적 검사,,폭 L40,"스크롤 L104, 상태 안내 L80, 탐색 L39"
+DirectoryRoomRow,View,Metrix/Views/RoomDirectory/RoomDirectoryView.swift,187,정적 검사,,줄 제한 L199,상태 안내 L250
+RoomPreviewView,View,Metrix/Views/RoomDirectory/RoomPreviewView.swift,30,정적 검사,,줄 제한 L102,"스크롤 L190, 상태 안내 L154"
+InviteListRow,View,Metrix/Views/RoomList/InviteListRow.swift,24,iOS 화면 확인,"첫 렌더의 축소 전환 방지, 큰 글자에서 수락·거절을 별도 줄로 이동","작은 프레임 L70, 줄 제한 L109, 고정 폰트 L68, 아이콘 L67, 애니메이션 L61, 색상 L69","가변 배치 L33, 접근성 L152, 상태 안내 L89"
+RoomListRow,View,Metrix/Views/RoomList/RoomListRow.swift,20,정적 검사,,"작은 프레임 L182, 줄 제한 L122, 고정 폰트 L274, 아이콘 L105, 애니메이션 L90, 색상 L275",접근성 L108
+RoomListView,View,Metrix/Views/RoomList/RoomListView.swift,22,iOS 화면 확인,,"애니메이션 L179, 색상 L241","스크롤 L62, 가변 배치 L227, 상태 안내 L157, 탐색 L185"
+MediaSearchPane,View,Metrix/Views/Search/MediaSearchPane.swift,8,정적 검사,,줄 제한 L24,상태 안내 L31
+RoomMediaResults,View,Metrix/Views/Search/MediaSearchPane.swift,38,정적 검사,,"작은 프레임 L167, 줄 제한 L169, 아이콘 L166","스크롤 L76, 상태 안내 L82"
+MessageSearchRow,View,Metrix/Views/Search/MessageSearchRow.swift,23,iOS 화면 확인,,줄 제한 L43,—
+SearchResultsList,View,Metrix/Views/Search/SearchResultsList.swift,19,iOS 화면 확인,,"작은 프레임 L135, 줄 제한 L124, 아이콘 L134","스크롤 L84, 가변 배치 L37, 접근성 L138, 상태 안내 L104"
+SettingsAccountTab,View,Metrix/Views/Settings/SettingsAccountTab.swift,21,iOS 화면 확인,,"작은 프레임 L96, 아이콘 L93, 색상 L95","스크롤 L82, 상태 안내 L243"
+CopyableLabeledContent,View,Metrix/Views/Settings/SettingsAccountTab.swift,329,정적 검사,,아이콘 L347,—
+ServerAliasField,View,Metrix/Views/Settings/SettingsAccountTab.swift,368,정적 검사,,아이콘 L384,—
+ServerAliasLabel,View,Metrix/Views/Settings/SettingsAccountTab.swift,390,정적 검사,,줄 제한 L394,—
+SignInAgainButton,View,Metrix/Views/Settings/SettingsAccountTab.swift,401,정적 검사,,—,상태 안내 L418
+SettingsAcknowledgementsTab,View,Metrix/Views/Settings/SettingsAcknowledgementsTab.swift,29,정적 검사,,—,"스크롤 L61, 탐색 L105"
+SettingsAppearanceTab,View,Metrix/Views/Settings/SettingsAppearanceTab.swift,20,iOS 화면 확인,문자 크기와 백분율을 위아래에 표시,—,스크롤 L34
+AppearanceOption,View,Metrix/Views/Settings/SettingsAppearanceTab.swift,167,iOS 화면 확인,,—,—
+AppearanceThumbnail,View,Metrix/Views/Settings/SettingsAppearanceTab.swift,202,정적 검사,,"작은 프레임 L295, 색상 L295",—
+BubbleStyleOption,View,Metrix/Views/Settings/SettingsAppearanceTab.swift,311,정적 검사,,—,—
+PlainBubblePreview,View,Metrix/Views/Settings/SettingsAppearanceTab.swift,349,정적 검사,,고정 폰트 L372,—
+GreyBubblePreview,View,Metrix/Views/Settings/SettingsAppearanceTab.swift,380,정적 검사,,—,—
+ColoredBubblePreview,View,Metrix/Views/Settings/SettingsAppearanceTab.swift,405,정적 검사,,—,—
+MiniOutgoingBubble,View,Metrix/Views/Settings/SettingsAppearanceTab.swift,434,정적 검사,,"고정 폰트 L442, 색상 L443",—
+MiniIncomingBubble,View,Metrix/Views/Settings/SettingsAppearanceTab.swift,452,정적 검사,,고정 폰트 L460,—
+ConversationGroundPreview,View,Metrix/Views/Settings/SettingsAppearanceTab.swift,526,정적 검사,,애니메이션 L574,접근성 L577
+SettingsBehaviorTab,View,Metrix/Views/Settings/SettingsBehaviorTab.swift,20,iOS 화면 확인,,—,스크롤 L31
+SettingsEncryptionTab,View,Metrix/Views/Settings/SettingsEncryptionTab.swift,25,정적 검사,,—,스크롤 L36
+RecoveryKeySheet,View,Metrix/Views/Settings/SettingsEncryptionTab.swift,186,정적 검사,"복구 키 표시 중 실수로 닫기 방지, 작은 화면 스크롤",—,가변 배치 L190
+EnterRecoveryKeySheet,View,Metrix/Views/Settings/SettingsEncryptionTab.swift,224,정적 검사,"복구 키 표시 중 실수로 닫기 방지, 작은 화면 스크롤",색상 L247,—
+SettingsLabsTab,View,Metrix/Views/Settings/SettingsLabsTab.swift,18,정적 검사,,—,스크롤 L22
+SettingsNotificationsTab,View,Metrix/Views/Settings/SettingsNotificationsTab.swift,125,정적 검사,,"줄 제한 L270, 색상 L169","스크롤 L131, 상태 안내 L135"
+KeywordsEditor,View,Metrix/Views/Settings/SettingsNotificationsTab.swift,353,정적 검사,,—,—
+KeywordTag,View,Metrix/Views/Settings/SettingsNotificationsTab.swift,394,정적 검사,"키워드 폭 제한과 제거 버튼의 대상 이름, 터치 영역","작은 프레임 L409, 아이콘 L404",접근성 L413
+FlowLayout,Layout,Metrix/Views/Settings/SettingsNotificationsTab.swift,428,정적 검사,"키워드 폭 제한과 제거 버튼의 대상 이름, 터치 영역",—,—
+NotificationPreviewSection,View,Metrix/Views/Settings/SettingsNotificationsTab.swift,512,정적 검사,,—,—
+LocalReminderSection,View,Metrix/Views/Settings/SettingsNotificationsTab.swift,548,정적 검사,,줄 제한 L558,—
+SettingsSessionsTab,View,Metrix/Views/Settings/SettingsSessionsTab.swift,62,정적 검사,iOS 왼쪽 스와이프 및 기기별 안내,—,"스크롤 L73, 상태 안내 L76"
+PasswordForSignOutSheet,View,Metrix/Views/Settings/SettingsSessionsTab.swift,223,정적 검사,,—,—
+DeviceRow,View,Metrix/Views/Settings/SettingsSessionsTab.swift,265,정적 검사,,"작은 프레임 L288, 아이콘 L285, 색상 L297",—
+SettingsView,View,Metrix/Views/Settings/SettingsView.swift,22,정적 검사,,"폭 L107, 작은 프레임 L55, 고정 폰트 L53, 아이콘 L52, 색상 L54","스크롤 L47, 상태 안내 L64, 탐색 L46"
+AvatarView,View,Metrix/Views/Shared/AvatarView.swift,26,정적 검사,,"아이콘 L84, 색상 L86",—
+InviteUserSection,View,Metrix/Views/Shared/InviteUserSection.swift,23,정적 검사,,"아이콘 L58, 색상 L59",—
+AddRoomToSpaceSheet,View,Metrix/Views/Sheets/AddRoomToSpaceSheet.swift,22,정적 검사,,—,"스크롤 L85, 상태 안내 L58, 탐색 L54"
+RoomPickerRow,View,Metrix/Views/Sheets/AddRoomToSpaceSheet.swift,113,정적 검사,,줄 제한 L124,—
+CreateEntitySheet,View,Metrix/Views/Sheets/CreateEntitySheet.swift,25,정적 검사,,—,"스크롤 L172, 탐색 L139"
+ForwardMessageSheet,View,Metrix/Views/Sheets/ForwardMessageSheet.swift,21,정적 검사,,줄 제한 L50,"스크롤 L43, 상태 안내 L64, 탐색 L42"
+InviteToSpaceSheet,View,Metrix/Views/Sheets/InviteToSpaceSheet.swift,23,정적 검사,,—,"스크롤 L31, 탐색 L30"
+JoinRoomSheet,View,Metrix/Views/Sheets/JoinRoomSheet.swift,24,정적 검사,,—,"스크롤 L78, 탐색 L45"
+LeaveSpaceSheet,View,Metrix/Views/Sheets/LeaveSpaceSheet.swift,22,정적 검사,,—,"스크롤 L47, 탐색 L46"
+LeaveSpaceChildRow,View,Metrix/Views/Sheets/LeaveSpaceSheet.swift,154,정적 검사,,"줄 제한 L169, 색상 L174",—
+NewMessageSheet,View,Metrix/Views/Sheets/NewMessageSheet.swift,24,정적 검사,,—,"스크롤 L55, 접근성 L76, 상태 안내 L119, 탐색 L54"
+UserResultRow,View,Metrix/Views/Sheets/NewMessageSheet.swift,192,정적 검사,,줄 제한 L202,접근성 L215
+ReportContentSheet,View,Metrix/Views/Sheets/ReportContentSheet.swift,30,정적 검사,,줄 제한 L79,"스크롤 L44, 상태 안내 L72, 탐색 L43"
+VerificationSheet,View,Metrix/Views/Sheets/VerificationSheet.swift,28,정적 검사,,"줄 제한 L289, 고정 폰트 L87, 아이콘 L86","스크롤 L35, 상태 안내 L136, 탐색 L34"
+SpaceChildRow,View,Metrix/Views/Space/SpaceChildRow.swift,20,정적 검사,,"줄 제한 L33, 아이콘 L82",—
+SpaceDetailView,View,Metrix/Views/Space/SpaceDetailView.swift,29,정적 검사,,"줄 제한 L223, 아이콘 L282, 유리 효과 L239","스크롤 L54, 상태 안내 L69"
+SpaceIconPicker,View,Metrix/Views/Space/SpaceIconPicker.swift,11,정적 검사,"밝은 색상의 전경 대비, 선택 영역 및 기호 설명 개선","작은 프레임 L47, 아이콘 L65","스크롤 L33, 접근성 L40, 탐색 L32"
+SpaceIcon,View,Metrix/Views/Space/SpaceIconPicker.swift,111,정적 검사,"밝은 색상의 전경 대비, 선택 영역 및 기호 설명 개선",아이콘 L123,가변 배치 L120
+SpaceInvitePreview,View,Metrix/Views/Space/SpaceInvitePreview.swift,19,정적 검사,,"줄 제한 L48, 아이콘 L32",—
+SpaceNotificationSection,View,Metrix/Views/Space/SpaceNotificationSection.swift,23,정적 검사,,—,상태 안내 L35
+NotificationModeButton,View,Metrix/Views/Space/SpaceNotificationSection.swift,87,정적 검사,,"작은 프레임 L98, 아이콘 L95",—
+SpaceRail,View,Metrix/Views/Space/SpaceRail.swift,23,정적 검사,,"작은 프레임 L94, 고정 폰트 L92, 아이콘 L91, 애니메이션 L109","스크롤 L60, 접근성 L100"
+SpaceRailButton,View,Metrix/Views/Space/SpaceRail.swift,230,정적 검사,,애니메이션 L247,접근성 L251
+SpaceRailDivider,View,Metrix/Views/Space/SpaceRail.swift,256,정적 검사,,작은 프레임 L260,—
+SpaceSettingsSheet,View,Metrix/Views/Space/SpaceSettingsSheet.swift,25,정적 검사,,줄 제한 L137,스크롤 L94
+ConversationGround,View,Metrix/Views/Timeline/ConversationGround.swift,25,정적 검사,,—,—
+PreviewTimeline,View,Metrix/Views/Timeline/PreviewTimeline.swift,23,정적 검사,,—,"스크롤 L34, 상태 안내 L61"
+ThreadPanel,View,Metrix/Views/Timeline/ThreadPanel.swift,21,정적 검사,,아이콘 L36,—
+TimelineBottomBar,View,Metrix/Views/Timeline/TimelineBottomBar.swift,22,정적 검사,,—,상태 안내 L149
+TimelineLazyVStackView,View,Metrix/Views/Timeline/TimelineLazyVStackView.swift,38,정적 검사,,"제스처 L192, 애니메이션 L185",스크롤 L147
+TimelineRowView,View,Metrix/Views/Timeline/TimelineRowView.swift,52,정적 검사,"미디어 목록 조회 객체 재사용, 셀마다 새 클로저 주입 방지","애니메이션 L128, 색상 L331","접근성 L77, 동작 줄이기 L77"
+MessageMenu,ViewModifier,Metrix/Views/Timeline/TimelineRowView.swift,545,정적 검사,,—,—
+BottomAnchoredTableView,NSTableView,Metrix/Views/Timeline/TimelineTableView.swift,72,정적 검사,,—,—
+TimelineTableViewController,NSViewController,Metrix/Views/Timeline/TimelineTableView.swift,199,정적 검사,,애니메이션 L835,—
+TimelineTableViewRepresentable,NSViewControllerRepresentable,Metrix/Views/Timeline/TimelineTableViewRepresentable.swift,22,정적 검사,,—,—
+TimelineView,View,Metrix/Views/Timeline/TimelineView.swift,33,정적 검사,"미디어 목록 조회 객체 재사용, 셀마다 새 클로저 주입 방지","작은 프레임 L902, 아이콘 L384, 제스처 L276, 애니메이션 L277, 유리 효과 L904","접근성 L89, 동작 줄이기 L89, 상태 안내 L553"
+TypingIndicatorRowView,View,Metrix/Views/Timeline/TypingIndicatorView.swift,30,정적 검사,,—,—
+BreathingColorBackground,View,Metrix/Views/Timeline/TypingIndicatorView.swift,86,정적 검사,,애니메이션 L95,—
+TypingBubble,View,Metrix/Views/Timeline/TypingIndicatorView.swift,115,정적 검사,,"작은 프레임 L134, 애니메이션 L121",—
+ShareView,View,MetrixShareExtension/ShareView.swift,41,정적 검사,"공유 대상 격자를 가변 열로 변경, 큰 글자에서는 한 열","폭 L65, 작은 프레임 L150","스크롤 L102, 가변 배치 L57, 상태 안내 L104, 탐색 L68"
+RoomGridItem,View,MetrixShareExtension/ShareView.swift,220,정적 검사,"공유 대상 격자를 가변 열로 변경, 큰 글자에서는 한 열","줄 제한 L234, 고정 폰트 L255, 색상 L256",가변 배치 L221
+HandedOverView,View,MetrixShareExtension/ShareView.swift,274,정적 검사,,—,상태 안내 L279
+ShareViewController,NSViewController,MetrixShareExtension/ShareViewController.swift,26,정적 검사,,—,—
+AppLockCover,View,iOS/Metrix/AppLock.swift,104,정적 검사,,아이콘 L109,—
+AppLockSettingsSection,View,iOS/Metrix/AppLock.swift,128,정적 검사,,—,—
+CallMenu,View,iOS/Metrix/CallControls.swift,24,정적 검사,,—,상태 안내 L47
+ConversationHeader,ViewModifier,iOS/Metrix/ConversationHeader.swift,26,정적 검사,,"줄 제한 L47, 아이콘 L48, 유리 효과 L58","접근성 L60, 탐색 L63"
+MainView,View,iOS/Metrix/MainView.swift,25,iOS 화면 확인,,—,"가변 배치 L31, 상태 안내 L323, 탐색 L40"
+AccountAvatar,View,iOS/Metrix/MainView.swift,484,정적 검사,,—,접근성 L492
+SpaceDrawer,ViewModifier,iOS/Metrix/MainView.swift,504,정적 검사,,"작은 프레임 L632, 줄 제한 L576, 아이콘 L584, 제스처 L529, 애니메이션 L558, 유리 효과 L538","스크롤 L570, 가변 배치 L522, 접근성 L506, 동작 줄이기 L506"
+SpaceEdgePan,UIGestureRecognizerRepresentable,iOS/Metrix/MainView.swift,649,정적 검사,,—,—
+AnimatedImageView,UIViewRepresentable,iOS/Metrix/Platform/AnimatedImageView.swift,25,정적 검사,,—,—
+ComposeTextView,UIViewRepresentable,iOS/Metrix/Platform/ComposeTextView.swift,29,정적 검사,,—,—
+ComposeInputTextView,UITextView,iOS/Metrix/Platform/ComposeTextView.swift,333,정적 검사,,—,—
+EmojiCaptureField,UIViewRepresentable,iOS/Metrix/Platform/EmojiCaptureField.swift,21,정적 검사,,—,—
+EmojiTextField,UITextField,iOS/Metrix/Platform/EmojiCaptureField.swift,62,정적 검사,,—,—
+ViewerChrome,View,iOS/Metrix/Platform/MediaViewer.swift,74,정적 검사,확대 이미지의 파일 이름·발신자 등 문맥을 접근성 설명으로 전달,색상 L89,탐색 L80
+ShareButton,View,iOS/Metrix/Platform/MediaViewer.swift,105,정적 검사,,—,—
+ZoomingImage,UIViewRepresentable,iOS/Metrix/Platform/MediaViewer.swift,134,정적 검사,확대 이미지의 파일 이름·발신자 등 문맥을 접근성 설명으로 전달,—,접근성 L151
+PDFViewer,UIViewRepresentable,iOS/Metrix/Platform/MediaViewer.swift,197,정적 검사,,—,—
+VideoViewer,View,iOS/Metrix/Platform/MediaViewer.swift,223,정적 검사,,—,—
+MessageTextView,UIViewRepresentable,iOS/Metrix/Platform/MessageTextView.swift,29,정적 검사,,—,—
+MessageTextContent,UITextView,iOS/Metrix/Platform/MessageTextView.swift,243,정적 검사,,—,—
+RightSwipeGesture,UIGestureRecognizerRepresentable,iOS/Metrix/Platform/RightSwipeGesture.swift,25,정적 검사,,—,—
+TimelineTableViewController,UIViewController,iOS/Metrix/Platform/TimelineTableView.swift,49,정적 검사,,—,—
+TimelineTableViewRepresentable,UIViewControllerRepresentable,iOS/Metrix/Platform/TimelineTableView.swift,386,정적 검사,,—,—
+SwipeableTimelineRow,View,iOS/Metrix/Platform/TimelineTableView.swift,458,정적 검사,,"줄 제한 L475, 애니메이션 L494",—
+RoomInfoSheet,View,iOS/Metrix/RoomInfoSheet.swift,20,정적 검사,,"줄 제한 L163, 아이콘 L211","스크롤 L98, 상태 안내 L89, 탐색 L60"
+RoomListColumn,View,iOS/Metrix/RoomListColumn.swift,20,iOS 화면 확인,,—,—
+SettingsSheet,View,iOS/Metrix/SettingsSheet.swift,20,iOS 화면 확인,계정 이름 두 줄 허용,줄 제한 L65,"스크롤 L28, 탐색 L27"
+SettingsRowLabel,View,iOS/Metrix/SettingsSheet.swift,96,iOS 화면 확인,,"작은 프레임 L108, 고정 폰트 L106, 아이콘 L105, 색상 L107",—
+ShareViewController,UIViewController,iOS/MetrixShare/ShareViewController.swift,25,정적 검사,,—,—
+RelayErrorAlert,ViewModifier,Packages/RelayInterface/Sources/RelayInterface/Models/ErrorReporter.swift,93,정적 검사,,—,상태 안내 L97

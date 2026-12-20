@@ -14,70 +14,14 @@
 
 import SwiftUI
 
-/// A view modifier that briefly bounces a message bubble larger when the timeline
-/// scrolls to focus on it (e.g. via a pinned-message tap, reply navigation, or
-/// deep link). The bubble scales up twice in quick succession, then settles back
-/// to its natural size — drawing the user's eye without lingering.
-struct MessageHighlightModifier: ViewModifier {
-    /// Whether this message is the current scroll-to target.
-    let isHighlighted: Bool
-
-    /// Called when the highlight animation finishes, so the parent can clear its state.
-    var onComplete: (() -> Void)?
-
-    @State private var scale: CGFloat = 1
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(scale)
-            .onChange(of: isHighlighted) {
-                if isHighlighted {
-                    runBounce()
-                } else {
-                    scale = 1
-                }
-            }
-    }
-
-    private func runBounce() {
-        // With Reduce Motion on, the highlight colour alone marks the message.
-        if reduceMotion {
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(0.6))
-                onComplete?()
-            }
-            return
-        }
-        // First bounce: scale up
-        withAnimation(.spring(duration: 0.15, bounce: 0.3)) {
-            scale = 1.06
-        }
-        Task { @MainActor in
-            // Return to normal
-            try? await Task.sleep(for: .seconds(0.15))
-            withAnimation(.spring(duration: 0.12, bounce: 0.2)) {
-                scale = 1
-            }
-            // Second bounce: smaller and quicker
-            try? await Task.sleep(for: .seconds(0.15))
-            withAnimation(.spring(duration: 0.12, bounce: 0.25)) {
-                scale = 1.035
-            }
-            // Settle back
-            try? await Task.sleep(for: .seconds(0.15))
-            withAnimation(.spring(duration: 0.2, bounce: 0.15)) {
-                scale = 1
-            }
-            try? await Task.sleep(for: .seconds(0.2))
-            onComplete?()
-        }
-    }
-}
-
 extension View {
-    /// Applies a transient pulse highlight when `isHighlighted` becomes `true`.
-    func messageHighlight(_ isHighlighted: Bool, onComplete: (() -> Void)? = nil) -> some View {
-        modifier(MessageHighlightModifier(isHighlighted: isHighlighted, onComplete: onComplete))
+    /// Show the result in place without moving text or changing the row height.
+    func messageHighlight(_ active: Bool) -> some View {
+        background {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.tint.opacity(active ? 0.18 : 0))
+                .animation(.easeOut(duration: active ? 0.12 : 0.32), value: active)
+                .allowsHitTesting(false)
+        }
     }
 }

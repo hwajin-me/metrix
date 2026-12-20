@@ -1,0 +1,324 @@
+import XCTest
+@MainActor final class Flow: XCTestCase {
+    let app = XCUIApplication(bundleIdentifier: "us.myong.metrix")
+    func capture(_ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+    func start(_ args: [String] = []) {
+        continueAfterFailure = false
+        app.launchArguments = args + ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 40))
+    }
+    func testColdStart() {
+        start()
+        _ = app.buttons.firstMatch.waitForExistence(timeout: 15)
+        capture("cold")
+        XCTAssertTrue(app.buttons.count > 0)
+    }
+}
+extension Flow {
+    func element(_ label: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", label)).firstMatch
+    }
+    func hit(_ node: XCUIElement, _ title: String) {
+        guard node.waitForExistence(timeout: 12) else {
+            capture("missing-" + title)
+            XCTFail("missing " + title)
+            return
+        }
+        node.tap()
+    }
+    func fixture() {
+        start(["-metrix-ui-fixture"])
+        XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 25))
+    }
+    func testSettings() {
+        fixture()
+        capture("list")
+        hit(element("Account and Spaces"),"account")
+        capture("spaces")
+        hit(app.buttons["Settings"],"settings")
+        let sign = app.buttons["account.signInAgain"]
+        XCTAssertTrue(sign.waitForExistence(timeout: 10))
+        capture("settings")
+        hit(sign,"signin")
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 5))
+        capture("confirm")
+        hit(app.alerts.buttons["Cancel"],"cancel")
+        XCTAssertTrue(sign.exists)
+    }
+    func testTypingWhileLoading() {
+        start(["-metrix-ui-fixture", "-metrix-stream-fixture"])
+        hit(element("서울 디자인 회의"), "openStream")
+        let input = app.textViews.firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        capture("streamOpen")
+        hit(input, "draft")
+        input.typeText("Draft 12345")
+        XCTAssertEqual(input.value as? String, "Draft 12345")
+        capture("streamDraft")
+        hit(app.buttons["Send"], "send")
+        input.typeText("Keep this draft")
+        XCTAssertEqual(input.value as? String, "Keep this draft")
+        capture("streamSent")
+        app.swipeDown(velocity: .slow)
+        let latest = app.buttons["Scroll to Latest Messages"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 6))
+        capture("streamHistory")
+        let viewport = input.frame.minY
+        Thread.sleep(forTimeInterval: 1.1)
+        capture("streamSettled")
+        let centerY = (viewport + 150) / 2
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.30, dy: centerY / app.frame.height))
+            .press(forDuration: 0.85)
+        let reply = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Reply'")).firstMatch
+        capture("streamMenu")
+        XCTAssertTrue(reply.waitForExistence(timeout: 5))
+        hit(reply, "reply")
+        capture("streamReply")
+        XCTAssertEqual(input.value as? String, "Keep this draft")
+        XCTAssertTrue(latest.exists)
+        let quote = app.staticTexts["compose.replyExcerpt"]
+        XCTAssertTrue(quote.waitForExistence(timeout: 5))
+        let original = quote.label
+        XCTAssertFalse(original.isEmpty)
+        hit(latest, "latest")
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 6))
+        XCTAssertEqual(input.value as? String, "Keep this draft")
+        XCTAssertEqual(quote.label, original)
+        capture("streamLatest")
+    }
+
+    func testPartialCopy() {
+        start(["-metrix-ui-fixture"])
+        hit(element("서울 디자인 회의"), "selectionRoom")
+        let input = app.textViews.firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.79)).press(forDuration: 0.85)
+        hit(element("Select"), "select")
+        let text = app.descendants(matching: .any).matching(identifier: "selection.text").firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 5))
+        capture("selectionOpen")
+        text.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 19, dy: 18)).doubleTap()
+        capture("selectionWord")
+        hit(app.buttons["selection.copy"], "copyWord")
+        XCTAssertTrue(text.waitForNonExistence(timeout: 4))
+        input.tap()
+        input.press(forDuration: 1.0)
+        hit(element("Paste"), "pasteWord")
+        XCTAssertEqual(input.value as? String, "Yeah")
+        capture("selectionPaste")
+    }
+
+    func testMenuPerformance() {
+        start(["-metrix-ui-fixture"])
+        hit(element("서울 디자인 회의"), "menuRoom")
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 8))
+        capture("beforeMenu")
+        let reply = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Reply'")).firstMatch
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        measure(metrics: [XCTCPUMetric(application: app), XCTMemoryMetric(application: app)], options: options) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.79)).press(forDuration: 0.85)
+            XCTAssertTrue(reply.waitForExistence(timeout: 4))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+            XCTAssertTrue(reply.waitForNonExistence(timeout: 3))
+        }
+        capture("afterMenu")
+    }
+
+    func testConversation() {
+        fixture()
+        hit(element("서울 디자인 회의"),"seoul")
+        XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 8))
+        capture("chat")
+        XCTAssertTrue(app.textViews.count > 0 || app.textFields.count > 0 || element("Message").exists)
+        app.swipeDown()
+        capture("chatScrolled")
+    }
+    func testSearch() {
+        fixture()
+        let search = app.searchFields.firstMatch
+        hit(search,"search")
+        search.typeText("Matrix")
+        let retry = app.buttons["Try Again"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertTrue(element("Matrix HQ").waitForExistence(timeout: 5))
+        capture("search")
+        hit(retry,"retry")
+        XCTAssertTrue(retry.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.alerts.count,0)
+        hit(app.buttons["Media"],"media")
+        capture("media")
+    }
+    func testNewMessage() {
+        fixture()
+        hit(element("New Message"),"new")
+        XCTAssertTrue(app.navigationBars["New Message"].waitForExistence(timeout: 10))
+        capture("new")
+        hit(app.buttons["Cancel"],"cancelNew")
+    }
+}
+extension Flow {
+    func testRoomInitials() {
+        fixture()
+        let search = app.searchFields.firstMatch
+        hit(search, "search")
+        search.typeText("ㅅㅇ")
+        hit(app.buttons["Rooms"], "rooms")
+        capture("initials")
+        XCTAssertFalse(element("Matrix HQ").exists)
+        let row = app.cells.containing(NSPredicate(format: "label CONTAINS %@", "서울 디자인 회의")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).tap()
+        // A wide iPad keeps its sidebar search field after opening a result.
+        if app.frame.width < 700 { XCTAssertTrue(search.waitForNonExistence(timeout: 8)) }
+        XCTAssertTrue(app.navigationBars["서울 디자인 회의"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 10) || element("Message").exists)
+        capture("opened")
+    }
+}
+
+extension Flow {
+    private func enterDemo() {
+        hit(app.buttons["demo.enter"], "enterDemo")
+        XCTAssertTrue(app.buttons["demo.exit"].waitForExistence(timeout: 12))
+        XCTAssertEqual(app.alerts.count, 0)
+    }
+
+    /// The demo is the app: the same list, conversation and search.
+    func testDemoSendAndReset() {
+        start()
+        capture("welcome")
+        enterDemo()
+        capture("demoList")
+        hit(element("Tokyo Café"), "cafe")
+        let input = app.textViews.firstMatch
+        hit(input, "input")
+        input.typeText("Local echo 608")
+        hit(app.buttons["Send"], "send")
+        XCTAssertTrue(element("Local echo 608").waitForExistence(timeout: 8))
+        capture("sent")
+        hit(app.navigationBars.buttons.firstMatch, "back")
+        hit(app.buttons["demo.exit"], "exit")
+        enterDemo()
+        XCTAssertFalse(element("Local echo 608").exists)
+        hit(app.buttons["demo.exit"], "exitAgain")
+        XCTAssertTrue(app.buttons["demo.enter"].waitForExistence(timeout: 8))
+    }
+
+    func testDemoIsGoneAfterRelaunch() {
+        start()
+        enterDemo()
+        app.terminate()
+        start()
+        XCTAssertTrue(app.buttons["demo.enter"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["demo.exit"].exists)
+    }
+
+}
+
+extension Flow {
+    func testSpaceSheet() {
+        fixture()
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.002, dy: 0.66))
+        start.press(forDuration: 0.06, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.66)))
+        XCTAssertFalse(app.navigationBars["Spaces"].exists)
+        hit(app.buttons["spaces.open"], "account")
+        XCTAssertTrue(app.navigationBars["Spaces"].waitForExistence(timeout: 8))
+        capture("nativeSpaces")
+        hit(app.buttons["spaces.close"], "close")
+        hit(app.buttons["spaces.open"], "reopen")
+        app.swipeUp()
+        capture("expandedSpaces")
+        hit(element("Engineering"), "engineering")
+        XCTAssertTrue(app.navigationBars["Engineering"].waitForExistence(timeout: 8))
+        hit(app.buttons["spaces.open"], "reopenSelected")
+        hit(element("All Messages"), "all")
+        XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 8))
+    }
+}
+extension Flow {
+    func testBubbleControls() {
+        fixture()
+        hit(element("Account and Spaces"), "account")
+        hit(app.buttons["Settings"], "settings")
+        hit(element("Appearance"), "appearance")
+        XCTAssertTrue(app.navigationBars["Appearance"].waitForExistence(timeout: 8))
+        app.swipeUp()
+        capture("appearance")
+        func pick(_ key: String, _ choice: String) {
+            let control = app.descendants(matching: .any).matching(identifier: "bubbles." + key).firstMatch
+            hit(control, key)
+            hit(app.buttons[choice], choice)
+        }
+        pick("style", "Glass")
+        pick("size", "Large")
+        pick("spacing", "Tight")
+        capture("glass")
+        app.terminate()
+        fixture()
+        hit(element("서울 디자인 회의"),"room")
+        XCTAssertTrue(app.navigationBars["서울 디자인 회의"].waitForExistence(timeout: 15))
+        capture("glassRoom")
+    }
+}
+
+extension Flow {
+    func testProfilePhotoSources() {
+        fixture()
+        hit(app.buttons["spaces.open"], "account")
+        hit(app.buttons["Settings"], "settings")
+        hit(app.buttons["settings.account"], "accountPage")
+        hit(app.buttons["account.avatar"], "avatarMenu")
+        XCTAssertTrue(app.buttons["Photo Library"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.buttons["Choose File"].exists)
+        capture("avatarSources")
+    }
+
+    func testSearchScopeSwitch() {
+        fixture()
+        let search = app.searchFields.firstMatch
+        hit(search, "search")
+        search.typeText("Matrix")
+        let retry = app.buttons["Try Again"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        hit(app.buttons["Rooms"], "rooms")
+        XCTAssertTrue(retry.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(element("Matrix HQ").waitForExistence(timeout: 6))
+        hit(app.buttons["Media"], "media")
+        XCTAssertTrue(element("Choose a room").waitForExistence(timeout: 6))
+        XCTAssertFalse(retry.exists)
+        capture("mediaScope")
+        hit(app.buttons["Messages"], "messages")
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.alerts.count, 0)
+    }
+}
+
+extension Flow {
+    func testMediaRoomPicker() {
+        fixture()
+        let search = app.searchFields.firstMatch
+        hit(search, "openSearch")
+        search.typeText("poster")
+        hit(app.buttons["Media"], "media")
+        hit(app.buttons["media.chooseRoom"], "chooseRoom")
+        let roomSearch = app.searchFields["Find a room"]
+        hit(roomSearch, "roomSearch")
+        roomSearch.typeText("ㅅㅇ")
+        let seoul = app.buttons["media.room.!seoul:example.org"]
+        XCTAssertTrue(seoul.waitForExistence(timeout: 8))
+        capture("roomPicker")
+        hit(seoul, "chooseSeoul")
+        XCTAssertTrue(roomSearch.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(search.value as? String, "poster")
+        XCTAssertTrue(element("서울 디자인 회의").exists)
+        capture("pickedRoom")
+    }
+}
+

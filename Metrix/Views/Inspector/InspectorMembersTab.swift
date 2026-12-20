@@ -198,13 +198,18 @@ struct InspectorMembersTab: View {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     displayedProfile = nil
                 }
-                Task { await viewModel.loadAllMembers() }
+                Task { await viewModel.loadAllMembers(service: matrixService) }
             }
         )
     }
 
     private var memberList: some View {
         Form {
+            #if os(macOS)
+                // In the column, not `searchable`: that puts the field in the
+                // window's toolbar, next to the one for conversations.
+                Section { searchField }
+            #endif
             if context == .space, canInvite {
                 Section("Invite to Space") { InviteUserSection(roomId: viewModel.roomId) }
             }
@@ -217,11 +222,28 @@ struct InspectorMembersTab: View {
             roleSection(
                 title: "Members", icon: "person", color: .secondary,
                 members: regularMembers, targetPowerLevel: 0)
-            if viewModel.isLoadingMembers { ProgressView() }
+            if viewModel.isLoadingMembers {
+                ProgressView("Loading members…")
+            } else if viewModel.memberLoadFailed {
+                Section {
+                    if viewModel.memberSessionExpired || errorReporter.needsSignIn {
+                        Text("Sign in again to load members.")
+                    } else {
+                        Text("Couldn’t load all members.").foregroundStyle(.secondary)
+                    }
+                    Button("Retry") { Task { await viewModel.loadAllMembers(service: matrixService) } }
+                }
+            } else if viewModel.allMembers.isEmpty {
+                ContentUnavailableView("No members", systemImage: "person.2")
+            } else if filteredMembers.isEmpty {
+                ContentUnavailableView.search(text: searchText)
+            }
         }
         .formStyle(.grouped)
-        .searchable(text: $searchText, prompt: "Filter members")
-        .task { await viewModel.loadAllMembers() }
+        #if os(iOS)
+            .searchable(text: $searchText, prompt: "Find a Member")
+        #endif
+        .task { await viewModel.loadAllMembers(service: matrixService) }
     }
 
     /// Consumes an externally-set ``selectedProfile`` by moving it into the
@@ -236,15 +258,20 @@ struct InspectorMembersTab: View {
     // MARK: - Search
 
     private var searchField: some View {
-        HStack {
+        HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(.tertiary)
-            TextField("Filter members", text: $searchText)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField("Find a Member", text: $searchText, prompt: Text("Find a Member"))
                 .textFieldStyle(.plain)
+                .labelsHidden()
+            if !searchText.isEmpty {
+                Button("Clear", systemImage: "xmark.circle.fill") { searchText = "" }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+            }
         }
-        .font(.callout)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
     }
 
     // MARK: - Role Sections
@@ -264,13 +291,6 @@ struct InspectorMembersTab: View {
         #else
             if !members.isEmpty || canEditRoles {
                 Section {
-                    roleSectionHeader(
-                        title: title,
-                        icon: icon,
-                        color: color,
-                        count: members.count
-                    )
-
                     if members.isEmpty {
                         dropPlaceholder(color: color)
                             .dropDestination(for: MemberDragItem.self) { items, _ in
@@ -284,40 +304,29 @@ struct InspectorMembersTab: View {
                             } isTargeted: { _ in
                             }
                     }
+                } header: {
+                    HStack {
+                        Label(title, systemImage: icon)
+                        Spacer()
+                        Text(members.count, format: .number)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         #endif
     }
 
-    private func roleSectionHeader(
-        title: String,
-        icon: String,
-        color: Color,
-        count: Int
-    ) -> some View {
-        HStack {
-            Label("\(title) (\(count))", systemImage: icon)
-                .font(.caption)
-                .foregroundStyle(color)
-            Spacer()
-        }
-        .padding(.horizontal)
-        .padding(.top, 12)
-        .padding(.bottom, 4)
-    }
-
     /// A placeholder drop target shown when a role section has no members.
     private func dropPlaceholder(color: Color) -> some View {
-        RoundedRectangle(cornerRadius: 8)
+        RoundedRectangle(cornerRadius: 14)
             .strokeBorder(color.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [6, 3]))
             .frame(height: 36)
             .overlay {
-                Text("Drop here")
+                Text("Drag someone here")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
             }
-            .padding(.horizontal)
-            .padding(.vertical, 4)
     }
 
     private func memberRows(_ members: [RoomMemberDetails]) -> some View {
@@ -330,9 +339,7 @@ struct InspectorMembersTab: View {
                 }
             } label: {
                 InspectorMemberRow(member: member)
-                    .padding(.horizontal)
-                    .padding(.vertical, 6)
-                    .contentShape(Rectangle())
+                    .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .contextMenu {
@@ -355,7 +362,7 @@ struct InspectorMembersTab: View {
                         .padding(.horizontal)
                         .padding(.vertical, 6)
                         .frame(width: 240)
-                        .background(.regularMaterial, in: .rect(cornerRadius: 8))
+                        .background(.regularMaterial, in: .rect(cornerRadius: 14))
                     } else {
                         EmptyView()
                     }
@@ -390,22 +397,6 @@ struct InspectorMembersTab: View {
             powerLevel: powerLevel
         )
         return true
-    }
-
-    // MARK: - Invite Section
-
-    private var inviteSection: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Invite to Space")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                InviteUserSection(roomId: viewModel.roomId)
-            }
-            .padding(.horizontal)
-            .padding(.vertical, 8)
-        }
     }
 }
 

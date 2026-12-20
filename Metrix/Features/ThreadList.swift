@@ -16,56 +16,35 @@ extension View {
 private struct ThreadListModifier: ViewModifier {
     let roomId: String
     let onOpen: ((String) -> Void)?
-
-    private enum Sheet: String, Identifiable {
-        case threads, media, widgets
-        var id: String { rawValue }
-    }
-
-    @State private var sheet: Sheet?
-    @State private var chosen: String?
+    @Environment(AppActions.self) private var appActions: AppActions?
 
     func body(content: Content) -> some View {
-        if let onOpen {
-            content
-                #if os(macOS)
-                // On iOS they are in the conversation's info.
-                .toolbar {
-                    ToolbarItem(placement: .primaryAction) {
-                        Menu("More", systemImage: "ellipsis") {
-                            Button("Threads", systemImage: "bubble.left.and.text.bubble.right") { sheet = .threads }
-                            Button("Photos and Videos", systemImage: "photo.on.rectangle.angled") { sheet = .media }
-                            Button("Widgets", systemImage: "square.grid.2x2") { sheet = .widgets }
-                        }
-                        .menuIndicator(.hidden)
-                        .help("Threads, photos and widgets")
+        #if os(macOS)
+        if onOpen != nil, let appActions {
+            content.toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu("More", systemImage: "ellipsis") {
+                        Button("Threads", systemImage: "bubble.left.and.text.bubble.right") { appActions.roomPanel = .threads }
+                        Button("Photos and Videos", systemImage: "photo.on.rectangle.angled") { appActions.roomPanel = .media }
+                        Button("Widgets", systemImage: "square.grid.2x2") { appActions.roomPanel = .widgets }
                     }
+                    .menuIndicator(.hidden)
+                    .help("Threads, photos and widgets")
                 }
-                #endif
-                .sheet(item: $sheet) {
-                    // The thread opens in a sheet of its own on iPhone, which
-                    // has to wait until this one has gone.
-                    if let chosen { onOpen(chosen) }
-                    chosen = nil
-                } content: { sheet in
-                    switch sheet {
-                    case .threads:
-                        ThreadListSheet(roomId: roomId) { rootEventId in
-                            chosen = rootEventId
-                            self.sheet = nil
-                        }
-                    case .media: MediaGallery(roomId: roomId)
-                    case .widgets: WidgetList(roomId: roomId)
-                    }
-                }
+            }
         } else {
             content
         }
+        #else
+        // On iOS they are in the conversation's info.
+        content
+        #endif
     }
 }
 
 struct ThreadListSheet: View {
     let roomId: String
+    var onClose: (() -> Void)?
     let onSelect: (String) -> Void
 
     @Environment(\.matrixService) private var matrixService
@@ -74,48 +53,63 @@ struct ThreadListSheet: View {
     @State private var failure: String?
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let failure {
-                    ContentUnavailableView("Threads could not be loaded", systemImage: "exclamationmark.triangle",
-                                           description: Text(failure))
-                } else if let threads, threads.isEmpty {
-                    ContentUnavailableView("No Threads", systemImage: "bubble.left.and.text.bubble.right")
-                } else if let threads {
-                    List(threads) { thread in
-                        Button { onSelect(thread.id) } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Started by \(thread.sender)")
-                                HStack {
-                                    Text("^[\(thread.replies) reply](inflect: true)")
-                                    Spacer()
-                                    Text(thread.latest, format: .relative(presentation: .named))
-                                }
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            }
-                            .contentShape(Rectangle())
-                        }
+        RoomPanelFrame(title: "Threads", onClose: onClose ?? { dismiss() }) {
+            EmptyView()
+        } content: {
+            if let failure {
+                ContentUnavailableView("Threads Could Not Be Loaded", systemImage: "exclamationmark.triangle",
+                                       description: Text(failure))
+            } else if let threads, threads.isEmpty {
+                ContentUnavailableView(
+                    "No Threads", systemImage: "bubble.left.and.text.bubble.right",
+                    description: Text("Reply in a thread to keep a side conversation together. It will be listed here.")
+                )
+            } else if let threads {
+                List(threads) { thread in
+                    Button { onSelect(thread.id) } label: { ThreadListRow(thread: thread) }
                         .buttonStyle(.plain)
-                    }
-                } else {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            }
-            .navigationTitle("Threads")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                .listStyle(.inset)
+                .scrollContentBackground(.hidden)
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .sheetFrame(width: 320, height: 360)
         .task {
             do {
-                guard let service = matrixService as? MatrixService else { throw RoomToolError.unavailable }
-                threads = try await service.threads(roomId: roomId)
+                threads = try await matrixService.roomThreads(roomId)
             } catch is CancellationError {
             } catch {
                 failure = error.readableDescription
             }
         }
+    }
+}
+
+private struct ThreadListRow: View {
+    let thread: ThreadRow
+
+    var body: some View {
+        HStack(spacing: 12) {
+            AvatarView(name: MatrixName.short(thread.sender), mxcURL: nil, size: 32)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(MatrixName.short(thread.sender))
+                    .font(.body.weight(.medium))
+                    .lineLimit(1)
+                Text("^[\(thread.replies) reply](inflect: true)")
+                    .font(.subheadline)
+                    .foregroundStyle(.tint)
+            }
+            Spacer(minLength: 8)
+            Text(thread.latest, format: .relative(presentation: .named))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+        .padding(.vertical, 6)
+        .contentShape(.rect)
     }
 }

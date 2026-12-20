@@ -36,6 +36,8 @@ struct SettingsBehaviorTab: View {
                 Toggle("Send Typing Notifications", isOn: $sendTypingNotifications)
             }
 
+            ReaderFilterSettings()
+
             Section {
                 Toggle("Always Load Newest Messages", isOn: $alwaysLoadNewest)
             } header: {
@@ -73,7 +75,6 @@ struct SettingsBehaviorTab: View {
                         Text(mode.label).tag(mode)
                     }
                 }
-                .radioGroupPickerStyle()
             } header: {
                 Text("Media")
                 Text("Hidden previews can always be revealed by clicking on the media.")
@@ -122,4 +123,54 @@ enum MediaPreviewMode: String, CaseIterable {
             .tabItem { Label("Behavior", systemImage: "gearshape") }
     }
     .frame(width: 480)
+}
+
+private struct ReaderFilterSettings: View {
+    @AppStorage(ReaderFilter.bridgeKey) private var hideBridges = true
+    @AppStorage(ReaderFilter.customKey) private var custom = ""
+    @State private var draft = ""
+
+    private var ids: [String] { ReaderFilter(custom: custom).hidden.sorted() }
+    private var candidate: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var valid: Bool {
+        let parts = candidate.dropFirst().split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        return candidate.hasPrefix("@") && !candidate.contains(where: \.isWhitespace)
+            && parts.count == 2 && !parts[0].isEmpty && !parts[1].isEmpty && !ids.contains(candidate)
+    }
+
+    var body: some View {
+        Section {
+            Toggle("Hide Bridge Bots", isOn: $hideBridges)
+                .accessibilityIdentifier("readers.hideBots")
+            ForEach(ids, id: \.self) { id in
+                HStack {
+                    Text(verbatim: id).lineLimit(2)
+                    Spacer()
+                    Button("Remove", systemImage: "minus.circle", role: .destructive) {
+                        custom = ids.filter { $0 != id }.joined(separator: "\n")
+                    }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+                }
+            }
+            HStack {
+                TextField("@bot:example.org", text: $draft)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .accessibilityIdentifier("readers.id")
+                Button("Hide") {
+                    guard valid else { return }
+                    custom = (ids + [candidate]).joined(separator: "\n")
+                    draft = ""
+                }
+                .buttonStyle(.borderless).disabled(!valid)
+                .accessibilityIdentifier("readers.add")
+            }
+        } header: {
+            Text("Read by")
+        } footer: {
+            Text("Hide imessagebot, kakaotalkbot and kakaobot from reader lists. Add other Matrix IDs to hide on this device. This only changes what you see, not which receipts you send.")
+        }
+    }
 }

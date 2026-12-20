@@ -34,10 +34,10 @@ struct MentionSuggestionView: View {
     private let maxVisible = 6
 
     /// Estimated height of a single row (vertical padding + avatar + subtitle).
-    private let rowHeight: CGFloat = 40
+    private let rowHeight: CGFloat = 44
 
     /// Vertical padding inside the scroll content VStack (top + bottom).
-    private let contentPadding: CGFloat = 8
+    private let contentPadding: CGFloat = 12
 
     @State private var scrollPosition = ScrollPosition()
 
@@ -61,7 +61,7 @@ struct MentionSuggestionView: View {
                         }
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(6)
             }
             .scrollPosition($scrollPosition)
             .frame(
@@ -76,14 +76,7 @@ struct MentionSuggestionView: View {
                     }
                 }
             }
-            .background(
-                .ultraThinMaterial, in: .rect(cornerRadius: 10)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-            )
-            .shadow(color: .black.opacity(0.15), radius: 12, y: -4)
+            .glassEffect(.regular, in: .rect(cornerRadius: 22))
             .transition(.opacity.combined(with: .move(edge: .bottom)))
         }
     }
@@ -103,19 +96,18 @@ private struct MentionRow: View {
                 AvatarView(
                     name: member.displayName ?? member.userId,
                     mxcURL: member.avatarURL,
-                    size: 24,
+                    size: 30,
                     colorID: member.userId
                 )
 
                 VStack(alignment: .leading, spacing: 0) {
                     Text(member.displayName ?? member.userId)
-                        .font(.callout)
-                        .bold()
+                        .fontWeight(.medium)
                         .lineLimit(1)
 
                     if member.displayName != nil {
                         Text(member.userId)
-                            .font(.caption2)
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -125,7 +117,7 @@ private struct MentionRow: View {
 
                 if member.role != .user {
                     Text(member.role.rawValue.capitalized)
-                        .font(.caption2)
+                        .font(.caption)
                         .bold()
                         .foregroundStyle(member.role == .administrator ? .orange : .blue)
                         .padding(.horizontal, 5)
@@ -138,8 +130,8 @@ private struct MentionRow: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
+            .frame(height: 44)
+            .contentShape(.rect)
         }
         .buttonStyle(MentionRowButtonStyle(isSelected: isSelected))
     }
@@ -151,19 +143,15 @@ private struct MentionRowButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(fillColor(isPressed: configuration.isPressed))
-                    .padding(.horizontal, 4)
-            )
+            .background(fillColor(isPressed: configuration.isPressed), in: .rect(cornerRadius: 16))
     }
 
     private func fillColor(isPressed: Bool) -> Color {
         if isPressed {
-            return Color.accentColor.opacity(0.15)
+            return Color.accentColor.opacity(0.3)
         }
         if isSelected {
-            return Color.accentColor.opacity(0.12)
+            return Color.accentColor.opacity(0.2)
         }
         return Color.clear
     }

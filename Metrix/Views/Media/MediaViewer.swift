@@ -64,7 +64,8 @@ enum MediaViewer {
             window.contentView = NSHostingView(rootView: MediaPagingViewer(neighbours: neighbours,
                 close: { [weak window] in window?.close() },
                 titleChanged: { [weak window] in window?.title = $0 },
-                installNavigation: { [weak window] in window?.navigate = $0 }))
+                installNavigation: { [weak window] in window?.navigate = $0 })
+                .windowTheme())
             let id = ObjectIdentifier(window)
             windows[id] = window
             window.onCloseCleanup = { windows[id] = nil }
@@ -76,7 +77,7 @@ enum MediaViewer {
         switch content {
         case .image(let data):
             guard let view = ZoomingImageView(data: data) else { return false }
-            window.contentView = view
+            window.setThemedContent(view)
             window.setContentSize(fitted(view.imageSize))
             window.layoutIfNeeded()
             view.fitToWindow()
@@ -87,7 +88,7 @@ enum MediaViewer {
             view.autoScales = true
             view.delegate = PDFLinkGate.shared
             view.displayMode = .singlePageContinuous
-            window.contentView = view
+            window.setThemedContent(view)
             window.setContentSize(fitted(NSSize(width: 760, height: 980)))
 
         case .video(let source):
@@ -137,6 +138,29 @@ final class ViewerWindow: NSWindow {
     override func swipe(with event: NSEvent) {
         if event.deltaX != 0 { navigate?(event.deltaX > 0 ? -1 : 1) }
         else { super.swipe(with: event) }
+    }
+
+    /// Shows a view on the window's own background, or on glass where the
+    /// app's windows are.
+    func setThemedContent(_ view: NSView) {
+        let defaults = UserDefaults.standard
+        switch defaults.string(forKey: "appearance.mode").flatMap(AppAppearance.init) {
+        case .light: appearance = NSAppearance(named: .aqua)
+        case .dark: appearance = NSAppearance(named: .darkAqua)
+        default: break
+        }
+        guard defaults.string(forKey: InterfaceStyle.key) == InterfaceStyle.glass.rawValue,
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency else {
+            contentView = view
+            return
+        }
+        (view as? PDFView)?.backgroundColor = .clear
+        isOpaque = false
+        backgroundColor = .clear
+        let glass = NSGlassEffectView()
+        glass.cornerRadius = 0
+        glass.contentView = view
+        contentView = glass
     }
 
     var retained: AnyObject?
@@ -192,8 +216,8 @@ private final class ZoomingImageView: NSScrollView {
         hasVerticalScroller = true
         hasHorizontalScroller = true
         autohidesScrollers = true
-        drawsBackground = true
-        backgroundColor = .windowBackgroundColor
+        // What the window is made of, solid or glass, is behind the image.
+        drawsBackground = false
     }
 
     required init?(coder: NSCoder) { nil }

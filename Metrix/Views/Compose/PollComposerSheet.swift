@@ -37,16 +37,23 @@ struct PollComposerSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        SheetStack(
+            title: "New Poll",
+            action: SheetAction(title: "Create", isDisabled: !canCreate, isBusy: isSending, perform: submit)
+        ) {
             Form {
                 Section("Question") {
                     TextField("Question", text: $question, prompt: Text("What do you want to ask?"), axis: .vertical)
+                        .labelsHidden()
+                        .multilineTextAlignment(.leading)
                         .lineLimit(1...3)
                 }
                 Section {
                     ForEach(answers.indices, id: \.self) { index in
                         HStack {
                             TextField("Answer \(index + 1)", text: $answers[index], prompt: Text("Answer \(index + 1)"))
+                                .labelsHidden()
+                                .multilineTextAlignment(.leading)
                                 .focused($focusedAnswer, equals: index)
                                 .onSubmit { addAnswerIfLast(after: index) }
                             if answers.count > 2 {
@@ -77,22 +84,8 @@ struct PollComposerSheet: View {
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("New Poll")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", role: .close) { dismiss() }.keyboardShortcut(.cancelAction)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Create", role: .confirm, action: submit)
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(!canCreate)
-                }
-            }
         }
-        .sheetFrame(width: 460, height: 480)
+        .sheetFrame(width: 460, height: 540)
     }
 
     private func addAnswerIfLast(after index: Int) {

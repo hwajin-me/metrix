@@ -51,9 +51,8 @@ struct AddRoomToSpaceSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
+        SheetStack(title: "Add Room to \(spaceName)", search: $searchText, searchPrompt: "Find a room") {
             Group {
-
                 if availableRooms.isEmpty {
                     ContentUnavailableView(
                         "No Rooms Available",
@@ -65,20 +64,8 @@ struct AddRoomToSpaceSheet: View {
                     roomList
                 }
             }
-            .navigationTitle("Add Room to \(spaceName)")
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .searchable(text: $searchText, prompt: "Search rooms…")
-            .toolbar { header }
         }
         .sheetFrame(width: 400, height: 480)
-    }
-
-    private var header: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            Button("Cancel", role: .close) { dismiss() }
-        }
     }
 
     private var roomList: some View {
@@ -89,6 +76,7 @@ struct AddRoomToSpaceSheet: View {
                 onAdd: { addRoom(room) }
             )
         }
+        .listStyle(.inset)
         .overlay { if filteredRooms.isEmpty { ContentUnavailableView.search(text: searchText) } }
     }
 
@@ -117,7 +105,7 @@ private struct RoomPickerRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            AvatarView(name: room.name, mxcURL: room.avatarURL, size: 32)
+            AvatarView(name: room.name, mxcURL: room.avatarURL, size: 32, symbol: room.avatarSymbol)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(room.name)
@@ -133,10 +121,10 @@ private struct RoomPickerRow: View {
 
             Spacer()
 
-            Button("Add", systemImage: "plus.circle", action: onAdd)
+            Button("Add", action: onAdd)
                 .buttonStyle(.bordered)
-                .tint(.accentColor)
-                .controlSize(.small)
+                .buttonBorderShape(.capsule)
+                .accessibilityLabel("Add \(room.name)")
                 .disabled(isAdding)
         }
         .padding(.vertical, 2)

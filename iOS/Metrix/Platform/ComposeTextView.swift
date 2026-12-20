@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import RelayInterface
 import SwiftUI
 import UIKit
 
@@ -37,6 +38,13 @@ struct ComposeTextView: UIViewRepresentable {
     var onMentionNavigateUp: (() -> Void)?
     var onMentionNavigateDown: (() -> Void)?
     var onMentionConfirm: (() -> Bool)?
+    @Environment(\.errorReporter) var errorReporter
+    var receivePaste: (([URL]) -> Void)?
+    func onMediaPaste(_ receive: @escaping ([URL]) -> Void) -> Self {
+        var copy = self
+        copy.receivePaste = receive
+        return copy
+    }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -54,6 +62,10 @@ struct ComposeTextView: UIViewRepresentable {
         textView.allowsEditingTextAttributes = false
         textView.delegate = context.coordinator
         textView.keyDelegate = context.coordinator
+        textView.receivePaste = receivePaste
+        textView.pasteFailed = { [errorReporter] in
+            errorReporter.report(.fileCopyFailed(filename: "Clipboard", reason: "Could not import the pasted attachment."))
+        }
         textView.placeholder = "Message"
         textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -74,6 +86,7 @@ struct ComposeTextView: UIViewRepresentable {
     func updateUIView(_ textView: ComposeInputTextView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        textView.receivePaste = receivePaste
         self.insertMentionHandler = { [weak coordinator] userId, displayName in
             coordinator?.insertMention(userId: userId, displayName: displayName)
         }
@@ -84,12 +97,10 @@ struct ComposeTextView: UIViewRepresentable {
             coordinator?.textView?.becomeFirstResponder()
         }
 
-        guard !coordinator.didPushTextChange else {
-            coordinator.didPushTextChange = false
-            return
-        }
-        // Only replace the content when it truly differs (e.g. cleared after send).
-        if coordinator.plainText(from: textView.textStorage) != text {
+        // Timeline diffs must not rebuild the attributed draft or interrupt
+        // marked Korean/Japanese text. A coalesced send still clears the field.
+        if coordinator.displayedText != text, textView.markedTextRange == nil || text.isEmpty {
+            coordinator.displayedText = text
             let font = Coordinator.composeFontForText(text)
             textView.attributedText = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: UIColor.label])
             textView.typingAttributes = [.font: font, .foregroundColor: UIColor.label]
@@ -103,7 +114,7 @@ struct ComposeTextView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate, ComposeInputKeyDelegate {
         var parent: ComposeTextView
         weak var textView: ComposeInputTextView?
-        var didPushTextChange = false
+        var displayedText = ""
         private var lastReportedHeight: CGFloat = 0
 
         init(parent: ComposeTextView) {
@@ -147,8 +158,8 @@ struct ComposeTextView: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             guard let textView = textView as? ComposeInputTextView else { return }
             let storage = textView.textStorage
-            didPushTextChange = true
             let newText = plainText(from: storage)
+            displayedText = newText
             parent.text = newText
 
             let font = Self.composeFontForText(newText)
@@ -319,6 +330,8 @@ protocol ComposeInputKeyDelegate: AnyObject {
 /// commands, image paste, and a height that grows to six lines.
 final class ComposeInputTextView: UITextView {
     weak var keyDelegate: ComposeInputKeyDelegate?
+    var receivePaste: (([URL]) -> Void)?
+    var pasteFailed: () -> Void = {}
 
     /// How many lines the field grows to before it scrolls: Signal's phone
     /// composer stops at about the same.
@@ -418,12 +431,16 @@ final class ComposeInputTextView: UITextView {
     /// An image or video on the pasteboard, with no text, becomes an
     /// attachment rather than nothing.
     override func paste(_ sender: Any?) {
-        if PasteHandler.stagePastedMedia() { return }
+        if receivePaste != nil, PasteHandler.stage(
+            UIPasteboard.general.itemProviders,
+            receive: { [weak self] urls in self?.receivePaste?(urls) },
+            failed: { [weak self] in self?.pasteFailed() }
+        ) { return }
         super.paste(sender)
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return true }
+        if action == #selector(paste(_:)), receivePaste != nil, PasteHandler.supports(UIPasteboard.general) { return true }
         return super.canPerformAction(action, withSender: sender)
     }
 }

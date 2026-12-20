@@ -52,29 +52,28 @@ struct RoomPreviewView: View {
     @State private var viewModel: (any RoomPreviewViewModelProtocol)?
 
     var body: some View {
-        previewContent
-            .safeAreaInset(edge: .top, spacing: 0) {
-                VStack(spacing: 0) {
-                    if showsHeader {
-                        previewHeader
-                    }
-                    if inviterName != nil {
-                        inviteBanner
-                        Divider()
-                    }
+        // Below the messages, not over them: the last one stays readable.
+        VStack(spacing: 0) {
+            previewContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            joinBar
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                if showsHeader {
+                    previewHeader
                 }
-                .background(.ultraThinMaterial)
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                joinBar
-                    .background(.clear)
-            }
-            .onAppear {
-                if viewModel == nil {
-                    viewModel = matrixService.makeRoomPreviewViewModel(roomId: room.roomId, via: room.via)
-                    Task { await viewModel?.loadPreview() }
+                if inviterName != nil {
+                    inviteBanner
                 }
             }
+        }
+        .onAppear {
+            if viewModel == nil {
+                viewModel = matrixService.makeRoomPreviewViewModel(roomId: room.roomId, via: room.via)
+                Task { await viewModel?.loadPreview() }
+            }
+        }
     }
 
     // MARK: - Header
@@ -84,9 +83,10 @@ struct RoomPreviewView: View {
             Button("Back", systemImage: "chevron.left") {
                 onClose()
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.tint)
-            .font(.callout)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .controlSize(.large)
 
             Spacer()
 
@@ -140,8 +140,12 @@ struct RoomPreviewView: View {
 
             Spacer()
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 10)
+        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .frame(maxWidth: 560)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
     }
 
     // MARK: - Content
@@ -150,12 +154,7 @@ struct RoomPreviewView: View {
     private var previewContent: some View {
         if let viewModel {
             if viewModel.isLoading {
-                VStack(spacing: 12) {
-                    ProgressView()
-                        .controlSize(.large)
-                    Text("Loading preview...")
-                        .foregroundStyle(.secondary)
-                }
+                ProgressView("Loading preview…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if viewModel.messages.isEmpty {
                 roomInfoPanel(viewModel)
@@ -215,13 +214,13 @@ struct RoomPreviewView: View {
                         .padding(.horizontal, 40)
                 }
 
-                Label("\(viewModel.memberCount) members", systemImage: "person.2")
+                Label("^[\(viewModel.memberCount) member](inflect: true)", systemImage: "person.2")
                     .font(.callout)
                     .foregroundStyle(.secondary)
 
-                Text("This room does not support timeline preview.\nJoin to see messages.")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                Text("Join to see the messages of this room.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.top, 8)
             }
@@ -234,25 +233,22 @@ struct RoomPreviewView: View {
     // MARK: - Join Bar
 
     private var joinBar: some View {
-        HStack {
-            if let onDecline {
-                Button("Decline", role: .destructive) {
-                    onDecline()
+        GlassEffectContainer(spacing: 12) {
+            HStack(spacing: 12) {
+                if let onDecline {
+                    Button("Decline", role: .destructive, action: onDecline)
+                        .buttonStyle(.glass)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-                .controlSize(.large)
-                .clipShape(Capsule())
+                Button(action: onJoin) {
+                    Text(inviterName != nil ? "Accept" : "Join").frame(minWidth: 80)
+                }
+                .buttonStyle(.glassProminent)
             }
-            Button(inviterName != nil ? "Accept": "Join") {
-                onJoin()
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .clipShape(Capsule())
+            .buttonBorderShape(.capsule)
+            .controlSize(.extraLarge)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, 16)
     }
 }
 

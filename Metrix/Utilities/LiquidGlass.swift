@@ -21,36 +21,21 @@ import SwiftUI
 
 /// The Liquid Glass backdrop, for a window whose background is clear.
 ///
-/// A vibrancy layer samples what sits behind the window, and a clear glass
-/// pane refracts it. Content drawn over this must leave it visible: an
-/// opaque fill anywhere hides the glass under it.
+/// Glass alone: a vibrancy view under it is drawn as a solid grey, and would be
+/// all there is to see through it. Content drawn over this must leave it
+/// visible: an opaque fill anywhere hides the glass under it.
 struct LiquidGlassBackdrop: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let container = NSView()
-        let backdrop = NSVisualEffectView()
-        backdrop.material = .underWindowBackground
-        backdrop.blendingMode = .behindWindow
-        backdrop.state = .active
+    func makeNSView(context: Context) -> NSGlassEffectView {
         let glass = NSGlassEffectView()
-        glass.style = .clear
+        glass.style = .regular
         // No rounding of its own: the window already clips its corners, and
         // a larger radius here would leave a see-through wedge at each corner.
         glass.cornerRadius = 0
         glass.contentView = NSView()
-        for layer in [backdrop, glass] {
-            layer.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(layer)
-            NSLayoutConstraint.activate([
-                layer.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                layer.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                layer.topAnchor.constraint(equalTo: container.topAnchor),
-                layer.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            ])
-        }
-        return container
+        return glass
     }
 
-    func updateNSView(_ view: NSView, context: Context) {}
+    func updateNSView(_ view: NSGlassEffectView, context: Context) {}
 }
 
 /// The window with the conversations, told apart from Settings, the activity
@@ -74,11 +59,11 @@ enum MainWindow {
 }
 
 /// Makes the hosting window see-through for Liquid Glass, and solid again
-/// for the other appearances.
+/// for the other appearances. The title bar has no ground of its own: its
+/// controls float over what scrolls beneath them.
 struct GlassWindowConfigurator: NSViewRepresentable {
     var usesGlass: Bool
-    /// For the pages before sign-in, which have no toolbar of their own.
-    var hidesTitleBar = false
+    var isMain: Bool
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
@@ -92,13 +77,19 @@ struct GlassWindowConfigurator: NSViewRepresentable {
 
     private func configure(_ window: NSWindow?) {
         guard let window else { return }
-        MainWindow.window = window
         window.isOpaque = !usesGlass
         window.backgroundColor = usesGlass ? .clear : .windowBackgroundColor
-        window.titleVisibility = hidesTitleBar ? .hidden : .visible
-        window.titlebarAppearsTransparent = hidesTitleBar
-        if hidesTitleBar {
-            window.styleMask.insert(.fullSizeContentView)
+        if window.isSheet {
+            // A sheet has a vibrancy view of its own under its content, which
+            // would be all there is to see through the glass.
+            for case let backing as NSVisualEffectView in window.contentView?.superview?.subviews ?? [] {
+                backing.isHidden = usesGlass
+            }
         }
+        guard isMain else { return }
+        MainWindow.window = window
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.styleMask.insert(.fullSizeContentView)
     }
 }

@@ -11,13 +11,121 @@ struct FailedSendTests {
         timeline.acceptsSends = accepted
         compose.send(
             using: timeline, matrixService: PreviewMatrixService(),
-            roomId: "!room:example.org", sendTypingNotifications: false
+            roomId: "!room:example.org"
         )
     }
 
     private func eventually(_ condition: () -> Bool) async -> Bool {
         for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
         return condition()
+    }
+
+    @Test func typingBurstStopsWhenClearedOrDisabled() {
+        let compose = ComposeViewModel()
+        var events: [Bool] = []
+        compose.setTypingSink { events.append($0) }
+        compose.text = "stored draft"
+        compose.userEditedText(compose.text)
+        #expect(events.isEmpty)
+        for i in 0..<200 { compose.userEditedText("작성 중 \(i)") }
+        #expect(events == [true])
+        compose.userEditedText("  ")
+        compose.userEditedText("テスト")
+        compose.setTypingSink(nil)
+        compose.userEditedText("private")
+        compose.stopTyping()
+        #expect(events == [true, false, true, false])
+    }
+
+    @Test func typingRenewsThenExpiresWithoutClearingDraft() async throws {
+        let compose = ComposeViewModel()
+        var events: [Bool] = []
+        compose.setTypingSink { events.append($0) }
+        compose.userEditedText("ㅇ")
+        try await Task.sleep(for: .milliseconds(1100))
+        compose.userEditedText("안녕")
+        #expect(events == [true, true])
+        try await Task.sleep(for: .milliseconds(2100))
+        #expect(compose.isUserTyping)
+        #expect(await eventually { !compose.isUserTyping })
+        #expect(events == [true, true, false])
+        #expect(compose.text == "안녕")
+        compose.userEditedText("안녕하세요")
+        compose.send(using: PreviewTimelineViewModel(), matrixService: PreviewMatrixService(), roomId: "!a:test")
+        #expect(events.suffix(2) == [true, false])
+    }
+
+    @Test func slowFirstSubmissionKeepsOrderWithoutBlockingInput() async {
+        let service = PreviewMatrixService()
+        let timeline = PreviewTimelineViewModel()
+        let compose = ComposeViewModel()
+        var delivered: [String] = []
+        var saved: [String] = []
+        timeline.submit = { text in
+            if text == "첫째" { try? await Task.sleep(for: .milliseconds(80)) }
+            delivered.append(text)
+            return true
+        }
+        service.draftSaver = { draft in
+            if draft.isEmpty { try? await Task.sleep(for: .milliseconds(120)) }
+            saved.append(draft)
+        }
+        for text in ["첫째", "第二", "third"] {
+            compose.userEditedText(text)
+            compose.send(using: timeline, matrixService: service, roomId: "!a:test")
+            #expect(compose.text.isEmpty)
+        }
+        compose.userEditedText("계속 작성 중")
+        compose.persistDraft(roomId: "!a:test", matrixService: service)
+        #expect(await eventually { delivered.count == 3 })
+        #expect(delivered == ["첫째", "第二", "third"])
+        #expect(await eventually { saved.count == 4 })
+        #expect(saved.last == "계속 작성 중")
+        #expect(compose.text == "계속 작성 중")
+    }
+
+    @Test func consecutiveFailuresPreserveOrderAndNewDraft() async {
+        let compose = ComposeViewModel()
+        let timeline = PreviewTimelineViewModel()
+        timeline.acceptsSends = false
+        let service = PreviewMatrixService()
+        for text in ["first", "second", "third"] {
+            compose.text = text
+            compose.send(using: timeline, matrixService: service, roomId: "!a:test")
+        }
+        compose.userEditedText("still typing")
+        #expect(await eventually { compose.text == "first\nsecond\nthird\nstill typing" })
+    }
+
+    @Test func lateDraftAfterTypingAndClearingIsIgnored() async {
+        let service = PreviewMatrixService()
+        let compose = ComposeViewModel()
+        service.draftLoader = {
+            compose.userEditedText("new")
+            compose.userEditedText("")
+            return "obsolete"
+        }
+        await compose.restoreDraftIfNeeded(roomId: "!a:test", matrixService: service)
+        #expect(compose.text.isEmpty)
+    }
+
+    @Test func signOutDropsQueuedSubmissions() async {
+        let service = PreviewMatrixService()
+        let timeline = PreviewTimelineViewModel()
+        let compose = ComposeViewModel()
+        var delivered: [String] = []
+        timeline.submit = { text in
+            delivered.append(text)
+            compose.discardAttachments()
+            return true
+        }
+        for text in ["first", "second"] {
+            compose.text = text
+            compose.send(using: timeline, matrixService: service, roomId: "!a:test")
+        }
+        #expect(await eventually { !delivered.isEmpty })
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(delivered == ["first"])
     }
 
     @Test func failedTextAndFilesComeBack() async throws {
