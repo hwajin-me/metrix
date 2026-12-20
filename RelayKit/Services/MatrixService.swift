@@ -104,6 +104,8 @@ public final class MatrixService: MatrixServiceProtocol {
         }
     }
     private var syncTask: Task<Void, Never>?
+    /// Which start ``syncTask`` is: an ended start clears only its own.
+    private var syncGeneration: UInt = 0
     @ObservationIgnored private var timelineViewModels: [String: TimelineViewModel] = [:]
 
     /// The account's default notification level for direct chats, as the
@@ -184,10 +186,10 @@ public final class MatrixService: MatrixServiceProtocol {
 
     // MARK: - Session Restore
 
-    #if os(iOS)
     /// The restore under way, so a second caller waits for it instead of
-    /// building a second client: a reply typed into a notification can
-    /// restore the session while the window is doing the same.
+    /// building a second client: a reply typed into a notification, or a
+    /// second window, can restore the session while the first is doing so,
+    /// and two clients would rotate the same single-use refresh token.
     @ObservationIgnored private var restoreInFlight: Task<Void, Never>?
 
     public func restoreSession() async {
@@ -200,11 +202,6 @@ public final class MatrixService: MatrixServiceProtocol {
         await restore.value
         restoreInFlight = nil
     }
-    #else
-    public func restoreSession() async {
-        await performRestoreSession()
-    }
-    #endif
 
     private func performRestoreSession() async {
         // Under a test run, never touch the developer's real session. The test
@@ -538,6 +535,8 @@ public final class MatrixService: MatrixServiceProtocol {
         syncTask = nil
         verificationObservationTask?.cancel()
         verificationObservationTask = nil
+        verificationWakeUp?.resume(false)
+        verificationWakeUp = nil
         verificationStateTask?.cancel()
         verificationStateTask = nil
 
@@ -572,8 +571,16 @@ public final class MatrixService: MatrixServiceProtocol {
             syncManager.retryNow()
             return
         }
-        guard syncManager.syncState == .idle else { return }
-        syncTask = Task { await performSync() }
+        // One start at a time: the state turns from idle only once the start
+        // is well under way, and two calls in one moment would both pass.
+        guard syncManager.syncState == .idle, syncTask == nil else { return }
+        syncGeneration &+= 1
+        let generation = syncGeneration
+        syncTask = Task { [weak self] in
+            await self?.performSync()
+            guard let self, syncGeneration == generation else { return }
+            syncTask = nil
+        }
     }
 
     private func performSync() async {
@@ -617,8 +624,11 @@ public final class MatrixService: MatrixServiceProtocol {
                 // events.
                 var activeRoomIds: [String] = []
                 for (roomId, vm) in self.timelineViewModels where !vm.isSuspended {
+                    // Dropped from the cache during an earlier resume: left alone.
+                    guard self.timelineViewModels[roomId] === vm else { continue }
                     vm.suspend()
                     await vm.resume()
+                    guard self.timelineViewModels[roomId] === vm else { continue }
                     activeRoomIds.append(roomId)
                 }
 
@@ -689,6 +699,14 @@ public final class MatrixService: MatrixServiceProtocol {
                 category: .sync, severity: .error, source: "MatrixService",
                 summary: "Sync failed", detail: error.localizedDescription
             )
+            // Not left half started: said, and tried again in a moment from
+            // the start, as the list would otherwise stay empty for good.
+            errorReporter.report(.syncFailed(error.localizedDescription))
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, currentClient === client else { return }
+            await syncManager.stop()
+            syncTask = nil
+            startSyncIfNeeded()
         }
     }
 
@@ -698,6 +716,11 @@ public final class MatrixService: MatrixServiceProtocol {
     /// incoming requests as `pendingVerificationRequest` — the active view model
     /// handles them directly.
     private var isVerificationFlowActive = false
+    /// Which sheet's flow ``isVerificationFlowActive`` is about.
+    private var verificationFlowToken: UUID?
+    /// Wakes the verification observer, so stopping it does not leave it
+    /// waiting with the old session's controller.
+    private var verificationWakeUp: OneShotContinuation<Bool>?
 
     /// Observes the verification controller's flow state for incoming verification requests.
     ///
@@ -706,19 +729,23 @@ public final class MatrixService: MatrixServiceProtocol {
     /// ``SessionVerificationViewModel`` handles flow state transitions directly.
     private func observeVerificationController() {
         verificationObservationTask?.cancel()
+        verificationWakeUp?.resume(false)
+        verificationWakeUp = nil
         verificationObservationTask = Task { [weak self] in
-            guard let self, let controller = verificationController else { return }
+            guard let controller = self?.verificationController else { return }
             while !Task.isCancelled {
-                let flowState = await withCheckedContinuation { continuation in
+                let changed: Bool = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                    let once = OneShotContinuation(continuation)
+                    // The body runs at once, on the caller's actor.
+                    MainActor.assumeIsolated { self?.verificationWakeUp = once }
                     withObservationTracking {
                         _ = controller.flowState
                     } onChange: {
-                        Task { @MainActor in
-                            continuation.resume(returning: controller.flowState)
-                        }
+                        once.resume(true)
                     }
                 }
-                guard !Task.isCancelled else { return }
+                guard changed, !Task.isCancelled, let self else { return }
+                let flowState = controller.flowState
                 if case .receivedRequest(let details) = flowState, !isVerificationFlowActive {
                     _activityLog.log(
                         category: .auth, severity: .info, source: "MatrixService",
@@ -2119,6 +2146,8 @@ public final class MatrixService: MatrixServiceProtocol {
             controller.resetFlowState()
         }
         isVerificationFlowActive = true
+        let token = UUID()
+        verificationFlowToken = token
         let viewModel = SessionVerificationViewModel(
             controller: controller, service: self,
             errorReporter: errorReporter, activityLog: _activityLog,
@@ -2130,7 +2159,9 @@ public final class MatrixService: MatrixServiceProtocol {
             while viewModel != nil {
                 try? await Task.sleep(for: .milliseconds(500))
             }
-            self?.isVerificationFlowActive = false
+            // Not if a later sheet has opened its own flow meanwhile.
+            guard let self, verificationFlowToken == token else { return }
+            isVerificationFlowActive = false
         }
         return viewModel
     }

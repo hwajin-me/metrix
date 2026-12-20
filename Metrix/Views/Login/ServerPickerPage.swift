@@ -75,7 +75,9 @@ struct ServerPickerPage: View {
                 where error.code == .canceledLogin {
                 return
             } catch {
+                // Said once: the state may hold the same failure.
                 errorReporter.report(.loginFailed(error.readableDescription))
+                return
             }
             if case .error(let msg) = matrixService.authState {
                 errorReporter.report(.loginFailed(msg))
@@ -176,7 +178,7 @@ private struct ProviderIcon: View {
             .font(.body)
             .foregroundStyle(.tint)
             .frame(width: 34, height: 34)
-            .background(.tint.opacity(0.14), in: .rect(cornerRadius: 9, style: .continuous))
+            .background(.tint.opacity(0.14), in: .rect(cornerRadius: Radius.small, style: .continuous))
             .accessibilityHidden(true)
     }
 }

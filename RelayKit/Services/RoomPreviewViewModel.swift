@@ -58,6 +58,7 @@ final class RoomPreviewViewModel: RoomPreviewViewModelProtocol, TimelineViewMode
     private let errorReporter: ErrorReporter
     private var timelineItems: [TimelineItem] = []
     @ObservationIgnored private var timelineHandle: TaskHandle?
+    @ObservationIgnored private var previewTimeline: Timeline?
     private var observationTask: Task<Void, Never>?
 
     /// Creates a room preview view model.
@@ -158,8 +159,9 @@ final class RoomPreviewViewModel: RoomPreviewViewModelProtocol, TimelineViewMode
                 }
             }
 
+            self.previewTimeline = timeline
             // Paginate to load some initial messages.
-            _ = try await timeline.paginateBackwards(numEvents: 30)
+            hasReachedStart = try await timeline.paginateBackwards(numEvents: 30)
         } catch {
             logger.warning("Could not load preview timeline for \(self.roomId): \(error)")
             // Non-fatal: we still show the room metadata.
@@ -224,7 +226,17 @@ final class RoomPreviewViewModel: RoomPreviewViewModelProtocol, TimelineViewMode
 
     public func loadThreadTimeline(rootEventId: String) async {}
 
-    func loadMoreHistory() async {}
+    /// Earlier messages of a room whose history anyone may read.
+    func loadMoreHistory() async {
+        guard let previewTimeline, !isLoadingMore, !hasReachedStart else { return }
+        isLoadingMore = true
+        defer { isLoadingMore = false }
+        do {
+            hasReachedStart = try await previewTimeline.paginateBackwards(numEvents: 30)
+        } catch {
+            logger.warning("Could not load earlier preview messages for \(self.roomId): \(error)")
+        }
+    }
     func loadMoreFuture() async {}
     func focusOnEvent(eventId: String) async {}
     func returnToLive() async {}

@@ -80,16 +80,25 @@ struct InspectorMembersTab: View {
         }
     }
 
-    private var administrators: [RoomMemberDetails] {
-        filteredMembers.filter { $0.role == .administrator }
+    /// The members found, by role, in one pass: a room of thousands is
+    /// filtered once per keystroke, not once per section.
+    private struct Groups {
+        var administrators: [RoomMemberDetails] = []
+        var moderators: [RoomMemberDetails] = []
+        var regular: [RoomMemberDetails] = []
+        var isEmpty: Bool { administrators.isEmpty && moderators.isEmpty && regular.isEmpty }
     }
 
-    private var moderators: [RoomMemberDetails] {
-        filteredMembers.filter { $0.role == .moderator }
-    }
-
-    private var regularMembers: [RoomMemberDetails] {
-        filteredMembers.filter { $0.role == .user }
+    private var groups: Groups {
+        var groups = Groups()
+        for member in filteredMembers {
+            switch member.role {
+            case .administrator: groups.administrators.append(member)
+            case .moderator: groups.moderators.append(member)
+            default: groups.regular.append(member)
+            }
+        }
+        return groups
     }
 
     private var canEditRoles: Bool {
@@ -149,10 +158,15 @@ struct InspectorMembersTab: View {
         ) { change in
             Button(change.powerLevel >= 100 ? "Make Administrator" : "Change Role") {
                 Task {
-                    try? await viewModel.setMemberPowerLevel(
-                        userId: change.userId,
-                        powerLevel: change.powerLevel
-                    )
+                    do {
+                        try await viewModel.setMemberPowerLevel(
+                            userId: change.userId,
+                            powerLevel: change.powerLevel
+                        )
+                    } catch {
+                        // Said, not swallowed: the role would otherwise stay as it was without a word.
+                        errorReporter.report(.roleChangeFailed(error.readableDescription))
+                    }
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -213,15 +227,16 @@ struct InspectorMembersTab: View {
             if context == .space, canInvite {
                 Section("Invite to Space") { InviteUserSection(roomId: viewModel.roomId) }
             }
+            let groups = groups
             roleSection(
                 title: "Administrators", icon: "crown", color: .orange,
-                members: administrators, targetPowerLevel: 100)
+                members: groups.administrators, targetPowerLevel: 100)
             roleSection(
                 title: "Moderators", icon: "shield.fill", color: .blue,
-                members: moderators, targetPowerLevel: 50)
+                members: groups.moderators, targetPowerLevel: 50)
             roleSection(
                 title: "Members", icon: "person", color: .secondary,
-                members: regularMembers, targetPowerLevel: 0)
+                members: groups.regular, targetPowerLevel: 0)
             if viewModel.isLoadingMembers {
                 ProgressView("Loading members…")
             } else if viewModel.memberLoadFailed {
@@ -235,7 +250,7 @@ struct InspectorMembersTab: View {
                 }
             } else if viewModel.allMembers.isEmpty {
                 ContentUnavailableView("No members", systemImage: "person.2")
-            } else if filteredMembers.isEmpty {
+            } else if groups.isEmpty {
                 ContentUnavailableView.search(text: searchText)
             }
         }
@@ -319,7 +334,7 @@ struct InspectorMembersTab: View {
 
     /// A placeholder drop target shown when a role section has no members.
     private func dropPlaceholder(color: Color) -> some View {
-        RoundedRectangle(cornerRadius: 14)
+        RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
             .strokeBorder(color.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [6, 3]))
             .frame(height: 36)
             .overlay {
@@ -362,7 +377,7 @@ struct InspectorMembersTab: View {
                         .padding(.horizontal)
                         .padding(.vertical, 6)
                         .frame(width: 240)
-                        .background(.regularMaterial, in: .rect(cornerRadius: 14))
+                        .background(.regularMaterial, in: .rect(cornerRadius: Radius.medium, style: .continuous))
                     } else {
                         EmptyView()
                     }

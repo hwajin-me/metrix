@@ -68,6 +68,14 @@ final class SpaceListManager {
     func start(client: ClientProxy) async {
         generation &+= 1
         let current = generation
+        // A start again (a rebuilt sync) replaces the last one's listeners
+        // rather than running beside them.
+        spacesTask?.cancel()
+        filtersTask?.cancel()
+        spacesTask = nil
+        filtersTask = nil
+        spacesHandle = nil
+        filtersHandle = nil
         let service = await client.spaceService()
         guard current == generation else { return }
         spaceService = service

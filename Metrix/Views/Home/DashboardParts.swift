@@ -59,7 +59,7 @@ struct DashboardTile: View {
         .padding(12)
         .frame(minWidth: 124, maxWidth: .infinity)
         .groupedCard()
-        .contentShape(.rect(cornerRadius: 16))
+        .contentShape(.rect(cornerRadius: Radius.large, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }
@@ -119,7 +119,7 @@ struct DashboardRowStyle: ButtonStyle {
             .background(
                 configuration.isPressed ? AnyShapeStyle(.fill.secondary)
                     : isHovered ? AnyShapeStyle(.fill.tertiary) : AnyShapeStyle(.clear),
-                in: .rect(cornerRadius: 12, style: .continuous)
+                in: .rect(cornerRadius: Radius.medium, style: .continuous)
             )
             .onHover { isHovered = $0 }
     }

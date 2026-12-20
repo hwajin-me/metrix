@@ -33,10 +33,15 @@ public struct PendingShare: Codable, Sendable, Identifiable {
     /// The time the share was created.
     public let timestamp: Date
 
-    public init(id: UUID = UUID(), roomId: String, filenames: [String], timestamp: Date = .now) {
+    /// A shared web link or words, put in the compose bar. Nil in records
+    /// written before text could be shared.
+    public let text: String?
+
+    public init(id: UUID = UUID(), roomId: String, filenames: [String], timestamp: Date = .now, text: String? = nil) {
         self.id = id
         self.roomId = roomId
         self.filenames = filenames
         self.timestamp = timestamp
+        self.text = text
     }
 }

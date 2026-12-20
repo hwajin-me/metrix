@@ -1272,16 +1272,23 @@ final class CallViewModel: CallViewModelProtocol {
             return
         }
         let index = localKeyIndex
+        let call = hangUps
 
         Task { [weak self] in
             guard let self else { return }
             let targets = bridge.callTargets()
             let targetDevices = Self.deviceSet(targets)
             let previousDevices = await MainActor.run { Self.deviceSet(self.callMembers) }
+            // Everyone else left: forgotten, so one coming back from the same
+            // device is a newcomer and gets the key again.
+            if targetDevices.isEmpty {
+                await MainActor.run { if self.hangUps == call { self.callMembers = [:] } }
+                return
+            }
             // Heartbeat / unchanged-member case: no new device, nothing to do.
             // Compared per device, not per user: someone joining from a second
             // device needs the key as much as a newcomer.
-            if targetDevices.isEmpty || targetDevices == previousDevices { return }
+            if targetDevices == previousDevices { return }
 
             let targetList = targets.keys.sorted().joined(separator: ", ")
             do {
@@ -1291,7 +1298,8 @@ final class CallViewModel: CallViewModelProtocol {
                     toMembers: targets
                 )
                 await MainActor.run {
-                    self.callMembers = targets
+                    // Not into the next call, after a hang-up meanwhile.
+                    if self.hangUps == call { self.callMembers = targets }
                     self.activityLog?.log(
                         category: .call, severity: .debug, source: "CallViewModel",
                         summary: "Redistributed E2EE key on m.call.member change",
@@ -1436,7 +1444,11 @@ final class CallViewModel: CallViewModelProtocol {
                     }
                 case .disconnected:
                     if viewModel.state == .connected {
+                        // Lost, not hung up: the same clean-up as a hang-up,
+                        // or the heartbeat would keep this device in the call
+                        // for the others, holding the old key.
                         viewModel.state = .disconnected
+                        Task { await viewModel.disconnect() }
                     }
                     viewModel.activityLog?.log(
                         category: .call, severity: .warning, source: "CallViewModel",

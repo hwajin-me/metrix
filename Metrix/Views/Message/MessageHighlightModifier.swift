@@ -18,7 +18,7 @@ extension View {
     /// Show the result in place without moving text or changing the row height.
     func messageHighlight(_ active: Bool) -> some View {
         background {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
                 .fill(.tint.opacity(active ? 0.18 : 0))
                 .animation(.easeOut(duration: active ? 0.12 : 0.32), value: active)
                 .allowsHitTesting(false)

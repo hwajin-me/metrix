@@ -76,7 +76,7 @@ struct MentionSuggestionView: View {
                     }
                 }
             }
-            .glassEffect(.regular, in: .rect(cornerRadius: 22))
+            .glassEffect(.regular, in: .rect(cornerRadius: Radius.extraLarge, style: .continuous))
             .transition(.opacity.combined(with: .move(edge: .bottom)))
         }
     }
@@ -143,7 +143,7 @@ private struct MentionRowButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(fillColor(isPressed: configuration.isPressed), in: .rect(cornerRadius: 16))
+            .background(fillColor(isPressed: configuration.isPressed), in: .rect(cornerRadius: Radius.large, style: .continuous))
     }
 
     private func fillColor(isPressed: Bool) -> Color {

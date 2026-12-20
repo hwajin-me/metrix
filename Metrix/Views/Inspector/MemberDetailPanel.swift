@@ -72,6 +72,7 @@ struct MemberDetailPanel: View {
     var onModerationAction: (() -> Void)?
 
     @Environment(\.matrixService) private var matrixService
+    @Environment(\.errorReporter) private var errorReporter
     @State private var isIgnored = false
     @State private var isPerformingAction = false
     @State private var confirmationAction: ModerationAction?
@@ -196,12 +197,13 @@ struct MemberDetailPanel: View {
             "Change Role",
             isPresented: $showRoleChangeDialog
         ) {
-            Button("Administrator (100)") { changeRole(to: 100) }
+            // Marked like the members list's own: an administrator cannot be demoted by you again.
+            Button("Administrator (100)", role: .destructive) { changeRole(to: 100) }
             Button("Moderator (50)") { changeRole(to: 50) }
             Button("Member (0)") { changeRole(to: 0) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Change role for \(name)")
+            Text("Change role for \(name). Making someone an administrator cannot be undone: they get the same power as you.")
         }
     }
 
@@ -377,7 +379,7 @@ struct MemberDetailPanel: View {
                 mxcURL: mxcURL, mediaSourceJSON: nil
             )
         else { return }
-        MediaViewer.show(.image(data), title: profile.displayName ?? profile.userId)
+        await MediaViewer.showImage(data, title: profile.displayName ?? profile.userId)
     }
 
     // MARK: - Action Handling
@@ -386,7 +388,11 @@ struct MemberDetailPanel: View {
         isPerformingAction = true
         Task {
             defer { isPerformingAction = false }
-            try? await onRoleChange?(powerLevel)
+            do {
+                try await onRoleChange?(powerLevel)
+            } catch {
+                errorReporter.report(.roleChangeFailed(error.readableDescription))
+            }
         }
     }
 

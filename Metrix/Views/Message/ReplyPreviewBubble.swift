@@ -84,6 +84,6 @@ struct ReplyPreviewBubble: View {
             }
         }
         .frame(width: Self.thumbnailSize, height: Self.thumbnailSize)
-        .clipShape(.rect(cornerRadius: 8, style: .continuous))
+        .clipShape(.rect(cornerRadius: Radius.small, style: .continuous))
     }
 }

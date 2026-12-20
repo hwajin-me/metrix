@@ -226,7 +226,7 @@ extension View {
         textFieldStyle(.plain)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(.fill.tertiary, in: .rect(cornerRadius: 18))
+            .background(.fill.tertiary, in: .rect(cornerRadius: Radius.large, style: .continuous))
     }
 }
 

@@ -385,14 +385,16 @@ struct MetrixMacApp: App {
         let fileURLs = share.filenames.compactMap { PendingShareStore.fileURL(for: $0) }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
 
+        let draft = composeDraftStore.draft(for: share.roomId)
+        if let text = share.text { draft.appendShared(text) }
+
         guard !fileURLs.isEmpty else {
-            logger.warning("No valid files found for pending share \(idString)")
+            if share.text == nil { logger.warning("No valid files found for pending share \(idString)") }
             PendingShareStore.remove(id: shareId)
             return
         }
 
         // Stage attachments in the compose bar for the target room.
-        let draft = composeDraftStore.draft(for: share.roomId)
         let staged = draft.stageAttachments(fileURLs, errorReporter: matrixService.errorReporter)
         // The copies are removed after send by TimelineViewModel.sendAttachment.
         PendingShareStore.finish(share, staged: staged)

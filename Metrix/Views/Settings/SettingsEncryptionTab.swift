@@ -211,7 +211,7 @@ private struct RecoveryKeySheet: View {
                         .textSelection(.enabled)
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.fill.tertiary, in: .rect(cornerRadius: 18))
+                        .background(.fill.tertiary, in: .rect(cornerRadius: Radius.large, style: .continuous))
                 }
                 .padding(24)
             }

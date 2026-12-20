@@ -278,7 +278,7 @@ private struct PinnedTile: View {
             if style == .one { card } else { stack }
         }
         .padding(.vertical, 6)
-        .background(isSelected ? Color.accentColor.opacity(0.2) : .clear, in: .rect(cornerRadius: 14))
+        .background(isSelected ? Color.accentColor.opacity(0.2) : .clear, in: .rect(cornerRadius: Radius.medium, style: .continuous))
         .opacity(room.successorRoomId != nil ? 0.5 : 1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
@@ -296,7 +296,7 @@ private struct PinnedTile: View {
                             .lineLimit(2)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(.regularMaterial, in: .rect(cornerRadius: 14))
+                            .background(.regularMaterial, in: .rect(cornerRadius: Radius.medium, style: .continuous))
                             .frame(maxWidth: avatarSize + 8)
                             .offset(y: -4)
                     }

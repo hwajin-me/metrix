@@ -112,7 +112,7 @@ struct SettingsRowLabel: View {
                 .font(.system(size: 15))
                 .foregroundStyle(.white)
                 .frame(width: 29, height: 29)
-                .background(color.gradient, in: .rect(cornerRadius: 7, style: .continuous))
+                .background(color.gradient, in: .rect(cornerRadius: Radius.small, style: .continuous))
         }
     }
 }

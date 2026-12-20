@@ -109,7 +109,7 @@ struct PinnedMessagesView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .contentShape(.rect(cornerRadius: 12))
+        .contentShape(.rect(cornerRadius: Radius.medium, style: .continuous))
 
         if let onSelectMessage {
             Button {
@@ -159,7 +159,7 @@ struct HoverRowStyle: ButtonStyle {
             .background(
                 configuration.isPressed ? AnyShapeStyle(.fill.secondary)
                     : isHovered ? AnyShapeStyle(.fill.tertiary) : AnyShapeStyle(.clear),
-                in: .rect(cornerRadius: 12)
+                in: .rect(cornerRadius: Radius.medium, style: .continuous)
             )
             .onHover { isHovered = $0 }
     }

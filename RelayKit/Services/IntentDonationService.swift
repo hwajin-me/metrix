@@ -36,6 +36,7 @@ final class IntentDonationService {
     /// Donations still being handed to macOS. ``removeAllDonations()`` waits
     /// for them: one finishing after the deletion would bring its room back.
     private var inFlight: [UUID: Task<Void, Never>] = [:]
+    private var isWithdrawing = false
 
     /// Whether conversations are suggested to macOS at all.
     private(set) var isEnabled = true
@@ -129,6 +130,10 @@ final class IntentDonationService {
     /// share sheet, by name, until the app deletes them. Debug and release
     /// builds share a bundle identifier, and therefore their donations.
     func removeAllDonations() async {
+        // Nothing new is handed over while the old ones go: a message synced
+        // during sign-out would otherwise leave its room in the share sheet.
+        isWithdrawing = true
+        defer { isWithdrawing = false }
         lastIncomingDonation = [:]
         let pending = inFlight.values
         inFlight = [:]
@@ -146,6 +151,7 @@ final class IntentDonationService {
 
     /// Hands an interaction to macOS, tracking it until it lands.
     private func hand(_ interaction: INInteraction, roomID: String) {
+        guard !isWithdrawing else { return }
         let id = UUID()
         let direction = interaction.direction == .outgoing ? "outgoing" : "incoming"
         inFlight[id] = Task { [weak self] in

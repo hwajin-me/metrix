@@ -150,7 +150,7 @@ struct WidgetList: View {
                     Image(systemName: "macwindow")
                         .foregroundStyle(.tint)
                         .frame(width: 32, height: 32)
-                        .background(.fill.tertiary, in: .rect(cornerRadius: 8, style: .continuous))
+                        .background(.fill.tertiary, in: .rect(cornerRadius: Radius.small, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(widget.name)
                             .font(.body.weight(.medium))

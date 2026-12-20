@@ -30,7 +30,7 @@ extension MatrixServiceProtocol {
     }
 
     func waitForRoom(_ id: String, seconds: Int) async {
-        for _ in 0..<(seconds * 10) where knownRoom(id) == nil && !Task.isCancelled {
+        for _ in 0..<max(0, seconds * 10) where knownRoom(id) == nil && !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(100))
         }
     }

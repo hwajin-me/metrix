@@ -209,7 +209,7 @@ private struct QuickSwitchRow: View {
         }
         .padding(.horizontal, 12)
         .frame(height: Self.height)
-        .background(isHighlighted ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 18))
+        .background(isHighlighted ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), in: .rect(cornerRadius: Radius.large, style: .continuous))
         .foregroundStyle(isHighlighted ? .white : .primary)
     }
 }

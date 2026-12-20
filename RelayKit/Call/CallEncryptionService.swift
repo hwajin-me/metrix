@@ -221,8 +221,10 @@ struct CallEncryptionService {
     /// Generates a cryptographically random 16-byte key suitable for AES-128-GCM.
     static func generateKey() -> Data {
         var bytes = [UInt8](repeating: 0, count: 16)
-        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        precondition(status == errSecSuccess, "Failed to generate random key bytes")
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            // CryptoKit's generator instead of stopping the app.
+            return SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
+        }
         return Data(bytes)
     }
 

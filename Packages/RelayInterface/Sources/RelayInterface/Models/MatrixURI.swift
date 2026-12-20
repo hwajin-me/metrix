@@ -101,7 +101,7 @@ public enum MatrixURI: Equatable, Sendable {
         let scheme = url.scheme?.lowercased() ?? ""
         if Self.schemes.contains(scheme) {
             self.init(matrixSchemeURL: url)
-        } else if scheme == "https", url.host?.lowercased() == "matrix.to" {
+        } else if scheme == "https", ["matrix.to", "www.matrix.to"].contains(url.host?.lowercased() ?? "") {
             self.init(matrixToURL: url)
         } else {
             return nil
@@ -149,7 +149,10 @@ public enum MatrixURI: Equatable, Sendable {
         // "user" below, is the older spelling.
         var eventId: String?
         if segments.count >= 4, ["e", "event"].contains(segments[2]) {
-            eventId = "$" + Self.decode(segments[3])
+            // The event may come with its sigil already, percent-encoded.
+            let decoded = Self.decode(segments[3])
+            eventId = decoded.hasPrefix("$") ? decoded : "$" + decoded
+            guard decoded.count > (decoded.hasPrefix("$") ? 1 : 0) else { return nil }
         }
 
         switch entityType {
@@ -199,6 +202,9 @@ public enum MatrixURI: Equatable, Sendable {
         }
 
         let identifier = Self.decode(raw)
+        // More than a sigil, and a server name except for a room ID, as in a
+        // matrix: link: "#" or "@" alone names nobody.
+        guard identifier.count > 1, identifier.hasPrefix("!") || identifier.contains(":") else { return nil }
 
         if identifier.hasPrefix("@") {
             self = .user(id: identifier)

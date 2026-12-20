@@ -458,6 +458,14 @@ final class ComposeViewModel {
     /// released immediately. Already-temp files (e.g. from paste) are used directly.
     /// - Returns: The given URLs that could be staged.
     @discardableResult
+    /// Adds shared words or a link to what is being written, on a line of
+    /// their own when something is there already.
+    func appendShared(_ shared: String) {
+        let trimmed = shared.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !text.contains(trimmed) else { return }
+        text = text.isEmpty ? trimmed : text + "\n" + trimmed
+    }
+
     func stageAttachments(_ urls: [URL], errorReporter: ErrorReporter) -> [URL] {
         var copied: [URL] = []
         let tempDir = FileManager.default.temporaryDirectory

@@ -59,6 +59,12 @@ struct MessageReactionBadges: View {
         .accessibilityValue(reactions.map {
             $0.highlightedByCurrentUser ? String(localized: "\($0.key) \($0.count), selected") : "\($0.key) \($0.count)"
         }.joined(separator: ", "))
+        // Each reaction its own action, so VoiceOver need not open the menu.
+        .accessibilityActions {
+            ForEach(reactions) { reaction in
+                Button(String(localized: "React with \(reaction.key)")) { onToggle(reaction.key) }
+            }
+        }
         #else
         FlowLayout(spacing: 4) {
             ForEach(reactions) { reaction in
@@ -106,8 +112,8 @@ private struct ReactionChip: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovering = $0 }
-        .accessibilityLabel(reaction.key)
-        .accessibilityValue("\(reaction.count)")
+        .accessibilityLabel(String(localized: "\(reaction.key), \(reaction.count) reactions"))
+        .accessibilityHint(isOwn ? String(localized: "Removes your reaction") : String(localized: "Adds your reaction"))
         .accessibilityAddTraits(isOwn ? .isSelected : [])
         // Who reacted, on hover: the IDs' local parts, as the SDK gives no names here.
         .help(reaction.senderIDs.map { id in
@@ -141,7 +147,7 @@ private let sampleReactions: [TimelineMessage.ReactionGroup] = [
             .padding(.vertical, 7)
             .background(Color.accentColor)
             .foregroundStyle(.white)
-            .clipShape(.rect(cornerRadius: 17))
+            .clipShape(.rect(cornerRadius: Radius.large, style: .continuous))
             .overlay(alignment: .topLeading) {
                 MessageReactionBadges(
                     reactions: sampleReactions,
@@ -160,7 +166,7 @@ private let sampleReactions: [TimelineMessage.ReactionGroup] = [
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(Color(PlatformColor.unemphasizedSelection))
-            .clipShape(.rect(cornerRadius: 17))
+            .clipShape(.rect(cornerRadius: Radius.large, style: .continuous))
             .overlay(alignment: .bottomLeading) {
                 MessageReactionBadges(
                     reactions: sampleReactions,
@@ -178,7 +184,7 @@ private let sampleReactions: [TimelineMessage.ReactionGroup] = [
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(Color(PlatformColor.unemphasizedSelection))
-            .clipShape(.rect(cornerRadius: 17))
+            .clipShape(.rect(cornerRadius: Radius.large, style: .continuous))
             .overlay(alignment: .bottomLeading) {
                 MessageReactionBadges(
                     reactions: [

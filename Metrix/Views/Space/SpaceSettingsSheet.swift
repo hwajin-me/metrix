@@ -167,7 +167,7 @@ struct SpaceSettingsSheet: View {
                 name: name,
                 mxcURL: initialDetails.avatarURL,
                 size: 64,
-                shape: AnyShape(.rect(cornerRadius: 18, style: .continuous)), symbol: "square.grid.2x2.fill"
+                shape: AnyShape(.rect(cornerRadius: Radius.large, style: .continuous)), symbol: "square.grid.2x2.fill"
             )
 
             Spacer()

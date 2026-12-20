@@ -62,7 +62,7 @@ struct MediaGallery: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 4)], spacing: 4) {
                         ForEach(messages) { GalleryTile(message: $0) }
                     }
-                    .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                    .clipShape(.rect(cornerRadius: Radius.medium, style: .continuous))
                     .padding(.horizontal, 12)
                 } else {
                     LazyVStack(alignment: .leading, spacing: 16) {
@@ -224,7 +224,7 @@ private struct GalleryTile: View {
                 errorReporter.report(.mediaPreviewFailed(filename: info.filename, reason: "The image could not be downloaded."))
                 return
             }
-            if !MediaViewer.show(.image(data), title: info.filename, neighbours: mediaNeighbours(message.id)) {
+            if await !MediaViewer.showImage(data, title: info.filename, neighbours: mediaNeighbours(message.id)) {
                 errorReporter.report(.mediaPreviewFailed(filename: info.filename, reason: "The image could not be displayed."))
             }
         }

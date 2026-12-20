@@ -172,7 +172,7 @@ struct InspectorGeneralTab: View {
         VStack(spacing: 12) {
             AvatarView(
                 name: details.name, mxcURL: details.avatarURL, size: 68,
-                shape: isSpace ? AnyShape(.rect(cornerRadius: 22, style: .continuous)) : AnyShape(.circle)
+                shape: isSpace ? AnyShape(.rect(cornerRadius: Radius.extraLarge, style: .continuous)) : AnyShape(.circle)
             )
             if isEditing {
                 if canEditAvatar {
@@ -504,7 +504,7 @@ private struct InspectorAboutSection: View {
                 if let alias = details.canonicalAlias {
                     InspectorInfoRow(label: "Address", value: alias, isCopyable: true)
                 }
-                ForEach(details.alternativeAliases, id: \.self) { alias in
+                ForEach(Array(Set(details.alternativeAliases).subtracting([details.canonicalAlias ?? ""])).sorted(), id: \.self) { alias in
                     InspectorInfoRow(label: "Other Address", value: alias, isCopyable: true)
                 }
             }
@@ -534,8 +534,10 @@ private struct InspectorAliasSection: View {
         if let canonical = canonicalAlias {
             result.append(canonical)
         }
-        result.append(contentsOf: altAliases)
-        return result
+        // A server may list the main address among the others too.
+        result.append(contentsOf: altAliases.filter { !result.contains($0) })
+        var seen = Set<String>()
+        return result.filter { seen.insert($0).inserted }
     }
 
     var body: some View {
@@ -802,8 +804,8 @@ struct InspectorActionLabel: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
-        .background(.fill.tertiary, in: .rect(cornerRadius: 12, style: .continuous))
-        .contentShape(.rect(cornerRadius: 12))
+        .background(.fill.tertiary, in: .rect(cornerRadius: Radius.medium, style: .continuous))
+        .contentShape(.rect(cornerRadius: Radius.medium, style: .continuous))
     }
 }
 

@@ -21,7 +21,7 @@ struct QrCodeImage: View {
                 .scaledToFit()
                 // The quiet zone, and white in dark mode too: scanners need both.
                 .padding(16)
-                .background(.white, in: .rect(cornerRadius: 16))
+                .background(.white, in: .rect(cornerRadius: Radius.large, style: .continuous))
                 .accessibilityElement()
                 .accessibilityLabel("QR code for your other device to scan")
         } else {
@@ -50,7 +50,7 @@ struct QrScanner: View {
                 ContentUnavailableView("Camera", systemImage: "video.slash", description: Text(failure))
             } else {
                 CameraPreview(session: camera.session)
-                    .clipShape(.rect(cornerRadius: 16))
+                    .clipShape(.rect(cornerRadius: Radius.large, style: .continuous))
                     .accessibilityLabel("Camera. Point it at the QR code on your other device.")
             }
         }

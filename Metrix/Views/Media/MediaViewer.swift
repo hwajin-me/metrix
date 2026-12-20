@@ -34,6 +34,8 @@ import RelayInterface
 enum MediaViewer {
     enum Content {
         case image(Data)
+        /// An image already decoded, by ``showImage(_:title:neighbours:)``.
+        case decodedImage(NSImage)
         case pdf(PDFDocument)
         case video(InMemoryAsset)
     }
@@ -44,6 +46,15 @@ enum MediaViewer {
 
     /// Open viewers, held until they close.
     private static var windows: [ObjectIdentifier: ViewerWindow] = [:]
+
+    /// Opens an image, decoded away from the main thread first. Returns
+    /// `false` when it cannot be displayed.
+    @discardableResult
+    static func showImage(_ data: Data, title: String, neighbours: MediaNeighbours? = nil) async -> Bool {
+        if neighbours != nil { return show(.image(data), title: title, neighbours: neighbours) }
+        guard let image = await ZoomingImageView.decode(data) else { return false }
+        return show(.decodedImage(image), title: title)
+    }
 
     /// Opens a viewer. Returns `false` when the content cannot be displayed.
     @discardableResult
@@ -76,7 +87,15 @@ enum MediaViewer {
 
         switch content {
         case .image(let data):
-            guard let view = ZoomingImageView(data: data) else { return false }
+            guard let image = ZoomingImageView.decodeNow(data) else { return false }
+            let view = ZoomingImageView(image: image)
+            window.setThemedContent(view)
+            window.setContentSize(fitted(view.imageSize))
+            window.layoutIfNeeded()
+            view.fitToWindow()
+
+        case .decodedImage(let image):
+            let view = ZoomingImageView(image: image)
             window.setThemedContent(view)
             window.setContentSize(fitted(view.imageSize))
             window.layoutIfNeeded()
@@ -190,17 +209,19 @@ private final class ZoomingImageView: NSScrollView {
     let imageSize: NSSize
     private let imageView: NSImageView
 
-    init?(data: Data) {
-        // Animate only what can be animated safely; decode everything else no
-        // larger than it can usefully be viewed.
-        let image: NSImage?
-        if ImageDecoding.isAnimated(data), ImageDecoding.canAnimate(data) {
-            image = NSImage(data: data)
-        } else {
-            image = ImageDecoding.thumbnail(from: data, maxPixelSize: MediaViewer.maximumImagePixels)
-        }
-        guard let image else { return nil }
+    /// Animates only what can be animated safely; decodes everything else no
+    /// larger than it can usefully be viewed, off the main thread.
+    static func decode(_ data: Data) async -> NSImage? {
+        if ImageDecoding.isAnimated(data), ImageDecoding.canAnimate(data) { return NSImage(data: data) }
+        return await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: MediaViewer.maximumImagePixels)
+    }
 
+    static func decodeNow(_ data: Data) -> NSImage? {
+        if ImageDecoding.isAnimated(data), ImageDecoding.canAnimate(data) { return NSImage(data: data) }
+        return ImageDecoding.thumbnail(from: data, maxPixelSize: MediaViewer.maximumImagePixels)
+    }
+
+    init(image: NSImage) {
         imageSize = image.size
         imageView = NSImageView(frame: NSRect(origin: .zero, size: image.size))
         imageView.image = image

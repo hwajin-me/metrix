@@ -32,7 +32,7 @@ struct SpaceChildRow: View {
                 HStack(spacing: 12) {
                     AvatarView(
                         name: MatrixName.short(child.name), mxcURL: child.avatarURL, size: 36,
-                        shape: isSpace ? AnyShape(.rect(cornerRadius: 10, style: .continuous)) : AnyShape(.circle),
+                        shape: isSpace ? AnyShape(.rect(cornerRadius: Radius.medium, style: .continuous)) : AnyShape(.circle),
                         symbol: isSpace ? "square.grid.2x2.fill" : "person.2.fill"
                     )
                     VStack(alignment: .leading, spacing: 2) {

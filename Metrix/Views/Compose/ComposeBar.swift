@@ -266,7 +266,7 @@ struct ComposeBar: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .glassEffect(in: .rect(cornerRadius: 20))
+        .glassEffect(in: .rect(cornerRadius: Radius.large, style: .continuous))
     }
 
     private var encodingStrip: some View {
@@ -302,7 +302,7 @@ struct ComposeBar: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .glassEffect(in: .rect(cornerRadius: 20))
+        .glassEffect(in: .rect(cornerRadius: Radius.large, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Encoding voice message")
         .accessibilityValue("\(Int(recorder.encodingProgress.isFinite ? recorder.encodingProgress * 100 : 0)) percent")
@@ -358,7 +358,7 @@ struct ComposeBar: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .glassEffect(in: .rect(cornerRadius: 20))
+        .glassEffect(in: .rect(cornerRadius: Radius.large, style: .continuous))
     }
 }
 

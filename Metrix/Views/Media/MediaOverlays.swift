@@ -41,6 +41,6 @@ extension View {
             .foregroundStyle(.white)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(.black.opacity(0.55), in: .rect(cornerRadius: 11))
+            .glassEffect(.clear.tint(.black.opacity(0.35)), in: .capsule)
     }
 }

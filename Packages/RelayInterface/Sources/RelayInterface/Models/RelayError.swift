@@ -130,6 +130,10 @@ public enum RelayError: LocalizedError, Sendable {
     /// Reporting a message or room to the homeserver's moderators failed.
     case reportFailed(String)
 
+    /// Changing a member's role or power level failed, as when the server
+    /// refuses one above the user's own.
+    case roleChangeFailed(String)
+
     // MARK: LocalizedError
 
     public var errorDescription: String? {
@@ -196,6 +200,8 @@ public enum RelayError: LocalizedError, Sendable {
             "Search Failed"
         case .reportFailed:
             "Could Not Send Report"
+        case .roleChangeFailed:
+            "Could Not Change Role"
         }
     }
 
@@ -258,6 +264,8 @@ public enum RelayError: LocalizedError, Sendable {
         case .searchFailed(let reason):
             ErrorText.readable(reason)
         case .reportFailed(let reason):
+            ErrorText.readable(reason)
+        case .roleChangeFailed(let reason):
             ErrorText.readable(reason)
         }
     }

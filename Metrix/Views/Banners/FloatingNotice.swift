@@ -10,7 +10,7 @@ extension View {
     func floatingNotice() -> some View {
         padding(12)
             .frame(maxWidth: .infinity)
-            .glassEffect(.regular, in: .rect(cornerRadius: 20))
+            .glassEffect(.regular, in: .rect(cornerRadius: Radius.large, style: .continuous))
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
     }

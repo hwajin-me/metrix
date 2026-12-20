@@ -44,6 +44,7 @@ final class StoreSuspension {
     private var holds = 0
     private var pausedClient: (any ClientProxyProtocol)?
     private var countdown: Task<Void, Never>?
+    private var resuming: Task<Void, Never>?
     /// The last pause or resume, so the next one waits for it.
     private var last: Task<Void, Never>?
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
@@ -88,6 +89,7 @@ final class StoreSuspension {
 
     private func enterBackground() {
         isBackground = true
+        resuming?.cancel()
         guard holds == 0 else { return }
         let task = beginBackgroundTask()
         countdown?.cancel()
@@ -104,12 +106,18 @@ final class StoreSuspension {
         isBackground = false
         countdown?.cancel()
         endBackgroundTask(backgroundTask)
-        Task {
+        // One loop at a time, however often the app comes to the front.
+        resuming?.cancel()
+        resuming = Task {
             await resume()
-            // Without its databases the client can do nothing, so keep at it.
-            while pausedClient != nil, !isBackground {
-                try? await Task.sleep(for: .seconds(1))
+            // Without its databases the client can do nothing, so keep at it,
+            // waiting longer each time up to half a minute.
+            var wait = 1.0
+            while !Task.isCancelled, pausedClient != nil, !isBackground {
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled else { return }
                 await resume()
+                wait = min(wait * 2, 30)
             }
         }
     }
@@ -130,7 +138,13 @@ final class StoreSuspension {
             guard self.isBackground, self.holds == 0, self.pausedClient == nil, let client = self.client() else { return }
             self.willPause()
             self.pausedClient = client
-            do { try await client.pause() } catch { self.pausedClient = nil }
+            do {
+                try await client.pause()
+            } catch {
+                // Still open: what was stopped for the pause starts again.
+                self.pausedClient = nil
+                self.didResume(!self.isBackground)
+            }
         }
     }
 

@@ -759,7 +759,9 @@ final class CallWidgetBridge: @unchecked Sendable {
             // message, and converting it to Int32 would trap.
             guard let base64Key = entry["key"] as? String,
                   let index = entry["index"] as? Int, (0...255).contains(index),
-                  let keyData = Data(base64Encoded: base64Key) else {
+                  let keyData = Data(base64Encoded: base64Key),
+                  // A media key is 16 to 32 bytes; anything else is not one.
+                  (16...32).contains(keyData.count) else {
                 continue
             }
             var setFailures: [String] = []

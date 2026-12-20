@@ -109,13 +109,13 @@ fileprivate func captionStrip(_ text: String) -> some View {
     .padding(.vertical, 8)
     .background(
         Color.black.opacity(0.85),
-        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+        in: RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
     )
     .overlay(
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
+        RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
             .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.5)
     )
-    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    .clipShape(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous))
     .frame(maxWidth: 540)
     .fixedSize(horizontal: false, vertical: true)
 }
@@ -391,7 +391,7 @@ struct CallView: View {
             }
         }
         .frame(width: 120, height: 90)
-        .clipShape(.rect(cornerRadius: 18, style: .continuous))
+        .clipShape(.rect(cornerRadius: Radius.large, style: .continuous))
         .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
     }
 

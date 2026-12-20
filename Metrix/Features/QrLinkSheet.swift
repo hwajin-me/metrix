@@ -96,7 +96,7 @@ struct QrLinkSheet: View {
             Text("Point the camera at the QR code on your other device.")
             QrScanner(onCode: scanned)
                 .frame(minHeight: 260)
-                .clipShape(.rect(cornerRadius: 20))
+                .clipShape(.rect(cornerRadius: Radius.large, style: .continuous))
             Button("Back to QR Options") { isScanning = false }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.capsule)

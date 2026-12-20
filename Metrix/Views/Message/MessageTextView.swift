@@ -342,7 +342,7 @@ private struct BubblePreview: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(isOutgoing ? .accentColor : Color(.systemGray).opacity(0.2))
-        .clipShape(.rect(cornerRadius: 17))
+        .clipShape(.rect(cornerRadius: Radius.large, style: .continuous))
     }
 }
 
@@ -362,7 +362,7 @@ private struct HTMLBubblePreview: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(isOutgoing ? .accentColor : Color(.systemGray).opacity(0.2))
-        .clipShape(.rect(cornerRadius: 17))
+        .clipShape(.rect(cornerRadius: Radius.large, style: .continuous))
     }
 }
 

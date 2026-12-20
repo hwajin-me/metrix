@@ -24,12 +24,24 @@ import UIKit
 enum MediaViewer {
     enum Content {
         case image(Data)
+        /// An image already decoded, by ``showImage(_:title:neighbours:)``.
+        case decodedImage(UIImage)
         case pdf(PDFDocument)
         case video(InMemoryAsset)
     }
 
     /// The longest side an image is decoded at for viewing.
     static let maximumImagePixels: CGFloat = 8_192
+
+    /// Presents an image, decoded away from the main thread first.
+    @discardableResult
+    static func showImage(_ data: Data, title: String, neighbours: MediaNeighbours? = nil) async -> Bool {
+        if neighbours != nil { return show(.image(data), title: title, neighbours: neighbours) }
+        guard let image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: maximumImagePixels) else {
+            return false
+        }
+        return show(.decodedImage(image), title: title)
+    }
 
     /// Presents a viewer. Returns `false` when the content cannot be displayed.
     @discardableResult
@@ -49,6 +61,8 @@ enum MediaViewer {
         switch content {
         case .image(let data):
             guard let image = ImageDecoding.thumbnail(from: data, maxPixelSize: maximumImagePixels) else { return false }
+            page = .image(image)
+        case .decodedImage(let image):
             page = .image(image)
         case .pdf(let document):
             page = .pdf(document)

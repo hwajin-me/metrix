@@ -74,7 +74,7 @@ struct SpaceIconPicker: View {
                                     .foregroundStyle(option == symbol ? AnyShapeStyle(SpaceIcon.foreground(color)) : AnyShapeStyle(.primary))
                                     .background(
                                         option == symbol ? AnyShapeStyle(color.gradient) : AnyShapeStyle(.fill.tertiary),
-                                        in: .rect(cornerRadius: 12, style: .continuous)
+                                        in: .rect(cornerRadius: Radius.medium, style: .continuous)
                                     )
                             }
                             .buttonStyle(.plain)

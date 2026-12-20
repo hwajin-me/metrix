@@ -202,12 +202,12 @@ struct LinkPreviewView: View {
         }
         .frame(idealWidth: Self.cardWidth, maxWidth: Self.cardWidth)
         .background(.fill.tertiary)
-        .clipShape(.rect(cornerRadius: 12))
+        .clipShape(.rect(cornerRadius: Radius.medium, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
+            RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
                 .strokeBorder(.quaternary, lineWidth: 0.5)
         )
-        .contentShape(.rect(cornerRadius: 12))
+        .contentShape(.rect(cornerRadius: Radius.medium, style: .continuous))
         .onTapGesture { PlatformActions.openWebPage(url) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isLink)

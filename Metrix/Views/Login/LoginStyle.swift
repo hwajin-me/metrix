@@ -55,10 +55,10 @@ extension View {
             .padding(.horizontal, 14)
             #if os(iOS)
             .padding(.vertical, 14)
-            .background(.background.secondary.opacity(0.8), in: .rect(cornerRadius: 14, style: .continuous))
+            .background(.background.secondary.opacity(0.8), in: .rect(cornerRadius: Radius.medium, style: .continuous))
             #else
             .padding(.vertical, 10)
-            .background(.fill.tertiary, in: .rect(cornerRadius: 12))
+            .background(.fill.tertiary, in: .rect(cornerRadius: Radius.medium, style: .continuous))
             #endif
     }
 

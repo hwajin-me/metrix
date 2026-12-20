@@ -113,7 +113,10 @@ struct MessageSelection: Identifiable {
         // UIKit and AppKit report UTF-16 offsets. Never split a composed
         // character, including a skin tone or a joined emoji sequence.
         guard range.length > 0, range.location != NSNotFound,
-              let bounds = Range(range, in: text),
+              NSMaxRange(range) <= (text as NSString).length else { return nil }
+        // A selection that ends inside a character takes the whole character.
+        let range = (text as NSString).rangeOfComposedCharacterSequences(for: range)
+        guard let bounds = Range(range, in: text),
               bounds.lowerBound.samePosition(in: text) != nil,
               bounds.upperBound.samePosition(in: text) != nil,
               NSRange(bounds, in: text) == range else { return nil }
@@ -134,7 +137,7 @@ struct MessageSelectionSheet: View {
         ) {
             SelectableMessageText(text: text, selection: $selectedRange)
                 .padding(8)
-                .background(.fill.quaternary, in: .rect(cornerRadius: 18))
+                .background(.fill.quaternary, in: .rect(cornerRadius: Radius.large, style: .continuous))
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
         }

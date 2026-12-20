@@ -142,7 +142,7 @@ struct RoomPreviewView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .glassEffect(.regular, in: .rect(cornerRadius: Radius.extraLarge, style: .continuous))
         .frame(maxWidth: 560)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)

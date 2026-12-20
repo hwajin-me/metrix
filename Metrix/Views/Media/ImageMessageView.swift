@@ -220,7 +220,7 @@ struct ImageMessageView: View {
             errorReporter.report(.mediaPreviewFailed(filename: mediaInfo.filename, reason: "The image could not be downloaded."))
             return
         }
-        if !MediaViewer.show(.image(data), title: mediaInfo.filename, neighbours: mediaNeighbours(message.id)) {
+        if await !MediaViewer.showImage(data, title: mediaInfo.filename, neighbours: mediaNeighbours(message.id)) {
             errorReporter.report(.mediaPreviewFailed(filename: mediaInfo.filename, reason: "The image could not be displayed."))
         }
     }
@@ -489,16 +489,28 @@ private struct MediaPageVideo: View {
         #endif
         player?.play()
     }
+    private func makeAndStart() {
+        if player == nil { player = AVPlayer(playerItem: AVPlayerItem(asset: source.asset)) }
+        start()
+    }
     var body: some View {
         VideoPlayer(player: player)
+            // A player only for the page on screen: pages beside it would
+            // each buffer their video while swiping.
             .onAppear {
-                player = AVPlayer(playerItem: AVPlayerItem(asset: source.asset))
-                if active { start() }
+                if active { makeAndStart() }
             }
             .onChange(of: active) { _, active in
-                if active { start() } else { player?.pause() }
+                if active { makeAndStart() } else { player?.pause() }
             }
-            .onDisappear { player?.pause(); player?.replaceCurrentItem(with: nil); player = nil }
+            .onDisappear {
+                player?.pause()
+                player?.replaceCurrentItem(with: nil)
+                player = nil
+                #if os(iOS)
+                AudioSession.end()
+                #endif
+            }
     }
 }
 

@@ -181,10 +181,10 @@ struct ComposeTextView: NSViewRepresentable {
         }
 
         // Only update if the plain text actually differs (e.g. cleared after send).
-        let currentPlain = context.coordinator.plainText(from: textView.textStorage!)
+        guard let storage = textView.textStorage else { return }
+        let currentPlain = context.coordinator.plainText(from: storage)
         if currentPlain != text {
             let font = Coordinator.composeFontForText(text)
-            let storage = textView.textStorage!
             storage.beginEditing()
             storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: text)
             storage.setAttributes([
@@ -300,8 +300,7 @@ struct ComposeTextView: NSViewRepresentable {
         private static let emojiFontSize: CGFloat = 40
 
         func textDidChange(_ notification: Notification) {
-            guard let textView else { return }
-            let storage = textView.textStorage!
+            guard let textView, let storage = textView.textStorage else { return }
 
             // Sync plain text to the binding.
             didPushTextChange = true

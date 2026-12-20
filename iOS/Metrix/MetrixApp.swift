@@ -31,6 +31,8 @@ struct MetrixApp: App {
     @State private var conversationFocus: ConversationFocus
     @State private var appLock = AppLock()
     @State private var appLockWindows = AppLockWindows()
+    /// Which window does the app-wide work: the pusher, unlocking, taking shares.
+    @State private var windowOwnership = WindowOwnership()
     @AppStorage(AppLock.key) private var requireAuthentication = false
     private let push = PushRegistration.shared
     /// the push gateway chosen in the Notifications settings.
@@ -103,6 +105,7 @@ struct MetrixApp: App {
     }
 
     private var mainContent: some View {
+        PrimaryWindowGate(ownership: windowOwnership) { isPrimary in
             ContentView()
                 .respectsReduceMotion()
                 .environment(\.matrixService, contentService)
@@ -135,8 +138,10 @@ struct MetrixApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: UIScene.willEnterForegroundNotification)) { _ in
                     if appLock.isLocked || requireAuthentication { appLockWindows.show(appLock) }
                 }
-                .task { await appLock.unlock() }
+                .task(id: isPrimary) { if isPrimary { await appLock.unlock() } }
                 .onChange(of: scenePhase) { _, phase in
+                    // The phase is the app's, so every window sees it.
+                    guard isPrimary else { return }
                     if phase == .active {
                         takePendingShare()
                         Task { await appLock.returnedToForeground() }
@@ -151,7 +156,8 @@ struct MetrixApp: App {
                 }
                 // Once both the account and Apple's device token are known,
                 // the homeserver learns where to send notifications.
-                .task(id: pusherRequest) {
+                .task(id: PusherDuty(isPrimary: isPrimary, request: pusherRequest)) {
+                    guard isPrimary else { return }
                     push.isDelivering = false
                     guard let pusherRequest else { return }
                     guard let gatewayURL = pusherRequest.gatewayURL else {
@@ -200,7 +206,7 @@ struct MetrixApp: App {
                     CallRinger.shared.stop()
                 }
                 .onChange(of: matrixService.pendingVerificationRequest?.id) { _, id in
-                    if id != nil, let request = matrixService.pendingVerificationRequest {
+                    if isPrimary, id != nil, let request = matrixService.pendingVerificationRequest {
                         notifications.announceVerification(fromDevice: request.deviceId, flowId: request.flowId)
                     }
                 }
@@ -227,6 +233,7 @@ struct MetrixApp: App {
                         for window in scene.windows { window.overrideUserInterfaceStyle = style }
                     }
                 }
+        }
     }
 
     /// The account and device token a pusher is registered for.
@@ -278,6 +285,10 @@ struct MetrixApp: App {
     }
 
     private func stage(_ share: PendingShare) {
+        if let text = share.text {
+            composeDraftStore.draft(for: share.roomId).appendShared(text)
+            appActions.pendingRoomId = share.roomId
+        }
         let fileURLs = share.filenames.compactMap { PendingShareStore.fileURL(for: $0) }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
         if !fileURLs.isEmpty {
@@ -290,6 +301,42 @@ struct MetrixApp: App {
             return
         }
         PendingShareStore.remove(id: share.id)
+    }
+}
+
+/// The pusher task's identity: it runs in the primary window only.
+private struct PusherDuty: Equatable {
+    let isPrimary: Bool
+    let request: PusherRequest?
+}
+
+/// Picks one window, of however many are open, for work that must happen
+/// once for the whole app. When it closes, the next open window takes over.
+@Observable
+private final class WindowOwnership {
+    private(set) var owner: UUID?
+    @ObservationIgnored private var waiting: [UUID] = []
+
+    func claim(_ token: UUID) {
+        guard owner != token, !waiting.contains(token) else { return }
+        if owner == nil { owner = token } else { waiting.append(token) }
+    }
+
+    func release(_ token: UUID) {
+        waiting.removeAll { $0 == token }
+        if owner == token { owner = waiting.isEmpty ? nil : waiting.removeFirst() }
+    }
+}
+
+private struct PrimaryWindowGate<Content: View>: View {
+    let ownership: WindowOwnership
+    @ViewBuilder let content: (Bool) -> Content
+    @State private var token = UUID()
+
+    var body: some View {
+        content(ownership.owner == token)
+            .onAppear { ownership.claim(token) }
+            .onDisappear { ownership.release(token) }
     }
 }
 

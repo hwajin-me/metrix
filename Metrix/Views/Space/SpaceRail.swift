@@ -93,7 +93,7 @@ struct SpaceRail: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 36, height: 36)
                         .background(.fill.quaternary, in: .rect(cornerRadius: 36 * 0.28, style: .continuous))
-                        .contentShape(.rect(cornerRadius: 10))
+                        .contentShape(.rect(cornerRadius: Radius.medium, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help("Create Space")

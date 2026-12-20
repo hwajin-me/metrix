@@ -267,6 +267,10 @@ struct ComposeTextView: UIViewRepresentable {
 
         func insertText(_ text: String) {
             guard !text.isEmpty, let textView else { return }
+            // A word still being composed (Korean, Japanese) is finished
+            // first: the input method's range would point into the change.
+            textView.unmarkText()
+            textView.undoManager?.removeAllActions()
             let range = textView.selectedRange
             let font = textView.font ?? MessageTextScale.baseFont
             textView.textStorage.replaceCharacters(in: range, with: NSAttributedString(
@@ -278,6 +282,9 @@ struct ComposeTextView: UIViewRepresentable {
 
         func insertMention(userId: String, displayName: String) {
             guard let textView else { return }
+            textView.unmarkText()
+            // Undo would replay offsets from before the pill went in.
+            textView.undoManager?.removeAllActions()
             let storage = textView.textStorage
             let string = storage.string as NSString
             let cursor = textView.selectedRange.location

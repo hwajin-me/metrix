@@ -50,8 +50,10 @@ struct ModerationSurfaceTests {
         let part = "👩🏽‍💻 東京 한글"
         let range = (body as NSString).range(of: part)
         #expect(MessageSelection.substring(body, range: range) == part)
-        #expect(MessageSelection.substring(body, range: NSRange(location: range.location, length: 1)) == nil)
-        #expect(MessageSelection.substring(body, range: NSRange(location: range.location, length: 2)) == nil)
+        // Part of a joined emoji copies all of it, never half a character.
+        #expect(MessageSelection.substring(body, range: NSRange(location: range.location, length: 1)) == "👩🏽‍💻")
+        #expect(MessageSelection.substring(body, range: NSRange(location: range.location, length: 2)) == "👩🏽‍💻")
+        #expect(MessageSelection.substring(body, range: NSRange(location: 999, length: 2)) == nil)
         #expect(MessageSelection.substring(body, range: NSRange()) == nil)
     }
 

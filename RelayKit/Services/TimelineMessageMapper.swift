@@ -171,7 +171,10 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
                     // The first image stands for the set; the body says how many.
                     let count = gallery.itemtypes.count
                     body = gallery.body.isEmpty ? (count == 1 ? "1 item" : "\(count) items") : gallery.body
-                    if case .image(let first)? = gallery.itemtypes.first {
+                    let firstImage = gallery.itemtypes.lazy.compactMap { item -> ImageMessageContent? in
+                        if case .image(let content) = item { content } else { nil }
+                    }.first
+                    if let first = firstImage {
                         kind = .image
                         mediaInfo = .init(
                             mxcURL: first.source.url(),
@@ -184,7 +187,9 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
                             caption: count > 1 ? "\(count) items" : first.caption
                         )
                     } else {
-                        kind = .file
+                        // No image to show: its text, rather than a file row
+                        // with nothing to open.
+                        kind = .text
                     }
                 case .other:
                     body = "Message"

@@ -61,11 +61,12 @@ struct RoomDirectoryView: View {
                 debounceSearch(newValue)
             }
             .onAppear {
-                if viewModel == nil {
-                    viewModel = matrixService.makeRoomDirectoryViewModel()
-                }
+                // Once: coming back from a result keeps the search there was.
+                guard viewModel == nil else { return }
+                viewModel = matrixService.makeRoomDirectoryViewModel()
+                searchTask?.cancel()
                 searchTask = Task {
-                    await viewModel?.search(query: nil)
+                    await viewModel?.search(query: query.isEmpty ? nil : query)
                 }
             }
     }

@@ -147,7 +147,7 @@ private struct PollAnswerRow: View {
                 }
             }
             .background(.fill.quaternary)
-            .clipShape(.rect(cornerRadius: 12))
+            .clipShape(.rect(cornerRadius: Radius.medium, style: .continuous))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

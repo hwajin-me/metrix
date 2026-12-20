@@ -115,7 +115,7 @@ struct AudioMessageView: View {
                         .monospacedDigit()
                 }
                 if let size = mediaInfo.size, size > 0, !playback.isLoaded(messageID) {
-                    if mediaInfo.duration != nil && mediaInfo.duration! > 0 {
+                    if let duration = mediaInfo.duration, duration > 0 {
                         Text("·")
                             .font(.caption)
                     }

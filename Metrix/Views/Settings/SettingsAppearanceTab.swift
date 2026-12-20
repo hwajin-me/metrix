@@ -168,7 +168,7 @@ private struct AppearanceOption: View {
                     .clipShape(.rect(cornerRadius: 5))
                     .padding(2)
                     .overlay {
-                        RoundedRectangle(cornerRadius: 7)
+                        RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
                             .strokeBorder(
                                 isSelected ? Color.accentColor : .clear,
                                 lineWidth: 3
@@ -394,16 +394,16 @@ private struct ConversationGroundPreview: View {
 
             // Stands in for the compose bar: the same translucent material over
             // the same ground, with the same hairline.
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
                 .fill(.regularMaterial)
                 .background {
                     if fieldDepth > 0 {
                         ConversationGround(depth: fieldDepth)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
                     }
                 }
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
                         .strokeBorder(.separator, lineWidth: 1)
                 )
                 .shadow(
@@ -422,9 +422,9 @@ private struct ConversationGroundPreview: View {
         .padding(10)
         .frame(maxWidth: .infinity)
         .background { ConversationGround(depth: depth) }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Radius.medium, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
                 .strokeBorder(.separator.opacity(0.5), lineWidth: 1)
         )
         .animation(.easeOut(duration: 0.15), value: depth)

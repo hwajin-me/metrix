@@ -32,6 +32,9 @@ struct MainView: View { // swiftlint:disable:this type_body_length
     /// list's internal selection tracking does not survive the trip. The model
     /// held the right room the whole time — only the highlight dropped.
     @AppStorage("selectedRoomId") private var persistedRoomId: String?
+    /// Whose room ``persistedRoomId`` is: another account, or the demo, does
+    /// not open it.
+    @AppStorage("selectedRoomOwner") private var persistedRoomOwner: String?
 
     /// What the list actually binds to.
     @State private var selectedRoomId: String?
@@ -233,10 +236,13 @@ struct MainView: View { // swiftlint:disable:this type_body_length
         }
         .onAppear {
             // Restore the room from the last launch into the list's own state.
-            if selectedRoomId == nil { selectedRoomId = persistedRoomId }
+            if selectedRoomId == nil, persistedRoomOwner == nil || persistedRoomOwner == matrixService.userId() {
+                selectedRoomId = persistedRoomId
+            }
         }
         .onChange(of: selectedRoomId) { oldRoomId, newRoomId in
             persistedRoomId = newRoomId
+            persistedRoomOwner = matrixService.userId()
             // A question about calling the last room no longer applies.
             showCallConfirmation = false
             // A thread belongs to its room, and so does what is listed.
@@ -550,7 +556,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                     HStack(spacing: 8) {
                         AvatarView(
                             name: space.name, mxcURL: space.avatarURL, size: 26,
-                            shape: AnyShape(.rect(cornerRadius: 7, style: .continuous)), symbol: space.avatarSymbol
+                            shape: AnyShape(.rect(cornerRadius: Radius.small, style: .continuous)), symbol: space.avatarSymbol
                         )
                         Text(space.name)
                             .font(.headline)

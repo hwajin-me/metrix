@@ -68,8 +68,19 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let task = Task {
             switch await NotificationMessage.fetch(roomId: roomId, eventId: eventId) {
             case .filteredOut:
-                // Nothing to tell: no banner, no sound, the badge as it was.
-                finish(with: UNNotificationContent())
+                // Nothing to tell. Without Apple's filtering entitlement the system
+                // may still show something, so it arrives quietly: passive, silent,
+                // without the message, and with the badge as it was.
+                let quiet = pending.withLock { pending -> UNNotificationContent in
+                    guard let content = pending?.content else { return UNNotificationContent() }
+                    content.body = ""
+                    content.subtitle = ""
+                    content.sound = nil
+                    content.interruptionLevel = .passive
+                    content.relevanceScore = 0
+                    return content
+                }
+                finish(with: quiet)
                 return
             case .unavailable:
                 break

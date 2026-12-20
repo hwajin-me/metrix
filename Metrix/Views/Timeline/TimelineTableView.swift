@@ -686,16 +686,20 @@ final class TimelineTableViewController: NSViewController {
                 }
 
                 let scrollBefore = scrollView.contentView.bounds.origin
-                for idx in changedIndexes {
+                // Measured again only where the height may have moved: a read
+                // receipt or a delivery state keeps the row as tall as it was.
+                var remeasured = IndexSet()
+                for idx in changedIndexes where rows[idx].mayDifferInHeight(from: oldRows[idx]) {
                     invalidateHeight(for: rows[idx].id)
+                    remeasured.insert(idx)
                 }
                 tableView.reloadData(
                     forRowIndexes: changedIndexes,
                     columnIndexes: IndexSet(integer: 0)
                 )
-                tableView.noteHeightOfRows(
-                    withIndexesChanged: changedIndexes
-                )
+                if !remeasured.isEmpty {
+                    tableView.noteHeightOfRows(withIndexesChanged: remeasured)
+                }
                 // Restore scroll position if noteHeightOfRows shifted it.
                 if isNearBottom {
                     scrollToBottom(animated: false)
@@ -904,7 +908,10 @@ final class TimelineTableViewController: NSViewController {
     }
 
     private func handleSwipeEnd(row: Int) {
-        guard let mi = messageIndex(forTableRow: row), !rows[mi].message.isSystemEvent else {
+        // The message the swipe began on: a message arriving meanwhile moves
+        // every row by one, and the row number would name its neighbour.
+        let swiped = swipeState.swipingMessageId.flatMap { rows.index(for: $0) }
+        guard let mi = swiped ?? messageIndex(forTableRow: row), !rows[mi].message.isSystemEvent else {
             dismissSwipeActionBar()
             return
         }
@@ -934,9 +941,12 @@ final class TimelineTableViewController: NSViewController {
             swipeState.isLocked = false
             if let row { updateSwipeRowView(at: row) }
         }
+        // Forgotten after the animation, unless another swipe began meanwhile.
+        let dismissed = swipeState.swipingMessageId
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
-            self?.swipeState.swipingMessageId = nil
+            guard let self, swipeState.swipingMessageId == dismissed else { return }
+            swipeState.swipingMessageId = nil
         }
     }
 

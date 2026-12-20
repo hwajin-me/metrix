@@ -15,6 +15,11 @@
 import CoreGraphics
 import CryptoKit
 import Foundation
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 import os
 import RelayInterface
 
@@ -39,6 +44,8 @@ final class MediaService {
     private let avatarCache: NSCache<NSString, PlatformImage> = {
         let cache = NSCache<NSString, PlatformImage>()
         cache.countLimit = 1_000
+        // And by size: a thousand large profile pictures are gigabytes.
+        cache.totalCostLimit = 128 * 1024 * 1024
         return cache
     }()
     /// Limited by size: one video can be as large as hundreds of photos. What
@@ -147,7 +154,7 @@ final class MediaService {
     /// - Returns: The cached image data, or `nil` if not cached.
     func cachedAvatarData(mxcURL: String, size: CGFloat) async -> Data? {
         guard size.isFinite, size > 0 else { return nil }
-        let px = UInt64(size * 2.0)
+        let px = UInt64(min(size, 2048) * 2.0)
         let cacheKey = "\(mxcURL)_\(px)"
         return await readDiskCache(key: cacheKey)
     }
@@ -169,7 +176,7 @@ final class MediaService {
         let scale = 2.0
         // swiftlint:disable:next identifier_name
         guard size.isFinite, size > 0 else { return nil }
-        let px = UInt64(size * scale)
+        let px = UInt64(min(size, 2048) * scale)
         let cacheKey = "\(mxcURL)_\(px)"
 
         // 1. In-memory cache hit.
@@ -203,7 +210,7 @@ final class MediaService {
             if let diskData = await self.readDiskCache(key: cacheKey),
                let image = await ImageDecoding.decodedThumbnail(from: diskData, maxPixelSize: CGFloat(px)),
                !Task.isCancelled {
-                self.avatarCache.setObject(image, forKey: cacheKey as NSString)
+                self.avatarCache.setObject(image, forKey: cacheKey as NSString, cost: Self.cost(of: image))
                 PerformanceSignposts.media.endInterval(
                     PerformanceSignposts.MediaName.avatarThumbnail,
                     state,
@@ -240,7 +247,7 @@ final class MediaService {
                     )
                     return nil
                 }
-                self.avatarCache.setObject(image, forKey: cacheKey as NSString)
+                self.avatarCache.setObject(image, forKey: cacheKey as NSString, cost: Self.cost(of: image))
 
                 // Write to disk cache in the background.
                 await self.writeDiskCache(key: cacheKey, data: data)
@@ -448,16 +455,27 @@ final class MediaService {
         mediaCache.removeAllObjects()
         avatarInflight.removeAll()
 
-        // Remove disk cache contents.
+        // The disk cache is moved aside at once and removed off the main
+        // thread: thousands of files would hold the sign-out up.
         let fm = FileManager.default
-        if let contents = try? fm.contentsOfDirectory(
-            at: diskCacheURL,
-            includingPropertiesForKeys: nil
-        ) {
-            for fileURL in contents {
-                try? fm.removeItem(at: fileURL)
-            }
+        let aside = diskCacheURL.deletingLastPathComponent()
+            .appendingPathComponent("\(diskCacheURL.lastPathComponent)-removed-\(UUID().uuidString)")
+        if (try? fm.moveItem(at: diskCacheURL, to: aside)) != nil {
+            try? fm.createDirectory(at: diskCacheURL, withIntermediateDirectories: true)
+            Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: aside) }
+        } else if let contents = try? fm.contentsOfDirectory(at: diskCacheURL, includingPropertiesForKeys: nil) {
+            for fileURL in contents { try? fm.removeItem(at: fileURL) }
         }
+    }
+
+    /// Roughly the bytes an image takes decoded.
+    private static func cost(of image: PlatformImage) -> Int {
+        #if os(macOS)
+        let pixels = image.representations.first.map { $0.pixelsWide * $0.pixelsHigh } ?? 0
+        return max(1, pixels > 0 ? pixels * 4 : Int(image.size.width * image.size.height * 4))
+        #else
+        return max(1, Int(image.size.width * image.scale * image.size.height * image.scale * 4))
+        #endif
     }
 }
 

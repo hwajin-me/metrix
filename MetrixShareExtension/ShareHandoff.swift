@@ -31,29 +31,41 @@ enum ShareHandoff {
         }
 
         var savedFilenames: [String] = []
+        var texts: [String] = []
         var failed = 0
         for inputItem in inputItems {
             for provider in inputItem.attachments ?? [] {
-                if let filename = await copyAttachment(provider: provider, to: pendingDir) {
+                if let text = await sharedText(provider: provider) {
+                    texts.append(text)
+                } else if let filename = await copyAttachment(provider: provider, to: pendingDir) {
                     savedFilenames.append(filename)
                 } else {
                     failed += 1
                 }
             }
         }
+        // Text that came with the items, such as a page's title, when nothing
+        // else carried words.
+        if texts.isEmpty, let title = inputItems.lazy.compactMap({ $0.attributedContentText?.string }).first,
+           !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, savedFilenames.isEmpty {
+            texts.append(title)
+        }
+        let sharedText = texts.joined(separator: "\n")
         // All of what was chosen or none of it: a share that quietly left
         // items out would look complete to the person who sent it.
         guard failed == 0 else {
             for filename in savedFilenames {
                 try? FileManager.default.removeItem(at: pendingDir.appending(path: filename))
             }
-            throw savedFilenames.isEmpty
+            throw savedFilenames.isEmpty && texts.isEmpty
                 ? ShareError.noAttachments
                 : ShareError.incomplete(failed: failed, total: failed + savedFilenames.count)
         }
-        guard !savedFilenames.isEmpty else { throw ShareError.noAttachments }
+        guard !savedFilenames.isEmpty || !sharedText.isEmpty else { throw ShareError.noAttachments }
 
-        let share = PendingShare(roomId: roomId, filenames: savedFilenames)
+        let share = PendingShare(
+            roomId: roomId, filenames: savedFilenames, text: sharedText.isEmpty ? nil : sharedText
+        )
         do {
             try savePendingShare(share)
         } catch {
@@ -63,7 +75,39 @@ enum ShareHandoff {
             }
             throw error
         }
-        try writeLatestShareId(share.id)
+        // Only a hint which to open first: the app takes every share it finds,
+        // and an error here would have the person share the same files twice.
+        try? writeLatestShareId(share.id)
+    }
+
+    // MARK: - Text Handling
+
+    /// A web link, or plain words, shared as text rather than as a file. Nil
+    /// for anything that is a file, which ``copyAttachment`` takes.
+    private static func sharedText(provider: NSItemProvider) async -> String? {
+        let fileTypes: [UTType] = [.image, .movie, .audio, .pdf, .fileURL]
+        guard !fileTypes.contains(where: { provider.hasItemConformingToTypeIdentifier($0.identifier) }) else {
+            return nil
+        }
+        for type in [UTType.url, .plainText] where provider.hasItemConformingToTypeIdentifier(type.identifier) {
+            let text: String? = await withCheckedContinuation { continuation in
+                provider.loadItem(forTypeIdentifier: type.identifier) { item, _ in
+                    switch item {
+                    case let url as URL where !url.isFileURL:
+                        continuation.resume(returning: url.absoluteString)
+                    case let string as String where !string.isEmpty:
+                        continuation.resume(returning: string)
+                    case let data as Data:
+                        let string = String(data: data, encoding: .utf8)
+                        continuation.resume(returning: string?.isEmpty == false ? string : nil)
+                    default:
+                        continuation.resume(returning: nil)
+                    }
+                }
+            }
+            if let text { return text }
+        }
+        return nil
     }
 
     // MARK: - File Handling
@@ -164,12 +208,15 @@ private struct PendingShare: Codable {
     let roomId: String
     let filenames: [String]
     let timestamp: Date
+    /// A shared link or words, for the compose bar.
+    let text: String?
 
-    init(roomId: String, filenames: [String]) {
+    init(roomId: String, filenames: [String], text: String?) {
         self.id = UUID()
         self.roomId = roomId
         self.filenames = filenames
         self.timestamp = .now
+        self.text = text
     }
 }
 

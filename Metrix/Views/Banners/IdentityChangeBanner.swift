@@ -33,7 +33,7 @@ struct IdentityChangeBanner: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .glassEffect(.regular, in: .rect(cornerRadius: Radius.extraLarge, style: .continuous))
         .frame(maxWidth: 680)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)

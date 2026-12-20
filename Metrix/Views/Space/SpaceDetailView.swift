@@ -171,7 +171,7 @@ struct SpaceDetailView: View {
                     name: viewModel?.spaceName ?? currentDisplayName,
                     mxcURL: viewModel?.spaceAvatarURL ?? (path.isEmpty ? spaceSummary.avatarURL : nil),
                     size: 72,
-                    shape: AnyShape(.rect(cornerRadius: 20, style: .continuous)), symbol: "square.grid.2x2.fill"
+                    shape: AnyShape(.rect(cornerRadius: Radius.large, style: .continuous)), symbol: "square.grid.2x2.fill"
                 )
                 VStack(alignment: .leading, spacing: 3) {
                     Text(viewModel?.spaceName ?? currentDisplayName)

@@ -22,6 +22,11 @@ import SwiftUI
 /// Supports password login (via Matrix ID and password), OAuth/OIDC login and
 /// single sign-on. Once a server is known, the page offers what that server
 /// takes; until then, or when it cannot be asked, password and browser.
+private struct ServerQuestion: Equatable {
+    let server: String?
+    let attempt: Int
+}
+
 struct SignInPage: View {
     @Binding var step: LoginStep
     var hint: AppActions.SignInHint? = nil
@@ -38,6 +43,12 @@ struct SignInPage: View {
     @State private var advancedExpanded = false
     /// What the server offers, and which server that is.
     @State private var options: (server: String, value: LoginOptions)?
+    /// The server being asked what it offers, while it has not answered.
+    @State private var askingServer: String?
+    /// The server that could not say what it offers.
+    @State private var unreachableServer: String?
+    /// Bumped to ask the server again.
+    @State private var askAttempt = 0
 
     var body: some View {
         signInForm
@@ -137,6 +148,7 @@ struct SignInPage: View {
                         ssoButton(provider.name, providerId: provider.id)
                     }
                 }
+                serverStatus
                 if !takesPassword, !offersBrowser {
                     Text("This server offers no way to sign in that Metrix supports.")
                         .font(.subheadline)
@@ -144,7 +156,7 @@ struct SignInPage: View {
                         .multilineTextAlignment(.center)
                 }
             }
-            .task(id: server) { await askServer() }
+            .task(id: ServerQuestion(server: server, attempt: askAttempt)) { await askServer() }
 
             Button("Don't have an account? Get started", action: goToPickServer)
                 .buttonStyle(.plain)
@@ -209,9 +221,45 @@ struct SignInPage: View {
         guard let server, let service = matrixService as? MatrixService else { return }
         // Not while it is being typed: half a name may be someone else's.
         try? await Task.sleep(for: .seconds(1))
-        guard !Task.isCancelled, let value = try? await service.loginOptions(server: server),
-              !Task.isCancelled else { return }
-        withAnimation { options = (server, value) }
+        guard !Task.isCancelled else { return }
+        askingServer = server
+        defer { if askingServer == server { askingServer = nil } }
+        do {
+            let value = try await service.loginOptions(server: server)
+            guard !Task.isCancelled else { return }
+            withAnimation {
+                options = (server, value)
+                unreachableServer = nil
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            withAnimation { unreachableServer = server }
+        }
+    }
+
+    /// Whether the typed server is being asked, or could not be reached.
+    /// Until it answers, every way of signing in stays on offer.
+    @ViewBuilder
+    private var serverStatus: some View {
+        if let server, serverOptions == nil {
+            if askingServer == server {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking \(server)…")
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
+            } else if unreachableServer == server {
+                HStack(spacing: 6) {
+                    Label("Couldn't reach \(server).", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.secondary)
+                    Button("Try Again") { askAttempt &+= 1 }
+                        .buttonStyle(.borderless)
+                }
+                .font(.footnote)
+            }
+        }
     }
 
     private func ssoButton(_ name: String, providerId: String?) -> some View {
@@ -286,7 +334,9 @@ struct SignInPage: View {
                 where error.code == .canceledLogin {
                 return
             } catch {
+                // Said once: the state may hold the same failure.
                 errorReporter.report(.loginFailed(error.readableDescription))
+                return
             }
             if case .error(let msg) = matrixService.authState {
                 errorReporter.report(.loginFailed(msg))

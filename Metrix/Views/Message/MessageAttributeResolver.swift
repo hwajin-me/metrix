@@ -140,7 +140,19 @@ extension MessageTextView {
                     searchRange = matchRange.upperBound..<plainText.endIndex
                 }
             }
-            for match in keywordRanges.sorted(by: { $0.range.location > $1.range.location }) {
+            // Keywords may overlap ("matrix" and "matrix.org"): the earliest,
+            // then longest, match wins, and any other that touches it is
+            // dropped. A pill is one character, so replacing two overlapping
+            // ranges would reach past the end of the text.
+            var accepted: [(range: NSRange, text: String)] = []
+            for match in keywordRanges.sorted(by: {
+                $0.range.location != $1.range.location
+                    ? $0.range.location < $1.range.location : $0.range.length > $1.range.length
+            }) where match.range.length > 0 {
+                if let last = accepted.last, NSMaxRange(last.range) > match.range.location { continue }
+                accepted.append(match)
+            }
+            for match in accepted.reversed() where NSMaxRange(match.range) <= result.length {
                 let pill = PillTextAttachment(
                     keyword: match.text, font: baseFont, style: .highlightedMention
                 )

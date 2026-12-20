@@ -104,7 +104,7 @@ struct AttachmentThumbnail: View {
                 .resizable()
                 .aspectRatio(thumbnail.size, contentMode: .fit)
                 .frame(maxWidth: 80, maxHeight: 80)
-                .clipShape(.rect(cornerRadius: 14))
+                .clipShape(.rect(cornerRadius: Radius.medium, style: .continuous))
         } else {
             VStack(spacing: 4) {
                 Image(systemName: ComposeViewModel.iconName(for: attachment.url))
@@ -117,7 +117,7 @@ struct AttachmentThumbnail: View {
                     .multilineTextAlignment(.center)
             }
             .frame(width: 80, height: 80)
-            .background(.fill.tertiary, in: .rect(cornerRadius: 14))
+            .background(.fill.tertiary, in: .rect(cornerRadius: Radius.medium, style: .continuous))
         }
     }
 

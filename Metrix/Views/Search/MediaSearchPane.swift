@@ -331,7 +331,7 @@ private struct RoomMediaResults: View {
         }
         return HStack(spacing: 10) {
             Image(systemName: icon).font(.title3).foregroundStyle(.tint)
-                .frame(width: 38, height: 42).background(.tint.opacity(0.1), in: .rect(cornerRadius: 10))
+                .frame(width: 38, height: 42).background(.tint.opacity(0.1), in: .rect(cornerRadius: Radius.medium, style: .continuous))
             VStack(alignment: .leading, spacing: 3) {
                 Text(message.mediaInfo?.filename ?? message.body).font(.headline).lineLimit(1)
                 Text("\(message.displayName) · \(message.timestamp.formatted(date: .abbreviated, time: .shortened))")
