@@ -3,6 +3,7 @@ set -eu
 # Xcode Cloud shows only the exit code: say where it stopped.
 TRAPZERR() { echo "ci_post_clone.sh: command failed near line ${funcfiletrace[1]##*:}" >&2 }
 cd "${CI_PRIMARY_REPOSITORY_PATH:?Missing checkout path}"
+echo "ci_post_clone.sh: in $PWD, zsh $ZSH_VERSION, $(sw_vers -productVersion 2>/dev/null || echo 'macOS ?')"
 : "${CI_TEAM_ID:?Missing Xcode Cloud team}"
 [[ "$CI_TEAM_ID" =~ ^[A-Za-z0-9]+$ ]] || {
   echo 'CI_TEAM_ID is not a team identifier' >&2
@@ -17,6 +18,7 @@ fi
 # The local release script passes these values to xcodebuild. Cloud invokes
 # xcodebuild itself, so mirror them in the disposable checkout for all targets.
 [[ "${CI_XCODE_CLOUD:-}" == TRUE ]] || exit 0
+echo 'ci_post_clone.sh: setting the version for Xcode Cloud'
 version="$(cat VERSION)"
 number="${CI_BUILD_NUMBER:?Missing Cloud build number}"
 [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,2}$ && "$number" =~ ^[1-9][0-9]*$ ]] || {
@@ -35,7 +37,7 @@ sed -E \
   echo 'Check Debug and Release version settings in the project' >&2
   exit 1
 }
-# No "--": the plutil of older macOS images takes it for a file name.
-plutil -lint "$output"
+# Only the two version lines changed, as counted above: no plist check,
+# which older plutil fails on the project's "//" header line.
 cat "$output" > "$project"
 echo "Metrix Cloud $version ($number)"

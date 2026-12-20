@@ -393,7 +393,7 @@ final class NearbyDevices {
             listener.service = NWListener.Service(
                 name: ownName, type: Self.serviceType, txtRecord: NWTXTRecord(keys.advertisement()))
             listener.newConnectionHandler = { [weak self] connection in
-                MainActor.assumeIsolated { self?.adopt(connection, dialledName: nil) }
+                MainActor.assumeIsolated { () -> Void in _ = self?.adopt(connection, dialledName: nil) }
             }
             listener.stateUpdateHandler = { [weak self] state in
                 // Typed: Xcode 26 cannot infer it from the switch's branches.
