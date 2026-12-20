@@ -227,6 +227,74 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     }
 
     var body: some View {
+        timelineHandlers
+            .onChange(of: canAnnounceTyping) { configureTyping() }
+        .task(id: highlightedMessageId) {
+            guard let target = highlightedMessageId else { return }
+            do { try await Task.sleep(for: .seconds(1.4)) } catch { return }
+            if highlightedMessageId == target { highlightedMessageId = nil }
+        }
+        .task(id: timelineReady ? searchJump?.id : nil) {
+            guard timelineReady, let jump = searchJump, jump.roomID == roomId else { return }
+            pendingScrollToBottom = false
+            if !viewModel.messages.contains(where: { $0.eventID == jump.eventID }) {
+                await viewModel.focusOnEvent(eventId: jump.eventID)
+            }
+            guard !Task.isCancelled, searchJump == jump else { return }
+            let found = await scrollToEventWhenAvailable(jump.eventID)
+            guard !Task.isCancelled, searchJump == jump else { return }
+            missingResult = !found
+            searchJump = nil
+        }
+        .alert("Message unavailable", isPresented: $missingResult) {
+            Button("OK", role: .cancel) {}
+        }
+        .onChange(of: focusedMessageId) {
+            guard let eventId = focusedMessageId else { return }
+            focusedMessageId = nil
+
+            if let message = viewModel.messages.first(where: { $0.eventID == eventId }) {
+                // Message is already loaded — scroll to it and highlight
+                scrollToRow(id: message.id)
+                highlightedMessageId = eventId
+            } else {
+                // Message is not in the loaded timeline — load an event-focused timeline
+                Task {
+                    await viewModel.focusOnEvent(eventId: eventId)
+                    await scrollToEventWhenAvailable(eventId)
+                }
+            }
+        }
+        .alert("Delete Message", isPresented: isDeleteAlertShown) {
+            Button("Delete", role: .destructive) {
+                if let message = messageToDelete {
+                    Task { await viewModel.redact(messageId: message.eventID, reason: nil) }
+                }
+                messageToDelete = nil
+            }
+            Button("Cancel", role: .cancel) {
+                messageToDelete = nil
+            }
+        } message: {
+            Text("Are you sure you want to delete this message? This cannot be undone.")
+        }
+        .sheet(item: $selectionTarget) { MessageSelectionSheet(text: $0.text) }
+        .sheet(item: $readerTarget) { target in
+            ReaderList(ids: MessageReaders.all(for: target, in: viewModel.messages, filter: readerFilter),
+                       profiles: timelineActionsRef.readerProfiles)
+        }
+        .sheet(item: $messageToForward) { message in
+            ForwardMessageSheet(message: message, fromRoomId: roomId)
+        }
+        .sheet(item: $messageToReport) { message in
+            ReportContentSheet(message: message, roomId: roomId)
+        }
+        .focusedValue(\.editLastMessage, editLastMessageAction)
+    }
+
+    // Split from `body`, which Xcode 26 cannot type-check in time as one
+    // expression.
+    private var timelineHandlers: some View {
         messageList
             // The conversation used to sit on plain white, which left the
             // compose bar — a translucent material — with nothing to be
@@ -500,68 +568,6 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 await refreshMembers()
             }
         }
-        .onChange(of: canAnnounceTyping) { configureTyping() }
-        .task(id: highlightedMessageId) {
-            guard let target = highlightedMessageId else { return }
-            do { try await Task.sleep(for: .seconds(1.4)) } catch { return }
-            if highlightedMessageId == target { highlightedMessageId = nil }
-        }
-        .task(id: timelineReady ? searchJump?.id : nil) {
-            guard timelineReady, let jump = searchJump, jump.roomID == roomId else { return }
-            pendingScrollToBottom = false
-            if !viewModel.messages.contains(where: { $0.eventID == jump.eventID }) {
-                await viewModel.focusOnEvent(eventId: jump.eventID)
-            }
-            guard !Task.isCancelled, searchJump == jump else { return }
-            let found = await scrollToEventWhenAvailable(jump.eventID)
-            guard !Task.isCancelled, searchJump == jump else { return }
-            missingResult = !found
-            searchJump = nil
-        }
-        .alert("Message unavailable", isPresented: $missingResult) {
-            Button("OK", role: .cancel) {}
-        }
-        .onChange(of: focusedMessageId) {
-            guard let eventId = focusedMessageId else { return }
-            focusedMessageId = nil
-
-            if let message = viewModel.messages.first(where: { $0.eventID == eventId }) {
-                // Message is already loaded — scroll to it and highlight
-                scrollToRow(id: message.id)
-                highlightedMessageId = eventId
-            } else {
-                // Message is not in the loaded timeline — load an event-focused timeline
-                Task {
-                    await viewModel.focusOnEvent(eventId: eventId)
-                    await scrollToEventWhenAvailable(eventId)
-                }
-            }
-        }
-        .alert("Delete Message", isPresented: isDeleteAlertShown) {
-            Button("Delete", role: .destructive) {
-                if let message = messageToDelete {
-                    Task { await viewModel.redact(messageId: message.eventID, reason: nil) }
-                }
-                messageToDelete = nil
-            }
-            Button("Cancel", role: .cancel) {
-                messageToDelete = nil
-            }
-        } message: {
-            Text("Are you sure you want to delete this message? This cannot be undone.")
-        }
-        .sheet(item: $selectionTarget) { MessageSelectionSheet(text: $0.text) }
-        .sheet(item: $readerTarget) { target in
-            ReaderList(ids: MessageReaders.all(for: target, in: viewModel.messages, filter: readerFilter),
-                       profiles: timelineActionsRef.readerProfiles)
-        }
-        .sheet(item: $messageToForward) { message in
-            ForwardMessageSheet(message: message, fromRoomId: roomId)
-        }
-        .sheet(item: $messageToReport) { message in
-            ReportContentSheet(message: message, roomId: roomId)
-        }
-        .focusedValue(\.editLastMessage, editLastMessageAction)
     }
 
     // Kept out of `body`, which Xcode 26 cannot type-check in time with

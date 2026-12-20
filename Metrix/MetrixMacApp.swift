@@ -72,9 +72,12 @@ struct MetrixMacApp: App {
             SearchCommand(appActions: appActions)
             QuickSwitchCommand(appActions: appActions)
             ConversationCommands(appActions: appActions)
-            SidebarCommands()
-            InspectorCommands()
-            TextSizeCommands()
+            // Grouped: the builder of older SDKs takes at most ten.
+            Group {
+                SidebarCommands()
+                InspectorCommands()
+                TextSizeCommands()
+            }
             CommandGroup(before: .appTermination) {
                 Button("Clear Cache…") {
                     showClearCacheConfirmation = true
@@ -88,15 +91,9 @@ struct MetrixMacApp: App {
             }
             CommandGroup(after: .help) {
                 Divider()
-                Button {
+                Button(appActions.demo == nil ? "Try the Demo" : "Exit Demo", systemImage: "sparkles") {
                     if appActions.demo == nil { appActions.startDemo() } else { appActions.endDemo() }
                     MainWindow.show { openWindow(id: "main") }
-                } label: {
-                    Label {
-                        appActions.demo == nil ? Text("Try the Demo") : Text("Exit Demo")
-                    } icon: {
-                        Image(systemName: "sparkles")
-                    }
                 }
             }
         }
