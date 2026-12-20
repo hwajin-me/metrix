@@ -59,12 +59,14 @@ private final class ExportSession: NSObject, UIDocumentPickerDelegate {
 }
 
 extension UIApplication {
-    /// The view controller at the top of the key window, to present from.
+    /// The view controller at the top of the key window, to present from;
+    /// never the app lock's cover, which nothing may appear in.
     var topViewController: UIViewController? {
-        let window = connectedScenes
+        let windows = connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows)
-            .first(where: \.isKeyWindow)
+            .filter { !($0 is AppLockWindow) }
+        let window = windows.first(where: \.isKeyWindow) ?? windows.first { !$0.isHidden }
         var top = window?.rootViewController
         while let presented = top?.presentedViewController {
             top = presented

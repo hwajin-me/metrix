@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import LocalAuthentication
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -25,7 +26,44 @@ import UniformTypeIdentifiers
 final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
+        // With Metrix locked, the conversations it lists are shown only to
+        // the device's owner.
+        guard UserDefaults(suiteName: AppGroup.identifier)?.bool(forKey: "security.requireDeviceAuthentication") == true else {
+            return showPicker()
+        }
+        // As in the app: with the device's passcode removed, nothing can be
+        // checked, and the lock would keep its owner out for good.
+        var problem: NSError?
+        if !LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &problem),
+           problem?.code == LAError.passcodeNotSet.rawValue {
+            return showPicker()
+        }
+        Task { @MainActor in
+            var allowed = false
+            // Asked again once when the system, not the person, broke off the
+            // prompt, such as for a call.
+            for attempt in 1...2 {
+                do {
+                    allowed = try await LAContext().evaluatePolicy(
+                        .deviceOwnerAuthentication, localizedReason: "Share to your conversations."
+                    )
+                    break
+                } catch let error as LAError where attempt == 1
+                    && [.systemCancel, .appCancel, .notInteractive].contains(error.code) {
+                    try? await Task.sleep(for: .milliseconds(500))
+                } catch {
+                    break
+                }
+            }
+            if allowed {
+                showPicker()
+            } else {
+                extensionContext?.cancelRequest(withError: ShareError.cancelled)
+            }
+        }
+    }
 
+    private func showPicker() {
         let inputItems = extensionContext?.inputItems as? [NSExtensionItem] ?? []
         var attachmentCount = 0
         var thumbnailProvider: NSItemProvider?

@@ -109,6 +109,17 @@ struct FailedSendTests {
         #expect(compose.text.isEmpty)
     }
 
+    @Test func sharedTextKeepsTheSavedDraft() async {
+        let service = PreviewMatrixService()
+        let compose = ComposeViewModel()
+        let share = UUID()
+        compose.appendShared("https://example.org", shareId: share)
+        compose.appendShared("https://example.org", shareId: share)
+        service.draftLoader = { "unsent words" }
+        await compose.restoreDraftIfNeeded(roomId: "!a:test", matrixService: service)
+        #expect(compose.text == "unsent words\nhttps://example.org")
+    }
+
     @Test func signOutDropsQueuedSubmissions() async {
         let service = PreviewMatrixService()
         let timeline = PreviewTimelineViewModel()

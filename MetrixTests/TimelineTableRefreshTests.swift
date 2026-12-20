@@ -210,7 +210,10 @@ struct TimelineTableRefreshTests {
         try await Task.sleep(for: .milliseconds(400))
         #expect(watcher.told == 0)
         rooms[1].notificationCount = 3
-        try await Task.sleep(for: .milliseconds(400))
+        // Waited for, not timed: a busy machine runs the feed late.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while watcher.told == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        try await Task.sleep(for: .milliseconds(300))
         #expect(watcher.told == 1)
         #expect(feed.value(for: 1)?.map(\.id) == ["1", "0"])
     }

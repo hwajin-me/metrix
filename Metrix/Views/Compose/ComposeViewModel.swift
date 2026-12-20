@@ -452,20 +452,28 @@ final class ComposeViewModel {
 
     // MARK: - Attachments
 
+    /// Adds shared words or a link to what is being written, on a line of
+    /// their own when something is there already. Each share once: one kept
+    /// for a file still to come is offered again.
+    func appendShared(_ shared: String, shareId: UUID) {
+        let trimmed = shared.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, appliedShares.insert(shareId).inserted else { return }
+        text = text.isEmpty ? trimmed : text + "\n" + trimmed
+        if !didRestoreDraft || isRestoringDraft { sharedBeforeRestore = text }
+    }
+
+    /// Shares already put in the text.
+    @ObservationIgnored private var appliedShares: Set<UUID> = []
+    /// The text, when all of it came from shares before the saved draft was
+    /// read: the draft goes in front of it rather than being lost.
+    @ObservationIgnored private var sharedBeforeRestore = ""
+
     /// Stages selected files as ``StagedAttachment`` capsules in the compose bar.
     ///
     /// Files are copied to a temp directory so security-scoped bookmarks can be
     /// released immediately. Already-temp files (e.g. from paste) are used directly.
     /// - Returns: The given URLs that could be staged.
     @discardableResult
-    /// Adds shared words or a link to what is being written, on a line of
-    /// their own when something is there already.
-    func appendShared(_ shared: String) {
-        let trimmed = shared.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !text.contains(trimmed) else { return }
-        text = text.isEmpty ? trimmed : text + "\n" + trimmed
-    }
-
     func stageAttachments(_ urls: [URL], errorReporter: ErrorReporter) -> [URL] {
         var copied: [URL] = []
         let tempDir = FileManager.default.temporaryDirectory
@@ -694,6 +702,8 @@ final class ComposeViewModel {
 
     /// Whether the persisted draft has been consulted for this room.
     private var didRestoreDraft = false
+    /// While the persisted draft is being read.
+    @ObservationIgnored private var isRestoringDraft = false
 
     /// Fills an empty compose field from the draft the SDK keeps for the room.
     ///
@@ -703,18 +713,43 @@ final class ComposeViewModel {
     func restoreDraftIfNeeded(roomId: String, matrixService: any MatrixServiceProtocol) async {
         guard !didRestoreDraft else { return }
         didRestoreDraft = true
+        isRestoringDraft = true
+        defer { isRestoringDraft = false }
         let revision = draftRevision
-        guard text.isEmpty, attachments.isEmpty,
-              let draft = await matrixService.loadDraft(roomId: roomId), !draft.isEmpty else { return }
-        // Typed or attached meanwhile: that is the newer draft.
-        guard revision == draftRevision, !isDiscarded, !Task.isCancelled, text.isEmpty, attachments.isEmpty, editingMessage == nil else { return }
-        text = draft
+        // Only shared text so far counts as empty: the draft goes before it.
+        // Shared files are no reason to leave the words out.
+        func onlyShared() -> Bool { text.isEmpty || (!sharedBeforeRestore.isEmpty && text == sharedBeforeRestore) }
+        guard onlyShared() else {
+            draftSettled = true
+            return
+        }
+        let draft = await matrixService.loadDraft(roomId: roomId)
+        // Left before it was read: read again at the next visit, and nothing
+        // written over it meanwhile.
+        guard !Task.isCancelled else {
+            didRestoreDraft = false
+            return
+        }
+        draftSettled = true
+        guard let draft, !draft.isEmpty else { return }
+        // Typed meanwhile: that is the newer draft.
+        guard revision == draftRevision || (!sharedBeforeRestore.isEmpty && text == sharedBeforeRestore), !isDiscarded,
+              onlyShared(), editingMessage == nil else { return }
+        text = text.isEmpty ? draft : draft + "\n" + text
+        sharedBeforeRestore = ""
     }
+
+    /// Whether the saved draft has been read, or given way to what was typed:
+    /// until then, saving would write over a draft never shown.
+    @ObservationIgnored private var draftSettled = false
 
     /// Writes the current text to the SDK's draft for the room, or clears it.
     func persistDraft(roomId: String, matrixService: any MatrixServiceProtocol) {
-        let draft = editingMessage == nil ? text : ""
-        save(draft, roomId: roomId, service: matrixService)
+        // Not over a draft not yet read, unless something was typed.
+        guard draftSettled || !(text.isEmpty || text == sharedBeforeRestore) else { return }
+        // An edit's text is the message's, not a draft: the saved one stays.
+        guard editingMessage == nil else { return }
+        save(text, roomId: roomId, service: matrixService)
     }
 
     /// Drops a staged attachment, and the temporary copy made for it.

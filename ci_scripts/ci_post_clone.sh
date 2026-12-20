@@ -1,8 +1,13 @@
 #!/bin/zsh
 set -eu
+# Xcode Cloud shows only the exit code: say where it stopped.
+TRAPZERR() { echo "ci_post_clone.sh: command failed near line ${funcfiletrace[1]##*:}" >&2 }
 cd "${CI_PRIMARY_REPOSITORY_PATH:?Missing checkout path}"
 : "${CI_TEAM_ID:?Missing Xcode Cloud team}"
-[[ "$CI_TEAM_ID" =~ ^[A-Za-z0-9]+$ ]] || exit 1
+[[ "$CI_TEAM_ID" =~ ^[A-Za-z0-9]+$ ]] || {
+  echo 'CI_TEAM_ID is not a team identifier' >&2
+  exit 1
+}
 if [[ -e Secrets.xcconfig ]]; then
   echo 'Keeping existing Secrets.xcconfig'
 else
@@ -25,11 +30,12 @@ sed -E \
   -e "s/^([[:space:]]*)MARKETING_VERSION = [0-9.]+;/\\1MARKETING_VERSION = $version;/" \
   -e "s/^([[:space:]]*)CURRENT_PROJECT_VERSION = [0-9.]+;/\\1CURRENT_PROJECT_VERSION = $number;/" \
   "$project" > "$output"
-[[ "$(grep -Fc "MARKETING_VERSION = $version;" "$output")" -eq 2 &&
-   "$(grep -Fc "CURRENT_PROJECT_VERSION = $number;" "$output")" -eq 2 ]] || {
+[[ "$(grep -Fc "MARKETING_VERSION = $version;" "$output" || true)" -eq 2 &&
+   "$(grep -Fc "CURRENT_PROJECT_VERSION = $number;" "$output" || true)" -eq 2 ]] || {
   echo 'Check Debug and Release version settings in the project' >&2
   exit 1
 }
-plutil -lint -- "$output"
+# No "--": the plutil of older macOS images takes it for a file name.
+plutil -lint "$output"
 cat "$output" > "$project"
 echo "Metrix Cloud $version ($number)"

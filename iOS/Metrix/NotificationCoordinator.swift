@@ -254,8 +254,9 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         case Self.roomMessageCategory:
             guard let roomId else { return }
             if let replyText {
-                // Typed into the banner: sent without opening the app.
-                guard !replyText.isEmpty else { return }
+                // Typed into the banner: sent without opening the app. Not
+                // while Metrix is locked, whatever an older category offered.
+                guard !replyText.isEmpty, !UserDefaults.standard.bool(forKey: AppLock.key) else { return }
                 await sendReply(replyText, to: roomId)
             } else {
                 appActions?.pendingRoomId = roomId

@@ -44,6 +44,7 @@ struct SpaceDetailView: View {
     @State private var childToRemove: SpaceChild?
     @State private var showCreateSubSpaceSheet = false
     @State private var filter = RoomFilter.all
+    @State private var feed = RoomFeed<SpaceFeedQuery, SpaceDigest>()
 
     private enum RoomFilter: Hashable { case all, unread, joinable }
 
@@ -54,12 +55,16 @@ struct SpaceDetailView: View {
 
     var body: some View {
         let children = viewModel?.children ?? []
-        let rooms = joinedRooms(children)
-        let recent = rooms.values
-            .filter { $0.lastMessageTimestamp != nil && !$0.isMuted }
-            .sorted { ($0.lastMessageTimestamp ?? .distantPast) > ($1.lastMessageTimestamp ?? .distantPast) }
-        let mentions = rooms.values.filter { $0.highlightCount > 0 }.sorted { $0.name < $1.name }
-        let unread = rooms.values.filter { !$0.isMuted && ($0.notificationCount > 0 || $0.isMarkedUnread) }
+        // On a long room list, made at a steady pace rather than at every
+        // message in any of the space's rooms.
+        let query = SpaceFeedQuery(spaceId: currentSpaceId, children: children.map(\.roomId))
+        let isLarge = matrixService.rooms.count > RoomFeedPace.largeList
+        let digest = isLarge ? feed.value(for: query) ?? SpaceDigest(joinedRooms(children))
+            : SpaceDigest(joinedRooms(children))
+        let rooms = digest.rooms
+        let recent = digest.recent
+        let mentions = digest.mentions
+        let unread = digest.unread
 
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
@@ -99,6 +104,16 @@ struct SpaceDetailView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .task(id: SpaceFeedKey(service: ObjectIdentifier(matrixService), query: query, isLarge: isLarge)) {
+            guard isLarge else { return feed.stop() }
+            let service = matrixService
+            let spaceId = query.spaceId
+            let listed = Set(query.children)
+            let token = feed.follow(query) { SpaceDigest(Self.joinedRooms(in: service.rooms, listed: listed, spaceId: spaceId)) }
+            // Followed while shown only.
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+            feed.stop(following: token)
+        }
         .task(id: currentSpaceId) {
             hasLoaded = false
             let vm = matrixService.makeSpaceHierarchyViewModel(spaceId: currentSpaceId)
@@ -153,10 +168,12 @@ struct SpaceDetailView: View {
 
     /// The rooms of this space the account is in, by ID.
     private func joinedRooms(_ children: [SpaceChild]) -> [String: RoomSummary] {
-        let listed = Set(children.map(\.roomId))
-        return Dictionary(
-            matrixService.rooms
-                .filter { !$0.isInvited && !$0.isSpace && (listed.contains($0.id) || $0.parentSpaceIds.contains(currentSpaceId)) }
+        Self.joinedRooms(in: matrixService.rooms, listed: Set(children.map(\.roomId)), spaceId: currentSpaceId)
+    }
+
+    private static func joinedRooms(in all: [RoomSummary], listed: Set<String>, spaceId: String) -> [String: RoomSummary] {
+        Dictionary(
+            all.filter { !$0.isInvited && !$0.isSpace && (listed.contains($0.id) || $0.parentSpaceIds.contains(spaceId)) }
                 .map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
         )
@@ -486,3 +503,31 @@ struct SpaceDetailView: View {
     .frame(width: 600, height: 600)
 }
 
+
+private struct SpaceFeedQuery: Equatable {
+    let spaceId: String
+    let children: [String]
+}
+
+private struct SpaceFeedKey: Equatable {
+    let service: ObjectIdentifier
+    let query: SpaceFeedQuery
+    let isLarge: Bool
+}
+
+/// What a space's dashboard shows of its rooms, found in one go.
+private struct SpaceDigest {
+    let rooms: [String: RoomSummary]
+    let recent: [RoomSummary]
+    let mentions: [RoomSummary]
+    let unread: [RoomSummary]
+
+    init(_ rooms: [String: RoomSummary]) {
+        self.rooms = rooms
+        recent = rooms.values
+            .filter { $0.lastMessageTimestamp != nil && !$0.isMuted }
+            .sorted { ($0.lastMessageTimestamp ?? .distantPast) > ($1.lastMessageTimestamp ?? .distantPast) }
+        mentions = rooms.values.filter { $0.highlightCount > 0 }.sorted { $0.name < $1.name }
+        unread = rooms.values.filter { !$0.isMuted && ($0.notificationCount > 0 || $0.isMarkedUnread) }
+    }
+}

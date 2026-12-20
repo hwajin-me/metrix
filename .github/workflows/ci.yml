@@ -13,7 +13,8 @@ concurrency:
 jobs:
   build:
     name: Build and test
-    # Metrix is built with Xcode 27. If the runner label below is unavailable,
+    # Metrix is built locally with Xcode 27; the runner's latest stable Xcode
+    # (26 at present) must build it too. If the runner label below is unavailable,
     # check GitHub's runner images documentation for the current one:
     # https://github.com/actions/runner-images
     runs-on: macos-26

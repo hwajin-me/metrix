@@ -760,12 +760,20 @@ final class RoomFeed<Query: Equatable, Value> {
     }
 
     /// Makes the value for `query` now, and again after what it read changes.
-    func follow(_ query: Query, make: @escaping () -> Value) {
+    /// - Returns: This following's token, for ``stop(following:)``.
+    @discardableResult
+    func follow(_ query: Query, make: @escaping () -> Value) -> Int {
         generation &+= 1
         self.query = query
         self.make = make
         isPending = false
         update(generation)
+        return generation
+    }
+
+    /// Stops the following `token` names only: one started since goes on.
+    func stop(following token: Int) {
+        if generation == token { stop() }
     }
 
     func stop() {

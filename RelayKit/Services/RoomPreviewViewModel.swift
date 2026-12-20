@@ -232,7 +232,9 @@ final class RoomPreviewViewModel: RoomPreviewViewModelProtocol, TimelineViewMode
         isLoadingMore = true
         defer { isLoadingMore = false }
         do {
-            hasReachedStart = try await previewTimeline.paginateBackwards(numEvents: 30)
+            let reachedStart = try await previewTimeline.paginateBackwards(numEvents: 30)
+            // Not for a preview closed or replaced meanwhile.
+            if self.previewTimeline === previewTimeline { hasReachedStart = reachedStart }
         } catch {
             logger.warning("Could not load earlier preview messages for \(self.roomId): \(error)")
         }

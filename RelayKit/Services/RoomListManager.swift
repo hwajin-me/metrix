@@ -73,6 +73,10 @@ final class RoomListManager {
     @ObservationIgnored private var departedRooms: [String: Date] = [:]
     /// Rooms in which the user's own membership is still to be looked up.
     @ObservationIgnored private var roomsToPrepare: [Room] = []
+    /// Where the next room to prepare is in ``roomsToPrepare``, and which
+    /// rooms were queued this session.
+    @ObservationIgnored private var nextToPrepare = 0
+    @ObservationIgnored private var queuedForPreparation: Set<String> = []
     @ObservationIgnored private var preparationTask: Task<Void, Never>?
 
     @ObservationIgnored private var resortTask: Task<Void, Never>?
@@ -247,6 +251,8 @@ final class RoomListManager {
         roomEntries = []
         departedRooms = [:]
         roomsToPrepare = []
+        nextToPrepare = 0
+        queuedForPreparation = []
         preparationTask?.cancel()
         preparationTask = nil
         rooms = []
@@ -300,29 +306,44 @@ final class RoomListManager {
     /// which it notifies of nothing there. Most servers send it with the sync;
     /// for those that do not, the members are asked for, one room at a time.
     private func prepareNotifications(in room: Room) {
+        // Rooms joined only, once a session; one joined from an invitation
+        // is prepared as the user joins it.
+        guard room.membership() == .joined, queuedForPreparation.insert(room.id()).inserted else { return }
         roomsToPrepare.append(room)
         guard preparationTask == nil else { return }
         preparationTask = Task(priority: .utility) { [weak self] in
-            while !Task.isCancelled, let room = self?.nextRoomToPrepare() { await Self.loadOwnMember(of: room) }
+            while !Task.isCancelled, let room = self?.nextRoomToPrepare() {
+                // Not prepared, as for a room left before its turn: free to
+                // be queued again, at a rejoin.
+                if await !Self.loadOwnMember(of: room), !Task.isCancelled {
+                    self?.queuedForPreparation.remove(room.id())
+                }
+            }
         }
     }
 
     private func nextRoomToPrepare() -> Room? {
-        guard !roomsToPrepare.isEmpty else {
+        // Taken from the front without moving the rest; the queue is let go
+        // of once it is through.
+        guard nextToPrepare < roomsToPrepare.count else {
+            roomsToPrepare = []
+            nextToPrepare = 0
             preparationTask = nil
             return nil
         }
-        return roomsToPrepare.removeFirst()
+        defer { nextToPrepare += 1 }
+        return roomsToPrepare[nextToPrepare]
     }
 
-    @concurrent private static func loadOwnMember(of room: Room) async {
-        guard room.membership() == .joined, let known = try? await room.membersNoSync() else { return }
+    /// Whether the room was prepared; one that was not may be queued again.
+    @concurrent private static func loadOwnMember(of room: Room) async -> Bool {
+        guard room.membership() == .joined, let known = try? await room.membersNoSync() else { return false }
         let userId = room.ownUserId()
         while !Task.isCancelled, let members = known.nextChunk(chunkSize: 200), !members.isEmpty {
-            if members.contains(where: { $0.userId == userId }) { return }
+            if members.contains(where: { $0.userId == userId }) { return true }
         }
-        guard !Task.isCancelled else { return }
-        _ = try? await room.member(userId: userId)
+        guard !Task.isCancelled else { return false }
+        return (try? await room.member(userId: userId)) != nil
     }
 
     private func makeEntry(room: Room) -> RoomEntry {
@@ -347,6 +368,7 @@ final class RoomListManager {
             }
         )
         entry.onReturned = { [weak self] in self?.roomJoined(id: $0) }
+        entry.onJoined = { [weak self] in self?.prepareNotifications(in: $0) }
         return entry
     }
 
@@ -602,6 +624,11 @@ private final class RoomEntry: Identifiable {
 
     @ObservationIgnored private var roomInfoHandle: TaskHandle?
     @ObservationIgnored private var listenerTask: Task<Void, Never>?
+    /// Asked for once per invitation, not at every update of the room.
+    @ObservationIgnored private var askedForInviter = false
+    /// Which lookup of the inviter may still answer: a later one, or the
+    /// invitation ending, makes an earlier answer stale.
+    @ObservationIgnored private var inviterRequest = 0
     @ObservationIgnored private var onInfoUpdated: (() -> Void)?
     @ObservationIgnored private weak var activityLog: ActivityLog?
 
@@ -609,6 +636,20 @@ private final class RoomEntry: Identifiable {
     @ObservationIgnored private var onCallStarted: ((String) -> Void)?
     /// Told when a room that had been left has the user in it again.
     @ObservationIgnored var onReturned: ((String) -> Void)?
+    /// Told when the user is in the room after not being in it, as after
+    /// accepting an invitation.
+    @ObservationIgnored var onJoined: ((Room) -> Void)?
+
+    /// The SDK's membership as the app shows it; a knock counts as joined.
+    static func relayMembership(_ membership: Membership) -> RelayInterface.RoomMembership {
+        switch membership {
+        case .invited: .invited
+        case .joined: .joined
+        case .left: .left
+        case .banned: .banned
+        case .knocked: .joined
+        }
+    }
     @ObservationIgnored private var hasBeenOut = false
     @ObservationIgnored private var highlightContextProvider: (() -> (userId: String?, keywords: [String]))?
     /// The timestamp (ms) of the last event we fired a notification for.
@@ -660,6 +701,10 @@ private final class RoomEntry: Identifiable {
             id: room.id(),
             name: room.displayName() ?? room.id()
         )
+        // As the SDK has it now, not assumed joined: an invitation accepted
+        // before the first info arrives is then seen being joined.
+        let membership = Self.relayMembership(room.membership())
+        if summary.membership != membership { summary.membership = membership }
 
         summary.publishListOrder()
 
@@ -814,24 +859,35 @@ private final class RoomEntry: Identifiable {
         if summary.hasRoomCall != info.hasRoomCall { summary.hasRoomCall = info.hasRoomCall }
         if !isInitialFetch { hasReceivedLiveInfo = true }
 
-        // Map SDK membership to RelayInterface type
-        let membership: RelayInterface.RoomMembership = switch info.membership {
-        case .invited: .invited
-        case .joined: .joined
-        case .left: .left
-        case .banned: .banned
-        case .knocked: .joined
-        }
+        let membership = Self.relayMembership(info.membership)
         // Unchanged values are not set: each set redraws the row.
-        if summary.membership != membership { summary.membership = membership }
+        if summary.membership != membership {
+            let wasJoined = summary.membership == .joined
+            summary.membership = membership
+            if membership == .joined, !wasJoined { onJoined?(room) }
+        }
 
         // Fetch inviter details for invited rooms, once.
-        if info.membership == .invited, summary.inviterName == nil {
+        if info.membership != .invited, askedForInviter || summary.inviterName != nil {
+            askedForInviter = false
+            inviterRequest &+= 1
+            summary.inviterName = nil
+            summary.inviterAvatarURL = nil
+        }
+        if info.membership == .invited, summary.inviterName == nil, !askedForInviter {
+            askedForInviter = true
+            inviterRequest &+= 1
+            let request = inviterRequest
             Task { [weak self] in
                 guard let self else { return }
-                if let inviter = try? await self.room.inviter() {
+                do {
+                    let inviter = try await self.room.inviter()
+                    guard self.inviterRequest == request, let inviter else { return }
                     self.summary.inviterName = inviter.displayName ?? inviter.userId
                     self.summary.inviterAvatarURL = inviter.avatarUrl
+                } catch {
+                    // Asked again at the room's next update.
+                    if self.inviterRequest == request { self.askedForInviter = false }
                 }
             }
         }

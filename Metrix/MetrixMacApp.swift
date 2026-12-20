@@ -386,7 +386,7 @@ struct MetrixMacApp: App {
             .filter { FileManager.default.fileExists(atPath: $0.path) }
 
         let draft = composeDraftStore.draft(for: share.roomId)
-        if let text = share.text { draft.appendShared(text) }
+        if let text = share.text { draft.appendShared(text, shareId: share.id) }
 
         guard !fileURLs.isEmpty else {
             if share.text == nil { logger.warning("No valid files found for pending share \(idString)") }

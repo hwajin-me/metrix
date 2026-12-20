@@ -31,6 +31,9 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let roomId: String
         /// The homeserver's count of unread conversations.
         let serverUnread: Int?
+        /// Whether this message is in the app's badge yet: a badge the
+        /// gateway put in the push is the server's, and is replaced.
+        var counted = false
     }
 
     private let pending = Mutex<Pending?>(nil)
@@ -71,15 +74,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 // Nothing to tell. Without Apple's filtering entitlement the system
                 // may still show something, so it arrives quietly: passive, silent,
                 // without the message, and with the badge as it was.
-                let quiet = pending.withLock { pending -> UNNotificationContent in
-                    guard let content = pending?.content else { return UNNotificationContent() }
-                    content.body = ""
-                    content.subtitle = ""
-                    content.sound = nil
-                    content.interruptionLevel = .passive
-                    content.relevanceScore = 0
-                    return content
-                }
+                // Nor a way into the room, or to reply to it.
+                let quiet = UNMutableNotificationContent()
+                // Not the server's total, which counts muted rooms too.
+                if let badge = UnreadBadge.current { quiet.badge = NSNumber(value: badge) }
+                quiet.interruptionLevel = .passive
+                quiet.relevanceScore = 0
                 finish(with: quiet)
                 return
             case .unavailable:
@@ -90,10 +90,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 let reveals = NotificationMessage.preview != .nothing
                 guard reveals || message.call != nil else { break }
                 countInBadge()
+                // A copy to style: the original may be handed over meanwhile,
+                // as time runs out.
                 let content = pending.withLock { pending -> UNMutableNotificationContent? in
                     guard let content = pending?.content else { return nil }
                     message.apply(to: content)
-                    return content
+                    return content.mutableCopy() as? UNMutableNotificationContent
                 }
                 if reveals, let content, let styled = await message.communicating(content, roomId: roomId) {
                     finish(with: styled)
@@ -115,9 +117,10 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     /// Counts the banner's conversation in the icon badge, once.
     private func countInBadge() {
         pending.withLock { pending in
-            guard let pending, pending.content.badge == nil else { return }
-            pending.content.badge = NSNumber(
-                value: UnreadBadge.adding(pending.roomId, serverUnread: pending.serverUnread)
+            guard pending?.counted == false, let current = pending else { return }
+            pending?.counted = true
+            current.content.badge = NSNumber(
+                value: UnreadBadge.adding(current.roomId, serverUnread: current.serverUnread)
             )
         }
     }

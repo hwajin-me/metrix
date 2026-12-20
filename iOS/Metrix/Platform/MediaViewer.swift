@@ -37,9 +37,15 @@ enum MediaViewer {
     @discardableResult
     static func showImage(_ data: Data, title: String, neighbours: MediaNeighbours? = nil) async -> Bool {
         if neighbours != nil { return show(.image(data), title: title, neighbours: neighbours) }
-        guard let image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: maximumImagePixels) else {
-            return false
+        let before = UIApplication.shared.topViewController
+        let image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: maximumImagePixels)
+        // Not over another screen the person went on to meanwhile; given up
+        // on rather than failed, so nothing is reported.
+        let top = UIApplication.shared.topViewController
+        if Task.isCancelled || before == nil || top !== before || top?.isBeingDismissed == true || top?.isBeingPresented == true {
+            return true
         }
+        guard let image else { return false }
         return show(.decodedImage(image), title: title)
     }
 

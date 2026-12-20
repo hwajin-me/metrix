@@ -36,7 +36,10 @@ enum ShareHandoff {
         for inputItem in inputItems {
             for provider in inputItem.attachments ?? [] {
                 if let text = await sharedText(provider: provider) {
-                    texts.append(text)
+                    // A page often comes as its link and as "Title link": the
+                    // link once. Other words are all kept.
+                    texts.removeAll { isLink($0) && containsLink($0, in: text) }
+                    if !texts.contains(where: { isLink(text) && containsLink(text, in: $0) }) { texts.append(text) }
                 } else if let filename = await copyAttachment(provider: provider, to: pendingDir) {
                     savedFilenames.append(filename)
                 } else {
@@ -44,13 +47,32 @@ enum ShareHandoff {
                 }
             }
         }
-        // Text that came with the items, such as a page's title, when nothing
-        // else carried words.
-        if texts.isEmpty, let title = inputItems.lazy.compactMap({ $0.attributedContentText?.string }).first,
-           !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, savedFilenames.isEmpty {
-            texts.append(title)
+        // Words written with the items, such as a photo's caption or a page's
+        // title, first.
+        if let words = inputItems.lazy.compactMap({ item -> String? in
+               // Without the placeholders that stand for attachments.
+               let words = item.attributedContentText?.string
+                   .replacingOccurrences(of: "\u{FFFC}", with: "")
+                   .trimmingCharacters(in: .whitespacesAndNewlines)
+               return words?.isEmpty == false ? words : nil
+           }).first,
+           !texts.contains(where: { holdsLines(words, in: $0) }) {
+            texts.removeAll { isLink($0) ? containsLink($0, in: words) : holdsLines($0, in: words) }
+            texts.insert(words, at: 0)
         }
-        let sharedText = texts.joined(separator: "\n")
+        var sharedText = texts.joined(separator: "\n")
+        var textInMessage = !sharedText.isEmpty
+        // More than a message holds goes as a text file instead.
+        if sharedText.utf8.count > maximumSharedTextBytes {
+            let filename = "\(UUID().uuidString)-Shared Text.txt"
+            if (try? Data(sharedText.utf8).write(to: pendingDir.appending(path: filename))) != nil {
+                savedFilenames.append(filename)
+                sharedText = ""
+            } else {
+                failed += 1
+            }
+            textInMessage = false
+        }
         // All of what was chosen or none of it: a share that quietly left
         // items out would look complete to the person who sent it.
         guard failed == 0 else {
@@ -59,7 +81,9 @@ enum ShareHandoff {
             }
             throw savedFilenames.isEmpty && texts.isEmpty
                 ? ShareError.noAttachments
-                : ShareError.incomplete(failed: failed, total: failed + savedFilenames.count)
+                // The words go as one item: in the message, or in the file
+                // that is already counted, saved or failed.
+                : ShareError.incomplete(failed: failed, total: failed + savedFilenames.count + (textInMessage ? 1 : 0))
         }
         guard !savedFilenames.isEmpty || !sharedText.isEmpty else { throw ShareError.noAttachments }
 
@@ -82,11 +106,41 @@ enum ShareHandoff {
 
     // MARK: - Text Handling
 
+    /// Whether shared text is just a link.
+    private static func isLink(_ value: String) -> Bool {
+        URL(string: value)?.scheme != nil && !value.contains(" ")
+    }
+
+    /// Whether `link` stands in `text` as a word of its own, not as the start
+    /// of a longer link.
+    /// Whether `part` appears in `text` as whole lines, so a short text is
+    /// not taken for a piece of a longer word.
+    private static func holdsLines(_ part: String, in text: String) -> Bool {
+        let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        let wanted = trimmed.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard wanted.count <= lines.count else { return false }
+        return (0...(lines.count - wanted.count)).contains { Array(lines[$0..<($0 + wanted.count)]) == wanted }
+    }
+
+    private static func containsLink(_ link: String, in text: String) -> Bool {
+        text.split(whereSeparator: \.isWhitespace).contains { $0 == link }
+    }
+
+    /// The most shared text put in the compose bar; more is sent as a file.
+    private static let maximumSharedTextBytes = 32 * 1024
+
     /// A web link, or plain words, shared as text rather than as a file. Nil
     /// for anything that is a file, which ``copyAttachment`` takes.
     private static func sharedText(provider: NSItemProvider) async -> String? {
         let fileTypes: [UTType] = [.image, .movie, .audio, .pdf, .fileURL]
         guard !fileTypes.contains(where: { provider.hasItemConformingToTypeIdentifier($0.identifier) }) else {
+            return nil
+        }
+        // A document from Files, named and with an extension, stays a file.
+        if let name = provider.suggestedName, !(name as NSString).pathExtension.isEmpty,
+           !provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
             return nil
         }
         for type in [UTType.url, .plainText] where provider.hasItemConformingToTypeIdentifier(type.identifier) {
@@ -97,6 +151,8 @@ enum ShareHandoff {
                         continuation.resume(returning: url.absoluteString)
                     case let string as String where !string.isEmpty:
                         continuation.resume(returning: string)
+                    case let attributed as NSAttributedString where attributed.length > 0:
+                        continuation.resume(returning: attributed.string)
                     case let data as Data:
                         let string = String(data: data, encoding: .utf8)
                         continuation.resume(returning: string?.isEmpty == false ? string : nil)

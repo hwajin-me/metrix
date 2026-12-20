@@ -43,12 +43,14 @@ struct SignInPage: View {
     @State private var advancedExpanded = false
     /// What the server offers, and which server that is.
     @State private var options: (server: String, value: LoginOptions)?
-    /// The server being asked what it offers, while it has not answered.
-    @State private var askingServer: String?
+    /// The question being asked of the server, while it has not answered.
+    @State private var asking: (server: String, id: UUID)?
     /// The server that could not say what it offers.
     @State private var unreachableServer: String?
     /// Bumped to ask the server again.
     @State private var askAttempt = 0
+    /// The attempt last asked: a new one is a retry, asked at once.
+    @State private var askedAttempt = 0
 
     var body: some View {
         signInForm
@@ -219,11 +221,18 @@ struct SignInPage: View {
 
     private func askServer() async {
         guard let server, let service = matrixService as? MatrixService else { return }
+        // Not a half-typed name: a host with a dot and a top-level part,
+        // localhost, or either with a port written out.
+        guard Self.looksComplete(server) else { return }
         // Not while it is being typed: half a name may be someone else's.
-        try? await Task.sleep(for: .seconds(1))
+        if askAttempt == askedAttempt { try? await Task.sleep(for: .seconds(1)) }
+        askedAttempt = askAttempt
         guard !Task.isCancelled else { return }
-        askingServer = server
-        defer { if askingServer == server { askingServer = nil } }
+        // Its own token: the same server asked again must not be cleared by
+        // the earlier, cancelled question.
+        let id = UUID()
+        asking = (server, id)
+        defer { if asking?.id == id { asking = nil } }
         do {
             let value = try await service.loginOptions(server: server)
             guard !Task.isCancelled else { return }
@@ -234,6 +243,7 @@ struct SignInPage: View {
         } catch {
             guard !Task.isCancelled else { return }
             withAnimation { unreachableServer = server }
+            AccessibilityNotification.Announcement("Couldn't reach \(server).").post()
         }
     }
 
@@ -242,7 +252,7 @@ struct SignInPage: View {
     @ViewBuilder
     private var serverStatus: some View {
         if let server, serverOptions == nil {
-            if askingServer == server {
+            if asking?.server == server {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
                     Text("Checking \(server)…")
@@ -254,12 +264,41 @@ struct SignInPage: View {
                 HStack(spacing: 6) {
                     Label("Couldn't reach \(server).", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary)
-                    Button("Try Again") { askAttempt &+= 1 }
+                    Button("Try Again") {
+                        unreachableServer = nil
+                        askAttempt &+= 1
+                    }
                         .buttonStyle(.borderless)
                 }
                 .font(.footnote)
             }
         }
+    }
+
+    /// Whether a typed server is whole enough to ask: "matrix.org",
+    /// "localhost:8008", "http://10.0.0.2:8008", "[::1]:8448", not "matrix.o"
+    /// or "http:".
+    static func looksComplete(_ server: String) -> Bool {
+        var rest = Substring(server)
+        if let scheme = rest.range(of: "://") { rest = rest[scheme.upperBound...] }
+        let hostAndPort = rest.split(separator: "/", maxSplits: 1).first ?? ""
+        var host = hostAndPort
+        if hostAndPort.hasPrefix("[") {
+            guard let close = hostAndPort.firstIndex(of: "]") else { return false }
+            host = hostAndPort[...close]
+            let port = hostAndPort[hostAndPort.index(after: close)...]
+            return port.isEmpty || (port.hasPrefix(":") && port.count > 1 && port.dropFirst().allSatisfy(\.isNumber))
+        }
+        if let colon = hostAndPort.lastIndex(of: ":") {
+            let port = hostAndPort[hostAndPort.index(after: colon)...]
+            guard !port.isEmpty, port.allSatisfy(\.isNumber) else { return false }
+            host = hostAndPort[..<colon]
+        }
+        if host == "localhost" { return true }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        // An IPv4 address, written out in full.
+        if labels.count == 4, labels.allSatisfy({ !$0.isEmpty && $0.count <= 3 && $0.allSatisfy(\.isNumber) }) { return true }
+        return labels.count >= 2 && labels.allSatisfy { !$0.isEmpty } && (labels.last?.count ?? 0) >= 2
     }
 
     private func ssoButton(_ name: String, providerId: String?) -> some View {

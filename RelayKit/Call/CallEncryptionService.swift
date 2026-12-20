@@ -389,6 +389,51 @@ struct CallEncryptionService {
         return nil
     }
 
+    /// Points every outbound frame cryptor at `index`, so the local media is
+    /// encrypted with the key stored there. Returns how many were changed.
+    ///
+    /// LiveKit keeps its frame cryptors to itself and always encrypts with
+    /// index 0; reaching them is the only way to move to a new key. The
+    /// state is read through LiveKit's own lock, and a LiveKit that stores
+    /// it differently changes nothing, so the call goes on with the old key.
+    @discardableResult
+    static func setOutboundKeyIndex(_ index: Int32, in room: LiveKit.Room) -> Int {
+        guard let manager = room.e2eeManager, let publications = cryptorPublications(of: manager) else { return 0 }
+        var changed = 0
+        // `- (void)setKeyIndex:(int)keyIndex`, called only while it still
+        // takes an int: anything else is left alone rather than miscalled.
+        typealias SetKeyIndex = @convention(c) (AnyObject, Selector, Int32) -> Void
+        let selector = NSSelectorFromString("setKeyIndex:")
+        for (cryptor, publication) in publications where publication is LocalTrackPublication {
+            guard let cryptor = cryptor.base as? NSObject,
+                  let method = class_getInstanceMethod(type(of: cryptor), selector),
+                  method_getNumberOfArguments(method) == 3,
+                  let argument = method_copyArgumentType(method, 2) else { continue }
+            defer { free(argument) }
+            guard String(cString: argument) == "i" else { continue }
+            let call = unsafeBitCast(method_getImplementation(method), to: SetKeyIndex.self)
+            call(cryptor, selector, index)
+            changed += 1
+        }
+        return changed
+    }
+
+    /// LiveKit's frame cryptors with the track each encrypts or decrypts, or
+    /// nil when this LiveKit keeps them some other way.
+    static func cryptorPublications(of manager: E2EEManager) -> [AnyHashable: Any]? {
+        guard let sync = Mirror(reflecting: manager).children
+                  .first(where: { $0.label == "_state" })?.value as? LockedStateSnapshot else { return nil }
+        return Mirror(reflecting: sync.lockedSnapshot()).children
+            .first(where: { $0.label == "trackPublications" })?.value as? [AnyHashable: Any]
+    }
+
+    /// Whether this LiveKit's frame cryptors can be reached, checked on a
+    /// manager of its own. Rotation depends on it; tests watch it.
+    static let canReachFrameCryptors: Bool = {
+        let manager = E2EEManager(options: EncryptionOptions(keyProvider: BaseKeyProvider(isSharedKey: false), encryptionType: .gcm))
+        return cryptorPublications(of: manager)?.isEmpty == true
+    }()
+
     /// Convenience: sets a raw key using base64-encoded key data.
     /// Returns `nil` on success or a short failure reason.
     @discardableResult
@@ -416,4 +461,13 @@ enum CallEncryptionError: LocalizedError {
             return "Failed to send call membership state event."
         }
     }
+}
+
+/// A copy of a LiveKit state, taken under its lock.
+nonisolated protocol LockedStateSnapshot {
+    func lockedSnapshot() -> Any
+}
+
+extension StateSync: LockedStateSnapshot {
+    nonisolated func lockedSnapshot() -> Any { copy() }
 }

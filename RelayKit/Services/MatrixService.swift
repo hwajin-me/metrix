@@ -160,7 +160,13 @@ public final class MatrixService: MatrixServiceProtocol {
                 pausedUnderSync = false
                 syncManager.rebuildFromSleep()
             } else if isForeground {
-                syncManager.wake()
+                // A sync left stopped, as after a failed start in the
+                // background, is started again; a sleeping one woken.
+                if syncManager.syncState == .idle, syncTask == nil, client != nil {
+                    startSyncIfNeeded()
+                } else {
+                    syncManager.wake()
+                }
             }
         }
         syncManager.storesReady = { [weak self] in await self?.storeSuspension.ready() ?? true }
@@ -299,7 +305,7 @@ public final class MatrixService: MatrixServiceProtocol {
             await restoredClient.loadProfile()
             guard !Task.isCancelled, client === restoredClient, authState == .loggedIn(userId: account) else { return }
             authState = .loggedIn(userId: userId)
-            await performSync()
+            await performSync(generation: syncGeneration)
 
         case .offlineWithSavedSession:
             break
@@ -334,6 +340,9 @@ public final class MatrixService: MatrixServiceProtocol {
                 username: username, password: password, homeserver: homeserver
             )
             client = newClient
+            // A new session: the warning about the old one no longer holds,
+            // and would keep its sync from starting.
+            errorReporter.resetSessionWarning()
             await newClient.loadProfile()
             authState = .loggedIn(userId: userId)
         } catch is KeychainUnavailableError {
@@ -384,6 +393,9 @@ public final class MatrixService: MatrixServiceProtocol {
         do {
             let (newClient, userId) = try await signIn()
             client = newClient
+            // A new session: the warning about the old one no longer holds,
+            // and would keep its sync from starting.
+            errorReporter.resetSessionWarning()
             await newClient.loadProfile()
             authState = .loggedIn(userId: userId)
         } catch is KeychainUnavailableError {
@@ -531,8 +543,11 @@ public final class MatrixService: MatrixServiceProtocol {
 
     /// Cancels all background tasks, stops sync, and resets all in-memory state.
     private func teardown() async {
+        tearDowns += 1
+        defer { tearDowns -= 1 }
         syncTask?.cancel()
         syncTask = nil
+        syncFailures = 0
         verificationObservationTask?.cancel()
         verificationObservationTask = nil
         verificationWakeUp?.resume(false)
@@ -567,6 +582,8 @@ public final class MatrixService: MatrixServiceProtocol {
     // MARK: - Sync
 
     public func startSyncIfNeeded() {
+        // Not with a session the server turned away, nor while signing out.
+        guard !errorReporter.needsSignIn, !isTearingDown else { return }
         if syncManager.syncState == .offline {
             syncManager.retryNow()
             return
@@ -577,13 +594,21 @@ public final class MatrixService: MatrixServiceProtocol {
         syncGeneration &+= 1
         let generation = syncGeneration
         syncTask = Task { [weak self] in
-            await self?.performSync()
+            await self?.performSync(generation: generation)
             guard let self, syncGeneration == generation else { return }
             syncTask = nil
         }
     }
 
-    private func performSync() async {
+    /// Sign-outs under way, which may overlap: nothing starts a sync for
+    /// the client going away.
+    private var tearDowns = 0
+    private var isTearingDown: Bool { tearDowns > 0 }
+
+    /// Sync starts that failed in a row, for the wait before the next.
+    private var syncFailures = 0
+
+    private func performSync(generation: UInt) async {
         guard let client = currentClient else { return }
 
         _activityLog.log(
@@ -692,6 +717,8 @@ public final class MatrixService: MatrixServiceProtocol {
             await refreshDefaultNotificationModes()
             try checkStillSignedIn()
             roomListManager.currentUserId = client.userID
+            // Fully started: the next failure waits the shortest time again.
+            syncFailures = 0
         } catch is CancellationError {
             // Logout cancelled the sync — don't overwrite state
         } catch {
@@ -702,10 +729,29 @@ public final class MatrixService: MatrixServiceProtocol {
             // Not left half started: said, and tried again in a moment from
             // the start, as the list would otherwise stay empty for good.
             errorReporter.report(.syncFailed(error.localizedDescription))
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled, currentClient === client else { return }
+            // A session the server no longer accepts is not tried again: it
+            // asks for signing in instead.
+            guard !NetworkErrorClassifier.isAuthenticationError(error) else {
+                await syncManager.stop()
+                errorReporter.report(.sessionExpired)
+                return
+            }
+            syncFailures += 1
+            let wait = min(5 * (1 << min(syncFailures - 1, 4)), 60)
+            try? await Task.sleep(for: .seconds(wait))
+            // Not stopping a sync started since, such as on coming back to
+            // the front.
+            guard !Task.isCancelled, currentClient === client, syncGeneration == generation else { return }
             await syncManager.stop()
+            // A sign-out and in meanwhile started a sync of its own. Not the
+            // task's cancellation: run from the sync's own event loop, as a
+            // restore is, stopping cancels the very task this is.
+            guard currentClient === client, syncGeneration == generation else { return }
             syncTask = nil
+            // Not with the databases closed, in the background: coming back
+            // to the front starts it.
+            guard await syncManager.storesReady?() ?? true else { return }
+            guard currentClient === client, syncTask == nil else { return }
             startSyncIfNeeded()
         }
     }

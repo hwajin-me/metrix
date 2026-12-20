@@ -18,49 +18,63 @@ import SwiftUI
 /// any hardware keyboard. The shared views already act on each of them.
 struct MetrixCommands: Commands {
     let appActions: AppActions
+    /// Nothing reaches the app beneath the lock's cover.
+    var isLocked = false
     @FocusedValue(\.editLastMessage) private var editLastMessage
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            // ⌘N is New Message, as in Messages and Mail.
-            Button("New Message\u{2026}") { appActions.showNewMessage = true }
-                .keyboardShortcut("n", modifiers: .command)
-            Button("Create Room\u{2026}") { appActions.showCreateRoom = true }
-                .keyboardShortcut("n", modifiers: [.command, .option])
-            Button("Create Space\u{2026}") { appActions.showCreateSpace = true }
-                .keyboardShortcut("n", modifiers: [.command, .shift])
-            Divider()
-            Button("Join Room\u{2026}") { appActions.showJoinRoom = true }
-                .keyboardShortcut("j", modifiers: .command)
-            Button("Public Rooms") { appActions.showRoomDirectory = true }
-                .keyboardShortcut("d", modifiers: [.command, .shift])
+            Group {
+                // ⌘N is New Message, as in Messages and Mail.
+                Button("New Message\u{2026}") { appActions.showNewMessage = true }
+                    .keyboardShortcut("n", modifiers: .command)
+                Button("Create Room\u{2026}") { appActions.showCreateRoom = true }
+                    .keyboardShortcut("n", modifiers: [.command, .option])
+                Button("Create Space\u{2026}") { appActions.showCreateSpace = true }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                Divider()
+                Button("Join Room\u{2026}") { appActions.showJoinRoom = true }
+                    .keyboardShortcut("j", modifiers: .command)
+                Button("Public Rooms") { appActions.showRoomDirectory = true }
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
+            }
+            .disabled(isLocked)
         }
 
         CommandGroup(after: .pasteboard) {
-            Divider()
-            Button("Edit Last Message") { editLastMessage?() }
-                .keyboardShortcut("e", modifiers: [.command, .option])
-                .disabled(editLastMessage == nil)
-            Button("Search\u{2026}") { appActions.focusSearch = true }
-                .keyboardShortcut("f", modifiers: .command)
+            Group {
+                Divider()
+                Button("Edit Last Message") { editLastMessage?() }
+                    .keyboardShortcut("e", modifiers: [.command, .option])
+                    .disabled(editLastMessage == nil)
+                Button("Search\u{2026}") { appActions.focusSearch = true }
+                    .keyboardShortcut("f", modifiers: .command)
+            }
+            .disabled(isLocked)
         }
 
         CommandMenu("Conversation") {
-            Button("Next Conversation") { appActions.roomStep += 1 }
-                .keyboardShortcut(.tab, modifiers: .control)
-            Button("Previous Conversation") { appActions.roomStep -= 1 }
-                .keyboardShortcut(.tab, modifiers: [.control, .shift])
-            Divider()
-            Button("New Poll\u{2026}") { appActions.showCreatePoll = true }
+            Group {
+                Button("Next Conversation") { appActions.roomStep += 1 }
+                    .keyboardShortcut(.tab, modifiers: .control)
+                Button("Previous Conversation") { appActions.roomStep -= 1 }
+                    .keyboardShortcut(.tab, modifiers: [.control, .shift])
+                Divider()
+                Button("New Poll\u{2026}") { appActions.showCreatePoll = true }
+            }
+            .disabled(isLocked)
         }
 
         CommandGroup(after: .toolbar) {
-            Button("Increase Text Size") { MessageTextScale.increase() }
-                .keyboardShortcut("+", modifiers: .command)
-            Button("Reset Text Size") { MessageTextScale.reset() }
-                .keyboardShortcut("0", modifiers: [.option, .command])
-            Button("Decrease Text Size") { MessageTextScale.decrease() }
-                .keyboardShortcut("-", modifiers: .command)
+            Group {
+                Button("Increase Text Size") { MessageTextScale.increase() }
+                    .keyboardShortcut("+", modifiers: .command)
+                Button("Reset Text Size") { MessageTextScale.reset() }
+                    .keyboardShortcut("0", modifiers: [.option, .command])
+                Button("Decrease Text Size") { MessageTextScale.decrease() }
+                    .keyboardShortcut("-", modifiers: .command)
+            }
+            .disabled(isLocked)
         }
     }
 }

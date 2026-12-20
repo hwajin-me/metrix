@@ -43,6 +43,9 @@ final class StoreSuspension {
     /// typed into a notification.
     private var holds = 0
     private var pausedClient: (any ClientProxyProtocol)?
+    /// A pause failed in the background: what it stopped starts again once
+    /// the app is in front, not in the background with nothing to run on.
+    private var owesResume = false
     private var countdown: Task<Void, Never>?
     private var resuming: Task<Void, Never>?
     /// The last pause or resume, so the next one waits for it.
@@ -138,19 +141,36 @@ final class StoreSuspension {
             guard self.isBackground, self.holds == 0, self.pausedClient == nil, let client = self.client() else { return }
             self.willPause()
             self.pausedClient = client
-            do {
-                try await client.pause()
-            } catch {
-                // Still open: what was stopped for the pause starts again.
-                self.pausedClient = nil
-                self.didResume(!self.isBackground)
+            // Tried twice: left open, the databases may cost the app its
+            // life once it is suspended.
+            for attempt in 1...2 {
+                do {
+                    try await client.pause()
+                    self.owesResume = false
+                    return
+                } catch {
+                    guard attempt == 1, self.isBackground, self.holds == 0 else { break }
+                }
+            }
+            // Still open: what was stopped for the pause starts again, in front.
+            self.pausedClient = nil
+            if self.isBackground {
+                self.owesResume = true
+            } else {
+                self.didResume(true)
             }
         }
     }
 
     private func resume() async {
         await run {
-            guard let client = self.pausedClient else { return }
+            guard let client = self.pausedClient else {
+                if self.owesResume, !self.isBackground {
+                    self.owesResume = false
+                    self.didResume(true)
+                }
+                return
+            }
             // Signed out meanwhile: this client's databases stay closed.
             if let current = self.client(), current === client {
                 do { try await client.resume() } catch { return }

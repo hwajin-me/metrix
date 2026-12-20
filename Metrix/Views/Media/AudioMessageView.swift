@@ -258,8 +258,6 @@ struct AudioMessageView: View {
     }
 
     private func formatFileSize(_ bytes: UInt64) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: Int64(bytes))
+        Int64(clamping: bytes).formatted(.byteCount(style: .file))
     }
 }

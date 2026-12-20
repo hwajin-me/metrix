@@ -396,7 +396,8 @@ final class NearbyDevices {
                 MainActor.assumeIsolated { self?.adopt(connection, dialledName: nil) }
             }
             listener.stateUpdateHandler = { [weak self] state in
-                MainActor.assumeIsolated {
+                // Typed: Xcode 26 cannot infer it from the switch's branches.
+                MainActor.assumeIsolated { () -> Void in
                     switch state {
                     case .ready:
                         self?.problem = nil

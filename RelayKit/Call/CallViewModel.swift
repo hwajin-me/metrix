@@ -117,6 +117,15 @@ final class CallViewModel: CallViewModelProtocol {
     /// The current key index (0-255, wraps around on ratchet).
     @ObservationIgnored
     private var localKeyIndex: Int = 0
+    /// A new key sent out after a member left, not yet in use.
+    @ObservationIgnored
+    private var pendingRotation: (key: Data, index: Int)?
+    /// Everyone else left: whoever comes next gets a key none of them had.
+    @ObservationIgnored
+    private var needsRotation = false
+    /// Rotations tried again after the new key could not be sent.
+    @ObservationIgnored
+    private var rotationRetries = 0
     /// Service for MatrixRTC call-member signaling and LiveKit key plumbing.
     @ObservationIgnored
     private var encryptionService: CallEncryptionService?
@@ -574,6 +583,9 @@ final class CallViewModel: CallViewModelProtocol {
                         // Success entry — including fp — already written by
                         // CallWidgetBridge.sendEncryptionKey.
                     } catch {
+                        // Not on record as sent: tried again shortly.
+                        if self.callMembers == targets { self.callMembers = [:] }
+                        retryRotation(call: hangUps)
                         activityLog?.log(
                             category: .call, severity: .warning, source: "CallViewModel",
                             summary: "E2EE key distribution failed",
@@ -699,6 +711,10 @@ final class CallViewModel: CallViewModelProtocol {
         videoViewCache.removeAll()
         localEncryptionKey = nil
         localKeyIndex = 0
+        pendingRotation = nil
+        needsRotation = false
+        rotationRetries = 0
+        keyProvider?.setCurrentKeyIndex(0)
         callMembers = [:]
 
         // Stop the heartbeat first so it can't race the leave event and
@@ -1282,24 +1298,40 @@ final class CallViewModel: CallViewModelProtocol {
             // Everyone else left: forgotten, so one coming back from the same
             // device is a newcomer and gets the key again.
             if targetDevices.isEmpty {
-                await MainActor.run { if self.hangUps == call { self.callMembers = [:] } }
+                if self.hangUps == call {
+                    if !previousDevices.isEmpty { self.needsRotation = true }
+                    self.callMembers = [:]
+                }
                 return
             }
             // Heartbeat / unchanged-member case: no new device, nothing to do.
             // Compared per device, not per user: someone joining from a second
             // device needs the key as much as a newcomer.
             if targetDevices == previousDevices { return }
+            // Someone left: they hold the key, so it is replaced before more
+            // is said. Everyone still here gets the new one.
+            if Self.rotatesKeysWhenMembersLeave,
+               self.needsRotation || (!previousDevices.subtracting(targetDevices).isEmpty && !previousDevices.isEmpty) {
+                await self.rotateKey(to: targets, call: call)
+                return
+            }
 
             let targetList = targets.keys.sorted().joined(separator: ", ")
+            guard self.hangUps == call else { return }
+            // On record before the send: one who leaves while it is under way
+            // was sent the key, and so is followed by a rotation.
+            let before = self.callMembers
+            self.callMembers = targets
             do {
                 try await bridge.sendEncryptionKey(
                     key,
                     keyIndex: index,
                     toMembers: targets
                 )
+                await self.sendNewerKeys(than: index, to: targets, call: call)
+                // On record already, before the send: written again here it
+                // could undo a rotation's newer record.
                 await MainActor.run {
-                    // Not into the next call, after a hang-up meanwhile.
-                    if self.hangUps == call { self.callMembers = targets }
                     self.activityLog?.log(
                         category: .call, severity: .debug, source: "CallViewModel",
                         summary: "Redistributed E2EE key on m.call.member change",
@@ -1308,6 +1340,8 @@ final class CallViewModel: CallViewModelProtocol {
                     )
                 }
             } catch {
+                // Not sent after all: the next update tries again.
+                if self.hangUps == call, self.callMembers == targets { self.callMembers = before }
                 let description = error.localizedDescription
                 await MainActor.run {
                     self.activityLog?.log(
@@ -1321,14 +1355,216 @@ final class CallViewModel: CallViewModelProtocol {
         }
     }
 
+    /// Whether the key is replaced when someone leaves. Off until it has been
+    /// tried in calls with Element Call and other clients: a key change that
+    /// goes wrong silences the call for everyone. Turned on for testing with
+    /// `defaults write <bundle id> call.rotateKeysOnLeave -bool YES`.
+    static var rotatesKeysWhenMembersLeave: Bool {
+        UserDefaults.standard.bool(forKey: "call.rotateKeysOnLeave")
+    }
+
+    /// How long the members still here get to install a new key before the
+    /// local media is encrypted with it.
+    private static let keyRotationDelay: Duration = .seconds(5)
+
+    /// Replaces the local key after a member left, so what follows cannot be
+    /// read with the key they kept.
+    ///
+    /// The new key goes into the next slot of the key ring and out to the
+    /// members still here. Only once it has reached them, and they have had
+    /// a moment to install it, does the local media move to it; until then
+    /// the current key stays in use and is what a newcomer is sent. If it
+    /// cannot be sent, nothing changes and the next membership update tries
+    /// again, the one who left still being on record.
+    private func rotateKey(to targets: [String: [String]], call: Int) async {
+        guard let bridge = widgetBridge, let keyProvider, let identity = localParticipantID,
+              !identity.isEmpty, hangUps == call else { return }
+        // Without LiveKit's cryptors in reach the media cannot move to a new
+        // key, and newcomers given only that key would see nothing.
+        guard CallEncryptionService.canReachFrameCryptors else {
+            activityLog?.log(
+                category: .call, severity: .warning, source: "CallViewModel",
+                summary: "E2EE key rotation unavailable with this LiveKit",
+                detail: "The outbound frame cryptors could not be reached.", roomId: roomID
+            )
+            let delivered = await sendNewerKeys(than: -1, to: targets, call: call)
+            guard hangUps == call else { return }
+            if delivered {
+                callMembers = targets
+                needsRotation = false
+                rotationRetries = 0
+            } else {
+                retryRotation(call: call)
+            }
+            return
+        }
+        let key = CallEncryptionService.generateKey()
+        // After a rotation still waiting, the slot after its own.
+        let index = ((pendingRotation?.index ?? localKeyIndex) + 1) % 256
+        if let failure = CallEncryptionService.setRawKey(key, on: keyProvider, participantId: identity, index: Int32(index)) {
+            activityLog?.log(
+                category: .call, severity: .error, source: "CallViewModel",
+                summary: "E2EE key rotation failed", detail: "setRawKey: \(failure)", roomId: roomID
+            )
+            // Newcomers are not left without a key meanwhile: they get the
+            // current one, and the rotation is tried again later.
+            await sendNewerKeys(than: -1, to: targets, call: call)
+            retryRotation(call: call)
+            return
+        }
+        pendingRotation = (key, index)
+        let before = Self.deviceSet(callMembers)
+        do {
+            try await bridge.sendEncryptionKey(key, keyIndex: index, toMembers: targets)
+        } catch {
+            // A newer rotation, or a hang-up, has taken over: nothing to retry.
+            guard hangUps == call, pendingRotation?.index == index else { return }
+            pendingRotation = nil
+            retryRotation(call: call)
+            activityLog?.log(
+                category: .call, severity: .warning, source: "CallViewModel",
+                summary: "E2EE key rotation postponed: the new key could not be sent",
+                detail: "Index: \(index). Error: \(error.localizedDescription)", roomId: roomID
+            )
+            return
+        }
+        guard hangUps == call, pendingRotation?.index == index else { return }
+        callMembers = targets
+        let keyed = Self.deviceSet(targets)
+        // A newcomer is sent the key in use as well, so they hear and see
+        // the call until it changes.
+        if !keyed.isSubset(of: before), let current = localEncryptionKey {
+            try? await bridge.sendEncryptionKey(current, keyIndex: localKeyIndex, toMembers: targets)
+            guard hangUps == call, pendingRotation?.index == index else { return }
+        }
+        // With no one from before still here, no one needs the time.
+        if !keyed.isDisjoint(with: before) { try? await Task.sleep(for: Self.keyRotationDelay) }
+        guard hangUps == call, pendingRotation?.index == index else { return }
+
+        // Anyone who joined meanwhile was sent the current key only.
+        let present = bridge.callTargets()
+        // One who left meanwhile has this key: kept on record, so that the
+        // rotation starts over without them.
+        if !Self.deviceSet(targets).subtracting(Self.deviceSet(present)).isEmpty {
+            pendingRotation = nil
+            callMembers = targets
+            redistributeKeyOnMembershipChange()
+            return
+        }
+        if !present.isEmpty, Self.deviceSet(present) != Self.deviceSet(targets) {
+            do {
+                try await bridge.sendEncryptionKey(key, keyIndex: index, toMembers: present)
+                guard hangUps == call, pendingRotation?.index == index else { return }
+                callMembers = present
+            } catch {
+                // Those who had it go on; the rest count as newcomers again,
+                // and get the key once it is in use.
+                guard hangUps == call, pendingRotation?.index == index else { return }
+                retryRotation(call: call)
+            }
+        }
+        // The media moves first: if it cannot, the key in use stays the one
+        // newcomers are given, and the rotation is tried again.
+        let changed = CallEncryptionService.setOutboundKeyIndex(Int32(index), in: room)
+        if changed == 0, !room.localParticipant.trackPublications.isEmpty {
+            pendingRotation = nil
+            needsRotation = true
+            retryRotation(call: call)
+            activityLog?.log(
+                category: .call, severity: .warning, source: "CallViewModel",
+                summary: "E2EE key rotation postponed: the media could not move to the new key",
+                detail: "Index: \(index).", roomId: roomID
+            )
+            return
+        }
+        pendingRotation = nil
+        needsRotation = false
+        rotationRetries = 0
+        localEncryptionKey = key
+        localKeyIndex = index
+        // Data packets follow the provider's current index; media, its cryptors'.
+        keyProvider.setCurrentKeyIndex(Int32(index))
+        activityLog?.log(
+            category: .call, severity: changed > 0 ? .debug : .warning, source: "CallViewModel",
+            summary: changed > 0 ? "Rotated E2EE key after a member left" : "E2EE key rotation: no outbound cryptor found",
+            detail: "Index: \(index). Outbound cryptors: \(changed).", roomId: roomID
+        )
+    }
+
+    /// Tries the key exchange again a little later, a few times, after a
+    /// send failed: nothing else would, while the call's members stay put.
+    private func retryRotation(call: Int) {
+        guard rotationRetries < 4 else { return }
+        let delay: Duration = [.seconds(2), .seconds(5), .seconds(15), .seconds(30)][rotationRetries]
+        rotationRetries += 1
+        Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, self.hangUps == call else { return }
+            self.redistributeKeyOnMembershipChange()
+        }
+    }
+
+    /// A newcomer was sent the key in use at `index`; a rotation under way
+    /// meanwhile, or done, has a newer one they need as well.
+    ///
+    /// Returns whether every key it had to send went out.
+    @discardableResult
+    private func sendNewerKeys(than index: Int, to targets: [String: [String]], call: Int) async -> Bool {
+        guard let bridge = widgetBridge, hangUps == call else { return false }
+        var delivered = true
+        if let pending = pendingRotation {
+            // Only to those still here: one who left meanwhile must not get it.
+            let recipients = Self.stillPresent(targets, in: bridge.callTargets())
+            if !recipients.isEmpty {
+                do { try await bridge.sendEncryptionKey(pending.key, keyIndex: pending.index, toMembers: recipients) }
+                catch { delivered = false }
+            }
+        }
+        if hangUps == call, localKeyIndex != index, let current = localEncryptionKey {
+            let recipients = Self.stillPresent(targets, in: bridge.callTargets())
+            if !recipients.isEmpty {
+                do { try await bridge.sendEncryptionKey(current, keyIndex: localKeyIndex, toMembers: recipients) }
+                catch { delivered = false }
+            }
+        }
+        return delivered
+    }
+
+    /// The devices of `targets` that `present` still has.
+    fileprivate static func stillPresent(_ targets: [String: [String]], in present: [String: [String]]) -> [String: [String]] {
+        targets.reduce(into: [:]) { result, entry in
+            let devices = entry.value.filter { present[entry.key]?.contains($0) == true }
+            if !devices.isEmpty { result[entry.key] = devices }
+        }
+    }
+
+    /// A track published after a rotation starts on index 0, LiveKit's
+    /// default; it is moved to the current key once its cryptor exists.
+    fileprivate func applyOutboundKeyIndex() {
+        let index = localKeyIndex
+        guard index != 0, isE2eeEnabled else { return }
+        let call = hangUps
+        Task { [weak self] in
+            // Setting the index again is harmless, and the new cryptor's
+            // moment of creation is LiveKit's.
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self, self.hangUps == call, self.localKeyIndex == index else { return }
+                CallEncryptionService.setOutboundKeyIndex(Int32(index), in: self.room)
+            }
+        }
+    }
+
     fileprivate func redistributeKey(to participantIdentity: String) {
         guard let key = localEncryptionKey,
               let bridge = widgetBridge else {
             return
         }
         let index = localKeyIndex
+        let call = hangUps
 
         Task {
+            guard hangUps == call else { return }
             let targets = bridge.callTargets()
             guard !targets.isEmpty else {
                 await MainActor.run {
@@ -1350,6 +1586,7 @@ final class CallViewModel: CallViewModelProtocol {
                 )
                 // Success entry — including fp — already written by
                 // CallWidgetBridge.sendEncryptionKey.
+                await sendNewerKeys(than: index, to: targets, call: call)
             } catch {
                 await MainActor.run {
                     activityLog?.log(
@@ -1442,6 +1679,8 @@ final class CallViewModel: CallViewModelProtocol {
                     if viewModel.state != .connected {
                         viewModel.state = .connected
                     }
+                    // A reconnect makes new cryptors, on index 0.
+                    viewModel.applyOutboundKeyIndex()
                 case .disconnected:
                     if viewModel.state == .connected {
                         // Lost, not hung up: the same clean-up as a hang-up,
@@ -1636,6 +1875,7 @@ final class CallViewModel: CallViewModelProtocol {
                     roomId: viewModel.roomID
                 )
                 viewModel.videoTrackRevision += 1
+                viewModel.applyOutboundKeyIndex()
             }
         }
 

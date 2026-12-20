@@ -101,7 +101,7 @@ struct MetrixApp: App {
             mainContent
             #endif
         }
-        .commands { MetrixCommands(appActions: appActions) }
+        .commands { MetrixCommands(appActions: appActions, isLocked: appLock.isLocked) }
     }
 
     private var mainContent: some View {
@@ -131,24 +131,33 @@ struct MetrixApp: App {
                 }
                 // Over everything while locked, and in the app switcher's
                 // snapshot whenever the lock is on.
+                // Locking under a cover already up shuts the app beneath off.
+                .onChange(of: appLock.isLocked) { _, locked in
+                    if locked { appLockWindows.show(appLock) }
+                }
                 .onChange(of: appLock.isLocked || (requireAuthentication && scenePhase != .active), initial: true) { _, cover in
                     if cover { appLockWindows.show(appLock) } else { appLockWindows.hide() }
                 }
                 // A window opened while locked is covered as well.
                 .onReceive(NotificationCenter.default.publisher(for: UIScene.willEnterForegroundNotification)) { _ in
-                    if appLock.isLocked || requireAuthentication { appLockWindows.show(appLock) }
+                    // Locked only: a cover for the switcher alone would stay,
+                    // with nothing to take it away, while the app stays active.
+                    if appLock.isLocked { appLockWindows.show(appLock) }
                 }
-                .task(id: isPrimary) { if isPrimary { await appLock.unlock() } }
+                // At launch, once for all windows: the lock asks only when it
+                // starts locked, and not again after a cancelled prompt.
+                .task { await appLock.returnedToForeground() }
                 .onChange(of: scenePhase) { _, phase in
-                    // The phase is the app's, so every window sees it.
-                    guard isPrimary else { return }
+                    // The app's phase, seen by every window. Each takes shares
+                    // and locks: taking a share empties it, and locking twice
+                    // changes nothing.
                     if phase == .active {
                         takePendingShare()
                         Task { await appLock.returnedToForeground() }
                     }
                     if phase == .background {
                         appLock.lockIfEnabled()
-                        notifications.registerCategories()
+                        if isPrimary { notifications.registerCategories() }
                     }
                     // A push may have set the badge meanwhile: the app's
                     // count is the one that holds.
@@ -166,9 +175,11 @@ struct MetrixApp: App {
                         // agrees, the old gateway still gets notifications.
                         for attempt in 1... {
                             do {
-                                try await matrixService.removePusher(
-                                    pushkey: pusherRequest.deviceToken, appId: PushRegistration.appId
-                                )
+                                try await PusherCalls.inOrder {
+                                    try await matrixService.removePusher(
+                                        pushkey: pusherRequest.deviceToken, appId: PushRegistration.appId
+                                    )
+                                }
                                 return
                             } catch {
                                 try? await Task.sleep(for: .seconds(30 * min(attempt, 20)))
@@ -181,12 +192,14 @@ struct MetrixApp: App {
                     // otherwise leave the device unreachable until the next.
                     for attempt in 1... {
                         do {
-                            try await matrixService.registerPusher(
-                                pushkey: pusherRequest.deviceToken,
-                                appId: PushRegistration.appId,
-                                gatewayURL: gatewayURL,
-                                deviceName: UIDevice.current.name
-                            )
+                            try await PusherCalls.inOrder {
+                                try await matrixService.registerPusher(
+                                    pushkey: pusherRequest.deviceToken,
+                                    appId: PushRegistration.appId,
+                                    gatewayURL: gatewayURL,
+                                    deviceName: UIDevice.current.name
+                                )
+                            }
                             if !Task.isCancelled { push.isDelivering = true }
                             return
                         } catch {
@@ -219,6 +232,10 @@ struct MetrixApp: App {
                     // of pushed messages, under the same setting.
                     UserDefaults(suiteName: AppGroup.identifier)?
                         .set(notificationPreview.rawValue, forKey: NotificationPreview.key)
+                    // The share extension asks for the face or code as well
+                    // before it lists the conversations.
+                    UserDefaults(suiteName: AppGroup.identifier)?
+                        .set(requireAuthentication, forKey: AppLock.key)
                 }
                 // Set on the windows themselves, so sheets, alerts and the app
                 // lock follow, and so Auto gives the choice back to the system
@@ -286,7 +303,7 @@ struct MetrixApp: App {
 
     private func stage(_ share: PendingShare) {
         if let text = share.text {
-            composeDraftStore.draft(for: share.roomId).appendShared(text)
+            composeDraftStore.draft(for: share.roomId).appendShared(text, shareId: share.id)
             appActions.pendingRoomId = share.roomId
         }
         let fileURLs = share.filenames.compactMap { PendingShareStore.fileURL(for: $0) }
@@ -333,10 +350,57 @@ private struct PrimaryWindowGate<Content: View>: View {
     @ViewBuilder let content: (Bool) -> Content
     @State private var token = UUID()
 
+    @State private var scene: UIScene?
+
     var body: some View {
         content(ownership.owner == token)
+            .background(SceneReader(scene: $scene))
             .onAppear { ownership.claim(token) }
+            // Back in a scene after giving the role up, without appearing anew.
+            .onChange(of: scene) { _, scene in if scene != nil { ownership.claim(token) } }
             .onDisappear { ownership.release(token) }
+            // A window closed from the app switcher may never disappear.
+            .onReceive(NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)) { note in
+                if let scene, note.object as? UIScene === scene { ownership.release(token) }
+            }
+    }
+}
+
+/// Finds the scene a view is shown in.
+private struct SceneReader: UIViewRepresentable {
+    @Binding var scene: UIScene?
+
+    func makeUIView(context: Context) -> SceneReaderView {
+        let view = SceneReaderView()
+        view.found = { scene in if self.scene !== scene { self.scene = scene } }
+        return view
+    }
+
+    func updateUIView(_ uiView: SceneReaderView, context: Context) {}
+
+    final class SceneReaderView: UIView {
+        var found: ((UIScene?) -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            let scene = window?.windowScene
+            Task { @MainActor [found] in found?(scene) }
+        }
+    }
+}
+
+/// Pusher changes reach the homeserver in the order they were made: one
+/// still under way when the setting changes finishes before the next starts.
+private enum PusherCalls {
+    private static var last: Task<Void, Never>?
+
+    static func inOrder(_ call: @escaping @MainActor () async throws -> Void) async throws {
+        let previous = last
+        let current = Task { @MainActor in
+            await previous?.value
+            try await call()
+        }
+        last = Task { _ = try? await current.value }
+        try await current.value
     }
 }
 

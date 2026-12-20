@@ -31,6 +31,14 @@ public enum UnreadBadge: Sendable {
         defaults?.set(counts.filter { $0.value > 0 }.mapValues { Int($0) }, forKey: key)
     }
 
+    /// The badge as the app last counted it, nothing added.
+    /// Nil without the app group, when it is not known.
+    nonisolated public static var current: Int? {
+        guard let counts = defaults?.dictionary(forKey: key) as? [String: Int] else { return nil }
+        // What another process wrote is not trusted to add up.
+        return max(0, counts.values.reduce(0, &+))
+    }
+
     /// Adds a new message in a conversation, and returns the badge to show.
     ///
     /// `serverUnread` is the homeserver's count of unread conversations:
