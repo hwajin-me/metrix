@@ -295,7 +295,9 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     /// to end, as before.
     private func prependWhileScrolling(_ incoming: [MessageRow], typingIndicatorShown: Bool,
                                        presentation nextPresentation: Presentation) -> Bool {
-        guard nextPresentation == presentation, typingIndicatorShown == self.typingIndicatorShown,
+        // Only a moving list: a menu or a held finger keeps its rows still.
+        guard !menuPresented, tableView.isDragging || tableView.isDecelerating,
+              nextPresentation == presentation, typingIndicatorShown == self.typingIndicatorShown,
               let dataSource, let firstOld = rows.ids.first, let lastOld = rows.ids.last,
               let paths = tableView.indexPathsForVisibleRows, let top = paths.min(),
               let anchorID = dataSource.itemIdentifier(for: top) else { return false }
@@ -313,6 +315,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         guard added > 0, Array(next.ids.suffix(rows.ids.count)) == rows.ids else { return false }
         let changed = rows.ids.filter { id in rows[id] != next[id] }
         let before = tableView.rectForRow(at: top).minY
+        let offset = tableView.contentOffset.y
         rows = next
         pendingUpdate = nil
         var snapshot = dataSource.snapshot()
@@ -328,7 +331,8 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         }
         guard let path = dataSource.indexPath(for: anchorID) else { return true }
         let shift = tableView.rectForRow(at: path).minY - before
-        if abs(shift) > 0.5 { tableView.contentOffset.y += shift }
+        // From the offset before the change: UIKit may already have moved it.
+        if abs(offset + shift - tableView.contentOffset.y) > 0.5 { tableView.contentOffset.y = offset + shift }
         return true
     }
 

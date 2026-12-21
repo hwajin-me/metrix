@@ -690,6 +690,8 @@ public final class MatrixService: MatrixServiceProtocol {
                 case .refused: throw RelayError.sessionExpired
                 case .unknown: return
                 }
+                // Signed out or replaced while asking: not this client's queues.
+                guard checked === self.client, !Task.isCancelled else { return }
                 _activityLog.log(
                     category: .auth, severity: .info, source: "MatrixService",
                     summary: "Access token was refused once; the session still works")
@@ -1749,6 +1751,7 @@ public final class MatrixService: MatrixServiceProtocol {
         // Offline the conversation is only shown: no receipt, and the unread
         // count stays as it is, to be cleared once reading can be recorded.
         guard canSendReadMarkers, let room = room(id: roomId) else { return }
+        let owner = client
 
         // Reading a room ends a mark as unread (MSC2867), as Element and
         // Messages do.
@@ -1758,6 +1761,8 @@ public final class MatrixService: MatrixServiceProtocol {
             } catch {
                 if !Task.isCancelled { errorReporter.report(.unreadUpdateFailed(error.localizedDescription)) }
             }
+            // Offline, signed out or another account by now: nothing is read.
+            guard canSendReadMarkers, owner === client, !Task.isCancelled else { return }
         }
 
         // Optimistically clear unread indicators so the room list updates immediately
