@@ -12,9 +12,15 @@ xcodegen generate
 status=0
 selection=(-only-testing:UITests/Flow)
 if [[ ${2:-} == only ]]; then
-    # 'only testName…': the named tests alone.
+    # 'only testName…': the named tests alone; 'Class/testName' for other classes.
     selection=()
-    for name in "${@:3}"; do selection+=(-only-testing:UITests/Flow/"$name"); done
+    for name in "${@:3}"; do
+        [[ $name == */* ]] && selection+=(-only-testing:UITests/"$name") || selection+=(-only-testing:UITests/Flow/"$name")
+    done
+elif [[ ${2:-} == tour ]]; then
+    selection=(-only-testing:UITests/Tour)
+elif [[ ${2:-} == load ]]; then
+    selection=(-only-testing:UITests/Load)
 elif [[ ${2:-} == demo ]]; then
     selection=(-only-testing:UITests/Flow/testDemoSendAndReset
                -only-testing:UITests/Flow/testDemoIsGoneAfterRelaunch)

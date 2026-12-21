@@ -171,7 +171,7 @@ final class PreviewTimelineViewModel: TimelineViewModelProtocol {
                       highlightedByCurrentUser: false),
               ]),
         .init(id: "7b", senderID: "@charlie:matrix.org", senderDisplayName: "Charlie",
-              body: "joined the room.",
+              body: "Charlie joined the room.",
               timestamp: .now.addingTimeInterval(-900), isOutgoing: false, kind: .membership),
         .init(id: "8", senderID: "@charlie:matrix.org", senderDisplayName: "Charlie",
               body: "Hey everyone! Just joined. What did I miss?",

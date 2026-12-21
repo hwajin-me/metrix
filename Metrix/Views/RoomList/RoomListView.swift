@@ -100,6 +100,10 @@ struct RoomListView: View {
         // Pulled down: the sync and the open conversations brought up to date,
         // with the trackpad on the Mac too.
         .pullToRefresh { @MainActor in await matrixService.refreshNow() }
+        // Rows stay where they are while the list moves; new places come after.
+        .onScrollPhaseChange { _, phase in feed.hold(phase.isScrolling) }
+        // A list that goes away mid-scroll never says it stopped.
+        .onDisappear { feed.hold(false) }
         #if os(iOS)
         .listStyle(.plain)
         .scrollEdgeEffectHidden(true, for: .top)
@@ -134,6 +138,7 @@ struct RoomListView: View {
         .task(id: RoomFeedKey(service: ObjectIdentifier(matrixService), query: query, isLarge: isLarge)) {
             if isLarge {
                 let service = matrixService
+                feed.interval = RoomFeedPace.interval(rooms: service.rooms.count)
                 feed.follow(query) { query.snapshot(of: service) }
             } else {
                 feed.stop()
@@ -812,6 +817,13 @@ enum RoomFeedPace {
     /// Rooms beyond which the list is ordered by a ``RoomFeed``.
     static let largeList = 300
     static let interval: Duration = .milliseconds(250)
+
+    /// How often a list of `rooms` is ordered again: a quarter of a second up
+    /// to a few hundred rooms, then more slowly, up to a second. Each row shows
+    /// its own room's changes as they come; only places wait.
+    static func interval(rooms: Int) -> Duration {
+        rooms <= largeList ? interval : .milliseconds(min(1_000, max(250, rooms / 2)))
+    }
 }
 
 /// What a long list shows, worked out from the account at most a few times a
@@ -829,6 +841,11 @@ final class RoomFeed<Query: Equatable, Value> {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var madeAt: ContinuousClock.Instant?
     @ObservationIgnored private var isPending = false
+    /// Whether changes wait, as while the list scrolls, and whether one came.
+    @ObservationIgnored private var isHeld = false
+    @ObservationIgnored private var missed = false
+    /// The least time between two values.
+    @ObservationIgnored var interval: Duration = RoomFeedPace.interval
     @ObservationIgnored private let isSame: (@MainActor (Value, Value) -> Bool)?
 
     /// - Parameter isSame: Whether a new value changes nothing that a view of
@@ -850,13 +867,25 @@ final class RoomFeed<Query: Equatable, Value> {
         self.query = query
         self.make = make
         isPending = false
-        update(generation)
+        missed = false
+        // The first value comes now even while held: only changes wait.
+        update(generation, held: false)
         return generation
     }
 
     /// Stops the following `token` names only: one started since goes on.
     func stop(following token: Int) {
         if generation == token { stop() }
+    }
+
+    /// Holds changes back while `held`, as while the list moves under a
+    /// finger, and makes the value they missed once let go.
+    func hold(_ held: Bool) {
+        guard held != isHeld else { return }
+        isHeld = held
+        guard !held, missed else { return }
+        missed = false
+        changed(generation)
     }
 
     func stop() {
@@ -866,9 +895,13 @@ final class RoomFeed<Query: Equatable, Value> {
         if value != nil { value = nil }
     }
 
-    private func update(_ current: Int) {
+    private func update(_ current: Int, held: Bool? = nil) {
         guard current == generation, let make else { return }
         isPending = false
+        guard !(held ?? isHeld) else {
+            missed = true
+            return
+        }
         let new = withObservationTracking(make) { [weak self] in
             Task { @MainActor in self?.changed(current) }
         }
@@ -881,11 +914,12 @@ final class RoomFeed<Query: Equatable, Value> {
 
     private func changed(_ current: Int) {
         guard current == generation, !isPending else { return }
-        let waited = madeAt.map { ContinuousClock.now - $0 } ?? RoomFeedPace.interval
-        guard waited < RoomFeedPace.interval else { return update(current) }
+        let interval = interval
+        let waited = madeAt.map { ContinuousClock.now - $0 } ?? interval
+        guard waited < interval else { return update(current) }
         isPending = true
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: RoomFeedPace.interval - waited)
+            try? await Task.sleep(for: interval - waited)
             self?.update(current)
         }
     }

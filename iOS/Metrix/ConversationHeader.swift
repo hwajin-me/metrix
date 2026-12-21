@@ -31,16 +31,29 @@ private struct ConversationHeader: ViewModifier {
     /// How far the name reaches into the conversation.
     @ScaledMetric(relativeTo: .footnote) private var initialHeight: CGFloat = 32
     /// The picture reaches below the bar, as in Messages, and the name sits
-    /// just under it, overlapping its edge.
-    private static let avatarSize: CGFloat = 52
-    private static let avatarDrop: CGFloat = 6
-    private static let nameLift: CGFloat = 10
+    /// just under it in small type, on nothing but the fade of the bar.
+    private static let avatarSize: CGFloat = 40
+    private static let avatarDrop: CGFloat = 4
+    private static let nameLift: CGFloat = 2
     @State private var measuredHeight: CGFloat?
     private var nameHeight: CGFloat { measuredHeight ?? initialHeight }
 
     func body(content: Content) -> some View {
         content
             .environment(\.timelineTopInset, nameHeight)
+            // The bar's fade reaches down behind the name, so it reads over
+            // the conversation without a plate of its own.
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(.background)
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.45),
+                                                 .init(color: .clear, location: 1)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .frame(height: nameHeight + Self.avatarDrop + 10)
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             .overlay(alignment: .top) {
                 Button(action: onTap) {
                     HStack(spacing: 3) {
@@ -50,10 +63,9 @@ private struct ConversationHeader: ViewModifier {
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .frame(minWidth: 44)
                     .contentShape(Rectangle())

@@ -231,6 +231,10 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         // made with the view.
         loadViewIfNeeded()
         if deferSnapshot {
+            // Older messages go in above at once, without moving what is
+            // read: waiting for the scroll to end stopped a fling at the top.
+            if prependWhileScrolling(newRows, typingIndicatorShown: typingIndicatorShown,
+                                     presentation: nextPresentation) { return }
             pendingUpdate = (newRows, typingIndicatorShown, nextPresentation)
             return
         }
@@ -283,6 +287,49 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         // A small edit or receipt does not need a second copy of every ID.
         snapshot.reconfigureItems(changed.filter { dataSource?.indexPath(for: $0) != nil })
         apply(snapshot, anchor: anchor)
+    }
+
+    /// Puts older messages above the rows shown while the list moves, when
+    /// that is all that changed apart from the rows they now join, and keeps
+    /// the rows on screen where they are. Anything else waits for the scroll
+    /// to end, as before.
+    private func prependWhileScrolling(_ incoming: [MessageRow], typingIndicatorShown: Bool,
+                                       presentation nextPresentation: Presentation) -> Bool {
+        guard nextPresentation == presentation, typingIndicatorShown == self.typingIndicatorShown,
+              let dataSource, let firstOld = rows.ids.first, let lastOld = rows.ids.last,
+              let paths = tableView.indexPathsForVisibleRows, let top = paths.min(),
+              let anchorID = dataSource.itemIdentifier(for: top) else { return false }
+        // Messages that came in meanwhile below are held, as while reading.
+        guard let boundary = incoming.lastIndex(where: { $0.id == lastOld }) else { return false }
+        var newRows = incoming
+        if boundary < incoming.count - 1 {
+            guard isLive, !isNearBottom,
+                  !incoming[(boundary + 1)...].contains(where: { $0.message.isOutgoing }) else { return false }
+            liveTail = (incoming, typingIndicatorShown, nextPresentation)
+            newRows = Array(incoming[...boundary])
+        }
+        let next = TimelineRowOrder(newRows)
+        let added = next.ids.count - rows.ids.count
+        guard added > 0, Array(next.ids.suffix(rows.ids.count)) == rows.ids else { return false }
+        let changed = rows.ids.filter { id in rows[id] != next[id] }
+        let before = tableView.rectForRow(at: top).minY
+        rows = next
+        pendingUpdate = nil
+        var snapshot = dataSource.snapshot()
+        snapshot.insertItems(Array(next.ids.prefix(added)), beforeItem: firstOld)
+        if !changed.isEmpty { snapshot.reconfigureItems(changed) }
+        restoringAnchor = true
+        defer { restoringAnchor = false }
+        UIView.performWithoutAnimation {
+            dataSource.apply(snapshot, animatingDifferences: false)
+            // Rows on screen that changed, as the one the older page now
+            // joins, take their new heights before the offset is set.
+            tableView.layoutIfNeeded()
+        }
+        guard let path = dataSource.indexPath(for: anchorID) else { return true }
+        let shift = tableView.rectForRow(at: path).minY - before
+        if abs(shift) > 0.5 { tableView.contentOffset.y += shift }
+        return true
     }
 
     /// Lays a row out again after its content changed size on its own, as a
@@ -628,7 +675,9 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             callbacks.onPaginateForward()
         }
         let toHistoryEnd = scrollView.contentOffset.y + scrollView.contentInset.top
-        if !rows.isEmpty, toHistoryEnd < 600, !followsLatest || latestOffset < 600 {
+        // Three screens ahead, so a fling finds the next page already there.
+        let ahead = max(1_500, scrollView.bounds.height * 3)
+        if !rows.isEmpty, toHistoryEnd < ahead, !followsLatest || latestOffset < ahead {
             callbacks.onPaginateBackward()
         }
     }

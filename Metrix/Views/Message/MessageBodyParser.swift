@@ -22,11 +22,15 @@ import RelayInterface
 // MARK: - Parse Caches (MessageBubbleContent)
 
 extension MessageBubbleContent {
+    // A few long conversations' worth: scrolling back over a thousand messages,
+    // or between two busy conversations, should not parse them all again.
+    // Each entry is a short attributed string, a few kilobytes at most.
+
     /// LRU cache for parsed HTML bodies. Shared across all `MessageBubbleContent` instances.
-    static let htmlCache = ParseCache<String, NSAttributedString?>(capacity: 128)
+    static let htmlCache = ParseCache<String, NSAttributedString?>(capacity: 1_024)
 
     /// LRU cache for parsed Markdown bodies. Shared across all `MessageBubbleContent` instances.
-    static let markdownCache = ParseCache<String, NSAttributedString>(capacity: 128)
+    static let markdownCache = ParseCache<String, NSAttributedString>(capacity: 1_024)
 
     /// LRU cache for parsed emote HTML bodies. Shared across all `MessageBubbleContent` instances.
     static let emoteHtmlCache = ParseCache<String, NSAttributedString?>(capacity: 64)
@@ -55,7 +59,7 @@ extension MessageBubbleContent {
 
 extension ReplyPreviewBubble {
     /// LRU cache for parsed reply preview text. Shared across all `ReplyPreviewBubble` instances.
-    static let replyTextCache = ParseCache<String, String>(capacity: 128)
+    static let replyTextCache = ParseCache<String, String>(capacity: 512)
 
     /// Extracts clean display text from a reply's body, resolving HTML or Markdown
     /// formatting so that mention links and other markup are rendered as plain text.

@@ -35,7 +35,7 @@ struct SystemEventView: View {
         .font(.caption)
         .foregroundStyle(.tertiary)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
         .environment(\.openURL, OpenURLAction { url in
             if let uri = MatrixURI(url: url), uri.isUser, case .user(let id) = uri {
                 actions.userTap(id)

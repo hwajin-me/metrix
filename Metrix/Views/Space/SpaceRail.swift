@@ -26,7 +26,9 @@ struct SpaceRail: View {
 
     @Environment(\.matrixService) private var matrixService
     @Binding var selectedSpaceId: String?
-    @State private var combining = false
+    #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
+    #endif
     var onSpaceTapped: (() -> Void)?
     var onCreateSpace: (() -> Void)?
     var onLeaveSpace: ((RoomSummary) -> Void)?
@@ -115,8 +117,6 @@ struct SpaceRail: View {
         .scrollIndicators(.hidden)
         .frame(width: Self.width)
         .accessibilityLabel("Spaces")
-        // On the rail, not a button: both the house and the combined spaces open it.
-        .sheet(isPresented: $combining) { CombinedSpacesEditor() }
         .task(id: ObjectIdentifier(matrixService)) { await SpaceUnreadIndex.shared.follow(matrixService) }
     }
 
@@ -141,7 +141,7 @@ struct SpaceRail: View {
         }
         .accessibilityLabel("All Rooms")
         .contextMenu {
-            Button("Combine Spaces\u{2026}", systemImage: "square.stack.3d.down.right") { combining = true }
+            combinedSettingsButton
                 .disabled(matrixService.spaces.isEmpty)
         }
     }
@@ -167,8 +167,18 @@ struct SpaceRail: View {
         .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .contextMenu {
-            Button("Edit Combined Spaces\u{2026}", systemImage: "square.stack.3d.down.right") { combining = true }
+            combinedSettingsButton
         }
+    }
+
+    /// Combined spaces are set up in Settings, under Behavior.
+    @ViewBuilder private var combinedSettingsButton: some View {
+        #if os(macOS)
+        Button("Combined Spaces Settings\u{2026}", systemImage: "square.stack.3d.down.right") {
+            UserDefaults.standard.set("Behavior", forKey: "settings.selectedPane")
+            openSettings()
+        }
+        #endif
     }
 
     private func spaceButton(_ space: RoomSummary, unread: SpaceUnread?) -> some View {

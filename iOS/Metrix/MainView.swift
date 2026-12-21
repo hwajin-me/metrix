@@ -556,7 +556,6 @@ private struct SpacePickerSheet: View {
     let perform: (SpaceSheetAction) -> Void
     @State private var name = ""
     @State private var avatar: String?
-    @State private var combining = false
 
     var body: some View {
         NavigationStack {
@@ -564,7 +563,7 @@ private struct SpacePickerSheet: View {
                 Section {
                     HStack(spacing: 14) {
                         let id = service.userId() ?? ""
-                        AvatarView(name: name.isEmpty ? id : name, mxcURL: avatar, size: 50, colorID: id)
+                        AvatarView(name: name.isEmpty ? id : name, mxcURL: avatar, size: 44, colorID: id)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(name.isEmpty ? id : name).font(.headline).lineLimit(2)
                             if !name.isEmpty {
@@ -573,25 +572,21 @@ private struct SpacePickerSheet: View {
                             }
                             if let server = service.homeserverAddress() { ServerAliasLabel(server: server) }
                         }
-                    }.padding(.vertical, 4)
+                    }
+                    .listRowInsets(Self.rowInsets)
                     // Tapping one's own profile sets one's status.
                     OwnStatusButton()
-                        .frame(minHeight: 44)
+                        .listRowInsets(Self.rowInsets)
                 }
                 Section {
                     choice(nil)
                     // Spaces shown together, such as the ones for SMS and RCS.
+                    // Set up in Settings, under Behavior.
                     if CombinedSpaces.shared.isConfigured { combinedChoice }
-                    Button(
-                        CombinedSpaces.shared.isConfigured ? "Edit Combined Spaces…" : "Combine Spaces…",
-                        systemImage: "square.stack.3d.down.right"
-                    ) { combining = true }
-                        .frame(minHeight: 36)
-                        .disabled(service.spaces.isEmpty)
                     let unread = SpaceUnreadIndex.shared.snapshot.bySpace
                     ForEach(service.spaces) { space in choice(space, unread: unread[space.id]) }
                     Button("New Space…", systemImage: "plus") { perform(.create) }
-                        .frame(minHeight: 36)
+                        .listRowInsets(Self.rowInsets)
                 }
                 if let space = service.spaces.first(where: { $0.id == selected }) {
                     Section(space.name) {
@@ -605,8 +600,9 @@ private struct SpacePickerSheet: View {
             }
             .navigationTitle("Spaces")
             .navigationBarTitleDisplayMode(.inline)
-            .sheet(isPresented: $combining) { CombinedSpacesEditor() }
             .listSectionSpacing(.compact)
+            // Rows as tall as their content, as in Settings: not the roomy default.
+            .environment(\.defaultMinListRowHeight, 40)
             .contentMargins(.top, 8, for: .scrollContent)
             .safeAreaBar(edge: .bottom, spacing: 0) {
                 Button { perform(.settings) } label: {
@@ -640,15 +636,16 @@ private struct SpacePickerSheet: View {
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "square.stack.3d.down.right.fill").foregroundStyle(.tint)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 30, height: 30)
                 Text(CombinedSpaces.shared.title(spaces: service.spaces))
                     .fontWeight(active ? .semibold : .regular).lineLimit(2)
                 Spacer(minLength: 0)
                 if active { Image(systemName: "checkmark").font(.headline).foregroundStyle(.tint) }
             }
-            .frame(minHeight: 44).contentShape(Rectangle())
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowInsets(Self.rowInsets)
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("spaces.combined")
     }
@@ -661,10 +658,10 @@ private struct SpacePickerSheet: View {
         } label: {
             HStack(spacing: 12) {
                 if let space {
-                    AvatarView(name: space.name, mxcURL: space.avatarURL, size: 34, symbol: space.avatarSymbol)
+                    AvatarView(name: space.name, mxcURL: space.avatarURL, size: 30, symbol: space.avatarSymbol)
                 } else {
                     Image(systemName: "bubble.left.and.bubble.right.fill").foregroundStyle(.tint)
-                        .frame(width: 34, height: 34)
+                        .frame(width: 30, height: 30)
                 }
                 Text(space?.name ?? String(localized: "All Messages"))
                     .fontWeight(active ? .semibold : .regular).lineLimit(2)
@@ -673,11 +670,15 @@ private struct SpacePickerSheet: View {
                 if let unread { UnreadCountBadge(unread: unread) }
                 if active { Image(systemName: "checkmark").font(.headline).foregroundStyle(.tint) }
             }
-            .frame(minHeight: 44).contentShape(Rectangle())
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowInsets(Self.rowInsets)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
+
+    /// Settings' own row spacing: 44 points tall with a 30 point picture.
+    private static let rowInsets = EdgeInsets(top: 7, leading: 20, bottom: 7, trailing: 20)
 }
 
 /// A grabber above the bottom bar: swiped up, or tapped, it opens the Spaces.

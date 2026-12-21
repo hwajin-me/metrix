@@ -172,6 +172,41 @@ struct TimelineTableRefreshTests {
         #expect(feed.value(for: 1) == nil)
     }
 
+    @Test func aHeldListKeepsItsOrderUntilLetGo() async throws {
+        let rooms = (0..<3).map { RoomSummary(id: "\($0)", name: "\($0)") }
+        let feed = RoomFeed<Int, [String]>()
+        feed.interval = .milliseconds(20)
+        feed.follow(1) {
+            rooms.sorted { ($0.lastMessageTimestamp ?? .distantPast) > ($1.lastMessageTimestamp ?? .distantPast) }.map(\.id)
+        }
+        feed.hold(true)
+        rooms[2].lastMessageTimestamp = .init(timeIntervalSince1970: 10)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(feed.value(for: 1) == ["0", "1", "2"])
+        feed.hold(false)
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(feed.value(for: 1) == ["2", "0", "1"])
+        // A new query while held still gets its first value at once.
+        feed.hold(true)
+        feed.follow(2) { rooms.map(\.id) }
+        #expect(feed.value(for: 2) == ["0", "1", "2"])
+        feed.hold(false)
+        feed.follow(1) {
+            rooms.sorted { ($0.lastMessageTimestamp ?? .distantPast) > ($1.lastMessageTimestamp ?? .distantPast) }.map(\.id)
+        }
+        // Still following after the hold.
+        rooms[1].lastMessageTimestamp = .init(timeIntervalSince1970: 20)
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(feed.value(for: 1) == ["1", "2", "0"])
+        feed.stop()
+    }
+
+    @Test func aVeryLongListIsOrderedLessOften() {
+        #expect(RoomFeedPace.interval(rooms: 100) == RoomFeedPace.interval)
+        #expect(RoomFeedPace.interval(rooms: 1_500) == .milliseconds(750))
+        #expect(RoomFeedPace.interval(rooms: 50_000) == .seconds(1))
+    }
+
     @Test func aLongListMakesItsFirstRowsAndTheOpenOne() {
         let rows = (0..<500).map { RoomListSections.Row(room: RoomSummary(id: "\($0)", name: "\($0)"), isChild: false) }
         #expect(RoomListSections.window(Array(rows.prefix(150)), limit: 200, selection: nil).count == 150)
