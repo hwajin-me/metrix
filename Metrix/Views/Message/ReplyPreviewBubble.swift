@@ -35,6 +35,9 @@ struct ReplyPreviewBubble: View {
     /// The size of the thumbnail in the reply preview.
     private static let thumbnailSize: CGFloat = 36
 
+    @State private var previewText: String?
+    @State private var previewKey: String?
+
     var body: some View {
         Button {
             actions.tapReply(reply.eventID)
@@ -48,7 +51,7 @@ struct ReplyPreviewBubble: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Color(stableColorFor: reply.senderID))
                         .lineLimit(1)
-                    Text(reply.imageURL != nil && reply.body.isEmpty ? "Photo" : Self.replyPreviewText(reply))
+                    Text(reply.imageURL != nil && reply.body.isEmpty ? "Photo" : (Self.replyTextCache.peek(Self.previewKey(reply)) ?? (previewKey == Self.previewKey(reply) ? previewText : nil) ?? Self.boundedPreview(reply.body)))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -62,6 +65,31 @@ struct ReplyPreviewBubble: View {
         }
         .buttonStyle(.plain)
         .help("Show the original message")
+        .task(id: reply) {
+            previewText = nil
+            previewKey = Self.previewKey(reply)
+            // HTML uses platform fonts; keep that bounded parse on the main actor.
+            if reply.formattedBody != nil {
+                previewText = Self.replyPreviewText(reply)
+            } else {
+                let key = Self.previewKey(reply)
+                if let cached = Self.replyTextCache.peek(key) {
+                    previewText = cached
+                    return
+                }
+                let input = Self.boundedPreview(reply.body)
+                let allowsMarkdown = input.utf8.count <= MatrixMessageLimits.maximumInputBytes
+                    && MatrixMessageLimits.markdownMarkers(in: input) <= MatrixMessageLimits.maximumMarkdownMarkers
+                let parsed = await Task.detached(priority: .utility) {
+                    guard allowsMarkdown,
+                          let text = try? AttributedString(markdown: input,
+                              options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { return input }
+                    return String(text.characters)
+                }.value
+                guard !Task.isCancelled else { return }
+                previewText = Self.replyTextCache.value(forKey: key) { Self.boundedPreview(parsed) }
+            }
+        }
         .task(id: reply) {
             thumbnailImage = nil
             guard let mxcURL = reply.imageURL else { return }

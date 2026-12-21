@@ -40,7 +40,7 @@ extension MessageTextView {
         let text = NSMutableAttributedString(attributedString: source)
         var mentions: [(NSRange, String)] = []
         source.enumerateAttribute(.mentionUserID, in: NSRange(location: 0, length: source.length)) { value, range, _ in
-            if let userID = value as? String { mentions.append((range, userID)) }
+            if let userID = value as? String { mentions.append((range, "Mention, " + ((source.attribute(.mentionDisplayName, at: range.location, effectiveRange: nil) as? String) ?? userID).trimmingCharacters(in: CharacterSet(charactersIn: "@")))) }
         }
         for (range, userID) in mentions.reversed() {
             text.replaceCharacters(in: range, with: userID)
@@ -108,14 +108,15 @@ extension MessageTextView {
 
                 // Record matrix.to user and room links for pill replacement.
                 if let url = attrs[keys.link] as? URL,
-                   let uri = MatrixURI(url: url),
-                   uri.isUser || uri.isRoom {
+                   let uri = MatrixURI(url: url) {
                     // Use current membership rather than sender-written anchor text.
                     let displayName = uri.isUser
                         ? (mentionNames[uri.identifier]
                             ?? String(uri.identifier.split(separator: ":", maxSplits: 1)[0]))
-                        : uri.identifier
-                    mentionRanges.append((range, url, uri, displayName))
+                        : "#" + (mentionNames[uri.identifier]?.trimmingCharacters(in: CharacterSet(charactersIn: "#")) ?? String(uri.identifier.dropFirst()))
+                    let label: String
+                    if case .event = uri { label = "Message in " + displayName } else { label = displayName }
+                    mentionRanges.append((range, url, uri, label))
                 }
             } else if isInBlockquote, attrs[keys.foregroundColor] == nil {
                 result.addAttribute(keys.foregroundColor, value: mutedForeground, range: range)
@@ -142,10 +143,11 @@ extension MessageTextView {
                 userId: mention.uri.identifier,
                 displayName: mention.displayName,
                 font: baseFont,
-                style: isHighlightedUser ? .highlightedMention : pillStyle
+                style: isHighlightedUser ? .highlightedMention : pillStyle,
+                showAtPrefix: mention.uri.isUser
             )
             #if os(macOS)
-            pill.image?.accessibilityDescription = mention.uri.identifier
+            pill.image?.accessibilityDescription = "Mention, " + mention.displayName
             #endif
             let attachmentString = NSMutableAttributedString(attachment: pill)
             // Preserve the .link attribute so click-to-navigate still works.
@@ -159,10 +161,11 @@ extension MessageTextView {
 
         // Replace keyword matches with highlighted pill attachments.
         // Collected first, then replaced in reverse order so ranges stay valid.
-        if !highlightKeywords.isEmpty {
+        let keywords = highlightKeywords + ["@room"]
+        if !keywords.isEmpty {
             var keywordRanges: [(range: NSRange, text: String)] = []
             let plainText = result.string
-            for keyword in highlightKeywords {
+            for keyword in Set(keywords) {
                 var searchRange = plainText.startIndex..<plainText.endIndex
                 while let matchRange = plainText.range(
                     of: keyword, options: [.caseInsensitive, .diacriticInsensitive],
@@ -177,7 +180,10 @@ extension MessageTextView {
                             stop.pointee = true
                         }
                     }
-                    if !containsSpoiler { keywordRanges.append((nsRange, matchedText)) }
+                    let before = matchRange.lowerBound == plainText.startIndex ? nil : plainText[plainText.index(before: matchRange.lowerBound)]
+                    let after = matchRange.upperBound == plainText.endIndex ? nil : plainText[matchRange.upperBound]
+                    let roomBoundary = keyword != "@room" || ((before == nil || before!.isWhitespace) && (after == nil || (!after!.isLetter && !after!.isNumber && after != ":")))
+                    if !containsSpoiler && roomBoundary { keywordRanges.append((nsRange, matchedText)) }
                     searchRange = matchRange.upperBound..<plainText.endIndex
                 }
             }
@@ -198,6 +204,7 @@ extension MessageTextView {
                     keyword: match.text, font: baseFont, style: .highlightedMention
                 )
                 let attachmentString = NSMutableAttributedString(attachment: pill)
+                attachmentString.addAttributes([.mentionUserID: match.text, .mentionDisplayName: match.text], range: NSRange(location: 0, length: attachmentString.length))
                 result.replaceCharacters(in: match.range, with: attachmentString)
             }
         }

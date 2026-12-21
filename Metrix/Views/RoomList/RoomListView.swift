@@ -55,7 +55,11 @@ struct RoomListView: View {
     var body: some View {
         let query = roomListQuery
         let isLarge = matrixService.rooms.count > RoomFeedPace.largeList
-        let snapshot = isLarge ? feed.value(for: query) ?? query.snapshot(of: matrixService) : query.snapshot(of: matrixService)
+        // A large list keeps its last snapshot until the paced one for a new
+        // query arrives, rather than reading every room here or flashing empty.
+        let snapshot = isLarge
+            ? feed.value(for: query) ?? feed.value ?? query.snapshot(of: matrixService)
+            : query.snapshot(of: matrixService)
         let sections = snapshot.sections
         let invites = sections.invites
         let pinned = arrangePinned(sections.pinned)
@@ -842,7 +846,7 @@ enum RoomFeedPace {
 @Observable
 final class RoomFeed<Query: Equatable, Value> {
     private(set) var value: Value?
-    @ObservationIgnored private var query: Query?
+    private var query: Query?
     @ObservationIgnored private var make: (() -> Value)?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var madeAt: ContinuousClock.Instant?

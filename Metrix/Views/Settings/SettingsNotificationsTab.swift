@@ -124,6 +124,8 @@ final class NotificationSettingsViewModel {
 /// The Notifications tab of the Settings window, providing controls for default
 /// notification modes, mention and keyword settings, and other notification toggles.
 struct SettingsNotificationsTab: View {
+    @AppStorage("notifications.mentionsBreakThroughFocus", store: NotificationIcon.defaults)
+    private var mentionsBreakThroughFocus = false
     @Environment(\.matrixService) private var matrixService
     @Environment(\.errorReporter) private var errorReporter
     @State private var viewModel = NotificationSettingsViewModel()
@@ -236,6 +238,7 @@ struct SettingsNotificationsTab: View {
 
     private var mentionsSection: some View {
         Section {
+            Toggle("Mentions Break Through Focus", isOn: $mentionsBreakThroughFocus)
             Toggle("When I'm mentioned", isOn: userMentionsBinding)
             Toggle("When the whole room is notified", isOn: roomMentionsBinding)
 
@@ -246,6 +249,8 @@ struct SettingsNotificationsTab: View {
             )
         } header: {
             Text("Mentions & Keywords")
+        } footer: {
+            Text("Allow time-sensitive mention notifications during Focus. Off by default.")
             Text("Get notified and highlight messages containing your name, a mention, or a keyword you specify.")
         }
     }

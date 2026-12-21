@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import AVFoundation
+import RelayKit
 import Observation
 import SwiftUI
 
@@ -89,6 +90,12 @@ final class AudioPlaybackCoordinator {
             activeMessageID = messageID
         }
         return controller.load(buffer)
+    }
+
+    func load(_ file: DownloadedMediaFile, for messageID: String) -> Bool {
+        controller.stop()
+        activeMessageID = messageID
+        return controller.load(file)
     }
 
     /// Plays or pauses the given message.

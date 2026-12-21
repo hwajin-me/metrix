@@ -207,9 +207,7 @@ struct AudioMessageView: View {
         isPreparingPlayback = true
         defer { isPreparingPlayback = false }
 
-        guard let data = await matrixService.mediaContent(
-            mxcURL: mediaInfo.mxcURL, mediaSourceJSON: mediaInfo.mediaSourceJSON
-        ) else {
+        guard let file = try? await AttachmentFiles.download(mediaInfo, service: matrixService) else {
             guard playback.isCurrentPlayRequest(requestID), !Task.isCancelled else { return }
             guard !errorReporter.needsSignIn else { errorReporter.report(.sessionExpired); return }
             errorReporter.report(
@@ -218,14 +216,8 @@ struct AudioMessageView: View {
             return
         }
         guard playback.isCurrentPlayRequest(requestID), !Task.isCancelled else { return }
-        // Played from memory: the decrypted audio is never written to disk.
-        let buffer = await InMemoryAudio.decodeInBackground(data)
-        guard playback.isCurrentPlayRequest(requestID), !Task.isCancelled else { return }
-        if let buffer, playback.load(buffer, for: messageID) {
+        if playback.load(file, for: messageID) {
             playback.togglePlayback(for: messageID)
-            if mediaInfo.isVoiceMessage, waveform == nil {
-                waveform = WaveformExtractor.extract(from: buffer, buckets: Self.barCount)
-            }
         } else {
             errorReporter.report(
                 .mediaPreviewFailed(filename: mediaInfo.filename, reason: "The audio could not be decoded.")
@@ -252,7 +244,7 @@ struct AudioMessageView: View {
 
     private func saveMedia() async {
         do {
-            try await MediaFileHelper.saveToFile(
+            try await AttachmentFiles.saveToFile(
                 mediaInfo: mediaInfo, matrixService: matrixService,
                 contentTypes: [.audio, .mp3, .mpeg4Audio, .wav, .aiff]
             )

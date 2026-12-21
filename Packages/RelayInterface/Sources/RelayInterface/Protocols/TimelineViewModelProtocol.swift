@@ -38,6 +38,7 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
     /// of comparing the full array, which avoids an O(n) equality check on
     /// every SwiftUI body evaluation.
     var messagesVersion: UInt { get }
+    var lastChangedMessageIDs: Set<String>? { get }
 
     /// Whether the timeline is performing its initial load (before any messages are available).
     var isLoading: Bool { get }
@@ -226,6 +227,7 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
 }
 
 public extension TimelineViewModelProtocol {
+    var lastChangedMessageIDs: Set<String>? { nil }
     func beginUnreadTracking(count: Int) {}
     var identityChanges: [IdentityChange] { [] }
     func acknowledgeIdentityChange(userId: String) async {}

@@ -159,7 +159,7 @@ struct VideoMessageView: View {
         }
     }
 
-    /// Plays the video in Metrix's own player, from memory.
+    /// Plays the video while retaining its temporary file.
     private func openPlayer() async {
         if let neighbours = mediaNeighbours(message.id) {
             MediaViewer.show(.image(Data()), title: mediaInfo.filename, neighbours: neighbours)
@@ -169,19 +169,16 @@ struct VideoMessageView: View {
         isLoadingMedia = true
         defer { isLoadingMedia = false }
 
-        guard let data = await matrixService.mediaContent(
-            mxcURL: mediaInfo.mxcURL, mediaSourceJSON: mediaInfo.mediaSourceJSON
-        ) else {
+        guard let file = try? await AttachmentFiles.download(mediaInfo, service: matrixService) else {
             errorReporter.report(.mediaPreviewFailed(filename: mediaInfo.filename, reason: "The video could not be downloaded."))
             return
         }
-        let source = InMemoryAsset(data: data, mimeType: mediaInfo.mimetype, filename: mediaInfo.filename)
-        MediaViewer.show(.video(source), title: mediaInfo.filename, neighbours: mediaNeighbours(message.id))
+        AttachmentFiles.playVideo(file, title: mediaInfo.filename)
     }
 
     private func saveMedia() async {
         do {
-            try await MediaFileHelper.saveToFile(
+            try await AttachmentFiles.saveToFile(
                 mediaInfo: mediaInfo, matrixService: matrixService,
                 contentTypes: [.movie, .video, .mpeg4Movie, .quickTimeMovie]
             )

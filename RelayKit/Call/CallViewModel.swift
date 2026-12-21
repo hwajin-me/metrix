@@ -157,7 +157,8 @@ final class CallViewModel: CallViewModelProtocol {
     /// leaves, or the call ends.
     @ObservationIgnored
     private var captionStartupTasks: [String: Task<Void, Never>] = [:]
-    private var captionGenerations: [String: UUID] = [:]
+    private var captionGenerations: [String: UInt64] = [:]
+    private var captionGenerationCounter: UInt64 = 0
     private var captionTranscribers: [String: CaptionTranscriber] = [:]
     /// The track sid each active transcriber is attached to, keyed by
     /// participant identity. Lets attach/detach distinguish "same live track"
@@ -983,12 +984,14 @@ final class CallViewModel: CallViewModelProtocol {
     /// fresh, running transcriber. Without this, the rejoin would hit the old
     /// early-return and get no captions.
     private func attachCaptionTranscriber(to track: RemoteAudioTrack, identity: String, trackSid: Track.Sid) async {
-        if captionTranscribers[identity] != nil {
-            if captionTrackSids[identity] == trackSid { return }
-            await detachCaptionTranscriber(identity: identity)
-        }
-        let generation = UUID()
+        if captionTranscribers[identity] != nil, captionTrackSids[identity] == trackSid { return }
+        captionGenerationCounter += 1
+        let generation = captionGenerationCounter
         captionGenerations[identity] = generation
+        if captionTranscribers[identity] != nil {
+            await detachCaptionTranscriber(identity: identity, retainingGeneration: generation)
+            guard captionGenerations[identity] == generation else { return }
+        }
         let transcriber = CaptionTranscriber(
             participantId: identity,
             onUpdate: { [weak self] text, isFinal in
@@ -1012,9 +1015,11 @@ final class CallViewModel: CallViewModelProtocol {
         captionStartupTasks[identity] = Task { [weak self] in
             do {
                 try await transcriber.start()
+                guard self?.captionGenerations[identity] == generation else { return }
             } catch is CancellationError {
                 // Expected when the track is detached.
             } catch {
+                guard self?.captionGenerations[identity] == generation else { return }
                 self?.activityLog?.log(
                     category: .call, severity: .warning, source: "CallViewModel",
                     summary: "Caption transcriber start failed",
@@ -1033,11 +1038,20 @@ final class CallViewModel: CallViewModelProtocol {
     /// transcriber is bound to that track — so a late unsubscribe for an old
     /// track can't tear down a transcriber that already belongs to a newer
     /// track (a reused identity after a rejoin).
-    private func detachCaptionTranscriber(identity: String, ifTrackSid: Track.Sid? = nil) async {
+    private func detachCaptionTranscriber(
+        identity: String, ifTrackSid: Track.Sid? = nil, retainingGeneration: UInt64? = nil
+    ) async {
+        if let retainingGeneration, captionGenerations[identity] != retainingGeneration { return }
         if let ifTrackSid, captionTrackSids[identity] != ifTrackSid { return }
+        let generation: UInt64
+        if let retainingGeneration {
+            generation = retainingGeneration
+        } else {
+            captionGenerationCounter += 1
+            generation = captionGenerationCounter
+            captionGenerations[identity] = generation
+        }
         guard let transcriber = captionTranscribers.removeValue(forKey: identity) else { return }
-        let generation = UUID()
-        captionGenerations[identity] = generation
         captionStartupTasks.removeValue(forKey: identity)?.cancel()
         captionTrackSids.removeValue(forKey: identity)
         for participant in room.remoteParticipants.values where participant.identity?.stringValue == identity {

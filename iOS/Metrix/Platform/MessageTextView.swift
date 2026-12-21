@@ -193,8 +193,17 @@ struct MessageTextView: UIViewRepresentable {
         coordinator.lastMentionNamesRevision = mentionNames.revision
         coordinator.cachedResolved = resolved
         coordinator.cachedSizeResult = nil
-        view.linkTextAttributes = [.foregroundColor: linkColor]
+        view.linkTextAttributes = [.foregroundColor: linkColor, .underlineStyle: NSUnderlineStyle.single.rawValue]
         view.attributedText = resolved
+        view.isAccessibilityElement = false
+        var elements: [UIAccessibilityElement] = []
+        resolved.enumerateAttributes(in: NSRange(location: 0, length: resolved.length)) { attributes, range, _ in
+            let element = MessageTextAccessibilityElement(view: view, range: range)
+            element.accessibilityLabel = Self.accessibilityText(resolved.attributedSubstring(from: range))
+            element.accessibilityTraits = attributes[.link] == nil ? .staticText : .link
+            elements.append(element)
+        }
+        view.accessibilityElements = elements
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: MessageTextContent, context: Context) -> CGSize? {
@@ -284,5 +293,30 @@ final class MessageTextContent: UITextView {
             }
         }
         return false
+    }
+}
+
+/// Resolve geometry after layout, including subsequent bubble width changes.
+private final class MessageTextAccessibilityElement: UIAccessibilityElement {
+    private weak var textView: UITextView?
+    private let range: NSRange
+
+    init(view: UITextView, range: NSRange) {
+        self.textView = view
+        self.range = range
+        super.init(accessibilityContainer: view)
+    }
+
+    override var accessibilityFrame: CGRect {
+        get {
+            guard let view = textView,
+                  let start = view.position(from: view.beginningOfDocument, offset: range.location),
+                  let end = view.position(from: start, offset: range.length),
+                  let textRange = view.textRange(from: start, to: end) else { return .zero }
+            let rect = view.selectionRects(for: textRange).reduce(CGRect.null) { $0.union($1.rect) }
+            guard !rect.isNull else { return .zero }
+            return UIAccessibility.convertToScreenCoordinates(rect, in: view)
+        }
+        set { }
     }
 }

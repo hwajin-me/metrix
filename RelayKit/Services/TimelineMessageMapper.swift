@@ -45,6 +45,99 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
         var cache: [String: TimelineMessage] = [:]
         /// Whether `messages` differs from what the timeline showed before.
         var changed = true
+        /// Nil means row structure may have changed.
+        var changedIDs: Set<String>? = nil
+    }
+
+    enum ItemPatch: Sendable {
+        case append([TimelineItem])
+        case insert(Int, TimelineItem)
+        case remove(Int)
+        case set(Int, TimelineItem)
+        case reset([TimelineItem])
+    }
+
+    /// Map only new SDK items, then replay the ordered batch against retained storage.
+    nonisolated func mapPatches(_ patches: [ItemPatch], state: inout PatchState) -> MappingResult {
+        let mapped: [PatchState.Patch] = patches.map { patch in
+            switch patch {
+            case .append(let items): .append(items.map { mapItem($0) })
+            case .insert(let index, let item): .insert(index, mapItem(item))
+            case .remove(let index): .remove(index)
+            case .set(let index, let item): .set(index, mapItem(item))
+            case .reset(let items): .reset(items.map { mapItem($0) })
+            }
+        }
+        return state.apply(mapped)
+    }
+
+    /// Retain one state per timeline. Patches use SDK item indices, including hidden items.
+    nonisolated struct PatchState: Sendable {
+        enum Patch: Sendable {
+            case append([SingleItemResult?])
+            case insert(Int, SingleItemResult?)
+            case remove(Int)
+            case set(Int, SingleItemResult?)
+            case reset([SingleItemResult?])
+        }
+
+        private var slots: [SingleItemResult?] = []
+        private var positions: [Int: Int] = [:]
+        private var messages: [TimelineMessage] = []
+        private var cache: [String: TimelineMessage] = [:]
+        private var unresolved: Set<String> = []
+
+        /// Set-only batches compare just the replaced messages. Structural batches rebuild the projection.
+        mutating func apply(_ patches: [Patch]) -> MappingResult {
+            let previous = messages
+            var originals: [String: TimelineMessage] = [:]
+            var structural = false
+            var changed: Set<String> = []
+            for patch in patches {
+                switch patch {
+                case .append(let values): slots.append(contentsOf: values); structural = true
+                case .insert(let index, let value): slots.insert(value, at: index); structural = true
+                case .remove(let index): slots.remove(at: index); structural = true
+                case .reset(let values): slots = values; structural = true
+                case .set(let index, let value):
+                    let old = slots[index]
+                    slots[index] = value
+                    guard !structural else { continue }
+                    guard let old, let value, old.message.id == value.message.id,
+                          old.message.kind != .callEvent, value.message.kind != .callEvent,
+                          let position = positions[index] else { structural = true; continue }
+                    if originals[value.message.id] == nil { originals[value.message.id] = old.message }
+                    if old.message != value.message {
+                        changed.insert(value.message.id)
+                        messages[position] = value.message
+                        cache[value.message.id] = value.message
+                    }
+                    unresolved.remove(old.message.eventID)
+                    if value.hasUnresolvedReply { unresolved.insert(value.message.eventID) }
+                }
+            }
+            if structural {
+                messages = []
+                positions = [:]
+                cache = [:]
+                unresolved = []
+                for (index, slot) in slots.enumerated() {
+                    guard let slot else { continue }
+                    if slot.hasUnresolvedReply { unresolved.insert(slot.message.eventID) }
+                    if slot.message.kind == .callEvent, let last = messages.last,
+                       last.kind == .callEvent, last.senderID == slot.message.senderID { continue }
+                    positions[index] = messages.count
+                    messages.append(slot.message)
+                    cache[slot.message.id] = slot.message
+                }
+            }
+            if !structural {
+                changed = changed.filter { cache[$0] != originals[$0] }
+            }
+            return MappingResult(messages: messages, unresolvedReplyEventIds: unresolved,
+                                 cache: cache, changed: structural ? messages != previous : !changed.isEmpty,
+                                 changedIDs: structural ? nil : changed)
+        }
     }
 
     /// The result of mapping a single timeline item to a message.

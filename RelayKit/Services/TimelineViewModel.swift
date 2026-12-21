@@ -32,6 +32,9 @@ import os
 final class TimelineViewModel: TimelineViewModelProtocol {
     private(set) var messages: [TimelineMessage] = []
     private(set) var messagesVersion: UInt = 0
+    private(set) var lastChangedMessageIDs: Set<String>?
+    @ObservationIgnored private var patchState = TimelineMessageMapper.PatchState()
+    @ObservationIgnored private var pendingPatches: [TimelineMessageMapper.ItemPatch] = []
     private(set) var isLoading = true
     private(set) var isLoadingMore = false
     private(set) var hasReachedStart = false
@@ -945,6 +948,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         // Clear raw SDK items but keep the mapped messages for instant display.
         timelineItems = []
         timelineItemIDs = []
+        patchState = .init()
+        pendingPatches = []
+        lastChangedMessageIDs = nil
         pendingChangedIndices = IndexSet()
         rebuildGeneration &+= 1
         initialDiffsContinuation?.finish()
@@ -1058,6 +1064,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         pendingFullyReadEventID = nil
         timelineItems = []
         timelineItemIDs = []
+        patchState = .init()
+        pendingPatches = []
+        lastChangedMessageIDs = nil
         trackingLiveTimeline = false
         if !messages.isEmpty {
             messages = []
@@ -1624,11 +1633,33 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                     position += 1
                 }
                 let added = Array(run.reversed())
+                for item in added.reversed() { pendingPatches.append(.insert(0, item)) }
                 shiftPendingIndices(by: added.count, from: 0)
                 timelineItemIDs.insert(contentsOf: added.map(Self.extractItemID), at: 0)
                 timelineItems.insert(contentsOf: added, at: 0)
                 markIndicesChanged(0 ..< added.count)
                 continue
+            }
+            switch diff {
+            case .reset(let values): pendingPatches.append(.reset(values))
+            case .append(let values): pendingPatches.append(.append(values))
+            case .pushBack(let value): pendingPatches.append(.append([value]))
+            case .pushFront(let value): pendingPatches.append(.insert(0, value))
+            case .insert(let index, let value):
+                if Int(index) <= timelineItems.count { pendingPatches.append(.insert(Int(index), value)) }
+            case .set(let index, let value):
+                if Int(index) < timelineItems.count { pendingPatches.append(.set(Int(index), value)) }
+            case .remove(let index):
+                if Int(index) < timelineItems.count { pendingPatches.append(.remove(Int(index))) }
+            case .clear: pendingPatches.append(.reset([]))
+            case .popBack:
+                if !timelineItems.isEmpty { pendingPatches.append(.remove(timelineItems.count - 1)) }
+            case .popFront:
+                if !timelineItems.isEmpty { pendingPatches.append(.remove(0)) }
+            case .truncate(let length):
+                if Int(length) < timelineItems.count {
+                    for index in (Int(length)..<timelineItems.count).reversed() { pendingPatches.append(.remove(index)) }
+                }
             }
             switch diff {
             case .reset(let values):
@@ -1823,39 +1854,17 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             "\(itemCount) items, changed: \(changedCount)"
         )
 
-        // Capture the current state for the background mapping pass.
-        let items = timelineItems
-        let itemIDs = timelineItemIDs
-        let changedIndices = pendingChangedIndices
-        // A second rebuild may start before this mapping commits. Do not let
-        // it resurrect pre-edit or pre-receipt values after the index reset.
-        if let changedIndices {
-            for index in changedIndices where itemIDs.indices.contains(index) {
-                if let id = itemIDs[index] { messageCache.removeValue(forKey: id) }
-            }
-        } else {
-            messageCache.removeAll(keepingCapacity: true)
-        }
-        let cache = messageCache
         let mapper = messageMapper
-        let current = messages
-
-        // Bump the generation so we can discard stale results from
-        // a superseded background task.
+        // Keep patches until commit so overlapping rebuilds replay every diff.
+        let patches = pendingPatches
+        let retainedState = patchState
         rebuildGeneration &+= 1
         let generation = rebuildGeneration
-
-        // Reset the pending set to empty (not nil) so subsequent diffs
-        // accumulate into a fresh set while the background work runs.
-        pendingChangedIndices = IndexSet()
-
-        let mapping = await mapper.mapItemsIncrementally(
-            items,
-            itemIDs: itemIDs,
-            changedIndices: changedIndices,
-            existingMessages: cache,
-            current: current
-        )
+        let (mapping, nextState) = await Task.detached {
+            var state = retainedState
+            let mapping = mapper.mapPatches(patches, state: &state)
+            return (mapping, state)
+        }.value
 
         // Discard the result if a newer rebuild was started while we
         // were mapping on the background thread.
@@ -1873,6 +1882,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             return
         }
 
+        patchState = nextState
+        pendingPatches.removeFirst(patches.count)
+        pendingChangedIndices = IndexSet()
         // Back on MainActor — apply the result.
         applyMappingResult(mapping)
         PerformanceSignposts.timeline.endInterval(
@@ -1913,6 +1925,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         )
 
         if changed {
+            lastChangedMessageIDs = mapping.changedIDs
             messages = mapping.messages
             messagesVersion &+= 1
             activityLog?.log(

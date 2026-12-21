@@ -88,6 +88,14 @@ struct SettingsAccountTab: View {
         }
     }
 
+    private var profileAvatarSize: CGFloat {
+        #if os(iOS)
+        60
+        #else
+        80
+        #endif
+    }
+
     var body: some View {
         Form {
             Section {
@@ -95,7 +103,7 @@ struct SettingsAccountTab: View {
                     AvatarView(
                         name: resolvedDisplayName,
                         mxcURL: avatarURL,
-                        size: 80,
+                        size: profileAvatarSize,
                         colorID: userId
                     )
                     .overlay(alignment: .bottomTrailing) {
@@ -127,8 +135,14 @@ struct SettingsAccountTab: View {
 
                     VStack(spacing: 2) {
                         Text(resolvedDisplayName)
+                            #if os(iOS)
+                            .font(.title3.weight(.semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            #else
                             .font(.title2)
                             .bold()
+                            #endif
 
                         if let userId {
                             Text(userId)
@@ -449,10 +463,13 @@ struct SignInAgainButton: View {
             confirming = true
         } label: {
             Label("Sign In Again", systemImage: "person.crop.circle.badge.checkmark")
-                .font(.body.weight(.semibold))
-                .frame(minHeight: 44)
+                .font(.body)
                 .contentShape(.rect)
         }
+            #if os(macOS)
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            #endif
             .accessibilityIdentifier("account.signInAgain")
             .disabled(accountID == nil)
             .help(accountID == nil ? String(localized: "Your account is still loading.") : "")

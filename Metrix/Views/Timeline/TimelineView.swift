@@ -114,7 +114,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var memberRefreshTask: Task<Void, Never>?
     /// A jump to a replied-to message that had to be loaded first.
     @State private var replyJump: Task<Void, Never>?
-    @State private var rowCache: TimelineRowCache
+    @State private var rowCache: TimelineViewRowCache
     @State private var isTimelineDropTargeted = false
     @State private var timelineActionsRef: TimelineActions
     @State private var successorRoomId: String?
@@ -145,7 +145,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         _viewModel = State(wrappedValue: viewModel)
         // The rows made the last time this timeline was shown: going back
         // to a conversation shows them without grouping it all again.
-        _rowCache = State(wrappedValue: TimelineRowCache.shared(for: viewModel))
+        _rowCache = State(wrappedValue: TimelineViewRowCache())
         _focusedMessageId = focusedMessageId
         _searchJump = searchJump
         self.onUserTap = onUserTap
@@ -165,7 +165,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         rowCache.snapshot(.init(version: viewModel.messagesVersion, reachedStart: viewModel.hasReachedStart,
                                 membership: showMembershipEvents, state: showStateEvents, readerFilter: readerFilter,
                                 timeHeaders: timeHeaders),
-                          messages: viewModel.messages)
+                          changedIDs: viewModel.lastChangedMessageIDs, messages: viewModel.messages)
     }
 
     private var cachedMessageRows: [MessageRow] { rowSnapshot.rows }
@@ -1176,5 +1176,20 @@ private extension View {
         #else
         ignoresSafeArea(edges: .top)
         #endif
+    }
+}
+
+/// Hints describe one published version; skipped versions require a full rebuild.
+@MainActor
+private final class TimelineViewRowCache {
+    private let cache = TimelineRowCache()
+    private var version: UInt?
+
+    func snapshot(_ key: TimelineRowCache.Key, changedIDs: Set<String>?,
+                  messages: @autoclosure () -> [TimelineMessage]) -> TimelineRowCache.Snapshot {
+        let consecutive = version.map { $0 &+ 1 == key.version } ?? false
+        let snapshot = cache.snapshot(key, changedIDs: consecutive ? changedIDs : nil, messages: messages())
+        version = key.version
+        return snapshot
     }
 }

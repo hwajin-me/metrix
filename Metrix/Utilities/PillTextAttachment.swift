@@ -64,7 +64,7 @@ nonisolated final class PillTextAttachmentViewProvider: NSTextAttachmentViewProv
                 NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
                     ? .dark : .light
 
-            let pillView = MentionPillView(
+            let pillView = MessageMentionCapsule(
                 displayName: attachment.displayName,
                 tintColor: tintColor,
                 style: attachment.style,
@@ -210,7 +210,7 @@ nonisolated final class PillTextAttachment: NSTextAttachment, @unchecked Sendabl
             #else
             let colorScheme: ColorScheme = UITraitCollection.current.userInterfaceStyle == .dark ? .dark : .light
             #endif
-            let pillView = MentionPillView(
+            let pillView = MessageMentionCapsule(
                 displayName: displayName, tintColor: tintColor, style: style,
                 showAtPrefix: showAtPrefix, fontSize: fontSize
             )
@@ -279,5 +279,40 @@ nonisolated final class PillTextAttachment: NSTextAttachment, @unchecked Sendabl
             origin: CGPoint(x: 0, y: y),
             size: CGSize(width: pillSize.width, height: paddedHeight)
         )
+    }
+}
+
+private struct MessageMentionCapsule: View {
+    let displayName: String
+    let tintColor: Color
+    let style: MentionPillStyle
+    let showAtPrefix: Bool
+    let fontSize: CGFloat
+
+    private var highlighted: Bool {
+        if case .highlightedMention = style { return true }
+        return false
+    }
+    private var outgoing: Bool {
+        if case .messageWhiteText = style { return true }
+        return false
+    }
+    private var label: String {
+        showAtPrefix && !displayName.hasPrefix("@") ? "@" + displayName : displayName
+    }
+    @ViewBuilder
+    var body: some View {
+        if case .compose = style {
+            MentionPillView(displayName: displayName, tintColor: tintColor, style: style,
+                            showAtPrefix: showAtPrefix, fontSize: fontSize)
+        } else {
+        Text(label)
+            .font(.system(size: fontSize - 1, weight: highlighted ? .bold : .medium))
+            .foregroundStyle(highlighted || outgoing ? Color.white : Color.primary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(highlighted ? Color.accentColor : (outgoing ? Color.white.opacity(0.25) : tintColor.opacity(0.16)), in: Capsule())
+            .accessibilityLabel("Mention, " + displayName.trimmingCharacters(in: CharacterSet(charactersIn: "@")))
+        }
     }
 }

@@ -23,6 +23,25 @@ import UniformTypeIdentifiers
 /// as the sheet closes, whichever way it closes.
 @MainActor
 enum DocumentExporter {
+    static func export(_ source: URL, filename: String) async throws {
+        let folder = URL.temporaryDirectory.appending(path: "export-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let name = URL(fileURLWithPath: filename).lastPathComponent
+        let file = folder.appendingPathComponent(name.isEmpty ? "Attachment" : name)
+        try FileManager.default.copyItem(at: source, to: file)
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: file.path)
+        guard let presenter = UIApplication.shared.topViewController else { return }
+        let picker = UIDocumentPickerViewController(forExporting: [file], asCopy: true)
+        let session = ExportSession()
+        picker.delegate = session
+        await withCheckedContinuation { continuation in
+            session.finish = { continuation.resume() }
+            presenter.present(picker, animated: true)
+        }
+        withExtendedLifetime(session) {}
+    }
+
     static func export(_ data: Data, filename: String) async throws {
         let folder = URL.temporaryDirectory.appending(path: "export-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

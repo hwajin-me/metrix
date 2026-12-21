@@ -253,6 +253,25 @@ struct TimelineTableRefreshTests {
         #expect(feed.value(for: 1)?.map(\.id) == ["1", "0"])
     }
 
+    @Test func feedCachesReadsAndPublishesAChangedQueryWithTheSameOrder() async throws {
+        let feed = RoomFeed<Int, [String]>(isSame: ==)
+        var computations = 0
+        feed.follow(1) { computations += 1; return ["room"] }
+        for _ in 0..<20 { #expect(feed.value(for: 1) == ["room"]) }
+        #expect(computations == 1)
+        let watcher = FeedWatcher { _ = feed.value(for: 2) }
+        #expect(feed.value(for: 2) == nil)
+        feed.follow(2) { computations += 1; return ["room"] }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while watcher.told == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(watcher.told == 1)
+        #expect(feed.value(for: 2) == ["room"])
+        #expect(computations == 2)
+        feed.stop()
+    }
+
     @Test func homeFindsTheNewestAndWhatWaits() {
         var rooms = (0..<20).map { RoomSummary(id: "\($0)", name: "\($0)", lastMessageTimestamp: .init(timeIntervalSince1970: Double(($0 * 7) % 20))) }
         rooms.append(RoomSummary(id: "mention", name: "m", lastMessageTimestamp: .now, notificationCount: 1, highlightCount: 1))

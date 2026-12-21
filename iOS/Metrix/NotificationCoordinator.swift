@@ -143,7 +143,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         if push?.isDelivering == true, UIApplication.shared.applicationState != .active { return }
 
         // Only what came before this session is gathered into one.
-        guard !event.isCatchUp else {
+        guard !event.isCatchUp || event.isMention else {
             catchUpDigest.add(roomID: event.roomId)
             return
         }
@@ -157,6 +157,12 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         content.title = banner.title
         content.body = banner.body
         content.sound = .default
+        content.subtitle = event.isMention && preview != .nothing ? "Mentioned you" : ""
+        content.relevanceScore = event.isMention ? 1 : 0.5
+        if event.isMention,
+           UserDefaults(suiteName: AppGroup.identifier)?.bool(forKey: "notifications.mentionsBreakThroughFocus") == true {
+            content.interruptionLevel = .timeSensitive
+        }
         content.threadIdentifier = event.roomId
         content.userInfo = ["roomId": event.roomId, "userId": matrixService?.userId() ?? ""]
         content.categoryIdentifier = Self.roomMessageCategory

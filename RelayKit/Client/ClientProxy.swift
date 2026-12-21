@@ -22,7 +22,7 @@ import Observation
 
 /// Byte limits shared by the SDK proxy and media cache.
 enum MediaDownloadLimits {
-    static let contentBytes = 200 * 1024 * 1024
+    static let contentBytes = 50 * 1024 * 1024
     static let imageBytes = 50 * 1024 * 1024
 }
 
@@ -207,11 +207,21 @@ public final class ClientProxy: ClientProxyProtocol, @unchecked Sendable {
     }
 
     public func getMediaContent(mediaSource: MediaSource) async throws -> Data {
-        let data = try await client.getMediaContent(mediaSource: mediaSource)
-        guard data.count <= MediaDownloadLimits.contentBytes else {
-            throw NSError(domain: "MediaLimit", code: 1, userInfo: [NSLocalizedDescriptionKey: "Media exceeds the 200 MB download limit."])
+        let handle = try await getMediaFile(mediaSource: mediaSource, filename: nil, mimeType: "application/octet-stream")
+        defer { withExtendedLifetime(handle) {} }
+        let url = URL(fileURLWithPath: try handle.path())
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        guard let size, size <= MediaDownloadLimits.contentBytes else {
+            throw NSError(domain: "MediaLimit", code: 1, userInfo: [NSLocalizedDescriptionKey: "Media exceeds the 50 MB decoding limit."])
         }
+        let data = try Data(contentsOf: url)
+
         return data
+    }
+
+    public func getMediaFile(mediaSource: MediaSource, filename: String?, mimeType: String) async throws -> MediaFileHandle {
+        try await client.getMediaFile(mediaSource: mediaSource, filename: filename,
+                                      mimeType: mimeType, useCache: true, tempDir: nil)
     }
 
     public func getMediaThumbnail(mediaSource: MediaSource, width: UInt64, height: UInt64) async throws -> Data {

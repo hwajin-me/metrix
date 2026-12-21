@@ -226,7 +226,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
 
     // MARK: - Rows
 
-    func updateRows(_ newRows: [MessageRow], typingIndicatorShown: Bool, presentation nextPresentation: Presentation) {
+    func updateRows(_ newRows: [MessageRow], typingIndicatorShown: Bool, presentation nextPresentation: Presentation, changedIDs: Set<String>? = nil) {
         // The first rows arrive before the table is shown: the data source is
         // made with the view.
         loadViewIfNeeded()
@@ -254,12 +254,13 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         }
         let previous = presentation
         presentation = nextPresentation
-        guard previous != nextPresentation || newRows != rows.source else { return }
+        guard previous != nextPresentation || (changedIDs.map { !$0.isEmpty } ?? (newRows != rows.source)) else { return }
         let refreshAll = previous?.previews != nextPresentation.previews
             || previous?.autoReveal != nextPresentation.autoReveal
         let next = TimelineRowOrder(newRows)
         let ids = next.ids
-        let changed = ids.filter { id in
+        let candidates = previous == nextPresentation ? changedIDs.map(Array.init) ?? ids : ids
+        let changed = candidates.filter { id in
             guard let old = rows[id], let current = next[id] else { return false }
             if refreshAll || old != current { return true }
             guard previous != nextPresentation else { return false }

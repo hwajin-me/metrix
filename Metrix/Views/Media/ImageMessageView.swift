@@ -14,6 +14,7 @@
 
 import AVKit
 import RelayInterface
+import RelayKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -227,7 +228,7 @@ struct ImageMessageView: View {
 
     private func saveImage() async {
         do {
-            try await MediaFileHelper.saveToFile(
+            try await AttachmentFiles.saveToFile(
                 mediaInfo: mediaInfo, matrixService: matrixService,
                 contentTypes: [.image]
             )
@@ -248,6 +249,7 @@ struct MediaNeighbours {
         let date: Date
         let mimeType: String?
         let load: @MainActor () async -> Data?
+        var loadFile: (@MainActor () async -> DownloadedMediaFile?)? = nil
 
         var title: String {
             "\(filename) — \(sender), \(date.formatted(date: .abbreviated, time: .shortened))"
@@ -273,6 +275,8 @@ struct MediaNeighbours {
                         filename: info.filename, sender: message.displayName, date: message.timestamp,
                         mimeType: info.mimetype, load: {
                 await service.mediaContent(mxcURL: info.mxcURL, mediaSourceJSON: info.mediaSourceJSON)
+            }, loadFile: {
+                try? await AttachmentFiles.download(info, service: service)
             })
         }, selectedID: selectedID)
     }
@@ -429,6 +433,13 @@ struct MediaPagingViewer: View {
                 guard !Task.isCancelled else { return }
                 guard pages[target] == nil, !failures.contains(target) else { continue }
                 let item = neighbours.items[target]
+                if item.kind == .video {
+                    let file = await item.loadFile?()
+                    guard !Task.isCancelled else { return }
+                    if let file { pages[target] = LoadedMediaPage(source: file) }
+                    else { failures.insert(target) }
+                    continue
+                }
                 let data = await item.load()
                 guard !Task.isCancelled else { return }
                 if let data {
@@ -438,7 +449,7 @@ struct MediaPagingViewer: View {
                         if let image { pages[target] = LoadedMediaPage(image: image) }
                         else { failures.insert(target) }
                     } else {
-                        pages[target] = LoadedMediaPage(source: InMemoryAsset(data: data, mimeType: item.mimeType, filename: item.filename))
+                        failures.insert(target)
                     }
                 } else { failures.insert(target) }
             }
@@ -476,11 +487,11 @@ private struct LoadedMediaPage {
     #else
     var image: UIImage?
     #endif
-    var source: InMemoryAsset?
+    var source: DownloadedMediaFile?
 }
 
 private struct MediaPageVideo: View {
-    let source: InMemoryAsset
+    let source: DownloadedMediaFile
     let active: Bool
     @State private var player: AVPlayer?
     private func start() {
@@ -490,7 +501,7 @@ private struct MediaPageVideo: View {
         player?.play()
     }
     private func makeAndStart() {
-        if player == nil { player = AVPlayer(playerItem: AVPlayerItem(asset: source.asset)) }
+        if player == nil { player = AVPlayer(url: source.url) }
         start()
     }
     var body: some View {

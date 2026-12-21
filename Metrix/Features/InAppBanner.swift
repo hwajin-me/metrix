@@ -95,6 +95,8 @@ final class InAppBanners {
     /// - Returns: Whether it was shown here, so the system's is not posted.
     func present(_ event: RoomNotificationEvent, preview: NotificationPreview, isAppActive: Bool) -> Bool {
         // Somewhere to show it, in front and not locked; else the system's.
+        guard event.notificationMode != .mute,
+              event.notificationMode != .mentionsAndKeywordsOnly || event.isMention else { return true }
         guard isAppActive, !isCovered, hasVisibleHost else { return false }
         switch InAppNotificationStyle.current {
         case .system: return false
@@ -132,7 +134,7 @@ final class InAppBanners {
 
     private func enqueue(_ message: InAppMessage, force: Bool = false) {
         // A conversation already showing, or waiting: its newest message, counted.
-        if let current, current.roomId == message.roomId, !message.isSample {
+        if let current, current.roomId == message.roomId, !message.isSample, !message.isMention, !current.isMention {
             var next = message
             next.count = current.count + 1
             withAnimation(.snappy) { self.current = next }
@@ -140,7 +142,7 @@ final class InAppBanners {
             restartTimer()
             return
         }
-        if let index = queue.firstIndex(where: { $0.roomId == message.roomId && !message.isSample }) {
+        if let index = queue.firstIndex(where: { $0.roomId == message.roomId && !message.isSample && !message.isMention && !$0.isMention }) {
             var next = message
             next.count = queue[index].count + 1
             queue[index] = next
@@ -167,8 +169,9 @@ final class InAppBanners {
 
     private func restartTimer() {
         timer?.cancel()
+        let duration: Duration = current?.isMention == true ? .seconds(10) : Self.shownFor
         timer = Task { [weak self] in
-            try? await Task.sleep(for: Self.shownFor)
+            try? await Task.sleep(for: duration)
             guard !Task.isCancelled, let self, !self.isHeld else { return }
             self.showNext()
         }
@@ -323,6 +326,11 @@ struct InAppBannerView: View {
                     Text("now")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+                if message.isMention {
+                    Label("Mentioned you", systemImage: "at")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.orange)
                 }
                 Text(message.body)
                     .font(.subheadline)

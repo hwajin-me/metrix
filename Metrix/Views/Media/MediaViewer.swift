@@ -21,15 +21,9 @@ import SwiftUI
 import AVKit
 import PDFKit
 import RelayInterface
+import RelayKit
 
-/// Shows a received attachment in a window of Metrix's own, from memory.
-///
-/// Quick Look only opens files, so a preview there means writing the
-/// attachment out, decrypted. Here the image, PDF or video is
-/// handed over as the bytes Metrix already holds, and nothing reaches the disk.
-///
-/// The windows are never restorable. State restoration would persist what
-/// they show — or, for an encrypted attachment, what decrypts it.
+/// Shows received attachments in non-restorable windows.
 @MainActor
 enum MediaViewer {
     enum Content {
@@ -38,6 +32,7 @@ enum MediaViewer {
         case decodedImage(NSImage)
         case pdf(PDFDocument)
         case video(InMemoryAsset)
+        case fileVideo(DownloadedMediaFile)
     }
 
     /// The longest side an image is decoded at for viewing: enough to zoom
@@ -113,6 +108,20 @@ enum MediaViewer {
         case .video(let source):
             let view = AVPlayerView()
             let player = AVPlayer(playerItem: AVPlayerItem(asset: source.asset))
+            view.player = player
+            view.controlsStyle = .floating
+            view.showsFullScreenToggleButton = true
+            window.contentView = view
+            window.setContentSize(fitted(NSSize(width: 960, height: 540)))
+            window.retained = source
+            window.onClose = {
+                player.pause()
+                player.replaceCurrentItem(with: nil)
+            }
+            player.play()
+        case .fileVideo(let source):
+            let view = AVPlayerView()
+            let player = AVPlayer(url: source.url)
             view.player = player
             view.controlsStyle = .floating
             view.showsFullScreenToggleButton = true

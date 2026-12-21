@@ -23,6 +23,24 @@ import Testing
 /// repeated call events, as the mapper produces them for the timeline.
 struct TimelineMessageMapperTests {
 
+    @Test func persistentPatchesMatchOrderedProjection() {
+        func item(_ id: String, _ body: String = "Hello") -> TimelineMessageMapper.SingleItemResult {
+            .init(message: .init(id: id, senderID: "@a:example.org", body: body,
+                                 timestamp: Date(timeIntervalSince1970: 1), isOutgoing: false),
+                  hasUnresolvedReply: false)
+        }
+        var state = TimelineMessageMapper.PatchState()
+        #expect(state.apply([.reset([item("a"), nil, item("b")])]).messages.map(\.id) == ["a", "b"])
+        let edit = state.apply([.set(2, item("b", "Edited"))])
+        #expect(edit.changedIDs == ["b"])
+        #expect(edit.messages.last?.body == "Edited")
+        #expect(!state.apply([.set(2, item("b", "Edited"))]).changed)
+        #expect(state.apply([.insert(1, item("c")), .remove(0), .append([item("d")])]).messages.map(\.id)
+                == ["c", "b", "d"])
+        #expect(state.apply([.set(1, item("e"))]).messages.map(\.id) == ["c", "e", "b", "d"])
+        #expect(state.apply([.reset([])]).messages.isEmpty)
+    }
+
     @Test("A membership change names the member and links them",
           arguments: [
             (MembershipChange.joined, " joined the room"),

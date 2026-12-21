@@ -13,17 +13,11 @@
 // limitations under the License.
 
 import AVFoundation
+import RelayKit
 import Observation
 import SwiftUI
 
-/// Plays a single audio attachment, decoded in memory, and publishes its
-/// progress.
-///
-/// Built on `AVAudioEngine` rather than `AVAudioPlayer`. The simpler class
-/// cannot seek inside Ogg/Opus — the format Matrix voice messages arrive in: it
-/// accepts a new `currentTime`, reads it back correctly, and then restarts the
-/// decoder from zero. Scheduling a segment on an `AVAudioPlayerNode` seeks to an
-/// exact frame instead.
+/// Streams audio from a temporary file and publishes playback progress.
 @MainActor
 @Observable
 final class AudioPlaybackController {
@@ -41,7 +35,7 @@ final class AudioPlaybackController {
     private(set) var failed = false
 
     /// Whether audio has been loaded and can be played.
-    var isLoaded: Bool { buffer != nil }
+    var isLoaded: Bool { (buffer != nil || audioFile != nil) }
 
     /// Progress from 0 to 1, or `0` when nothing is loaded.
     var progress: Double {
@@ -51,9 +45,10 @@ final class AudioPlaybackController {
 
     private let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
-    /// The whole track, decoded. Held in memory only — the attachment is
-    /// never written to disk to be played.
+    /// Decoded buffers remain supported for generated audio.
     private var buffer: AVAudioPCMBuffer?
+    private var audioFile: AVAudioFile?
+    private var retainedFile: DownloadedMediaFile?
     private var sampleRate: Double = 44_100
 
     /// Where the current segment started. `AVAudioPlayerNode` counts sample time
@@ -104,9 +99,29 @@ final class AudioPlaybackController {
         return true
     }
 
+    func load(_ file: DownloadedMediaFile) -> Bool {
+        stop()
+        do {
+            let audio = try AVAudioFile(forReading: file.url)
+            guard audio.length > 0 else { failed = true; return false }
+            if node.engine == nil { engine.attach(node) }
+            engine.connect(node, to: engine.mainMixerNode, format: audio.processingFormat)
+            engine.prepare()
+            audioFile = audio
+            retainedFile = file
+            sampleRate = audio.processingFormat.sampleRate
+            duration = Double(audio.length) / sampleRate
+            failed = false
+            return true
+        } catch {
+            failed = true
+            return false
+        }
+    }
+
     /// Starts playback, or pauses it if already playing.
     func togglePlayback() {
-        guard buffer != nil else { return }
+        guard (buffer != nil || audioFile != nil) else { return }
 
         if isPlaying {
             node.pause()
@@ -129,7 +144,7 @@ final class AudioPlaybackController {
     ///
     /// - Parameter fraction: A value from 0 to 1.
     func seek(toFraction fraction: Double) {
-        guard buffer != nil, duration > 0 else { return }
+        guard (buffer != nil || audioFile != nil), duration > 0 else { return }
         let target = min(max(fraction, 0), 1) * duration
         let wasPlaying = isPlaying
 
@@ -153,6 +168,8 @@ final class AudioPlaybackController {
         node.stop()
         if engine.isRunning { engine.stop() }
         buffer = nil
+        audioFile = nil
+        retainedFile = nil
         isPlaying = false
         currentTime = 0
         duration = 0
@@ -161,7 +178,7 @@ final class AudioPlaybackController {
 
     /// Schedules the rest of the track from `time` and starts the engine.
     private func startPlayback(from time: TimeInterval) {
-        guard let buffer else { return }
+        guard isLoaded else { return }
 
         generation += 1
         let token = generation
@@ -169,19 +186,10 @@ final class AudioPlaybackController {
         node.stop()
 
         let startFrame = AVAudioFramePosition(time * sampleRate)
-        // From the top, the whole buffer; from anywhere else, a copy of what
-        // remains — a player node has no way to start partway into a buffer.
-        let segment = startFrame <= 0 ? buffer : InMemoryAudio.tail(of: buffer, from: startFrame)
-        guard let segment, segment.frameLength > 0 else {
-            currentTime = duration
-            isPlaying = false
-            return
-        }
-
         segmentStart = startFrame <= 0 ? 0 : time
         currentTime = segmentStart
 
-        node.scheduleBuffer(segment, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        let completion: AVAudioPlayerNodeCompletionHandler = { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.generation == token else { return }
                 self.ticker?.cancel()
@@ -197,6 +205,24 @@ final class AudioPlaybackController {
                 // rather than snapping back the instant the sound stops.
                 self.currentTime = self.duration
             }
+        }
+
+        if let audioFile {
+            let remaining = audioFile.length - startFrame
+            guard remaining > 0 else { return }
+            var frame = startFrame
+            while frame < audioFile.length {
+                let count = AVAudioFrameCount(min(audioFile.length - frame, Int64(UInt32.max)))
+                let last = frame + Int64(count) == audioFile.length
+                node.scheduleSegment(audioFile, startingFrame: frame, frameCount: count,
+                                     at: nil, completionCallbackType: .dataPlayedBack,
+                                     completionHandler: last ? completion : nil)
+                frame += Int64(count)
+            }
+        } else if let buffer {
+            let segment = startFrame <= 0 ? buffer : InMemoryAudio.tail(of: buffer, from: startFrame)
+            guard let segment else { return }
+            node.scheduleBuffer(segment, at: nil, options: [], completionCallbackType: .dataPlayedBack, completionHandler: completion)
         }
 
         #if os(iOS)

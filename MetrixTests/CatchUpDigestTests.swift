@@ -5,6 +5,46 @@ import Testing
 
 @MainActor
 struct CatchUpDigestTests {
+    @Test func pendingSpacesSurviveRestartAndKeepTieBreak() {
+        let account = "test-" + UUID().uuidString
+        let defaults = UserDefaults.standard
+        defer {
+            for prefix in ["combinedSpaces.", "combinedSpaces.at.", "combinedSpaces.pending."] {
+                defaults.removeObject(forKey: prefix + account)
+            }
+        }
+        let time = Date.now.timeIntervalSince1970 - 1
+        let first = CombinedSpaces()
+        first.account = account
+        first.updateSpaces([RoomSummary(id: "!b", name: "B")], account: account)
+        first.adopt(["!b", "!c"], chosenAt: time, account: account)
+        #expect(first.spaceIDs == ["!b"])
+
+        let restarted = CombinedSpaces()
+        restarted.account = account
+        // This wins against the complete choice, but loses against its subset.
+        restarted.adopt(["!b", "!bb"], chosenAt: time, account: account)
+        restarted.updateSpaces(["!b", "!bb", "!c"].map { RoomSummary(id: $0, name: $0) }, account: account)
+        #expect(restarted.spaceIDs == ["!b", "!bb"])
+    }
+
+    @Test func pendingSpacesReplayAfterRestart() {
+        let account = "test-" + UUID().uuidString
+        defer {
+            for prefix in ["combinedSpaces.", "combinedSpaces.at.", "combinedSpaces.pending."] {
+                UserDefaults.standard.removeObject(forKey: prefix + account)
+            }
+        }
+        let first = CombinedSpaces()
+        first.account = account
+        first.updateSpaces([RoomSummary(id: "!a", name: "A")], account: account)
+        first.adopt(["!a", "!b"], chosenAt: Date.now.timeIntervalSince1970 - 1, account: account)
+        let restarted = CombinedSpaces()
+        restarted.account = account
+        restarted.updateSpaces(["!a", "!b"].map { RoomSummary(id: $0, name: $0) }, account: account)
+        #expect(restarted.spaceIDs == ["!a", "!b"])
+    }
+
     @Test func oldMessagesBecomeOneNotification() async throws {
         var posted: [Int] = []
         let digest = CatchUpDigest { posted.append($0) }

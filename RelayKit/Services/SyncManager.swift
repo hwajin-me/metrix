@@ -481,6 +481,10 @@ final class SyncManager {
         eventLoopTask = Task { [weak self] in
             defer {
                 networkTask.cancel()
+                #if os(iOS)
+                pendingSleep?.cancel()
+                pendingSleep = nil
+                #endif
                 workspace.removeObserver(sleepObserver)
                 workspace.removeObserver(wakeObserver)
             }
@@ -668,6 +672,9 @@ final class SyncManager {
             await onPendingOnlineRestore?()
         }
     }
+
+    /// Whether inputs can reach the sync event loop.
+    var isEventLoopRunning: Bool { inputContinuation != nil && eventLoopTask != nil }
 
     /// Whether the sync service may be running.
     var mayBeSyncing: Bool { phase == .active || phase == .rebuilding }

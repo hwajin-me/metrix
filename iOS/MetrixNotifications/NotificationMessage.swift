@@ -25,6 +25,7 @@ struct NotificationMessage: Sendable {
     let body: String?
     let isDirect: Bool
     let isNoisy: Bool
+    var isMention = false
     /// Set when the event is a call's notification rather than a message.
     var call: Call?
     /// The user the notification is for.
@@ -70,6 +71,10 @@ struct NotificationMessage: Sendable {
         let banner = Self.preview.banner(roomName: roomName, author: author, message: body, isDirect: isDirect)
         content.title = banner.title
         content.body = banner.body
+        content.subtitle = isMention && Self.preview != .nothing ? "Mentioned you" : ""
+        content.relevanceScore = isMention ? 1 : 0.5
+        content.interruptionLevel = isMention && UserDefaults(suiteName: AppGroup.identifier)?
+            .bool(forKey: "notifications.mentionsBreakThroughFocus") == true ? .timeSensitive : .active
         if !isNoisy { content.sound = nil }
     }
 
@@ -150,7 +155,7 @@ struct NotificationMessage: Sendable {
             case .eventFilteredOut, .eventRedacted: return .filteredOut
             case .eventNotFound: return .unavailable
             }
-            var message = NotificationMessage(item)
+            var message = NotificationMessage(item, currentUserID: stored.userId)
             message.ownUserId = stored.userId
             // Some servers send no name with the notification: the room's
             // member list has it, as the room list finds it, or failing that
@@ -258,12 +263,32 @@ struct NotificationMessage: Sendable {
     /// A server that cannot make a thumbnail may send the whole picture.
     private static let largestAvatar = 1_000_000
 
-    private init(_ item: NotificationItem) {
+    // Keep pill labels, discard markup and link destinations.
+    private static func plainBody(_ body: String) -> String {
+        body.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&amp;", with: "&")
+    }
+
+    private init(_ item: NotificationItem, currentUserID: String) {
         roomName = item.roomInfo.displayName
         roomAvatarUrl = item.roomInfo.avatarUrl
         senderAvatarUrl = item.senderInfo.avatarUrl
         isDirect = item.roomInfo.isDirect
         isNoisy = item.isNoisy ?? true
+        let highlight = item.actions?.compactMap { action -> Bool? in
+            if case .setTweak(.highlight(let value)) = action { return value }
+            return nil
+        }.last
+        let raw = item.rawEvent.data(using: .utf8).flatMap {
+            try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+        }
+        let mentions = (raw?["content"] as? [String: Any])?["m.mentions"] as? [String: Any]
+        let intentional = (mentions?["user_ids"] as? [String] ?? []).contains(currentUserID)
+        isMention = highlight ?? item.hasMention ?? intentional
         switch item.event {
         case .invite(let sender):
             senderId = sender
@@ -301,13 +326,13 @@ struct NotificationMessage: Sendable {
         switch content {
         case .roomMessage(let messageType, _):
             return switch messageType {
-            case .text(let text): text.body
+            case .text(let text): text.formatted.map { Self.plainBody($0.body) } ?? text.body
             case .image: "Sent an image"
             case .video: "Sent a video"
             case .audio: "Sent audio"
             case .file: "Sent a file"
             case .emote(let emote): "* \(emote.body)"
-            case .notice(let notice): notice.body
+            case .notice(let notice): notice.formatted.map { Self.plainBody($0.body) } ?? notice.body
             case .location: "Shared a location"
             case .gallery: "Sent a gallery"
             case .other(_, let body): body

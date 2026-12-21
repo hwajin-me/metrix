@@ -605,7 +605,7 @@ final class TimelineTableViewController: NSViewController {
         category: "TimelineTable"
     )
 
-    func updateRows(_ newRows: [MessageRow], typingIndicatorShown: Bool = false) {
+    func updateRows(_ newRows: [MessageRow], typingIndicatorShown: Bool = false, changedIDs: Set<String>? = nil) {
         // If the scroll view hasn't been laid out yet, defer until it has.
         // Applying the snapshot now would call `heightOfRow` before the
         // column has its final width, producing wildly wrong measurements.
@@ -661,7 +661,7 @@ final class TimelineTableViewController: NSViewController {
             // reactions. Invalidate its old measurement even though only
             // visible hosts are reloaded.
             var resized = IndexSet()
-            for idx in rows.indices where !NSLocationInRange(idx, visible)
+            for idx in (changedIDs.map { $0.compactMap { rows.index(for: $0) } } ?? Array(rows.indices)) where !NSLocationInRange(idx, visible)
                 && cachedWidthsByMessageID[rows[idx].id] != nil && rows[idx].mayDifferInHeight(from: oldRows[idx]) {
                 invalidateHeight(for: rows[idx].id)
                 resized.insert(idx)
@@ -673,7 +673,7 @@ final class TimelineTableViewController: NSViewController {
                 var changedIndexes = IndexSet()
                 for idx in visible.lowerBound ..< visible.upperBound {
                     guard idx < rows.count, idx < oldRows.count else { continue }
-                    if rows[idx] != oldRows[idx] {
+                    if (changedIDs?.contains(rows[idx].id) ?? true), rows[idx] != oldRows[idx] {
                         changedIndexes.insert(idx)
                     }
                 }

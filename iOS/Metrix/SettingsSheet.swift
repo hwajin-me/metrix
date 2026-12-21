@@ -69,7 +69,10 @@ struct SettingsSheet: View {
         return HStack(spacing: 14) {
             AvatarView(name: name.isEmpty ? userId : name, mxcURL: avatarURL, size: 60, colorID: userId)
             VStack(alignment: .leading, spacing: 2) {
-                Text(name.isEmpty ? userId : name).font(.title3.weight(.medium)).lineLimit(2)
+                Text(name.isEmpty ? userId : name)
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 if let server = matrixService.homeserverAddress() { ServerAliasLabel(server: server) }
                 Text(name.isEmpty ? "Account and security" : userId)
                     .font(.subheadline)

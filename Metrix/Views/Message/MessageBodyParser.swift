@@ -22,18 +22,9 @@ import RelayInterface
 // MARK: - Parse Caches (MessageBubbleContent)
 
 extension MessageBubbleContent {
-    // A few long conversations' worth: scrolling back over a thousand messages,
-    // or between two busy conversations, should not parse them all again.
-    // Each entry is a short attributed string, a few kilobytes at most.
-
-    /// LRU cache for parsed HTML bodies. Shared across all `MessageBubbleContent` instances.
-    static let htmlCache = ParseCache<String, NSAttributedString?>(capacity: 1_024)
-
-    /// LRU cache for parsed Markdown bodies. Shared across all `MessageBubbleContent` instances.
-    static let markdownCache = ParseCache<String, NSAttributedString>(capacity: 1_024)
-
-    /// LRU cache for parsed emote HTML bodies. Shared across all `MessageBubbleContent` instances.
-    static let emoteHtmlCache = ParseCache<String, NSAttributedString?>(capacity: 64)
+    static let htmlCache = MessageParseCache<NSAttributedString?>(limit: 16 * 1024 * 1024)
+    static let markdownCache = MessageParseCache<NSAttributedString>(limit: 8 * 1024 * 1024)
+    static let emoteHtmlCache = MessageParseCache<NSAttributedString?>(limit: 1024 * 1024)
 
     /// Drops every message parse cache.
     ///
@@ -58,27 +49,63 @@ extension MessageBubbleContent {
 // MARK: - Parse Caches (ReplyPreviewBubble)
 
 extension ReplyPreviewBubble {
-    /// LRU cache for parsed reply preview text. Shared across all `ReplyPreviewBubble` instances.
-    static let replyTextCache = ParseCache<String, String>(capacity: 512)
+    static let replyTextCache = MessageParseCache<String>(limit: 4 * 1024 * 1024)
 
-    /// Extracts clean display text from a reply's body, resolving HTML or Markdown
-    /// formatting so that mention links and other markup are rendered as plain text.
+    static func boundedPreview(_ text: String) -> String {
+        let bounded = MatrixMessageLimits.boundedInput(text)
+        return String(bounded.prefix(1_000).split(separator: "\n", maxSplits: 3,
+                                                omittingEmptySubsequences: false).prefix(3).joined(separator: "\n"))
+    }
+
+    static func previewKey(_ reply: TimelineMessage.ReplyDetail) -> String {
+        (reply.formattedBody == nil ? "md:" : "html:")
+            + boundedPreview(reply.formattedBody ?? reply.body) + "\0" + boundedPreview(reply.body)
+    }
+
     static func replyPreviewText(_ reply: TimelineMessage.ReplyDetail) -> String {
-        // Prefer HTML path: parse the formatted body and extract the plain-text string.
-        if let html = reply.formattedBody {
-            return replyTextCache.value(forKey: html) {
-                NSAttributedString(matrixHTML: html)?.string ?? reply.body
+        let plain = boundedPreview(reply.body)
+        let input = boundedPreview(reply.formattedBody ?? reply.body)
+        let key = previewKey(reply)
+        return replyTextCache.value(forKey: key) {
+            if reply.formattedBody != nil {
+                return boundedPreview(NSAttributedString(matrixHTML: input)?.string ?? plain)
             }
-        }
-        // Markdown fallback: parse inline markdown and extract the plain-text characters.
-        return replyTextCache.value(forKey: reply.body) {
-            if let md = try? AttributedString(
-                markdown: reply.body,
-                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-            ) {
-                return String(md.characters)
-            }
-            return reply.body
+            guard input.utf8.count <= MatrixMessageLimits.maximumInputBytes,
+                  MatrixMessageLimits.markdownMarkers(in: input) <= MatrixMessageLimits.maximumMarkdownMarkers,
+                  let parsed = try? AttributedString(markdown: input,
+                      options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { return plain }
+            return boundedPreview(String(parsed.characters))
         }
     }
+}
+
+/// Box optional results too, so failed HTML parses remain cache hits.
+final class MessageParseCache<Value>: @unchecked Sendable {
+    private final class Entry {
+        let value: Value
+        init(_ value: Value) { self.value = value }
+    }
+    private let cache = NSCache<NSString, Entry>()
+
+    init(limit: Int) { cache.totalCostLimit = limit }
+
+    func peek(_ key: String) -> Value? { cache.object(forKey: key as NSString)?.value }
+
+    func value(forKey key: String, compute: () -> Value) -> Value {
+        if let entry = cache.object(forKey: key as NSString) { return entry.value }
+        let value = compute()
+        let cost: Int
+        if let attributed = value as? NSAttributedString {
+            // Include a conservative allowance for attributes per UTF-16 unit.
+            cost = key.utf16.count * 2 + attributed.length * 66 + 128
+        } else if let text = value as? String {
+            cost = (key.utf16.count + text.utf16.count) * 2 + 128
+        } else {
+            cost = key.utf16.count * 2 + 128
+        }
+        cache.setObject(Entry(value), forKey: key as NSString, cost: cost)
+        return value
+    }
+
+    func removeAll() { cache.removeAllObjects() }
 }

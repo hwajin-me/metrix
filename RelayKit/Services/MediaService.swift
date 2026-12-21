@@ -325,7 +325,7 @@ final class MediaService {
                 let source = try Self.makeMediaSource(mxcURL: mxcURL, json: mediaSourceJSON)
                 let data = try await client.getMediaContent(mediaSource: source)
                 guard data.count <= MediaDownloadLimits.contentBytes else {
-                    throw NSError(domain: "MediaLimit", code: 1, userInfo: [NSLocalizedDescriptionKey: "Media exceeds the 200 MB download limit."])
+                    throw NSError(domain: "MediaLimit", code: 1, userInfo: [NSLocalizedDescriptionKey: "Media exceeds the 50 MB decoding limit."])
                 }
                 // A logout cancels in-flight fetches. One finishing afterwards
                 // must not put the previous session's media back in memory.
@@ -539,5 +539,32 @@ final class MediaDownloads {
             for waiter in flight.waiters.values { waiter.resume(returning: nil) }
         }
         active.removeAll()
+    }
+}
+
+/// Owns the SDK temporary file until its last consumer releases it.
+public final class DownloadedMediaFile: Sendable {
+    public let url: URL
+    private let handle: MediaFileHandle
+
+    init(handle: MediaFileHandle) throws {
+        self.handle = handle
+        self.url = URL(fileURLWithPath: try handle.path())
+    }
+}
+
+extension MatrixService {
+    public func attachmentFile(mxcURL: String, mediaSourceJSON: String?, filename: String, mimeType: String?) async throws -> DownloadedMediaFile {
+        guard let client = currentClient else { throw URLError(.userAuthenticationRequired) }
+        let source: MediaSource
+        if let json = mediaSourceJSON {
+            source = try MediaSource.fromJson(json: json)
+        } else {
+            source = try MediaSource.fromUrl(url: mxcURL)
+        }
+        let handle = try await client.getMediaFile(mediaSource: source, filename: filename,
+                                                  mimeType: mimeType ?? "application/octet-stream")
+        try Task.checkCancellation()
+        return try DownloadedMediaFile(handle: handle)
     }
 }

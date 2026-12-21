@@ -160,7 +160,7 @@ struct MessageTextView: NSViewRepresentable {
         coordinator.lastHighlightKeywords = highlightKeywords
         coordinator.lastMentionNamesRevision = mentionNames.revision
         coordinator.cachedResolved = resolved
-        view.linkTextAttributes = [.foregroundColor: linkColor]
+        view.linkTextAttributes = [.foregroundColor: linkColor, .underlineStyle: NSUnderlineStyle.single.rawValue]
         view.setText(resolved)
         view.setAccessibilityLabel(Self.accessibilityText(resolved))
 
@@ -228,7 +228,7 @@ struct MessageTextView: NSViewRepresentable {
             coordinator.lastMentionNamesRevision = mentionNames.revision
             coordinator.cachedResolved = resolved
 
-            view.linkTextAttributes = [.foregroundColor: linkColor]
+            view.linkTextAttributes = [.foregroundColor: linkColor, .underlineStyle: NSUnderlineStyle.single.rawValue]
             view.setText(resolved)
             view.setAccessibilityLabel(Self.accessibilityText(resolved))
 

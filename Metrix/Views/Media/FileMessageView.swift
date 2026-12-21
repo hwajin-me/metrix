@@ -14,8 +14,11 @@
 
 import PDFKit
 import RelayInterface
-import SwiftUI
+import RelayKit
 import UniformTypeIdentifiers
+import AVKit
+import ObjectiveC
+import SwiftUI
 
 /// Renders a file attachment as a compact bubble with a system document icon,
 /// filename, file size, and download button on hover. Double-click opens a PDF
@@ -132,9 +135,7 @@ struct FileMessageView: View {
         .help("Save…")
     }
 
-    /// Opens a PDF in Metrix's own viewer, from memory. Any other document can
-    /// only be displayed by another app, which needs a file — so it is offered
-    /// for saving instead, and written only where the user chooses.
+    /// Opens PDFs from a temporary file and offers other documents for saving.
     private func openAttachment() async {
         guard isPDF else {
             await saveMedia(
@@ -146,12 +147,12 @@ struct FileMessageView: View {
         isLoadingMedia = true
         defer { isLoadingMedia = false }
 
-        guard let data = await matrixService.mediaContent(
-            mxcURL: mediaInfo.mxcURL, mediaSourceJSON: mediaInfo.mediaSourceJSON
-        ), let document = PDFDocument(data: data) else {
+        guard let file = try? await AttachmentFiles.download(mediaInfo, service: matrixService),
+              let document = PDFDocument(url: file.url) else {
             errorReporter.report(.mediaPreviewFailed(filename: mediaInfo.filename, reason: "The PDF could not be opened."))
             return
         }
+        objc_setAssociatedObject(document, &AttachmentFiles.retentionKey, file, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         MediaViewer.show(.pdf(document), title: mediaInfo.filename)
     }
 
@@ -161,7 +162,7 @@ struct FileMessageView: View {
 
     private func saveMedia(message: String? = nil) async {
         do {
-            try await MediaFileHelper.saveToFile(
+            try await AttachmentFiles.saveToFile(
                 mediaInfo: mediaInfo, matrixService: matrixService,
                 contentTypes: [resolvedContentType], message: message
             )
@@ -172,5 +173,52 @@ struct FileMessageView: View {
 
     private func formatFileSize(_ bytes: UInt64) -> String {
         Int64(clamping: bytes).formatted(.byteCount(style: .file))
+    }
+}
+
+@MainActor
+enum AttachmentFiles {
+    static var retentionKey: UInt8 = 0
+
+    static func download(_ info: TimelineMessage.MediaInfo, service: any MatrixServiceProtocol) async throws -> DownloadedMediaFile {
+        guard let service = service as? MatrixService else { throw URLError(.unsupportedURL) }
+        return try await service.attachmentFile(mxcURL: info.mxcURL, mediaSourceJSON: info.mediaSourceJSON,
+                                                filename: info.filename, mimeType: info.mimetype)
+    }
+
+    static func saveToFile(mediaInfo: TimelineMessage.MediaInfo, matrixService: any MatrixServiceProtocol,
+                           contentTypes: [UTType], data: Data? = nil, message: String? = nil) async throws {
+        let file = try await download(mediaInfo, service: matrixService)
+        defer { withExtendedLifetime(file) {} }
+        #if os(macOS)
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = mediaInfo.filename
+        panel.message = message ?? ""
+        panel.allowedContentTypes = contentTypes
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+        // Replace only after the save panel has confirmed the destination.
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        try FileManager.default.copyItem(at: file.url, to: staging)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: staging)
+        } else {
+            try FileManager.default.moveItem(at: staging, to: destination)
+        }
+        #else
+        try await DocumentExporter.export(file.url, filename: mediaInfo.filename)
+        #endif
+    }
+
+    static func playVideo(_ file: DownloadedMediaFile, title: String) {
+        #if os(macOS)
+        MediaViewer.show(.fileVideo(file), title: title)
+        #else
+        let controller = AVPlayerViewController()
+        controller.player = AVPlayer(url: file.url)
+        objc_setAssociatedObject(controller, &retentionKey, file, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        UIApplication.shared.topViewController?.present(controller, animated: true) { controller.player?.play() }
+        #endif
     }
 }

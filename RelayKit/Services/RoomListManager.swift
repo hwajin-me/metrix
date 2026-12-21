@@ -262,6 +262,7 @@ final class RoomListManager {
         for entry in roomEntries { entry.stop() }
         for entry in entriesByID.values { entry.stop() }
         entriesByID = [:]
+        pendingAnnouncements = []
         resets += 1
         stateObservationTask?.cancel()
         stateObservationTask = nil
@@ -293,9 +294,22 @@ final class RoomListManager {
 
     // MARK: - Room Lookup
 
+    @ObservationIgnored private var pendingAnnouncements: [(roomID: String, item: NotificationItem, received: Date)] = []
+
     /// Passes on a message of the sync to the room it is in.
     func announce(_ item: NotificationItem, roomId: String) {
-        entriesByID[roomId]?.announce(item)
+        let now = Date.now
+        pendingAnnouncements.removeAll { now.timeIntervalSince($0.received) >= 120 }
+        if let entry = entriesByID[roomId] {
+            entry.announce(item)
+            return
+        }
+        if pendingAnnouncements.filter({ $0.roomID == roomId }).count >= 50,
+           let oldest = pendingAnnouncements.firstIndex(where: { $0.roomID == roomId }) {
+            pendingAnnouncements.remove(at: oldest)
+        }
+        pendingAnnouncements.append((roomId, item, now))
+        if pendingAnnouncements.count > 500 { pendingAnnouncements.removeFirst() }
     }
 
     /// Returns the SDK `Room` for a given room ID, if known.
@@ -555,6 +569,12 @@ final class RoomListManager {
 
         if structurallyChanged {
             entriesByID = Dictionary(roomEntries.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            let queued = pendingAnnouncements
+            pendingAnnouncements = []
+            for queuedItem in queued where Date.now.timeIntervalSince(queuedItem.received) < 120 {
+                if let entry = entriesByID[queuedItem.roomID] { entry.announce(queuedItem.item) }
+                else { pendingAnnouncements.append(queuedItem) }
+            }
             if rooms.isEmpty { rebuildRoomSummaries() }
             else if publicationTask == nil {
                 publicationTask = Task { [weak self] in
@@ -1106,7 +1126,7 @@ private final class RoomEntry: Identifiable {
         let isCatchUp = timing == .catchUp
         guard checkNotification, timing != .baseline else {
             lastNotifiedEventTimestamp = eventInfo.timestamp
-            eventKeysAtLastTimestamp = [eventKey]
+            eventKeysAtLastTimestamp = eventInfo.body == nil ? [] : [eventKey]
             return
         }
 
@@ -1116,16 +1136,14 @@ private final class RoomEntry: Identifiable {
         guard eventInfo.timestamp > lastNotifiedEventTimestamp
             || (eventInfo.timestamp == lastNotifiedEventTimestamp && !eventKeysAtLastTimestamp.contains(eventKey))
         else { return }
+        // A bodyless event must remain eligible after decryption.
+        guard eventInfo.body != nil else { return }
         if eventInfo.timestamp > lastNotifiedEventTimestamp { eventKeysAtLastTimestamp = [] }
         lastNotifiedEventTimestamp = eventInfo.timestamp
         eventKeysAtLastTimestamp.insert(eventKey)
 
         // An edit changes a message already shown; it is not a new one.
         guard !eventInfo.isEdit else { return }
-
-        // Only notify for actual messages, not state events
-        // (joins, name changes, topic changes, etc.).
-        guard eventInfo.body != nil else { return }
 
         let roomName = summary.name
         let roomId = id
@@ -1146,19 +1164,11 @@ private final class RoomEntry: Identifiable {
             else { return }
         }
 
-        // Determine whether this message is a mention or keyword match.
-        var isMention = false
-        if let mentions = eventInfo.mentions,
-           let userId = highlightContext?.userId {
-            isMention = mentions.userIds.contains(userId) || mentions.room
-        }
-        if !isMention {
-            isMention = HighlightMatcher.bodyMatchesHighlightRules(
-                eventInfo.body ?? "",
-                currentUserId: highlightContext?.userId,
-                keywords: highlightContext?.keywords ?? []
-            )
-        }
+        // Room-wide mentions require the push rule's permission check.
+        let isMention = MentionNotificationPolicy.isMention(
+            pushResult: nil, userIDs: eventInfo.mentions?.userIds ?? [],
+            currentUserID: highlightContext?.userId, body: eventInfo.body ?? "",
+            keywords: highlightContext?.keywords ?? [])
 
         onNotificationEvent?(RoomNotificationEvent(
             roomId: roomId,
@@ -1278,9 +1288,9 @@ private final class RoomEntry: Identifiable {
         guard case .timeline(let event) = item.event else { return }
         let timestamp = UInt64(event.timestamp())
         let sender = event.senderId()
-        guard RelayInterface.RoomNotificationTiming.classify(
+        let isCatchUp = RelayInterface.RoomNotificationTiming.classify(
             timestampMilliseconds: timestamp, sessionStarted: sessionStarted, hasEarlierEvent: true
-        ) == .live else { return }
+        ) != .live
         let context = highlightContextProvider?()
         guard sender != context?.userId else { return }
         let content = try? event.content()
@@ -1292,16 +1302,28 @@ private final class RoomEntry: Identifiable {
         guard case .messageLike(.roomMessage(let type, _)) = content,
               let body = Self.notificationBody(type),
               announced.admitSynced(eventID: event.eventId()) else { return }
+        let highlight = item.actions?.compactMap { action -> Bool? in
+            if case .setTweak(.highlight(let value)) = action { return value }
+            return nil
+        }.last
+        let raw = item.rawEvent.data(using: .utf8).flatMap {
+            try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+        }
+        let mentions = (raw?["content"] as? [String: Any])?["m.mentions"] as? [String: Any]
+        let isMention = MentionNotificationPolicy.isMention(
+            pushResult: item.hasMention, highlight: highlight,
+            userIDs: mentions?["user_ids"] as? [String] ?? [],
+            currentUserID: context?.userId, body: body, keywords: context?.keywords ?? [])
+        guard !isCatchUp || isMention else { return }
         onNotificationEvent?(RoomNotificationEvent(
             roomId: id,
             roomName: summary.name,
             messageAuthor: item.senderInfo.displayName ?? sender,
             messageBody: body,
-            isMention: item.hasMention == true || HighlightMatcher.bodyMatchesHighlightRules(
-                body, currentUserId: context?.userId, keywords: context?.keywords ?? []
-            ),
+            isMention: isMention,
             isDirect: summary.isDirect,
             notificationMode: summary.notificationMode,
+            isCatchUp: isCatchUp,
             senderId: sender,
             senderAvatarURL: item.senderInfo.avatarUrl,
             roomAvatarURL: item.roomInfo.avatarUrl ?? summary.avatarURL,

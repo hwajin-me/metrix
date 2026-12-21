@@ -412,27 +412,31 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func login(username: String, password: String, homeserver: String) async {
         // One sign-in at a time: two would take each other's client apart.
-        guard authState != .loggingIn else { return }
+        guard authState != .loggingIn, logoutInFlight == nil, !isTearingDown else { return }
+        let generation = sessionGeneration
         authState = .loggingIn
         // Confirmations the last account had open are not this one's.
         pendingDeviceDeletion = nil
         pendingWebConfirmation = nil
         await finishSignOut()
+        guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
         do {
             let (newClient, userId) = try await auth.login(
                 username: username, password: password, homeserver: homeserver
             )
+            guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
             client = newClient
             // A new session: the warning about the old one no longer holds,
             // and would keep its sync from starting.
             errorReporter.resetSessionWarning()
-            let generation = sessionGeneration
             await newClient.loadProfile()
             guard isCurrentSession(client: newClient, generation: generation) else { return }
             authState = .loggedIn(userId: userId)
         } catch is KeychainUnavailableError {
+            guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
             authState = .keychainUnavailable
         } catch {
+            guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
             authState = .error(error.readableDescription)
         }
     }
@@ -469,30 +473,35 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     private func signInWithBrowser(_ signIn: () async throws -> (ClientProxy, String)) async {
-        guard authState != .loggingIn else { return }
+        guard authState != .loggingIn, logoutInFlight == nil, !isTearingDown else { return }
+        let generation = sessionGeneration
         authState = .loggingIn
         // Confirmations the last account had open are not this one's.
         pendingDeviceDeletion = nil
         pendingWebConfirmation = nil
         await finishSignOut()
+        guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
         do {
             let (newClient, userId) = try await signIn()
+            guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
             client = newClient
             // A new session: the warning about the old one no longer holds,
             // and would keep its sync from starting.
             errorReporter.resetSessionWarning()
-            let generation = sessionGeneration
             await newClient.loadProfile()
             guard isCurrentSession(client: newClient, generation: generation) else { return }
             authState = .loggedIn(userId: userId)
         } catch is KeychainUnavailableError {
+            guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
             authState = .keychainUnavailable
         } catch let error as NSError
             where error.domain == ASWebAuthenticationSessionErrorDomain
             && error.code == ASWebAuthenticationSessionError.canceledLogin.rawValue {
+            guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
             // Closing the browser sheet is a choice, not a failure.
             authState = .loggedOut
         } catch {
+            guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
             authState = .error(error.readableDescription)
         }
     }
@@ -647,7 +656,19 @@ public final class MatrixService: MatrixServiceProtocol {
         case .error:
             // Built again, which subscribes the room list and the open
             // conversations anew: nothing more to do here.
-            syncManager.rebuildFromSleep()
+            if syncManager.isEventLoopRunning {
+                syncManager.rebuildFromSleep()
+            } else {
+                let generation = sessionGeneration
+                syncGeneration &+= 1
+                let restartGeneration = syncGeneration
+                syncTask?.cancel()
+                syncTask = nil
+                await syncManager.stop()
+                guard generation == sessionGeneration, syncGeneration == restartGeneration,
+                      logoutInFlight == nil, !isTearingDown else { return }
+                startSyncIfNeeded()
+            }
             await waitForSync(seconds: 5)
             return
         default:

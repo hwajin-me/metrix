@@ -344,10 +344,13 @@ final class TimelineRowCache {
         let membershipCount: Int
         /// Changes whenever the rows are built again, cheaper to watch than the rows.
         var revision: UInt = 0
+        var changedIDs: Set<String>? = nil
     }
 
     private var entry: (Key, Snapshot)?
     private var builds: UInt = 0
+    private var source: [TimelineMessage] = []
+    private var positions: [String: Int] = [:]
 
     private struct Owned {
         weak var timeline: AnyObject?
@@ -365,9 +368,45 @@ final class TimelineRowCache {
         return cache
     }
 
-    func snapshot(_ key: Key, messages: @autoclosure () -> [TimelineMessage]) -> Snapshot {
+    func snapshot(_ key: Key, changedIDs: Set<String>? = nil, messages: @autoclosure () -> [TimelineMessage]) -> Snapshot {
         if let entry, entry.0 == key { return entry.1 }
         let source = messages()
+        if let previous = entry, let changedIDs,
+           previous.0.reachedStart == key.reachedStart,
+           previous.0.membership == key.membership, previous.0.state == key.state,
+           previous.0.readerFilter == key.readerFilter, previous.0.timeHeaders == key.timeHeaders,
+           key.membership, key.state, source.count == self.source.count,
+           previous.1.rows.count == source.count {
+            let indices = changedIDs.compactMap { positions[$0] }
+            let safe = indices.count == changedIDs.count && indices.allSatisfy { index in
+                let old = self.source[index], new = source[index]
+                return old.id == new.id && !old.isSystemEvent && !new.isSystemEvent
+                    && old.senderID == new.senderID && old.eventID == new.eventID
+                    && old.threadRootEventID == new.threadRootEventID && old.readByUserIds == new.readByUserIds
+            }
+            if safe {
+                var rows = previous.1.rows
+                var affected = IndexSet()
+                for index in indices {
+                    affected.insert(integersIn: max(0, index - 1)..<min(source.count, index + 2))
+                }
+                for index in affected {
+                    let start = max(0, index - 1), end = min(source.count, index + 2)
+                    let local = MessageRowBuilder.buildRows(for: Array(source[start..<end]),
+                        hasReachedStart: key.reachedStart, readerFilter: key.readerFilter, timeHeaders: key.timeHeaders)
+                    var row = local[index - start]
+                    row.info.isFirst = index == 0
+                    row.info.readerPreview = rows[index].info.readerPreview
+                    rows[index] = row
+                }
+                let snapshot = Snapshot(rows: rows, membershipCount: previous.1.membershipCount,
+                    revision: builds, changedIDs: Set(affected.map { source[$0].id }))
+                builds &+= 1
+                self.source = source
+                entry = (key, snapshot)
+                return snapshot
+            }
+        }
         let visible: [TimelineMessage]
         if key.membership && key.state {
             visible = source
@@ -387,6 +426,8 @@ final class TimelineRowCache {
             revision: builds
         )
         builds &+= 1
+        self.source = source
+        positions = Dictionary(uniqueKeysWithValues: source.enumerated().map { ($0.element.id, $0.offset) })
         entry = (key, snapshot)
         return snapshot
     }

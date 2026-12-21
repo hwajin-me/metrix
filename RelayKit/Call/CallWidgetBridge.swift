@@ -99,8 +99,6 @@ final class CallWidgetBridge: @unchecked Sendable {
 
     private var driver: WidgetDriver?
     private var handle: WidgetDriverHandle?
-    private var recvTask: Task<Void, Never>?
-    private var driverTask: Task<Void, Never>?
 
     /// State that may be touched from the driver recv loop, the shutdown
     /// path, and outbound-request callers concurrently. Kept behind an
@@ -109,6 +107,8 @@ final class CallWidgetBridge: @unchecked Sendable {
     /// Pending requests resume with `Void` — callers fire and forget. If a
     /// future caller needs the response body, wire a separate sink.
     private struct State {
+        var recvTask: Task<Void, Never>?
+        var driverTask: Task<Void, Never>?
         var isShutdown = false
         var pendingRequests: [String: CheckedContinuation<Void, Error>] = [:]
         var readyContinuations: [CheckedContinuation<Void, Never>] = []
@@ -189,28 +189,31 @@ final class CallWidgetBridge: @unchecked Sendable {
     /// (including capability negotiation). We fire that proactively so the
     /// driver progresses and eventually sends us the `capabilities` request.
     func start() {
-        guard !state.withLock({ $0.isShutdown }) else { return }
         guard let driver, let handle else { return }
-        guard driverTask == nil, recvTask == nil else { return }
 
         let room = self.room
         let capabilitiesProvider = self.capabilitiesProvider
-        driverTask = Task { [weak self] in
-            await driver.run(room: room, capabilitiesProvider: capabilitiesProvider)
-            guard let self else { return }
-            await MainActor.run {
-                self.activityLog?.log(
-                    category: .call, severity: .debug, source: "CallWidgetBridge",
-                    summary: "WidgetDriver.run returned (driver exited)",
-                    roomId: self.roomId
-                )
+        let started = state.withLock { s in
+            guard !s.isShutdown, s.driverTask == nil, s.recvTask == nil else { return false }
+            s.driverTask = Task { [weak self] in
+                await driver.run(room: room, capabilitiesProvider: capabilitiesProvider)
+                guard let self else { return }
+                await MainActor.run {
+                    self.activityLog?.log(
+                        category: .call, severity: .debug, source: "CallWidgetBridge",
+                        summary: "WidgetDriver.run returned (driver exited)",
+                        roomId: self.roomId
+                    )
+                    self.shutdown()
+                }
             }
-            self.shutdown()
-        }
 
-        recvTask = Task { [weak self] in
-            await self?.recvLoop(handle: handle)
+            s.recvTask = Task { [weak self] in
+                await self?.recvLoop(handle: handle)
+            }
+            return true
         }
+        guard started else { return }
 
         // Kick the state machine off the "Unset" state. Fire-and-forget —
         // the response just echoes back through recvLoop.
@@ -253,15 +256,17 @@ final class CallWidgetBridge: @unchecked Sendable {
 
     /// Cancels both tasks and fails any outstanding pending requests.
     func shutdown() {
-        guard state.withLock({ s in
-            guard !s.isShutdown else { return false }
+        let tasks = state.withLock { s -> (Task<Void, Never>?, Task<Void, Never>?)? in
+            guard !s.isShutdown else { return nil }
             s.isShutdown = true
-            return true
-        }) else { return }
-        recvTask?.cancel()
-        driverTask?.cancel()
-        recvTask = nil
-        driverTask = nil
+            let tasks = (s.recvTask, s.driverTask)
+            s.recvTask = nil
+            s.driverTask = nil
+            return tasks
+        }
+        guard let tasks else { return }
+        tasks.0?.cancel()
+        tasks.1?.cancel()
 
         // Fail any pending outbound continuations so callers don't hang.
         let pending = state.withLock { s -> [CheckedContinuation<Void, Error>] in

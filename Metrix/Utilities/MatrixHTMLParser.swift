@@ -266,6 +266,7 @@ extension NSAttributedString {
             }
         }
 
+        MessageLinkDisplay.shortenURLs(in: result)
         return result
     }
 }
@@ -765,6 +766,7 @@ private struct MatrixHTMLParser {
         // resolveMarkdown().
         linkBareURLs(in: result)
         LinkPolicy.removeDisallowedLinks(in: result)
+        MessageLinkDisplay.shortenURLs(in: result)
 
         return result
     }
@@ -1148,9 +1150,7 @@ private struct MatrixHTMLParser {
     /// rendered as unclickable plain text.
     private func linkBareURLs(in result: NSMutableAttributedString) {
         let plainString = result.string
-        guard let detector = try? NSDataDetector(
-            types: NSTextCheckingResult.CheckingType.link.rawValue
-        ) else { return }
+        guard let detector = messageLinkDetector else { return }
 
         let matches = detector.matches(
             in: plainString,
@@ -1186,5 +1186,23 @@ extension NSColor {
         let g = CGFloat((value >> 8) & 0xFF) / 255.0
         let b = CGFloat(value & 0xFF) / 255.0
         self.init(srgbRed: r, green: g, blue: b, alpha: 1.0)
+    }
+}
+
+// Display changes are cached with the parsed body; destinations stay intact.
+enum MessageLinkDisplay {
+    static func shortenURLs(in text: NSMutableAttributedString) {
+        var replacements: [(NSRange, String)] = []
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let url = value as? URL, ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
+                  url.host?.lowercased() != "matrix.to" else { return }
+            let label = text.attributedSubstring(from: range).string
+            guard label.count > 64, label == url.absoluteString else { return }
+            replacements.append((range, String(label.prefix(40)) + "…" + String(label.suffix(20))))
+        }
+        for (range, label) in replacements.reversed() {
+            let attributes = text.attributes(at: range.location, effectiveRange: nil)
+            text.replaceCharacters(in: range, with: NSAttributedString(string: label, attributes: attributes))
+        }
     }
 }

@@ -3,6 +3,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import Observation
 import RelayInterface
 import SwiftUI
 
@@ -12,13 +13,11 @@ struct HomeDashboardView: View {
     @Binding var selectedRoomId: String?
     @Environment(\.matrixService) private var matrixService
     @Environment(AppActions.self) private var appActions
-    @State private var feed = RoomFeed<Set<String>, HomeDigest>()
+    @State private var feed = HomeDashboardModel()
 
     var body: some View {
         let hidden = HiddenRooms.shared.ids(account: matrixService.userId())
-        let isLarge = matrixService.rooms.count > RoomFeedPace.largeList
-        let digest = isLarge ? feed.value(for: hidden) ?? HomeDigest(matrixService.rooms, hidden: hidden)
-            : HomeDigest(matrixService.rooms, hidden: hidden)
+        let digest = feed.snapshot
 
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
@@ -62,11 +61,11 @@ struct HomeDashboardView: View {
             .frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .task(id: HomeFeedKey(service: ObjectIdentifier(matrixService), hidden: hidden, isLarge: isLarge)) {
-            guard isLarge else { return feed.stop() }
+        .task(id: HomeFeedKey(service: ObjectIdentifier(matrixService), hidden: hidden)) {
             let service = matrixService
-            feed.follow(hidden) { HomeDigest(service.rooms, hidden: hidden) }
+            feed.start { HomeDigest.compute(service.rooms, hidden: hidden) }
         }
+        .onDisappear { feed.stop() }
     }
 
     private func header(unread: Int) -> some View {
@@ -101,11 +100,9 @@ struct HomeDashboardView: View {
 private struct HomeFeedKey: Equatable {
     let service: ObjectIdentifier
     let hidden: Set<String>
-    let isLarge: Bool
 }
 
-/// The few conversations Home shows out of all, found in one pass: it is made
-/// again whenever any of them changes.
+/// The bounded sections and counts computed in one pass.
 struct HomeDigest {
     private(set) var invites: [RoomSummary] = []
     private(set) var mentions: [RoomSummary] = []
@@ -118,31 +115,68 @@ struct HomeDigest {
     private(set) var unreadCount = 0
     private(set) var joinedCount = 0
 
+    init() {}
+
     init(_ rooms: [RoomSummary], hidden: Set<String>) {
+        self = Self.compute(rooms, hidden: hidden)
+    }
+
+    static func compute(_ rooms: [RoomSummary], hidden: Set<String>) -> HomeDigest {
+        var result = HomeDigest()
         var newest: [(room: RoomSummary, time: Date)] = []
         for room in rooms where !room.isSpace && !hidden.contains(room.id) {
             if room.isInvited {
-                inviteCount += 1
-                if invites.count < 5 { invites.append(room) }
+                result.inviteCount += 1
+                if result.invites.count < 5 { result.invites.append(room) }
                 continue
             }
-            joinedCount += 1
+            result.joinedCount += 1
             let isMention = room.highlightCount > 0
             let isMuted = room.isMuted
             let hasNew = room.notificationCount > 0
             if isMention {
-                mentionCount += 1
-                if mentions.count < 5 { mentions.append(room) }
+                result.mentionCount += 1
+                if result.mentions.count < 5 { result.mentions.append(room) }
             }
             if !isMuted, hasNew || room.isMarkedUnread {
-                unreadCount += 1
-                if !isMention, unread.count < 8 { unread.append(room) }
+                result.unreadCount += 1
+                if !isMention, result.unread.count < 8 { result.unread.append(room) }
             }
             guard !isMention, isMuted || !hasNew, let time = room.lastMessageTimestamp else { continue }
             if newest.count == 8, let last = newest.last, last.time >= time { continue }
             newest.insert((room, time), at: newest.firstIndex { $0.time < time } ?? newest.endIndex)
             if newest.count > 8 { newest.removeLast() }
         }
-        recent = newest.map(\.room)
+        result.recent = newest.map(\.room)
+        return result
     }
+}
+
+/// Polling keeps room reads outside SwiftUI's observation tracking.
+@MainActor
+@Observable
+final class HomeDashboardModel {
+    private(set) var snapshot = HomeDigest()
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
+
+    func start(make: @escaping @MainActor () -> HomeDigest) {
+        stop()
+        refreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.snapshot = make()
+                do {
+                    try await Task.sleep(for: .seconds(1))
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+
+    func stop() {
+        refreshTask?.cancel()
+        refreshTask = nil
+    }
+
+    deinit { refreshTask?.cancel() }
 }
