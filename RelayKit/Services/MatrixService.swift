@@ -680,18 +680,56 @@ public final class MatrixService: MatrixServiceProtocol {
             defer { self.tokenCheck = nil }
             guard checked === self.client, let userId = self.userId() else { return }
             do {
-                _ = try await checked.getProfile(userId: userId)
+                // Through the SDK first, which renews an expired token, then
+                // the server asked who the token belongs to: only an
+                // authenticated answer proves the session.
+                _ = try? await checked.getProfile(userId: userId)
+                guard checked === self.client else { return }
+                switch await self.whoAmI(checked) {
+                case .valid: break
+                case .refused: throw RelayError.sessionExpired
+                case .unknown: return
+                }
                 _activityLog.log(
                     category: .auth, severity: .info, source: "MatrixService",
                     summary: "Access token was refused once; the session still works")
                 // Sending stopped at the refusal goes on.
                 await checked.enableAllSendQueues(enable: true)
             } catch {
-                let text = "\(error) \(error.localizedDescription)"
-                guard ErrorReporter.rejectedToken(text) || ErrorReporter.rejectedRefresh(text) else { return }
                 await self.sessionRefused(by: checked)
             }
         }
+    }
+
+    private enum TokenCheck { case valid, refused, unknown }
+
+    /// GET /account/whoami with the session's current access token. Only a
+    /// hard refusal of the token in use now says the session is gone: an
+    /// expired one (soft logout) is the SDK's to renew, and its own refusal
+    /// callback says so if it cannot. Asked again if the token changed while
+    /// the request was out.
+    private func whoAmI(_ client: ClientProxy) async -> TokenCheck {
+        for _ in 0..<2 {
+            guard let used = try? client.session().accessToken,
+                  let url = try? Self.endpoint(of: client, "_matrix/client/v3/account/whoami") else { return .unknown }
+            var request = URLRequest(url: url, timeoutInterval: 20)
+            request.setValue("Bearer \(used)", forHTTPHeaderField: "Authorization")
+            guard let (data, response) = try? await URLSession.withoutRedirects.data(for: request),
+                  let status = (response as? HTTPURLResponse)?.statusCode else { return .unknown }
+            if status == 200 { return .valid }
+            // Offline, a server error or a proxy: says nothing of the session.
+            guard status == 401 else { return .unknown }
+            // Renewed meanwhile: the answer was about the old token.
+            if let now = try? client.session().accessToken, now != used { continue }
+            struct Refusal: Decodable {
+                let errcode: String?
+                let soft_logout: Bool?
+            }
+            guard let refusal = try? JSONDecoder().decode(Refusal.self, from: data),
+                  refusal.errcode == "M_UNKNOWN_TOKEN" || refusal.errcode == "M_MISSING_TOKEN" else { return .unknown }
+            return refusal.soft_logout == true ? .unknown : .refused
+        }
+        return .unknown
     }
 
     /// Whether the Keychain was already tried for this refusal: once only.
