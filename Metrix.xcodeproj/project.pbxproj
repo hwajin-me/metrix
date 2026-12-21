@@ -232,6 +232,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Core/AppGroup.swift,
+				Core/NotificationBodyText.swift,
 				Core/StoreLocation.swift,
 				Core/StoredSession.swift,
 				Core/UnreadBadge.swift,

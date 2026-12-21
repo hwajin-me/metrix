@@ -10,6 +10,7 @@ import UserNotifications
 import RelayKit
 import SwiftUI
 #if os(iOS)
+import Intents
 import AudioToolbox
 import UIKit
 #else
@@ -50,7 +51,7 @@ enum InAppNotificationStyle: String, CaseIterable, Identifiable {
 
 /// One banner's content, as the notification preview setting allows.
 struct InAppMessage: Identifiable, Equatable {
-    let id = UUID()
+    var id = UUID()
     let roomId: String
     let title: String
     let body: String
@@ -58,7 +59,7 @@ struct InAppMessage: Identifiable, Equatable {
     let pictureName: String
     let pictureURL: String?
     let pictureID: String?
-    let isMention: Bool
+    var isMention: Bool
     /// Messages from the same conversation folded into this banner.
     var count = 1
     /// Not a real message: the settings' preview opens nothing.
@@ -89,6 +90,13 @@ final class InAppBanners {
     @ObservationIgnored private var queue: [InAppMessage] = []
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var isHeld = false
+    @ObservationIgnored private var lastAnnouncement = Date.distantPast
+    @ObservationIgnored var eligible: (InAppMessage) -> Bool = { _ in true }
+
+    func purgeIneligible() {
+        queue.removeAll { !$0.isSample && !eligible($0) }
+        if let current, !current.isSample, !eligible(current) { dismiss() }
+    }
 
     /// Shows the message in the app's banner if that is the chosen style and
     /// Metrix is in front.
@@ -134,35 +142,44 @@ final class InAppBanners {
 
     private func enqueue(_ message: InAppMessage, force: Bool = false) {
         // A conversation already showing, or waiting: its newest message, counted.
-        if let current, current.roomId == message.roomId, !message.isSample, !message.isMention, !current.isMention {
+        if let current, current.roomId == message.roomId, !message.isSample {
             var next = message
+            next.isMention = next.isMention || current.isMention
+            next.id = current.id
             next.count = current.count + 1
-            withAnimation(.snappy) { self.current = next }
-            playSound()
+            self.current = next
+            playSound(next)
+            announce(next)
             restartTimer()
             return
         }
-        if let index = queue.firstIndex(where: { $0.roomId == message.roomId && !message.isSample && !message.isMention && !$0.isMention }) {
-            var next = message
+        if let index = queue.firstIndex(where: { $0.roomId == message.roomId && !message.isSample }) {
+            var next = message.isMention || !queue[index].isMention ? message : queue[index]
             next.count = queue[index].count + 1
-            queue[index] = next
+            queue.remove(at: index)
+            if next.isMention { queue.insert(next, at: 0) } else { queue.insert(next, at: index) }
             return
         }
         // A busy account: the oldest waiting give way.
-        if queue.count >= 3 { queue.removeFirst() }
-        queue.append(message)
+        if queue.count >= 3 {
+            if let index = queue.firstIndex(where: { !$0.isMention }) { queue.remove(at: index) }
+            else if !message.isMention { return }
+            else { queue.removeFirst() }
+        }
+        if message.isMention { queue.insert(message, at: 0) } else { queue.append(message) }
         if current == nil || force { showNext() }
     }
 
     private func showNext() {
         isHeld = false
+        queue.removeAll { !$0.isSample && !eligible($0) }
         guard !queue.isEmpty else {
-            withAnimation(.snappy) { current = nil }
+            withAnimation(.smooth) { current = nil }
             return
         }
         let next = queue.removeFirst()
         withAnimation(.spring(duration: 0.35, bounce: 0.2)) { current = next }
-        playSound()
+        playSound(next)
         announce(next)
         restartTimer()
     }
@@ -267,9 +284,14 @@ final class InAppBanners {
         current = nil
     }
 
-    private func playSound() {
+    private func playSound(_ message: InAppMessage) {
         guard InAppNotificationStyle.playsSound else { return }
         #if os(iOS)
+        let center = INFocusStatusCenter.default
+        if center.authorizationStatus == .authorized, center.focusStatus.isFocused == true {
+            guard message.isMention,
+                  UserDefaults(suiteName: AppGroup.identifier)?.bool(forKey: MentionNotificationPolicy.focusKey) == true else { return }
+        }
         AudioServicesPlaySystemSound(1007)
         #else
         NSSound(named: "Glass")?.play()
@@ -277,6 +299,8 @@ final class InAppBanners {
     }
 
     private func announce(_ message: InAppMessage) {
+        guard Date.now.timeIntervalSince(lastAnnouncement) >= 2 else { return }
+        lastAnnouncement = .now
         let text = "\(message.title): \(message.body)"
         #if os(iOS)
         UIAccessibility.post(notification: .announcement, argument: text)
@@ -360,7 +384,7 @@ struct InAppBannerView: View {
                     } else {
                         onHold(false)
                     }
-                    withAnimation(.snappy) { drag = 0 }
+                    withAnimation(.smooth) { drag = 0 }
                 }
         )
         #if os(macOS)
@@ -386,12 +410,34 @@ private struct InAppBannerHost: ViewModifier {
     private var banners = InAppBanners.shared
     @State private var id = UUID()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.matrixService) private var service
+    #if os(iOS)
+    @Environment(ConversationFocus.self) private var focus
+    private var openRoom: String? { focus.roomId }
+    #else
+    @AppStorage("selectedRoomId") private var openRoom: String?
+    #endif
+    private var alignment: Alignment {
+        #if os(macOS)
+        .topTrailing
+        #else
+        .top
+        #endif
+    }
 
     init(open: @escaping (String) -> Void) { self.open = open }
 
+    private func updateEligibility() {
+        banners.eligible = { message in
+            guard message.roomId != openRoom,
+                  let room = service.rooms.first(where: { $0.id == message.roomId }) else { return false }
+            return !room.isMuted && (room.notificationMode != .mentionsAndKeywordsOnly || message.isMention)
+        }
+    }
+
     func body(content: Content) -> some View {
         content
-            .overlay(alignment: .top) {
+            .overlay(alignment: alignment) {
                 if banners.activeHost == id, let message = banners.current {
                     InAppBannerView(
                         message: message,
@@ -403,7 +449,11 @@ private struct InAppBannerHost: ViewModifier {
                         .padding(.top, 6)
                 }
             }
-            .onAppear { banners.register(id, open: open) }
+            .onAppear {
+                banners.register(id, open: open)
+                updateEligibility()
+            }
+            .onChange(of: openRoom) { updateEligibility(); banners.purgeIneligible() }
             .onDisappear { banners.unregister(id) }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 banners.setActive(id, phase == .active)

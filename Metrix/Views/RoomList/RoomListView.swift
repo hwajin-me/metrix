@@ -57,9 +57,7 @@ struct RoomListView: View {
         let isLarge = matrixService.rooms.count > RoomFeedPace.largeList
         // A large list keeps its last snapshot until the paced one for a new
         // query arrives, rather than reading every room here or flashing empty.
-        let snapshot = isLarge
-            ? feed.value(for: query) ?? feed.value ?? query.snapshot(of: matrixService)
-            : query.snapshot(of: matrixService)
+        let snapshot = feed.value(for: query) ?? feed.value ?? query.snapshot(of: matrixService)
         let sections = snapshot.sections
         let invites = sections.invites
         let pinned = arrangePinned(sections.pinned)
@@ -140,13 +138,9 @@ struct RoomListView: View {
         }
         .onChange(of: query) { rowLimit = RoomListSections.windowStep }
         .task(id: RoomFeedKey(service: ObjectIdentifier(matrixService), query: query, isLarge: isLarge)) {
-            if isLarge {
-                let service = matrixService
-                feed.interval = RoomFeedPace.interval(rooms: service.rooms.count)
-                feed.follow(query) { query.snapshot(of: service) }
-            } else {
-                feed.stop()
-            }
+            let service = matrixService
+            feed.interval = isLarge ? RoomFeedPace.interval(rooms: service.rooms.count) : .zero
+            feed.follow(query) { query.snapshot(of: service) }
         }
         .onChange(of: appActions.roomStep) { oldValue, newValue in
             let order = RoomListSections.navigationOrder(pinned: pinned, shown: unpinned, folded: folded,

@@ -103,6 +103,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var unreadMarkerDismissTask: Task<Void, Never>?
     @State private var fullyReadDebounceTask: Task<Void, Never>?
     @State private var lastFullyReadEventId: String?
+    @State private var isTimelineVisible = false
     /// The furthest message read while offline, sent when back online.
     @State private var offlineFullyReadEventId: String?
     @State private var isDirectRoom = false
@@ -243,7 +244,6 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             .onChange(of: matrixService.canSendReadMarkers) { _, can in
                 guard can else { return }
                 if let pending = offlineFullyReadEventId {
-                    offlineFullyReadEventId = nil
                     advanceFullyReadMarker(to: pending)
                 }
                 markAsReadIfNeeded()
@@ -555,7 +555,13 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             await refreshMembers()
 
         }
+        .onAppear {
+            isTimelineVisible = true
+            if let pending = offlineFullyReadEventId { advanceFullyReadMarker(to: pending) }
+        }
         .onDisappear {
+            isTimelineVisible = false
+            fullyReadDebounceTask?.cancel()
             replyJump?.cancel()
             // Save the scroll anchor before the view is destroyed so
             // returning to this room can restore the scroll position.
@@ -844,6 +850,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             )
         } else {
             TimelineTableViewRepresentable(
+                changedIDs: rowSnapshot.changedIDs,
+                messagesVersion: rowSnapshot.revision,
                 rows: cachedMessageRows,
                 hasReachedEnd: isAtLiveEnd,
                 isLive: viewModel.timelineFocus == .live,
@@ -1015,7 +1023,13 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     /// This sends the `m.fully_read` receipt which tracks the user's read position
     /// across devices. It is separate from `markAsRead` which sends `m.read` to
     /// clear the room's unread badge.
+    private var canAdvanceFullyRead: Bool {
+        isTimelineVisible && !readOnly && threadRootEventId == nil
+            && typingScenePhase == .active && PlatformActions.isAppActive
+    }
+
     private func advanceFullyReadMarker(to eventId: String) {
+        guard canAdvanceFullyRead else { return }
         guard eventId.hasPrefix("$"), eventId != lastFullyReadEventId else { return }
         // Only advance if this event is later in the timeline than the last
         // marker. Searched from the end, where the marker nearly always is:
@@ -1026,24 +1040,32 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             return
         }
 
+        if let pending = offlineFullyReadEventId, pending != eventId,
+           let later = viewModel.messages.last(where: { $0.eventID == pending || $0.eventID == eventId }),
+           later.eventID == pending { return }
+
         // Offline nothing is recorded: the furthest read is kept, and sent
         // once back online.
         guard matrixService.canSendReadMarkers else {
             keepOffline(eventId)
             return
         }
-        lastFullyReadEventId = eventId
+        keepOffline(eventId)
         fullyReadDebounceTask?.cancel()
         fullyReadDebounceTask = Task {
             try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, canAdvanceFullyRead else { return }
             // Gone offline meanwhile: kept for when it is back.
             guard matrixService.canSendReadMarkers else {
                 keepOffline(eventId)
-                lastFullyReadEventId = nil
                 return
             }
             await viewModel.sendFullyReadReceipt(upTo: eventId)
+            let acknowledged = await matrixService.fullyReadEventId(roomId: roomId)
+            if !Task.isCancelled, acknowledged == eventId {
+                lastFullyReadEventId = eventId
+                if offlineFullyReadEventId == eventId { offlineFullyReadEventId = nil }
+            }
         }
     }
 

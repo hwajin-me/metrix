@@ -367,7 +367,7 @@ struct MetrixMacApp: App {
         }
 
         // Only what came before this session is gathered into one.
-        guard !event.isCatchUp else {
+        guard !event.isCatchUp || event.isMention else {
             catchUpDigest.add(roomID: event.roomId)
             return
         }
@@ -382,6 +382,10 @@ struct MetrixMacApp: App {
         content.title = banner.title
         content.body = banner.body
         content.sound = .default
+        if event.isMention,
+           UserDefaults(suiteName: AppGroup.identifier)?.bool(forKey: MentionNotificationPolicy.focusKey) == true {
+            content.interruptionLevel = .timeSensitive
+        }
         content.threadIdentifier = event.roomId
         content.userInfo = ["roomId": event.roomId, "userId": matrixService.userId() ?? ""]
         content.categoryIdentifier = NotificationDelegate.roomMessageCategoryIdentifier
@@ -739,7 +743,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
             if response.actionIdentifier == Self.markReadActionIdentifier {
                 guard let roomId else { return }
                 let sendReceipt = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
-                await matrixService?.markAsRead(roomId: roomId, sendPublicReceipt: sendReceipt)
+                guard await matrixService?.markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: sendReceipt) == true else { return }
                 let delivered = await center.deliveredNotifications()
                 center.removeDeliveredNotifications(withIdentifiers: delivered
                     .filter { $0.request.content.threadIdentifier == roomId }

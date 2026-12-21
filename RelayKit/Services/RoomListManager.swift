@@ -905,7 +905,7 @@ private final class RoomEntry: Identifiable {
                 if summary.isOptimisticallyCleared != false { summary.isOptimisticallyCleared = false }
                 if summary.optimisticClearedAt != nil { summary.optimisticClearedAt = nil }
                 if summary.highlightCount != 0 { summary.highlightCount = 0 }
-            } else if sdkNotifications > summary.optimisticClearedBaseline || (isConfirmed && cooldownElapsed) || hasExpired {
+            } else if sdkNotifications > summary.optimisticClearedBaseline || isConfirmed || hasExpired {
                 // New messages arrived after the read receipt was sent.
                 // Accept the SDK's values and clear the optimistic flag.
                 if summary.isOptimisticallyCleared != false { summary.isOptimisticallyCleared = false }
@@ -1164,11 +1164,12 @@ private final class RoomEntry: Identifiable {
             else { return }
         }
 
-        // Room-wide mentions require the push rule's permission check.
+        // Catch-up mentions are emitted only by announce(_:) after push-rule
+        // evaluation and event-ID deduplication. Latest snapshots only feed the digest.
         let isMention = MentionNotificationPolicy.isMention(
             pushResult: nil, userIDs: eventInfo.mentions?.userIds ?? [],
             currentUserID: highlightContext?.userId, body: eventInfo.body ?? "",
-            keywords: highlightContext?.keywords ?? [])
+            keywords: highlightContext?.keywords ?? [], requiresEvaluation: isCatchUp)
 
         onNotificationEvent?(RoomNotificationEvent(
             roomId: roomId,

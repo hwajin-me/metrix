@@ -99,4 +99,17 @@ struct CatchUpDigestTests {
         let r8 = room.admitDecrypted(timestamp: 300, sender: "@a:x")
         #expect(!r8)
     }
+    @Test func catchUpMentionUsesOnlyEvaluatedSyncAnnouncement() {
+        var room = AnnouncedMessages()
+        let inferred = MentionNotificationPolicy.isMention(pushResult: nil,
+            userIDs: ["@me:x"], currentUserID: "@me:x", body: "urgent",
+            keywords: ["urgent"], requiresEvaluation: true)
+        #expect(!inferred)
+        let evaluated = MentionNotificationPolicy.isMention(pushResult: true,
+            currentUserID: "@me:x", body: "urgent", requiresEvaluation: true)
+        let first = room.admitSynced(eventID: "$catch-up")
+        #expect(evaluated && first)
+        let duplicate = room.admitSynced(eventID: "$catch-up")
+        #expect(!duplicate)
+    }
 }

@@ -1809,9 +1809,14 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     public func markAsRead(roomId: String, sendPublicReceipt: Bool) async {
+        await markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: sendPublicReceipt)
+    }
+
+    @discardableResult
+    public func markAsReadSuccessfully(roomId: String, sendPublicReceipt: Bool) async -> Bool {
         // Offline the conversation is only shown: no receipt, and the unread
         // count stays as it is, to be cleared once reading can be recorded.
-        guard canSendReadMarkers, let room = room(id: roomId) else { return }
+        guard canSendReadMarkers, let room = room(id: roomId) else { return false }
         let owner = client
 
         // Reading a room ends a mark as unread (MSC2867), as Element and
@@ -1823,7 +1828,7 @@ public final class MatrixService: MatrixServiceProtocol {
                 if !Task.isCancelled { errorReporter.report(.unreadUpdateFailed(error.localizedDescription)) }
             }
             // Offline, signed out or another account by now: nothing is read.
-            guard canSendReadMarkers, owner === client, !Task.isCancelled else { return }
+            guard canSendReadMarkers, owner === client, !Task.isCancelled else { return false }
         }
 
         // Optimistically clear unread indicators so the room list updates immediately
@@ -1845,13 +1850,15 @@ public final class MatrixService: MatrixServiceProtocol {
         let receiptType: ReceiptType = sendPublicReceipt ? .read : .readPrivate
         do {
             try await room.markAsRead(receiptType: receiptType)
+            return canSendReadMarkers && owner === client && !Task.isCancelled
         } catch {
             // Do not undo a newer receipt or a fresh notification.
-            guard let summary, summary.optimisticClearedAt == started, summary.isOptimisticallyCleared else { return }
+            guard let summary, summary.optimisticClearedAt == started, summary.isOptimisticallyCleared else { return false }
             summary.notificationCount = max(summary.notificationCount, before.0)
             summary.highlightCount = max(summary.highlightCount, before.1)
             summary.isOptimisticallyCleared = false
             summary.optimisticClearedAt = nil
+            return false
         }
     }
 

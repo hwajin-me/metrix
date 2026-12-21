@@ -263,16 +263,6 @@ struct NotificationMessage: Sendable {
     /// A server that cannot make a thumbnail may send the whole picture.
     private static let largestAvatar = 1_000_000
 
-    // Keep pill labels, discard markup and link destinations.
-    private static func plainBody(_ body: String) -> String {
-        body.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&#39;", with: "'")
-            .replacingOccurrences(of: "&amp;", with: "&")
-    }
-
     private init(_ item: NotificationItem, currentUserID: String) {
         roomName = item.roomInfo.displayName
         roomAvatarUrl = item.roomInfo.avatarUrl
@@ -326,13 +316,13 @@ struct NotificationMessage: Sendable {
         switch content {
         case .roomMessage(let messageType, _):
             return switch messageType {
-            case .text(let text): text.formatted.map { Self.plainBody($0.body) } ?? text.body
+            case .text(let text): NotificationBodyText.plain(text.body, formatted: text.formatted?.body)
             case .image: "Sent an image"
             case .video: "Sent a video"
             case .audio: "Sent audio"
             case .file: "Sent a file"
             case .emote(let emote): "* \(emote.body)"
-            case .notice(let notice): notice.formatted.map { Self.plainBody($0.body) } ?? notice.body
+            case .notice(let notice): NotificationBodyText.plain(notice.body, formatted: notice.formatted?.body)
             case .location: "Shared a location"
             case .gallery: "Sent a gallery"
             case .other(_, let body): body

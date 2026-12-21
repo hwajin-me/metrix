@@ -20,6 +20,10 @@ import SwiftUI
 /// table view controller can create `TimelineRowView` instances with the
 /// correct closures and trigger pagination / scroll events.
 struct TimelineTableViewRepresentable: NSViewControllerRepresentable {
+    var changedIDs: Set<String>? = nil
+    var messagesVersion: UInt = 0
+    final class Coordinator { var version: UInt? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
     let rows: [MessageRow]
     let hasReachedEnd: Bool
     let isLive: Bool
@@ -53,7 +57,8 @@ struct TimelineTableViewRepresentable: NSViewControllerRepresentable {
         vc.hasReachedEnd = hasReachedEnd
         vc.isLive = isLive
         configureCallbacks(vc, context: context)
-        vc.updateRows(rows, typingIndicatorShown: typingIndicatorShown)
+        vc.updateRows(rows, typingIndicatorShown: typingIndicatorShown, changedIDs: context.coordinator.version.map { $0 &+ 1 == messagesVersion } == true ? changedIDs : nil)
+        context.coordinator.version = messagesVersion
         vc.updatePresentation(.init(unreadID: showUnreadMarker ? firstUnreadMessageId : nil, previews: showURLPreviews))
         scrollProxy.controller = vc
         return vc
@@ -63,7 +68,8 @@ struct TimelineTableViewRepresentable: NSViewControllerRepresentable {
         vc.hasReachedEnd = hasReachedEnd
         vc.isLive = isLive
         configureCallbacks(vc, context: context)
-        vc.updateRows(rows, typingIndicatorShown: typingIndicatorShown)
+        vc.updateRows(rows, typingIndicatorShown: typingIndicatorShown, changedIDs: context.coordinator.version.map { $0 &+ 1 == messagesVersion } == true ? changedIDs : nil)
+        context.coordinator.version = messagesVersion
         vc.updatePresentation(.init(unreadID: showUnreadMarker ? firstUnreadMessageId : nil, previews: showURLPreviews))
         // Ensure the proxy always points to the current controller.
         scrollProxy.controller = vc

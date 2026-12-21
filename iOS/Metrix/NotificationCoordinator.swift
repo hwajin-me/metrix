@@ -303,7 +303,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
                   matrixService.userId() == owner,
                   matrixService.rooms.contains(where: { $0.id == roomId }) else { return false }
             let sendReceipt = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
-            await matrixService.markAsRead(roomId: roomId, sendPublicReceipt: sendReceipt)
+            guard await matrixService.markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: sendReceipt) else { return false }
             return matrixService.canSendReadMarkers && matrixService.userId() == owner && !Task.isCancelled
         }
         guard didRecord else { return }

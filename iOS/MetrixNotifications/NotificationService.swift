@@ -28,6 +28,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     private struct Pending: @unchecked Sendable {
         let content: UNMutableNotificationContent
         let deliver: (UNNotificationContent) -> Void
+        let eventId: String
         let roomId: String
         /// The homeserver's count of unread conversations.
         let serverUnread: Int?
@@ -63,6 +64,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             $0 = Pending(
                 content: content,
                 deliver: contentHandler,
+                eventId: eventId,
                 roomId: roomId,
                 serverUnread: userInfo["unread_count"] as? Int
             )
@@ -131,7 +133,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             guard pending?.counted == false, let current = pending else { return }
             pending?.counted = true
             current.content.badge = NSNumber(
-                value: UnreadBadge.adding(current.roomId, serverUnread: current.serverUnread)
+                value: UnreadBadge.adding(current.roomId, eventId: current.eventId, serverUnread: current.serverUnread)
             )
         }
     }

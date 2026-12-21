@@ -255,10 +255,15 @@ final class BackgroundFetch {
         let done = Completion(task)
         continuedCompletion = done
         task.expirationHandler = { [weak self] in
-            done.finish(success: false)
             Task { @MainActor in
                 self?.problem = "iOS stopped the history fetch. Open Metrix to try again."
+                // Expiration owns completion until the activity has ended.
+                self?.continuedCompletion = nil
                 self?.work?.cancel()
+                let activity = self?.activity
+                self?.activity = nil
+                if let activity { await activity.end(nil, dismissalPolicy: .immediate) }
+                done.finish(success: false)
             }
         }
     }

@@ -27,8 +27,26 @@ public enum UnreadBadge: Sendable {
 
     nonisolated private static var defaults: UserDefaults? { UserDefaults(suiteName: AppGroup.identifier) }
 
+    nonisolated struct State: Codable {
+        var counts: [String: Int]?
+        var events: [String: [String]] = [:]
+        mutating func add(_ roomId: String, eventId: String, serverUnread: Int?) -> Int {
+            var counts = self.counts ?? [:]
+            if events[roomId, default: []].contains(eventId) {
+                return max(0, counts.values.reduce(0, &+))
+            }
+            events[roomId, default: []].append(eventId)
+            events[roomId] = Array(events[roomId, default: []].suffix(256))
+            if serverUnread == 1 { counts = counts.filter { $0.key == roomId } }
+            counts[roomId] = min(counts[roomId] ?? 0, Int.max - 1) + 1
+            self.counts = counts
+            return max(0, counts.values.reduce(0, &+))
+        }
+
+    }
+
     /// Serializes readers and writers across the app and extension.
-    nonisolated private static func access<T>(write: Bool, _ body: (inout [String: Int]?) -> T) -> T? {
+    nonisolated private static func access<T>(write: Bool, _ body: (inout State) -> T) -> T? {
         guard let directory = AppGroup.containerURL else { return nil }
         let lockURL = directory.appendingPathComponent("badge-unread.lock")
         let descriptor = open(lockURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
@@ -37,43 +55,46 @@ public enum UnreadBadge: Sendable {
         guard flock(descriptor, LOCK_EX) == 0 else { return nil }
         defer { flock(descriptor, LOCK_UN) }
         let url = directory.appendingPathComponent("badge-unread.plist")
-        var counts: [String: Int]?
+        var state = State()
         if FileManager.default.fileExists(atPath: url.path) {
             if let data = try? Data(contentsOf: url) {
-                counts = try? PropertyListDecoder().decode([String: Int].self, from: data)
+                state = (try? PropertyListDecoder().decode(State.self, from: data))
+                    ?? State(counts: try? PropertyListDecoder().decode([String: Int].self, from: data))
             }
         } else {
-            counts = defaults?.dictionary(forKey: key) as? [String: Int]
+            state.counts = defaults?.dictionary(forKey: key) as? [String: Int]
         }
-        let result = body(&counts)
-        if write, let counts {
-            guard let data = try? PropertyListEncoder().encode(counts) else { return nil }
+        let result = body(&state)
+        if write {
+            guard let data = try? PropertyListEncoder().encode(state) else { return nil }
             do { try data.write(to: url, options: .atomic) } catch { return nil }
         }
         return result
     }
 
     /// Records the unread messages the app counts, by room ID.
-    nonisolated public static func store(_ counts: [String: UInt]) {
+    nonisolated public static func store(_ counts: [String: UInt], countedEventIDs: [String: [String]] = [:]) {
         _ = access(write: true) { stored in
-            stored = counts.filter { $0.value > 0 }.mapValues { Int(clamping: $0) }
+            for (room, ids) in countedEventIDs {
+                var known = stored.events[room, default: []]
+                for id in ids where !known.contains(id) { known.append(id) }
+                stored.events[room] = Array(known.suffix(256))
+            }
+            stored.events = stored.events.filter { (counts[$0.key] ?? 0) > 0 }
+            stored.counts = counts.filter { $0.value > 0 }.mapValues { Int(clamping: $0) }
         }
     }
 
     nonisolated public static var current: Int? {
         access(write: false) { counts in
-            counts.map { max(0, $0.values.reduce(0, &+)) }
+            counts.counts.map { max(0, $0.values.reduce(0, &+)) }
         } ?? nil
     }
 
     /// Adds one message while holding the shared lock.
-    nonisolated public static func adding(_ roomId: String, serverUnread: Int?) -> Int {
+    nonisolated public static func adding(_ roomId: String, eventId: String, serverUnread: Int?) -> Int {
         access(write: true) { stored in
-            var counts = stored ?? [:]
-            if serverUnread == 1 { counts = counts.filter { $0.key == roomId } }
-            counts[roomId] = min(counts[roomId] ?? 0, Int.max - 1) + 1
-            stored = counts
-            return max(0, counts.values.reduce(0, &+))
+            stored.add(roomId, eventId: eventId, serverUnread: serverUnread)
         } ?? 0
     }
 }

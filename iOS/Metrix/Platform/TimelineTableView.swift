@@ -115,7 +115,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         return true
     }
     private var liveTail: ([MessageRow], Bool, Presentation)?
-    private var pendingUpdate: ([MessageRow], Bool, Presentation)?
+    private var pendingUpdate: ([MessageRow], Bool, Presentation, Set<String>?)?
     private var pendingMeasurements = Set<String>()
     private var measured: [String: CGFloat] = [:]
     private var measuredWidth: CGFloat = 0
@@ -226,7 +226,8 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
 
     // MARK: - Rows
 
-    func updateRows(_ newRows: [MessageRow], typingIndicatorShown: Bool, presentation nextPresentation: Presentation, changedIDs: Set<String>? = nil) {
+    func updateRows(_ newRows: [MessageRow], typingIndicatorShown: Bool, presentation nextPresentation: Presentation, changedIDs incomingChangedIDs: Set<String>? = nil) {
+        var changedIDs = incomingChangedIDs
         // The first rows arrive before the table is shown: the data source is
         // made with the view.
         loadViewIfNeeded()
@@ -235,9 +236,19 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             // read: waiting for the scroll to end stopped a fling at the top.
             if prependWhileScrolling(newRows, typingIndicatorShown: typingIndicatorShown,
                                      presentation: nextPresentation) { return }
-            pendingUpdate = (newRows, typingIndicatorShown, nextPresentation)
+            let merged: Set<String>?
+            if let pending = pendingUpdate {
+                if let prior = pending.3, let changedIDs { merged = prior.union(changedIDs) }
+                else { merged = nil }
+            } else { merged = changedIDs }
+            pendingUpdate = (newRows, typingIndicatorShown, nextPresentation, merged)
             return
         }
+        changedIDs = {
+            guard let pending = pendingUpdate else { return changedIDs }
+            guard let prior = pending.3, let changedIDs else { return nil }
+            return prior.union(changedIDs)
+        }()
         pendingUpdate = nil
         // Hold incoming messages while reading history. Keep edits and older pages live.
         var newRows = newRows
@@ -254,12 +265,12 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         }
         let previous = presentation
         presentation = nextPresentation
-        guard previous != nextPresentation || (changedIDs.map { !$0.isEmpty } ?? (newRows != rows.source)) else { return }
+        guard newRows.map(\.id) != rows.ids || previous != nextPresentation || (changedIDs.map { !$0.isEmpty } ?? (newRows != rows.source)) else { return }
         let refreshAll = previous?.previews != nextPresentation.previews
             || previous?.autoReveal != nextPresentation.autoReveal
         let next = TimelineRowOrder(newRows)
         let ids = next.ids
-        let candidates = previous == nextPresentation ? changedIDs.map(Array.init) ?? ids : ids
+        let candidates = previous == nextPresentation && ids == rows.ids ? changedIDs.map(Array.init) ?? ids : ids
         let changed = candidates.filter { id in
             guard let old = rows[id], let current = next[id] else { return false }
             if refreshAll || old != current { return true }
@@ -348,7 +359,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     private func flushUpdates() {
         guard !deferSnapshot else { return }
         if let update = pendingUpdate {
-            updateRows(update.0, typingIndicatorShown: update.1, presentation: update.2)
+            updateRows(update.0, typingIndicatorShown: update.1, presentation: update.2, changedIDs: update.3)
         }
         guard !pendingMeasurements.isEmpty, let dataSource else { return }
         var snapshot = dataSource.snapshot()
@@ -691,6 +702,10 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
 /// Bridges the table into the conversation, with the same
 /// interface as the Mac's table.
 struct TimelineTableViewRepresentable: UIViewControllerRepresentable {
+    var changedIDs: Set<String>? = nil
+    var messagesVersion: UInt = 0
+    final class Coordinator { var version: UInt? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
     let rows: [MessageRow]
     let hasReachedEnd: Bool
     let isLive: Bool
@@ -708,12 +723,12 @@ struct TimelineTableViewRepresentable: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> TimelineTableViewController {
         let vc = TimelineTableViewController()
-        update(vc)
+        update(vc, context: context)
         return vc
     }
 
     func updateUIViewController(_ vc: TimelineTableViewController, context: Context) {
-        update(vc)
+        update(vc, context: context)
     }
 
     @Environment(\.matrixService) private var service
@@ -721,7 +736,7 @@ struct TimelineTableViewRepresentable: UIViewControllerRepresentable {
     @Environment(\.audioPlayback) private var playback
     @Environment(\.mediaAutoReveal) private var autoReveal
 
-    private func update(_ vc: TimelineTableViewController) {
+    private func update(_ vc: TimelineTableViewController, context: Context) {
         vc.services = .init(matrix: service, errors: errors, playback: playback, autoReveal: autoReveal)
         vc.hasReachedEnd = hasReachedEnd
         vc.isLive = isLive
@@ -756,7 +771,9 @@ struct TimelineTableViewRepresentable: UIViewControllerRepresentable {
         vc.updateRows(rows, typingIndicatorShown: typingIndicatorShown,
                       presentation: .init(unreadID: showUnreadMarker ? firstUnreadMessageId : nil,
                                           highlightedEvent: highlightedMessageId,
-                                          previews: showURLPreviews, autoReveal: autoReveal))
+                                          previews: showURLPreviews, autoReveal: autoReveal),
+                      changedIDs: context.coordinator.version.map { $0 &+ 1 == messagesVersion } == true ? changedIDs : nil)
+        context.coordinator.version = messagesVersion
         scrollProxy.controller = vc
     }
 }

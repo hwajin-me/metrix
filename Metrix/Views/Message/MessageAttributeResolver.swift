@@ -135,7 +135,20 @@ extension MessageTextView {
         // Beyond this many, mentions stay plain links: each pill is a view of
         // its own, and a message is not allowed to cost seconds to draw.
         let maximumPills = 50
-        for mention in mentionRanges.prefix(maximumPills).reversed() {
+        var acceptedEnd = 0
+        let acceptedMentions = mentionRanges.sorted {
+            $0.range.location != $1.range.location
+                ? $0.range.location < $1.range.location : $0.range.length > $1.range.length
+        }.filter { mention in
+            guard mention.range.location >= acceptedEnd, mention.range.length > 0,
+                  mention.range.length <= source.length,
+                  mention.range.location <= source.length - mention.range.length else { return false }
+            acceptedEnd = NSMaxRange(mention.range)
+            return true
+        }
+        for mention in acceptedMentions.prefix(maximumPills).reversed() {
+            guard mention.range.location >= 0, mention.range.length <= result.length,
+                  mention.range.location <= result.length - mention.range.length else { continue }
             let isHighlightedUser = highlightedUserId != nil
                 && mention.uri.isUser
                 && mention.uri.identifier == highlightedUserId
@@ -165,7 +178,7 @@ extension MessageTextView {
         if !keywords.isEmpty {
             var keywordRanges: [(range: NSRange, text: String)] = []
             let plainText = result.string
-            for keyword in Set(keywords) {
+            for keyword in Set(keywords).sorted() where !keyword.isEmpty {
                 var searchRange = plainText.startIndex..<plainText.endIndex
                 while let matchRange = plainText.range(
                     of: keyword, options: [.caseInsensitive, .diacriticInsensitive],
@@ -173,6 +186,13 @@ extension MessageTextView {
                 ) {
                     let nsRange = NSRange(matchRange, in: plainText)
                     let matchedText = String(plainText[matchRange])
+                    var containsProtectedContent = false
+                    result.enumerateAttributes(in: nsRange) { attributes, _, stop in
+                        if attributes[.link] != nil || attributes[.attachment] != nil {
+                            containsProtectedContent = true
+                            stop.pointee = true
+                        }
+                    }
                     var containsSpoiler = false
                     result.enumerateAttribute(keys.matrixSpoiler, in: nsRange) { value, _, stop in
                         if value as? Bool == true {
@@ -183,7 +203,7 @@ extension MessageTextView {
                     let before = matchRange.lowerBound == plainText.startIndex ? nil : plainText[plainText.index(before: matchRange.lowerBound)]
                     let after = matchRange.upperBound == plainText.endIndex ? nil : plainText[matchRange.upperBound]
                     let roomBoundary = keyword != "@room" || ((before == nil || before!.isWhitespace) && (after == nil || (!after!.isLetter && !after!.isNumber && after != ":")))
-                    if !containsSpoiler && roomBoundary { keywordRanges.append((nsRange, matchedText)) }
+                    if !containsSpoiler && !containsProtectedContent && roomBoundary { keywordRanges.append((nsRange, matchedText)) }
                     searchRange = matchRange.upperBound..<plainText.endIndex
                 }
             }

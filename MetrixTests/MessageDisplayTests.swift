@@ -43,4 +43,18 @@ struct MessageDisplayTests {
         }
     }
 
+    @Test func overlappingHighlightsAreDeterministic() {
+        let source = NSAttributedString(matrixMarkdown: "matrix.org @room https://example.org/matrix.org [Alice](https://matrix.to/#/@alice:example.org)")
+        func resolve(_ keywords: [String]) -> NSAttributedString {
+            MessageTextView.applyColorOverrides(source, foreground: .labelColor, linkColor: .linkColor,
+                                                highlightKeywords: keywords)
+        }
+        let first = resolve(["matrix", "matrix.org", "@room", "room", "", "Alice"])
+        let second = resolve(["Alice", "room", "@room", "matrix.org", "matrix", ""])
+        #expect(first.string == second.string)
+        #expect(first.string.contains("https://example.org/matrix.org"))
+        #expect(MessageTextView.accessibilityText(first).contains("Mention, alice"))
+        #expect(MessageTextView.accessibilityText(first).contains("Mention, room"))
+    }
+
 }

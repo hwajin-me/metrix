@@ -245,7 +245,7 @@ final class TimelineTableViewController: NSViewController {
 
     /// The current rows, stored in **reversed** order (newest = index 0).
     private(set) var rows = TimelineRowOrder()
-    private var pendingLayoutRows: ([MessageRow], Bool)?
+    private var pendingLayoutRows: ([MessageRow], Bool, Set<String>?)?
     private var hasAppliedInput = false
 
     /// Whether the forward pagination sentinel should be active.
@@ -605,16 +605,27 @@ final class TimelineTableViewController: NSViewController {
         category: "TimelineTable"
     )
 
-    func updateRows(_ newRows: [MessageRow], typingIndicatorShown: Bool = false, changedIDs: Set<String>? = nil) {
+    func updateRows(_ newRows: [MessageRow], typingIndicatorShown: Bool = false, changedIDs incomingChangedIDs: Set<String>? = nil) {
+        var changedIDs = incomingChangedIDs
         // If the scroll view hasn't been laid out yet, defer until it has.
         // Applying the snapshot now would call `heightOfRow` before the
         // column has its final width, producing wildly wrong measurements.
         guard dataSource != nil, scrollView.frame.width >= 1 else {
             // A hidden split view can stay at width zero indefinitely.
             // Coalesce updates until layout instead of polling the main queue.
-            pendingLayoutRows = (newRows, typingIndicatorShown)
+            let merged: Set<String>?
+            if let pending = pendingLayoutRows {
+                if let prior = pending.2, let changedIDs { merged = prior.union(changedIDs) }
+                else { merged = nil }
+            } else { merged = changedIDs }
+            pendingLayoutRows = (newRows, typingIndicatorShown, merged)
             return
         }
+        changedIDs = {
+            guard let pending = pendingLayoutRows else { return changedIDs }
+            guard let prior = pending.2, let changedIDs else { return nil }
+            return prior.union(changedIDs)
+        }()
         pendingLayoutRows = nil
         // TimelineRowCache shares the immutable array on unrelated SwiftUI
         // updates. Only skip work for identical storage, never IDs alone.
@@ -1225,7 +1236,7 @@ final class TimelineTableViewController: NSViewController {
         super.viewDidLayout()
         if fadesUnderToolbar { updateToolbarFade() }
         if let pendingLayoutRows, scrollView.frame.width >= 1 {
-            updateRows(pendingLayoutRows.0, typingIndicatorShown: pendingLayoutRows.1)
+            updateRows(pendingLayoutRows.0, typingIndicatorShown: pendingLayoutRows.1, changedIDs: pendingLayoutRows.2)
         }
         scheduleRemeasureIfEffectiveWidthChanged()
     }

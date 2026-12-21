@@ -115,36 +115,38 @@ struct MessageTextView: UIViewRepresentable {
             defaultAction: UIAction
         ) -> UIAction? {
             guard case .link(let url) = textItem.content else { return defaultAction }
+            return UIAction { [weak self, weak textView] _ in
+                guard let textView else { return }
+                self?.activateLink(url, range: textItem.range, in: textView)
+            }
+        }
+
+        func activateLink(_ url: URL, range: NSRange, in textView: UITextView) {
             if let uri = MatrixURI(url: url) {
-                let onUserTap = parent.onUserTap
-                let onRoomTap = parent.onRoomTap
-                return UIAction { _ in
-                    switch uri {
-                    case .user(let id): onUserTap?(id)
-                    case .room, .roomId, .event: onRoomTap?(uri)
-                    }
+                switch uri {
+                case .user(let id): parent.onUserTap?(id)
+                case .room, .roomId, .event: parent.onRoomTap?(uri)
                 }
+                return
             }
-            guard LinkPolicy.opensOutside(url) else { return nil }
-            let shown = (textView.text as NSString?).map { text in
-                textItem.range.location + textItem.range.length <= text.length ? text.substring(with: textItem.range) : ""
-            } ?? ""
-            guard LinkPolicy.needsConfirmation(url, shownText: shown) else { return defaultAction }
-            return UIAction { [weak textView] _ in
-                let alert = UIAlertController(
-                    title: String(localized: "Open this link?"),
-                    message: url.scheme?.lowercased() == "magnet"
-                        ? String(localized: "This torrent link opens in another app: \(url.absoluteString)")
-                        : String(localized: "The link opens \(url.absoluteString), not what its text shows."),
-                    preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
-                alert.addAction(UIAlertAction(title: String(localized: "Open"), style: .default) { _ in
-                    UIApplication.shared.open(url)
-                })
-                var presenter = textView?.window?.rootViewController
-                while let next = presenter?.presentedViewController { presenter = next }
-                presenter?.present(alert, animated: true)
+            guard LinkPolicy.opensOutside(url) else { return }
+            let shown = (textView.text as NSString?)?.substring(with: range) ?? ""
+            guard LinkPolicy.needsConfirmation(url, shownText: shown) else {
+                UIApplication.shared.open(url)
+                return
             }
+            let alert = UIAlertController(title: String(localized: "Open this link?"),
+                                          message: url.scheme?.lowercased() == "magnet"
+                                            ? String(localized: "This torrent link opens in another app: \(url.absoluteString)")
+                                            : String(localized: "The link opens \(url.absoluteString), not what its text shows."),
+                                          preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
+            alert.addAction(UIAlertAction(title: String(localized: "Open"), style: .default) { _ in
+                UIApplication.shared.open(url)
+            })
+            var presenter = textView.window?.rootViewController
+            while let next = presenter?.presentedViewController { presenter = next }
+            presenter?.present(alert, animated: true)
         }
     }
 
@@ -201,6 +203,13 @@ struct MessageTextView: UIViewRepresentable {
             let element = MessageTextAccessibilityElement(view: view, range: range)
             element.accessibilityLabel = Self.accessibilityText(resolved.attributedSubstring(from: range))
             element.accessibilityTraits = attributes[.link] == nil ? .staticText : .link
+            if let url = attributes[.link] as? URL {
+                element.activate = { [weak coordinator, weak view] in
+                    guard let view, let coordinator else { return false }
+                    coordinator.activateLink(url, range: range, in: view)
+                    return true
+                }
+            }
             elements.append(element)
         }
         view.accessibilityElements = elements
@@ -299,6 +308,8 @@ final class MessageTextContent: UITextView {
 /// Resolve geometry after layout, including subsequent bubble width changes.
 private final class MessageTextAccessibilityElement: UIAccessibilityElement {
     private weak var textView: UITextView?
+    var activate: (() -> Bool)?
+    override func accessibilityActivate() -> Bool { activate?() ?? false }
     private let range: NSRange
 
     init(view: UITextView, range: NSRange) {
