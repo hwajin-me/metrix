@@ -48,7 +48,12 @@ final class ExpandedGroupsState {
 /// Hosted table cells outlive the callbacks used to create them.
 @Observable
 final class TimelineHighlight {
-    var eventID: String?
+    var eventID: String? {
+        didSet { if eventID != nil { arrivals += 1 } }
+    }
+    /// Counts each jump, so landing again on the same message starts its
+    /// time over.
+    private(set) var arrivals = 0
 }
 
 /// Direct-room metadata often arrives after the first visible rows.

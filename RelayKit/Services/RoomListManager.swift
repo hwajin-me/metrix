@@ -33,6 +33,27 @@ public struct RoomNotificationEvent: Sendable {
     /// The room's per-room notification mode override, or `nil` if using the default.
     public let notificationMode: RelayInterface.RoomNotificationMode?
     public var isCatchUp: Bool = false
+    /// Who sent it, for the banner's picture.
+    public var senderId: String?
+    public var senderAvatarURL: String?
+    public var roomAvatarURL: String?
+    /// The photo a message carries, for a banner that shows it.
+    public var photo: NotificationPhoto?
+}
+
+/// Where to fetch a photo a message carries: its thumbnail where it has one.
+public struct NotificationPhoto: Sendable, Equatable {
+    public let url: String
+    public let sourceJSON: String
+    /// Its size in bytes, when the sender gave it.
+    public let size: UInt64?
+
+    nonisolated init(_ image: ImageMessageContent) {
+        let source = image.info?.thumbnailSource ?? image.source
+        url = source.url()
+        sourceJSON = source.toJson()
+        size = image.info?.thumbnailSource != nil ? image.info?.thumbnailInfo?.size : image.info?.size
+    }
 }
 
 /// Maintains the sorted list of joined rooms using the SDK's reactive `RoomListService`.
@@ -56,6 +77,10 @@ final class RoomListManager {
     /// The SDK's room list service, exposed for room subscription calls.
     private(set) var roomListService: RoomListService?
     private var entriesHandle: RoomListEntriesWithDynamicAdaptersResult?
+    /// Pages of rooms the subscription has been asked for.
+    @ObservationIgnored private var pagesAsked = 1
+    /// Rooms per page of the list's subscription.
+    static let roomsPerPage = 100
     private var serviceStateHandle: TaskHandle?
     private var stateObservationTask: Task<Void, Never>?
     private var entriesTask: Task<Void, Never>?
@@ -143,9 +168,10 @@ final class RoomListManager {
         let allRooms = try await rls.allRooms()
         // Signed out meanwhile: subscribing now would outlive the session.
         guard session == resets else { throw CancellationError() }
-        let handle = allRooms.entriesWithDynamicAdapters(pageSize: 100, listener: entriesListener)
+        let handle = allRooms.entriesWithDynamicAdapters(pageSize: UInt32(Self.roomsPerPage), listener: entriesListener)
         _ = handle.controller().setFilter(kind: .all(filters: [.nonLeft, .nonSpace]))
         entriesHandle = handle
+        pagesAsked = 1
 
         #if os(iOS)
         // Only once the first rooms are in, so the list does not show
@@ -208,9 +234,10 @@ final class RoomListManager {
         let allRooms = try await rls.allRooms()
         // Signed out meanwhile: subscribing now would outlive the session.
         guard session == resets else { throw CancellationError() }
-        let handle = allRooms.entriesWithDynamicAdapters(pageSize: 100, listener: entriesListener)
+        let handle = allRooms.entriesWithDynamicAdapters(pageSize: UInt32(Self.roomsPerPage), listener: entriesListener)
         _ = handle.controller().setFilter(kind: .all(filters: [.nonLeft, .nonSpace]))
         entriesHandle = handle
+        pagesAsked = 1
 
         entriesTask = Task { [weak self] in
             for await _ in entries.wakeups {
@@ -482,6 +509,17 @@ final class RoomListManager {
                 summary: "Room list out of step with the SDK; asking for it again"
             )
             _ = entriesHandle.controller().setFilter(kind: .all(filters: [.nonLeft, .nonSpace]))
+            // The list starts again from one page.
+            pagesAsked = 1
+        }
+
+        // The subscription holds one page of rooms until asked for more:
+        // without this, an account with more rooms than a page would never
+        // list, or hear of new messages in, the rest. Another page is asked
+        // for each time the list fills the ones it has.
+        if !isOutOfStep, let entriesHandle, roomEntries.count >= pagesAsked * Self.roomsPerPage {
+            pagesAsked += 1
+            entriesHandle.controller().addOnePage()
         }
 
         let entryCountAfter = roomEntries.count
@@ -873,6 +911,7 @@ private final class RoomEntry: Identifiable {
             inviterRequest &+= 1
             summary.inviterName = nil
             summary.inviterAvatarURL = nil
+            summary.inviterUserId = nil
         }
         if info.membership == .invited, summary.inviterName == nil, !askedForInviter {
             askedForInviter = true
@@ -885,6 +924,7 @@ private final class RoomEntry: Identifiable {
                     guard self.inviterRequest == request, let inviter else { return }
                     self.summary.inviterName = inviter.displayName ?? inviter.userId
                     self.summary.inviterAvatarURL = inviter.avatarUrl
+                    self.summary.inviterUserId = inviter.userId
                 } catch {
                     // Asked again at the room's next update.
                     if self.inviterRequest == request { self.askedForInviter = false }
@@ -1106,7 +1146,11 @@ private final class RoomEntry: Identifiable {
             isMention: isMention,
             isDirect: isDirect,
             notificationMode: mode,
-            isCatchUp: isCatchUp
+            isCatchUp: isCatchUp,
+            senderId: eventInfo.senderId,
+            senderAvatarURL: eventInfo.avatarURL,
+            roomAvatarURL: summary.avatarURL,
+            photo: eventInfo.photo
         ))
     }
 
@@ -1117,6 +1161,8 @@ private final class RoomEntry: Identifiable {
         let author: String?
         let body: String?
         let mentions: Mentions?
+        var avatarURL: String?
+        var photo: NotificationPhoto?
     }
 
     /// Preview information extracted from the latest event.
@@ -1158,18 +1204,27 @@ private final class RoomEntry: Identifiable {
         default: senderId
         }
 
+        let avatarURL: String? = if case .ready(_, _, let url) = profile { url } else { nil }
+
         var body: String?
         var mentions: Mentions?
+        var photo: NotificationPhoto?
         if case .msgLike(let msgLike) = content,
            case .message(let mc) = msgLike.kind {
             mentions = mc.mentions
             body = notificationBody(mc.msgType)
+            if case .image(let image) = mc.msgType { photo = NotificationPhoto(image) }
         }
 
         return LatestEventInfo(
             timestamp: timestamp, senderId: senderId,
-            author: author, body: body, mentions: mentions
+            author: author, body: body, mentions: mentions,
+            avatarURL: avatarURL, photo: photo
         )
+    }
+
+    nonisolated private static func photo(in type: MessageType) -> NotificationPhoto? {
+        if case .image(let image) = type { NotificationPhoto(image) } else { nil }
     }
 
     /// What a banner says of a message; `nil` for what is not announced.
@@ -1215,7 +1270,11 @@ private final class RoomEntry: Identifiable {
                 body, currentUserId: context?.userId, keywords: context?.keywords ?? []
             ),
             isDirect: summary.isDirect,
-            notificationMode: summary.notificationMode
+            notificationMode: summary.notificationMode,
+            senderId: sender,
+            senderAvatarURL: item.senderInfo.avatarUrl,
+            roomAvatarURL: item.roomInfo.avatarUrl ?? summary.avatarURL,
+            photo: Self.photo(in: type)
         ))
     }
 

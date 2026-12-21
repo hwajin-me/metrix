@@ -351,12 +351,9 @@ struct MetrixMacApp: App {
             content.interruptionLevel = .passive
         }
 
-        let request = UNNotificationRequest(
-            identifier: "room-\(event.roomId)-\(Date.now.timeIntervalSince1970)",
-            content: content,
-            trigger: nil
-        )
-        UNUserNotificationCenter.current().add(request)
+        // With the picture the user chose; the plain banner when it has none.
+        let identifier = "room-\(event.roomId)-\(Date.now.timeIntervalSince1970)"
+        MacNotificationBanner.post(content, identifier: identifier, for: event, preview: preview, service: matrixService)
     }
 
     /// Suggests conversations to macOS only when notifications may name them.

@@ -135,6 +135,8 @@ final class SettingsSync {
     /// - Parameter keys: The changed keys of the store, or nil for all.
     func pull(_ keys: Set<String>? = nil) {
         guard isOn, account != nil else { return }
+        // Links to contacts may come with what another device wrote.
+        defer { ContactLinks.reload() }
         for (local, remote) in mapped where keys?.contains(remote) ?? true {
             guard let value = cloud.value(remote) as? NSObject, Self.isSetting(value) else { continue }
             agreed[local] = value
@@ -240,6 +242,7 @@ enum OverlayAccountData {
             HiddenRooms.forget(account: account)
         }
         ContactLinks.account = nil
+        CombinedSpaces.shared.account = nil
         UserDefaults.standard.removeObject(forKey: PinnedOrder.storageKey)
     }
 }
@@ -252,6 +255,7 @@ private struct SyncsSettings: ViewModifier {
         content.task(id: matrixService.userId()) {
             // Whose links to contacts apply; the lists read them again.
             ContactLinks.account = matrixService.userId()
+            CombinedSpaces.shared.account = matrixService.userId()
             ContactsDirectory.shared.touch()
             guard let service = matrixService as? MatrixService, let account = service.knownAccount() else { return }
             SettingsSync.shared.begin(account: KnownAccount(userId: account.userId, homeserver: account.homeserver))

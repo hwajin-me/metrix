@@ -97,7 +97,7 @@ struct RoomListColumn: View {
         let revision = searchModel.revision
         searchModel.isSearchingMessages = true
         messageSearchTask = Task {
-            if !immediate { try? await Task.sleep(for: .milliseconds(150)) }
+            if !immediate { try? await Task.sleep(for: .milliseconds(250)) }
             guard !Task.isCancelled, revision == searchModel.revision else { return }
             // Resolve the current client after debounce, including on retry after a session change.
             messageSearchService = matrixService.makeMessageSearchService()

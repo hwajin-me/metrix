@@ -184,6 +184,9 @@ public final class RoomSummary: Identifiable {
     /// The `mxc://` avatar URL of the user who sent the invite, if available.
     public var inviterAvatarURL: String?
 
+    /// The Matrix ID of the user who sent the invite, to block them.
+    public var inviterUserId: String?
+
     /// Whether this room is a Matrix space (`m.space` room type).
     ///
     /// Space rooms are containers for organizing other rooms and sub-spaces.

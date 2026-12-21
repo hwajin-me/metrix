@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import ImageIO
 import Intents
 import UniformTypeIdentifiers
 import UserNotifications
@@ -26,52 +27,41 @@ extension NotificationMessage {
     func communicating(_ content: UNNotificationContent, roomId: String) async -> UNNotificationContent? {
         guard call == nil, Self.preview != .nothing, NotificationIcon.chosen != .appIcon else { return nil }
 
-        let sender = INPerson(
-            personHandle: INPersonHandle(value: senderId, type: .unknown),
-            nameComponents: nil,
-            displayName: author ?? senderId,
-            image: senderImage.map { INImage(imageData: $0) },
-            contactIdentifier: nil,
-            customIdentifier: senderId
+        // Behind the app lock the conversation is not suggested in the share
+        // sheet or by Siri, where anyone holding the phone would see it.
+        let locked = UserDefaults(suiteName: AppGroup.identifier)?.bool(forKey: Self.appLockKey) == true
+        return await BannerSupport.communicating(
+            content, conversation: roomId, roomName: roomName, isDirect: isDirect,
+            senderId: senderId, senderName: author, senderImage: senderImage, roomImage: roomImage,
+            ownUserId: ownUserId, donates: !locked
         )
-        // The system takes a conversation for a group when it has a name and
-        // more than one recipient besides the sender.
-        let isGroup = !isDirect && roomName != author
-        let intent = INSendMessageIntent(
-            recipients: isGroup ? [me, sender] : nil,
-            outgoingMessageType: .outgoingMessageText,
-            content: content.body,
-            speakableGroupName: isGroup ? INSpeakableString(spokenPhrase: roomName) : nil,
-            conversationIdentifier: roomId,
-            serviceName: nil,
-            sender: sender,
-            attachments: nil
-        )
-        if isGroup, let roomImage {
-            intent.setImage(INImage(imageData: roomImage), forParameterNamed: \.speakableGroupName)
-        }
-
-        let interaction = INInteraction(intent: intent, response: nil)
-        interaction.direction = .incoming
-        try? await interaction.donate()
-        return try? content.updating(from: intent)
     }
 
+    /// As the app writes it: `AppLock.key`.
+    static let appLockKey = "security.requireDeviceAuthentication"
+
     /// The photo that was sent, attached to the banner. The system moves the
-    /// file into its own store when it shows the banner; what an earlier
-    /// run left, if it was cut short, is removed first.
+    /// file into its own store when it shows the banner. Each banner has its
+    /// own folder, as several may be made at once; what an earlier run left,
+    /// if it was cut short, is removed once it is a minute old.
     func attachingPhoto(to content: UNNotificationContent) -> UNNotificationContent {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "BannerPhotos", directoryHint: .isDirectory)
-        try? FileManager.default.removeItem(at: folder)
+        let photos = BannerSupport.photoFolder
+        BannerSupport.removeLeftovers(in: photos)
         guard let photo, let copy = content.mutableCopy() as? UNMutableNotificationContent else { return content }
-        let given = photoType.flatMap { UTType(mimeType: $0) }
-        let type: UTType = given.map { [.png, .gif, .jpeg].contains($0) } == true ? given! : .jpeg
+        let folder = photos.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        // What the bytes are, not what the sender said: the server's
+        // thumbnail may be of another type than the photo.
+        let found = CGImageSourceCreateWithData(photo as CFData, nil)
+            .flatMap(CGImageSourceGetType).flatMap { UTType($0 as String) }
+        guard let type = found, [.png, .gif, .jpeg, .heic, .webP].contains(type) else { return content }
         guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
             return content
         }
         let url = folder.appending(path: UUID().uuidString).appendingPathExtension(for: type)
-        // Written while the device may be locked, as pushes mostly arrive.
-        guard (try? photo.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])) != nil else {
+        // Written while the device may be locked, as pushes mostly arrive, and
+        // read again by the system after: readable once the device has been
+        // unlocked since it started.
+        guard (try? photo.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil else {
             return content
         }
         guard let attachment = try? UNNotificationAttachment(
@@ -80,19 +70,5 @@ extension NotificationMessage {
         ) else { return content }
         copy.attachments = [attachment]
         return copy
-    }
-
-    /// The user receiving the message, who only needs to be told apart from
-    /// the sender.
-    private var me: INPerson {
-        INPerson(
-            personHandle: INPersonHandle(value: ownUserId, type: .unknown),
-            nameComponents: nil,
-            displayName: nil,
-            image: nil,
-            contactIdentifier: nil,
-            customIdentifier: ownUserId,
-            isMe: true
-        )
     }
 }

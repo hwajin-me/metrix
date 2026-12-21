@@ -271,10 +271,13 @@ struct MainView: View { // swiftlint:disable:this type_body_length
             }
         }
         .onChange(of: matrixService.spaces.map(\.id)) {
-            if let selectedSpaceId, !matrixService.spaces.contains(where: { $0.id == selectedSpaceId }) {
+            if let selectedSpaceId, selectedSpaceId != CombinedSpaces.selectionID,
+               !matrixService.spaces.contains(where: { $0.id == selectedSpaceId }) {
                 self.selectedSpaceId = nil
             }
+            leaveCombinedIfGone()
         }
+        .onChange(of: CombinedSpaces.shared.spaceIDs) { leaveCombinedIfGone() }
         .messageUserPrompt($linkedUserId) { startConversation(with: $0) }
         .onChange(of: matrixService.pendingDeepLink) { _, deepLink in
             guard let deepLink else { return }
@@ -433,6 +436,13 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 onDecline: { declineInvite(summary) },
                 showsHeader: false
             )
+        } else if let together = combinedConversations {
+            CombinedConversationView(rooms: together) { roomId in
+                separateRoomId = roomId
+                selectedRoomId = roomId
+            }
+            // Another person's is another view: no draft carries over.
+            .id(Set(together.map(\.id)))
         } else if let selectedRoomId,
                   let summary = currentRoom, !summary.isInvited,
                   let viewModel = matrixService.makeTimelineViewModel(roomId: selectedRoomId) {
@@ -511,6 +521,20 @@ struct MainView: View { // swiftlint:disable:this type_body_length
     /// back.
     private var currentRoom: RoomSummary? {
         listedRoom ?? (lastListedRoom?.id == selectedRoomId ? lastListedRoom : nil)
+    }
+
+    /// Back to all rooms once none of the combined spaces is left.
+    private func leaveCombinedIfGone() {
+        if CombinedSpaces.shared.isGone(for: selectedSpaceId, spaces: matrixService.spaces) { selectedSpaceId = nil }
+    }
+
+    /// A conversation of combined ones, opened on its own.
+    @State private var separateRoomId: String?
+
+    /// One person's conversations in the combined spaces, when the selected
+    /// one is among several.
+    private var combinedConversations: [RoomSummary]? {
+        CombinedSpaces.shared.shown(for: selectedSpaceId, room: currentRoom, separate: separateRoomId, in: matrixService)
     }
 
     /// Keeps ``currentRoom`` steady; gives a room up once it stays gone.
@@ -848,7 +872,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
         let revision = searchModel.revision
         searchModel.isSearchingMessages = true
         messageSearchTask = Task {
-            if !immediate { try? await Task.sleep(for: .milliseconds(150)) }
+            if !immediate { try? await Task.sleep(for: .milliseconds(250)) }
             guard !Task.isCancelled, revision == searchModel.revision else { return }
             // Resolve the current client after debounce, including on retry after a session change.
             messageSearchService = matrixService.makeMessageSearchService()

@@ -73,6 +73,7 @@ public final class MatrixService: MatrixServiceProtocol {
                 externalHandler?(event)
                 // Donate an incoming message intent for share sheet suggestions.
                 guard let self else { return }
+                self.historyFetcher.noteActivity(in: event.roomId)
                 if let roomSummary = self.rooms.first(where: { $0.id == event.roomId }) {
                     self.intentDonation.donateIncomingMessage(
                         roomSummary: roomSummary,
@@ -95,12 +96,22 @@ public final class MatrixService: MatrixServiceProtocol {
         }
     }
 
+    /// Fetches the rooms' history in the background, for search and for
+    /// reading back without waiting.
+    @ObservationIgnored public private(set) var historyFetcher: HistoryFetcher!
+
     // MARK: - Private State
 
     var client: ClientProxy? {
         didSet {
             indexRebuildRequested = false
             if client !== oldValue { typingRequests.removeAll() }
+            // History is fetched for the account signed in, and only then.
+            if client !== oldValue {
+                historyTimelines = []
+                // By device too: a new sign-in starts with an empty store.
+                historyFetcher.begin(account: client == nil ? nil : userId().map { $0 + "/" + (deviceId() ?? "") })
+            }
         }
     }
     private var syncTask: Task<Void, Never>?
@@ -161,9 +172,21 @@ public final class MatrixService: MatrixServiceProtocol {
         let leavingName = UIApplication.willResignActiveNotification
         #endif
         // And again on leaving it, before the app may be quit or suspended.
+        historyFetcher = HistoryFetcher(
+            rooms: { [weak self] in self?.rooms ?? [] },
+            canFetch: { [weak self] in self?.client != nil && self?.syncState == .running },
+            paginate: { [weak self] roomId, events in await self?.paginateHistory(of: roomId, back: events) ?? nil }
+        )
+        #if os(iOS)
+        // Launched in the background, as for a push, it is not in front.
+        historyFetcher.isForeground = UIApplication.shared.applicationState == .active
+        #endif
         keychainRetryObservers = [activeName, leavingName].map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { () -> Void in self?.auth.saveUnsavedSession() }
+                MainActor.assumeIsolated { () -> Void in
+                    self?.auth.saveUnsavedSession()
+                    self?.historyFetcher.isForeground = name == activeName
+                }
             }
         }
         #if os(iOS)
@@ -171,6 +194,8 @@ public final class MatrixService: MatrixServiceProtocol {
         storeSuspension.stopSync = { [weak self] in self?.syncManager.sleep() }
         storeSuspension.willPause = { [weak self] in
             guard let self else { return }
+            // No history fetched into a store being paused.
+            historyFetcher.isForeground = false
             pausedUnderSync = syncManager.mayBeSyncing
         }
         storeSuspension.didResume = { [weak self] isForeground in
@@ -960,6 +985,47 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     // MARK: - Room Access
+
+    /// The timelines history was last fetched through, and how far back
+    /// each went: the next visit goes on from there rather than paging back
+    /// again from the newest message. A few only, for the memory they hold.
+    @ObservationIgnored private var historyTimelines: [(roomId: String, timeline: Timeline, fetched: Int)] = []
+    private static let historyTimelinesKept = 2
+
+    /// Fetches a room's history back to about `events` events. True once its
+    /// start is reached; nil when it cannot be had.
+    private func paginateHistory(of roomId: String, back events: Int) async -> Bool? {
+        guard let room = room(id: roomId) else { return nil }
+        let owner = client
+        do {
+            var timeline: Timeline
+            var fetched: Int
+            if let kept = historyTimelines.firstIndex(where: { $0.roomId == roomId }) {
+                (timeline, fetched) = (historyTimelines[kept].timeline, historyTimelines[kept].fetched)
+                historyTimelines.remove(at: kept)
+            } else {
+                // A timeline of its own: the room's shared one would keep
+                // every event fetched here, and is the one sending uses.
+                timeline = try await room.timelineWithConfiguration(configuration: TimelineConfiguration(
+                    focus: .live(hideThreadedEvents: false), filter: .all, internalIdPrefix: nil,
+                    dateDividerMode: .daily, trackReadReceipts: .disabled, reportUtds: false
+                ))
+                fetched = 0
+            }
+            while fetched < events {
+                // Signed out, or stopped, meanwhile: no more of the old account's.
+                guard !Task.isCancelled, client === owner, owner != nil else { return nil }
+                if try await timeline.paginateBackwards(numEvents: 100) { return true }
+                fetched += 100
+            }
+            guard client === owner else { return nil }
+            historyTimelines.append((roomId, timeline, fetched))
+            if historyTimelines.count > Self.historyTimelinesKept { historyTimelines.removeFirst() }
+            return false
+        } catch {
+            return nil
+        }
+    }
 
     /// Looks up a joined room by its Matrix room identifier.
     ///

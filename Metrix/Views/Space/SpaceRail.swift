@@ -26,6 +26,7 @@ struct SpaceRail: View {
 
     @Environment(\.matrixService) private var matrixService
     @Binding var selectedSpaceId: String?
+    @State private var combining = false
     var onSpaceTapped: (() -> Void)?
     var onCreateSpace: (() -> Void)?
     var onLeaveSpace: ((RoomSummary) -> Void)?
@@ -60,6 +61,7 @@ struct SpaceRail: View {
         ScrollView {
             VStack(spacing: 6) {
                 homeButton
+                if CombinedSpaces.shared.isConfigured { combinedButton }
 
                 if !matrixService.spaces.isEmpty {
                     SpaceRailDivider()
@@ -111,6 +113,8 @@ struct SpaceRail: View {
         .scrollIndicators(.hidden)
         .frame(width: Self.width)
         .accessibilityLabel("Spaces")
+        // On the rail, not a button: both the house and the combined spaces open it.
+        .sheet(isPresented: $combining) { CombinedSpacesEditor() }
     }
 
     // MARK: - Buttons
@@ -133,6 +137,35 @@ struct SpaceRail: View {
                 .animation(.easeInOut(duration: 0.15), value: selectedSpaceId == nil)
         }
         .accessibilityLabel("All Rooms")
+        .contextMenu {
+            Button("Combine Spaces\u{2026}", systemImage: "square.stack.3d.down.right") { combining = true }
+                .disabled(matrixService.spaces.isEmpty)
+        }
+    }
+
+    /// The spaces shown together, such as the ones for SMS and RCS.
+    private var combinedButton: some View {
+        let isSelected = selectedSpaceId == CombinedSpaces.selectionID
+        let title = CombinedSpaces.shared.title(spaces: matrixService.spaces)
+        return SpaceRailButton(isSelected: isSelected) {
+            onSpaceTapped?()
+            selectedSpaceId = CombinedSpaces.selectionID
+        } label: {
+            Image(systemName: "square.stack.3d.down.right.fill")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(isSelected ? .white : .secondary)
+                .frame(width: 36, height: 36)
+                .background(
+                    isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary),
+                    in: .rect(cornerRadius: 36 * 0.28, style: .continuous)
+                )
+        }
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .contextMenu {
+            Button("Edit Combined Spaces\u{2026}", systemImage: "square.stack.3d.down.right") { combining = true }
+        }
     }
 
     private func spaceButton(_ space: RoomSummary) -> some View {

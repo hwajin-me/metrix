@@ -194,9 +194,11 @@ struct SettingsAccountTab: View {
                 }
             }
 
+            SyncStatusSection()
+
             Section("Search Index") {
                 LabeledContent("Status", value: matrixService.searchIndexStatus)
-                Text("The message search index is stored on this device and is not included in iCloud sync. Korean initial-consonant and Japanese kana searches cover messages currently loaded on this device.")
+                Text("The message search index is stored on this device and is not included in iCloud sync. It is kept up to date as messages arrive and as history is fetched. Korean initial-consonant and Japanese kana searches cover messages currently loaded on this device.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button("Rebuild Search Index on Next Launch", systemImage: "arrow.clockwise") {
@@ -402,13 +404,18 @@ struct ServerAliasField: View {
     }
 
     var body: some View {
-        HStack {
-            TextField("Server Name", text: $alias, prompt: Text("A name of your own"))
-                .multilineTextAlignment(.trailing)
-                .onSubmit { alias = alias.trimmingCharacters(in: .whitespacesAndNewlines) }
-            if !alias.isEmpty {
-                Button("Reset Server Name", systemImage: "xmark.circle.fill") { alias = "" }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+        // Labelled on its row: an iOS form shows a text field's title only
+        // as the prompt, which leaves the row unnamed once the field is empty.
+        LabeledContent("Server Name") {
+            HStack {
+                TextField("Server Name", text: $alias, prompt: Text("A name of your own"))
+                    .labelsHidden()
+                    .multilineTextAlignment(.trailing)
+                    .onSubmit { alias = alias.trimmingCharacters(in: .whitespacesAndNewlines) }
+                if !alias.isEmpty {
+                    Button("Reset Server Name", systemImage: "xmark.circle.fill") { alias = "" }
+                        .labelStyle(.iconOnly).buttonStyle(.borderless).foregroundStyle(.secondary)
+                }
             }
         }
     }

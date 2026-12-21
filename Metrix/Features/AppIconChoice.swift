@@ -66,12 +66,15 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
         case .graphite: return gradient(p3(0.42, 0.44, 0.48), p3(0.12, 0.13, 0.15))
         case .midnight: return AnyShapeStyle(p3(0.04, 0.04, 0.06))
         case .paper: return AnyShapeStyle(p3(0.97, 0.97, 0.96))
-        case .ink: return AnyShapeStyle(p3(0.30, 0.22, 0.80))
+        case .ink: return AnyShapeStyle(Self.inkColor)
         }
     }
 
+    /// Ink's violet: its background, and the glyph on paper.
+    private static let inkColor = Color(.displayP3, red: 0.30, green: 0.22, blue: 0.80)
+
     var glyphColor: Color {
-        self == .paper ? Color(.displayP3, red: 0.30, green: 0.22, blue: 0.80) : .white
+        self == .paper ? Self.inkColor : .white
     }
 
     /// The icon in use.
@@ -138,7 +141,7 @@ struct AppIconPreview: View {
             }
             .overlay {
                 RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
-                    .strokeBorder(.primary.opacity(0.12), lineWidth: 0.5)
+                    .strokeBorder(.primary.opacity(choice.isSimple ? 0.25 : 0.12), lineWidth: choice.isSimple ? 1 : 0.5)
             }
             .frame(width: size, height: size)
             .accessibilityHidden(true)
@@ -149,13 +152,18 @@ struct AppIconPreview: View {
 struct AppIconPicker: View {
     @State private var selection = AppIconChoice.current
     @State private var failure: String?
+    /// One change at a time: the system turns down a second while it is
+    /// still telling the user of the first.
+    @State private var applying = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             row(AppIconChoice.colorful)
             row(AppIconChoice.simple)
             if let failure {
-                Text(failure).font(.footnote).foregroundStyle(.red)
+                Label(failure, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
             }
         }
         .padding(.vertical, 6)
@@ -177,6 +185,16 @@ struct AppIconPicker: View {
                                         .strokeBorder(Color.accentColor, lineWidth: selection == choice ? 2.5 : 0)
                                 }
                                 .scaleEffect(selection == choice ? 1 : 0.94)
+                                // Not by color alone: a check marks the one in use.
+                                .overlay(alignment: .bottomTrailing) {
+                                    if selection == choice {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .symbolRenderingMode(.palette)
+                                            .foregroundStyle(.white, Color.accentColor)
+                                            .font(.body)
+                                            .offset(x: 4, y: 4)
+                                    }
+                                }
                             Text(choice.label)
                                 .font(.caption)
                                 .foregroundStyle(selection == choice ? .primary : .secondary)
@@ -184,6 +202,7 @@ struct AppIconPicker: View {
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .disabled(applying)
                     .accessibilityLabel(Text(choice.label))
                     .accessibilityAddTraits(selection == choice ? .isSelected : [])
                 }
@@ -192,17 +211,21 @@ struct AppIconPicker: View {
     }
 
     private func choose(_ choice: AppIconChoice) {
-        guard choice != selection else { return }
-        let previous = selection
+        guard choice != selection, !applying else { return }
+        applying = true
         withAnimation(.snappy) { selection = choice }
         failure = nil
         Task {
+            defer { applying = false }
             do {
                 try await choice.apply()
             } catch {
-                withAnimation(.snappy) { selection = previous }
-                failure = String(localized: "The icon could not be changed.")
+                let message = String(localized: "The icon could not be changed.")
+                failure = message
+                AccessibilityNotification.Announcement(message).post()
             }
+            // The icon showing, whichever way it went.
+            withAnimation(.snappy) { selection = AppIconChoice.current }
         }
     }
 }

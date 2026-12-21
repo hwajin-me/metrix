@@ -457,11 +457,8 @@ private struct KeywordTag: View {
 /// server-side settings above cannot be loaded.
 private struct NotificationPreviewSection: View {
     @AppStorage(NotificationPreview.key) private var preview = NotificationPreview.standard
-    #if os(iOS)
-    /// In the app group, where the notification service extension reads it.
-    @AppStorage(NotificationIcon.key, store: UserDefaults(suiteName: AppGroup.identifier))
+    @AppStorage(NotificationIcon.key, store: NotificationIcon.defaults)
     private var icon = NotificationIcon.standard
-    #endif
 
     var body: some View {
         #if os(iOS)
@@ -469,12 +466,7 @@ private struct NotificationPreviewSection: View {
         // section above, and the explanation below.
         Section {
             picker("Show")
-            Picker("Icon", selection: $icon) {
-                ForEach(NotificationIcon.allCases) { option in
-                    Text(option.title).tag(option)
-                }
-            }
-            .disabled(preview == .nothing)
+            iconPicker
         } header: {
             Text("Notification Content")
         } footer: {
@@ -484,12 +476,22 @@ private struct NotificationPreviewSection: View {
         #else
         Section {
             picker("Show in Notifications")
+            iconPicker
         } header: {
             Text("Notification Content")
             // swiftlint:disable:next line_length
-            Text("macOS keeps notifications in its own database, outside the encryption Metrix applies to your messages, until you clear them. No Name or Message also keeps your conversations out of the Share menu.")
+            Text("macOS keeps notifications in its own database, outside the encryption Metrix applies to your messages, until you clear them. No Name or Message also keeps your conversations out of the Share menu. Received Photo shows a sent photo with Name and Message only; other messages show the profile picture.")
         }
         #endif
+    }
+
+    private var iconPicker: some View {
+        Picker("Icon", selection: $icon) {
+            ForEach(NotificationIcon.allCases) { option in
+                Text(option.title).tag(option)
+            }
+        }
+        .disabled(preview == .nothing)
     }
 
     private func picker(_ title: LocalizedStringKey) -> some View {
@@ -541,5 +543,18 @@ private struct LocalReminderSection: View {
             .disabled(saving || hours + minutes == 0 || note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary) }
         }
+    }
+}
+
+extension NotificationIcon {
+    /// Where the setting is kept: on iOS in the app group, where the
+    /// notification service extension reads it; on the Mac, where the app
+    /// posts its own banners, in the app's own defaults.
+    static var defaults: UserDefaults? {
+        #if os(iOS)
+        UserDefaults(suiteName: AppGroup.identifier)
+        #else
+        UserDefaults.standard
+        #endif
     }
 }

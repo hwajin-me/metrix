@@ -1,0 +1,208 @@
+// Copyright 2026 Denis Florent Media Group SRL
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+import RelayInterface
+import RelayKit
+import SwiftUI
+
+/// Spaces shown together, such as the ones bridges make for SMS, RCS, MMS
+/// and LMS: their conversations in one list, and one person's conversations
+/// in them as one.
+///
+/// Chosen under All Messages in the Spaces menu. Each conversation keeps its
+/// own room; a reply goes to the one that heard from the person last.
+@Observable
+@MainActor
+final class CombinedSpaces {
+    static let shared = CombinedSpaces()
+    /// What the space selection holds while the combined spaces are shown.
+    static let selectionID = "metrix.combinedSpaces"
+
+    /// The signed-in account, whose choice this is.
+    var account: String? {
+        didSet { if account != oldValue { load() } }
+    }
+    private(set) var spaceIDs: Set<String> = []
+
+    var isConfigured: Bool { !spaceIDs.isEmpty }
+
+    private func key(_ account: String) -> String { "combinedSpaces." + account }
+
+    private func load() {
+        spaceIDs = Set(account.flatMap { UserDefaults.standard.stringArray(forKey: key($0)) } ?? [])
+    }
+
+    func set(_ ids: Set<String>) {
+        spaceIDs = ids
+        if let account { UserDefaults.standard.set(ids.sorted(), forKey: key(account)) }
+    }
+
+    func includes(_ room: RoomSummary) -> Bool {
+        !room.parentSpaceIds.isDisjoint(with: spaceIDs)
+    }
+
+    /// The name the selection shows: the spaces' own, when there are few.
+    func title(spaces: [RoomSummary]) -> String {
+        let names = spaces.filter { spaceIDs.contains($0.id) }.map(\.name)
+        guard !names.isEmpty, names.count <= 3 else { return String(localized: "Combined Messages") }
+        return names.formatted(.list(type: .and, width: .narrow))
+    }
+
+    /// The space a room is in, of the combined ones: what a message says it
+    /// came through.
+    func source(of room: RoomSummary, spaces: [RoomSummary]) -> RoomSummary? {
+        // The same one each time, for a room in more than one of them.
+        spaces.filter { spaceIDs.contains($0.id) && room.parentSpaceIds.contains($0.id) }.min { $0.id < $1.id }
+    }
+
+    // MARK: - People
+
+    /// Who a conversation is with, the same in each space: the linked
+    /// contact, or else the phone number its bridge names it by.
+    static func person(of room: RoomSummary, ownServer: String?) -> String? {
+        if let contact = ContactLinks.person(for: room, ownServer: ownServer) { return "contact:" + contact.id }
+        guard room.isOneToOne else { return nil }
+        let localpart = room.directUserId?.split(separator: ":").first.map(String.init)
+        if let number = bridgedNumber(localpart) ?? phoneNumber(in: room.name) { return "phone:" + number }
+        return nil
+    }
+
+    /// Bridges that name people by their phone number. Others, such as
+    /// Telegram's or Discord's, name them by numbers that are not phones.
+    nonisolated static let phoneBridges = ["sms", "mms", "lms", "rcs", "gmessages", "imessage", "whatsapp", "signal"]
+
+    /// The number in a phone bridge's name for a person, such as
+    /// "sms_821012345678" or "gmessages_+821012345678".
+    nonisolated static func bridgedNumber(_ localpart: String?) -> String? {
+        guard let localpart = localpart?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "@")),
+              let prefix = localpart.split(whereSeparator: { $0 == "_" || $0 == "-" || $0 == "." }).first,
+              phoneBridges.contains(String(prefix)) else { return nil }
+        let rest = localpart.dropFirst(prefix.count + 1)
+        return phoneNumber(in: String(rest))
+    }
+
+    /// The last ten digits of a phone number, which a country code or a
+    /// leading zero does not change: "+82 10-1234-5678" and "010-1234-5678"
+    /// are one number. Only what is written as a phone number, digits and
+    /// separators alone: with a "+" and country code, a trunk zero, or 11
+    /// digits or more.
+    nonisolated static func phoneNumber(in text: String?) -> String? {
+        guard let text = text?.trimmingCharacters(in: .whitespaces), text.first == "+" || text.first == "0"
+                || text.first == "(" || text.first?.isNumber == true else { return nil }
+        guard text.allSatisfy({ $0.isASCII && ($0.isNumber || " +-().".contains($0)) }) else { return nil }
+        let digits = text.filter(\.isNumber)
+        guard digits.count >= 9, digits.count <= 15 else { return nil }
+        // Without a country code, a number begins with a trunk zero.
+        guard text.contains("+") || digits.first == "0" || digits.count >= 11 else { return nil }
+        return String(digits.suffix(10))
+    }
+
+    /// One row per person: the conversation that heard from them last leads,
+    /// and the others are kept with it. `rooms` come newest first.
+    static func group(_ rooms: [RoomSummary], ownServer: String?) -> (shown: [RoomSummary], merged: [String: [RoomSummary]]) {
+        var lead: [String: String] = [:]
+        var merged: [String: [RoomSummary]] = [:]
+        var shown: [RoomSummary] = []
+        for room in rooms {
+            guard let person = person(of: room, ownServer: ownServer) else {
+                shown.append(room)
+                continue
+            }
+            if let first = lead[person] {
+                merged[first, default: []].append(room)
+            } else {
+                lead[person] = room.id
+                shown.append(room)
+            }
+        }
+        return (shown, merged)
+    }
+
+    /// One person's conversations to show for the selection: nil unless the
+    /// combined spaces are selected and `room` is among several, and not the
+    /// one the user chose to open on its own.
+    func shown(for selection: String?, room: RoomSummary?, separate: String?,
+               in service: any MatrixServiceProtocol) -> [RoomSummary]? {
+        guard selection == Self.selectionID, let room, !room.isInvited, separate != room.id else { return nil }
+        let together = conversations(with: room, in: service.rooms, ownServer: service.ownServer)
+        return together.count > 1 ? together : nil
+    }
+
+    /// Whether the combined selection is left with no space: back to all rooms then.
+    func isGone(for selection: String?, spaces: [RoomSummary]) -> Bool {
+        selection == Self.selectionID && spaceIDs.isDisjoint(with: spaces.map(\.id))
+    }
+
+    /// The conversations shown as one with `room`, newest first, itself
+    /// included; just itself when it has no others.
+    func conversations(with room: RoomSummary, in all: [RoomSummary], ownServer: String?) -> [RoomSummary] {
+        guard includes(room), let person = Self.person(of: room, ownServer: ownServer) else { return [room] }
+        var seen = Set<String>()
+        let together = all.filter {
+            $0.membership == .joined && !$0.isSpace && includes($0)
+                && Self.person(of: $0, ownServer: ownServer) == person && seen.insert($0.id).inserted
+        }
+        return together.count > 1
+            ? together.sorted { ($0.lastMessageTimestamp ?? .distantPast) > ($1.lastMessageTimestamp ?? .distantPast) }
+            : [room]
+    }
+}
+
+/// Picks the spaces to show together.
+struct CombinedSpacesEditor: View {
+    @Environment(\.matrixService) private var service
+    @Environment(\.dismiss) private var dismiss
+    @State private var chosen: Set<String> = CombinedSpaces.shared.spaceIDs
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    ForEach(service.spaces) { space in
+                        Toggle(isOn: Binding(
+                            get: { chosen.contains(space.id) },
+                            set: { if $0 { chosen.insert(space.id) } else { chosen.remove(space.id) } }
+                        )) {
+                            HStack(spacing: 10) {
+                                AvatarView(name: space.name, mxcURL: space.avatarURL, size: 28, colorID: space.id)
+                                Text(space.name)
+                            }
+                        }
+                    }
+                } header: {
+                    #if os(macOS)
+                    // A Mac sheet does not show its navigation title.
+                    Text("Combine Spaces").font(.headline)
+                    #endif
+                } footer: {
+                    Text("Conversations in these spaces show in one list, and one person's conversations in them, such as SMS, RCS, MMS and LMS, show as one. A reply goes to the conversation that heard from them last.")
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Combine Spaces")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        CombinedSpaces.shared.set(chosen)
+                        dismiss()
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 360, minHeight: 360)
+        #endif
+    }
+}

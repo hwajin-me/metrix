@@ -212,6 +212,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Models/NotificationPreview.swift,
+				Utilities/BannerSupport.swift,
 			);
 			target = 3C105A0000030000001F0EA1 /* MetrixNotifications */;
 		};

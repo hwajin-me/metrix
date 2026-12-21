@@ -50,6 +50,8 @@ struct RoomListView: View {
     @State private var feed = RoomFeed<RoomListQuery, RoomListSnapshot>(isSame: RoomListSnapshot.sameOrder)
     @State private var inviteToDecline: RoomSummary?
     @State private var showDeclineConfirmation = false
+    /// A conversation the user is about to report as spam.
+    @State private var spamRoom: RoomSummary?
     var body: some View {
         let query = roomListQuery
         let isLarge = matrixService.rooms.count > RoomFeedPace.largeList
@@ -154,6 +156,16 @@ struct RoomListView: View {
         } message: { room in
             Text("Are you sure you want to leave \"\(room.name)\"? You'll need to be re-invited or rejoin manually.")
         }
+        .alert(
+            "Report Spam and Block",
+            isPresented: Binding(get: { spamRoom != nil }, set: { if !$0 { spamRoom = nil } }),
+            presenting: spamRoom
+        ) { room in
+            Button("Cancel", role: .cancel) {}
+            Button("Report and Block", role: .destructive) { reportSpam(room) }
+        } message: { room in
+            Text(SpamReport.explanation(for: room))
+        }
         .alert("Decline Invitation", isPresented: $showDeclineConfirmation, presenting: inviteToDecline) { invite in
             Button("Cancel", role: .cancel) {}
             Button("Decline", role: .destructive, action: { declineInvite(invite) })
@@ -182,6 +194,12 @@ struct RoomListView: View {
                         onDecline: { confirmDecline(invite) }
                     )
                     .tag(invite.id)
+                    .contextMenu {
+                        Button("Decline", systemImage: "xmark") { confirmDecline(invite) }
+                        Button("Report Spam and Block", systemImage: "hand.raised", role: .destructive) {
+                            spamRoom = invite
+                        }
+                    }
                     .swipeActions(edge: .trailing) {
                         Button("Decline", systemImage: "xmark", role: .destructive) {
                             confirmDecline(invite)
@@ -454,6 +472,7 @@ extension RoomListView {
             )
             roomFlagMenuItems(room)
             Divider()
+            Button("Report Spam and Block", systemImage: "hand.raised", role: .destructive) { spamRoom = room }
             Button("Leave", systemImage: "door.right.hand.open", role: .destructive, action: { confirmLeave(room) })
         }
         .phoneRowInsets()
@@ -461,6 +480,45 @@ extension RoomListView {
         #if os(iOS)
         .swipeActions(edge: .leading) { Deferred { leadingSwipeButtons(room) } }
         #endif
+    }
+
+    /// Reports the conversation to the server's admins as spam, blocks the
+    /// person behind it, and leaves it, or declines it if it is an invite.
+    /// Each step is tried even when one before it fails: leaving matters most.
+    private func reportSpam(_ shown: RoomSummary) {
+        // As it is now: who sent an invite may have become known since the
+        // alert was shown.
+        let room = matrixService.rooms.first { $0.id == shown.id } ?? shown
+        let wasSelected = selectedRoomId == room.id
+        if wasSelected { selectedRoomId = nil }
+        let person = SpamReport.person(in: room)
+        Task {
+            var reported = true
+            do {
+                try await matrixService.reportRoom(roomId: room.id, reason: SpamReport.reason)
+            } catch {
+                reported = false
+            }
+            if let person { try? await matrixService.ignoreUser(userId: person) }
+            var left = true
+            do {
+                if room.isInvited {
+                    try await matrixService.declineInvite(roomId: room.id)
+                } else {
+                    try await matrixService.leaveRoom(id: room.id)
+                }
+            } catch {
+                left = false
+                // As declining an invite reports it elsewhere in the list.
+                errorReporter.report(.roomLeaveFailed(error.readableDescription))
+                if wasSelected, selectedRoomId == nil { selectedRoomId = room.id }
+            }
+            if !reported {
+                errorReporter.report(.reportFailed(left
+                    ? String(localized: "The server did not take the report. You still left the conversation.")
+                    : String(localized: "The server did not take the report.")))
+            }
+        }
     }
 
     private func confirmLeave(_ room: RoomSummary) {
@@ -689,7 +747,8 @@ extension RoomListView {
     private var roomListQuery: RoomListQuery {
         RoomListQuery(hidden: HiddenRooms.shared.ids(account: matrixService.userId()), showsHidden: showsHiddenRooms,
                       space: selectedSpaceId, unreadOnly: unreadOnly, type: typeFilter, archived: showArchivedRooms,
-                      order: sortOrder, direction: sortDirection, ownServer: matrixService.ownServer)
+                      order: sortOrder, direction: sortDirection, ownServer: matrixService.ownServer,
+                      combined: CombinedSpaces.shared.spaceIDs)
     }
 }
 
@@ -704,12 +763,19 @@ struct RoomListQuery: Equatable {
     var order: RoomSortOrder
     var direction: RoomSortDirection
     var ownServer: String?
+    /// The spaces shown together, when ``space`` is their selection.
+    var combined: Set<String> = []
 
     func snapshot(of service: any MatrixServiceProtocol) -> RoomListSnapshot {
-        let sections = RoomListSections(service.rooms, hidden: hidden, showsHidden: showsHidden, space: space,
+        let isCombined = space == CombinedSpaces.selectionID
+        let sections = RoomListSections(service.rooms, hidden: hidden, showsHidden: showsHidden,
+                                        space: isCombined ? nil : space, within: isCombined ? combined : nil,
                                         unreadOnly: unreadOnly, type: type, archived: archived,
                                         order: order, direction: direction)
-        let (unpinned, folded) = ContactGrouping.group(sections.regular, ownServer: ownServer)
+        // Combined, one person's conversations are one row: the others open with it.
+        let (unpinned, folded) = isCombined
+            ? (CombinedSpaces.group(sections.regular, ownServer: ownServer).shown, [:])
+            : ContactGrouping.group(sections.regular, ownServer: ownServer)
         return RoomListSnapshot(sections: sections, unpinned: unpinned, folded: folded)
     }
 }
@@ -841,7 +907,7 @@ struct RoomListSections {
     private(set) var pinned: [RoomSummary] = []
     private(set) var regular: [RoomSummary] = []
 
-    init(_ rooms: [RoomSummary], hidden: Set<String>, showsHidden: Bool, space: String?, unreadOnly: Bool,
+    init(_ rooms: [RoomSummary], hidden: Set<String>, showsHidden: Bool, space: String?, within: Set<String>? = nil, unreadOnly: Bool,
          type: RoomTypeFilter, archived: Bool, order: RoomSortOrder, direction: RoomSortDirection) {
         var joined: [RoomSummary] = []
         joined.reserveCapacity(rooms.count)
@@ -856,6 +922,7 @@ struct RoomListSections {
             guard !room.isSpace else { continue }
             if (showsHidden || !hidden.isEmpty), hidden.contains(room.id) != showsHidden { continue }
             if let space, !room.parentSpaceIds.contains(space) { continue }
+            if let within, room.parentSpaceIds.isDisjoint(with: within) { continue }
             if unreadOnly && !Self.unread(room) { continue }
             if type != .all, room.isDirect != (type == .directMessages) { continue }
             if !archived && room.successorRoomId != nil { continue }
@@ -973,3 +1040,28 @@ enum RoomListOrdering {
     .frame(width: 300, height: 400)
 }
 
+/// What reporting a conversation as spam does, and to whom.
+enum SpamReport {
+    /// For the server's admins, in the words they read: not localized.
+    static let reason = "Spam"
+
+    /// The person to block: the one who sent the invite, or the other person
+    /// in a conversation of two. In a group, nobody: one member's spam is
+    /// reported in the message's own menu.
+    static func person(in room: RoomSummary) -> String? {
+        room.isInvited ? room.inviterUserId : (room.isOneToOne ? room.directUserId : nil)
+    }
+
+    static func explanation(for room: RoomSummary) -> String {
+        let leaving = room.isInvited
+            ? String(localized: "the invitation is declined")
+            : String(localized: "you leave the conversation")
+        guard let person = person(in: room) else {
+            return String(localized: "\(room.name) is reported to your server's admins as spam, and \(leaving).")
+        }
+        // By name where it is known; the ID tells two of one name apart.
+        let name = room.isInvited ? room.inviterName : room.name
+        let who = name.map { $0 == person ? person : "\($0) (\(person))" } ?? person
+        return String(localized: "\(room.name) is reported to your server's admins as spam, \(who) is blocked so you no longer see their messages or invites, and \(leaving).")
+    }
+}

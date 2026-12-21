@@ -12,6 +12,12 @@ struct RoomActionsPreviewCard: View {
 
     private var unread: UInt { max(room.notificationCount, room.isMarkedUnread ? 1 : 0) }
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    /// At the largest text sizes a name gets room to wrap rather than end
+    /// after a few letters.
+    private var lines: Int { dynamicTypeSize.isAccessibilitySize ? 3 : 1 }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
@@ -20,7 +26,7 @@ struct RoomActionsPreviewCard: View {
                     HStack(spacing: 6) {
                         Text(room.name)
                             .font(.headline)
-                            .lineLimit(1)
+                            .lineLimit(lines)
                         if room.isMuted {
                             Image(systemName: "bell.slash.fill")
                                 .font(.caption)
@@ -35,7 +41,7 @@ struct RoomActionsPreviewCard: View {
                     Text(subtitle)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .lineLimit(lines)
                 }
                 Spacer(minLength: 0)
                 if unread > 0 {

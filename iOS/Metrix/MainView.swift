@@ -53,6 +53,20 @@ struct MainView: View {
     @State private var spaceSettingsItem: SpaceSettingsItem?
     @State private var spaceInviteItem: SpaceInviteItem?
 
+    /// Back to all rooms once none of the combined spaces is left.
+    private func leaveCombinedIfGone() {
+        if CombinedSpaces.shared.isGone(for: selectedSpaceId, spaces: matrixService.spaces) { selectedSpaceId = nil }
+    }
+
+    /// A conversation of combined ones, opened on its own.
+    @State private var separateRoomId: String?
+
+    /// One person's conversations in the combined spaces, when the selected
+    /// one is among several.
+    private var combinedConversations: [RoomSummary]? {
+        CombinedSpaces.shared.shown(for: selectedSpaceId, room: currentRoom, separate: separateRoomId, in: matrixService)
+    }
+
     private var currentRoom: RoomSummary? {
         guard let selectedRoomId else { return nil }
         return matrixService.rooms.first { $0.id == selectedRoomId }
@@ -95,6 +109,8 @@ struct MainView: View {
         .onChange(of: searchJump?.id) {
             if searchJump != nil { compactColumn = .detail }
         }
+        .onChange(of: CombinedSpaces.shared.spaceIDs) { leaveCombinedIfGone() }
+        .onChange(of: matrixService.spaces.map(\.id)) { leaveCombinedIfGone() }
         .onChange(of: selectedRoomId, initial: true) { _, roomId in
             if searchJump?.roomID != roomId { searchJump = nil }
             conversationFocus.roomId = roomId
@@ -192,6 +208,9 @@ struct MainView: View {
         if let selectedSpaceId, let space = matrixService.spaces.first(where: { $0.id == selectedSpaceId }) {
             return space.name
         }
+        if selectedSpaceId == CombinedSpaces.selectionID {
+            return CombinedSpaces.shared.title(spaces: matrixService.spaces)
+        }
         return "Messages"
     }
 
@@ -231,7 +250,14 @@ struct MainView: View {
 
     @ViewBuilder
     private var conversation: some View {
-        if let selectedRoomId, let summary = currentRoom, !summary.isInvited,
+        if let together = combinedConversations {
+            CombinedConversationView(rooms: together) { roomId in
+                separateRoomId = roomId
+                selectedRoomId = roomId
+            }
+            // Another person's is another view: no draft carries over.
+            .id(Set(together.map(\.id)))
+        } else if let selectedRoomId, let summary = currentRoom, !summary.isInvited,
            let viewModel = matrixService.makeTimelineViewModel(roomId: selectedRoomId) {
             TimelineView(
                 roomId: selectedRoomId,
@@ -500,6 +526,7 @@ private struct SpacePickerSheet: View {
     let perform: (SpaceSheetAction) -> Void
     @State private var name = ""
     @State private var avatar: String?
+    @State private var combining = false
 
     var body: some View {
         NavigationStack {
@@ -520,6 +547,14 @@ private struct SpacePickerSheet: View {
                 }
                 Section {
                     choice(nil)
+                    // Spaces shown together, such as the ones for SMS and RCS.
+                    if CombinedSpaces.shared.isConfigured { combinedChoice }
+                    Button(
+                        CombinedSpaces.shared.isConfigured ? "Edit Combined Spaces…" : "Combine Spaces…",
+                        systemImage: "square.stack.3d.down.right"
+                    ) { combining = true }
+                        .frame(minHeight: 36)
+                        .disabled(service.spaces.isEmpty)
                     ForEach(service.spaces) { space in choice(space) }
                     Button("New Space…", systemImage: "plus") { perform(.create) }
                         .frame(minHeight: 36)
@@ -536,6 +571,7 @@ private struct SpacePickerSheet: View {
             }
             .navigationTitle("Spaces")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $combining) { CombinedSpacesEditor() }
             .listSectionSpacing(.compact)
             .contentMargins(.top, 8, for: .scrollContent)
             .safeAreaBar(edge: .bottom, spacing: 0) {
@@ -560,6 +596,27 @@ private struct SpacePickerSheet: View {
             guard !Task.isCancelled, user == service.userId() else { return }
             avatar = photo
         }
+    }
+
+    private var combinedChoice: some View {
+        let active = selected == CombinedSpaces.selectionID
+        return Button {
+            selected = CombinedSpaces.selectionID
+            dismiss()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "square.stack.3d.down.right.fill").foregroundStyle(.tint)
+                    .frame(width: 34, height: 34)
+                Text(CombinedSpaces.shared.title(spaces: service.spaces))
+                    .fontWeight(active ? .semibold : .regular).lineLimit(2)
+                Spacer(minLength: 0)
+                if active { Image(systemName: "checkmark").font(.headline).foregroundStyle(.tint) }
+            }
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("spaces.combined")
     }
 
     private func choice(_ space: RoomSummary?) -> some View {
@@ -590,23 +647,27 @@ private struct SpacePickerSheet: View {
 /// A grabber above the bottom bar: swiped up, or tapped, it opens the Spaces.
 private struct SpacesSwipeZone: View {
     let open: () -> Void
-    @State private var pull: CGFloat = 0
+    /// Back at rest by itself when the system takes the drag away, as for a
+    /// call or the swipe home.
+    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.3, dampingFraction: 0.7)))
+    private var pull: CGFloat = 0
 
     var body: some View {
         Capsule()
-            .fill(.secondary.opacity(0.5))
+            .fill(.secondary.opacity(0.7))
             .frame(width: 36, height: 5)
             .offset(y: pull)
-            .frame(maxWidth: 120, minHeight: 22)
+            // Wide and tall enough to find with a thumb, yet not the whole
+            // bar, so a row scrolling past beside it is not taken for it.
+            .frame(width: 180, height: 44)
             .contentShape(.rect)
             .simultaneousGesture(
-                DragGesture(minimumDistance: 8)
-                    .onChanged { value in
+                DragGesture(minimumDistance: 12)
+                    .updating($pull) { value, pull, _ in
                         pull = max(-14, min(0, value.translation.height / 3))
                     }
                     .onEnded { value in
                         let swipedUp = value.translation.height < -24 || value.predictedEndTranslation.height < -80
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { pull = 0 }
                         if swipedUp { open() }
                     }
             )

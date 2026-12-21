@@ -38,8 +38,6 @@ struct NotificationMessage: Sendable {
     /// The image a photo message carries: its thumbnail where it has one.
     private var photoSource: MediaSource?
     private var photoSize: UInt64?
-    /// The photo's type, as the sender gave it.
-    var photoType: String?
     private var senderAvatarUrl: String?
     private var roomAvatarUrl: String?
 
@@ -116,7 +114,11 @@ struct NotificationMessage: Sendable {
     /// Nothing here may create or change what the app owns: the store key is
     /// only read, never minted, and a session the server refreshes is saved
     /// back where the app looks for it.
-    static func fetch(roomId: String, eventId: String) async -> Fetched {
+    /// `textReady` has the message as soon as its words are known, before
+    /// its pictures: the banner says them even if time runs out meanwhile.
+    static func fetch(
+        roomId: String, eventId: String, textReady: @Sendable (NotificationMessage) -> Void = { _ in }
+    ) async -> Fetched {
         // Both are out of reach while the device is locked.
         guard case .found(let sessionData) = KeychainService.lookUpSession(),
               let stored = try? JSONDecoder().decode(StoredSession.self, from: sessionData),
@@ -160,6 +162,7 @@ struct NotificationMessage: Sendable {
                     message.author = name
                 }
             }
+            textReady(message)
             if preview != .nothing {
                 // As with the name, the room's member list or the sender's
                 // profile has the picture when the notification lacks it.
@@ -170,32 +173,24 @@ struct NotificationMessage: Sendable {
                         message.senderAvatarUrl = try? await client.getProfile(userId: message.senderId).avatarUrl
                     }
                 }
-                switch NotificationIcon.chosen {
-                case .appIcon:
-                    // The plain banner, with Metrix's icon.
-                    break
-                case .space:
-                    // The Space's picture in place of the sender's and the
-                    // room's, where the room is in one that has a picture.
-                    if let spaceImage = await thumbnail(Self.spacePicture(of: roomId), client: client) {
-                        message.senderImage = spaceImage
-                        message.roomImage = spaceImage
-                    } else {
-                        message.senderImage = await thumbnail(message.senderAvatarUrl, client: client)
-                        message.roomImage = await thumbnail(message.roomAvatarUrl, client: client)
+                // The pictures together, and not for long: the banner has its
+                // words already and must not wait on them.
+                let icon = NotificationIcon.chosen
+                if icon != .appIcon {
+                    let space = icon == .space ? Self.spacePicture(of: roomId) : nil
+                    let sender = message.senderAvatarUrl
+                    let room = message.roomAvatarUrl
+                    let found = await BannerSupport.withinDeadline(.seconds(4)) {
+                        await Self.pictures(space: space, sender: sender, room: room, client: client)
                     }
-                case .profile, .photo:
-                    message.senderImage = await thumbnail(message.senderAvatarUrl, client: client)
-                    message.roomImage = await thumbnail(message.roomAvatarUrl, client: client)
+                    message.senderImage = found?.sender
+                    message.roomImage = found?.room
                 }
                 // A photo shows only what the message itself would: with the
                 // message in the banner.
-                // Only one known to be small: the extension has little memory
-                // and little time, and the message itself must not wait.
-                if NotificationIcon.chosen == .photo, preview == .nameAndMessage, let source = message.photoSource,
-                   let size = message.photoSize, size <= Self.largestPhoto {
-                    message.photo = await Self.withinDeadline(.seconds(5)) {
-                        try? await client.getMediaContent(mediaSource: source)
+                if icon == .photo, preview == .nameAndMessage, let source = message.photoSource {
+                    message.photo = await BannerSupport.withinDeadline(.seconds(5)) { [size = message.photoSize] in
+                        await Self.photo(source, size: size, client: client)
                     }
                 }
             }
@@ -207,22 +202,43 @@ struct NotificationMessage: Sendable {
         }
     }
 
-    /// A picture small enough for a banner, or nil when there is none or it
-    /// cannot be had.
     /// Big enough for a clear banner, small enough for the extension's memory.
     private static let largestPhoto: UInt64 = 1_500_000
 
-    /// The work's result, or nil once the deadline has passed.
-    private static func withinDeadline<Value: Sendable>(
-        _ deadline: Duration, _ work: @escaping @Sendable () async -> Value?
-    ) async -> Value? {
-        await withTaskGroup(of: Value?.self) { group in
-            group.addTask { await work() }
-            group.addTask { try? await Task.sleep(for: deadline); return nil }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
+    struct Pictures: Sendable {
+        var sender: Data?
+        var room: Data?
+    }
+
+    /// The sender's and the room's pictures, fetched together; the Space's
+    /// in place of both, where the room is in one that has a picture.
+    private static func pictures(space: String?, sender: String?, room: String?, client: Client) async -> Pictures {
+        async let spaceImage = thumbnail(space, client: client)
+        async let senderImage = thumbnail(sender, client: client)
+        async let roomImage = thumbnail(room, client: client)
+        if let image = await spaceImage { return Pictures(sender: image, room: image) }
+        return Pictures(sender: await senderImage, room: await roomImage)
+    }
+
+    /// Whether the server cannot see into it: an encrypted file has an "iv".
+    private static func isEncrypted(_ source: MediaSource) -> Bool {
+        BannerSupport.isEncrypted(sourceJSON: source.toJson())
+    }
+
+    /// A photo the extension can hold. One the server can make small is
+    /// fetched small, whatever the sender says of its size. An encrypted one
+    /// the server cannot see into: only one the sender says is small, and
+    /// kept only if it is.
+    private static func photo(_ source: MediaSource, size: UInt64?, client: Client) async -> Data? {
+        let data: Data?
+        if isEncrypted(source) {
+            guard let size, size <= largestPhoto else { return nil }
+            data = try? await client.getMediaContent(mediaSource: source)
+        } else {
+            data = try? await client.getMediaThumbnail(mediaSource: source, width: 800, height: 800)
         }
+        guard let data, data.count <= Int(largestPhoto) else { return nil }
+        return data
     }
 
     /// The picture of the Space the room is in, as the app last wrote it.
@@ -234,8 +250,13 @@ struct NotificationMessage: Sendable {
 
     private static func thumbnail(_ mxcURL: String?, client: Client) async -> Data? {
         guard let mxcURL, let source = try? MediaSource.fromUrl(url: mxcURL) else { return nil }
-        return try? await client.getMediaThumbnail(mediaSource: source, width: 160, height: 160)
+        guard let data = try? await client.getMediaThumbnail(mediaSource: source, width: 160, height: 160),
+              data.count <= largestAvatar else { return nil }
+        return data
     }
+
+    /// A server that cannot make a thumbnail may send the whole picture.
+    private static let largestAvatar = 1_000_000
 
     private init(_ item: NotificationItem) {
         roomName = item.roomInfo.displayName
@@ -257,11 +278,12 @@ struct NotificationMessage: Sendable {
                 if let thumbnail = image.info?.thumbnailSource {
                     photoSource = thumbnail
                     photoSize = image.info?.thumbnailInfo?.size
-                } else {
+                } else if !Self.isEncrypted(image.source) {
+                    // The server makes it small. An encrypted photo with no
+                    // thumbnail would have to be fetched whole: not here.
                     photoSource = image.source
                     photoSize = image.info?.size
                 }
-                photoType = image.info?.thumbnailSource != nil ? image.info?.thumbnailInfo?.mimetype : image.info?.mimetype
             }
             if case .messageLike(.rtcNotification(let type, let expirationTs, let intent)) = content {
                 call = Call(

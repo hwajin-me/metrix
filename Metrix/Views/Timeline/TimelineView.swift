@@ -110,6 +110,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         nonmutating set { timelineActionsRef.highlight.eventID = newValue }
     }
     @State private var memberRefreshTask: Task<Void, Never>?
+    /// A jump to a replied-to message that had to be loaded first.
+    @State private var replyJump: Task<Void, Never>?
     @State private var rowCache = TimelineRowCache()
     @State private var isTimelineDropTargeted = false
     @State private var timelineActionsRef: TimelineActions
@@ -229,13 +231,14 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     var body: some View {
         timelineHandlers
             .onChange(of: canAnnounceTyping) { configureTyping() }
-        .task(id: highlightedMessageId) {
+        .task(id: timelineActionsRef.highlight.arrivals) {
             guard let target = highlightedMessageId else { return }
             do { try await Task.sleep(for: .seconds(2.2)) } catch { return }
             if highlightedMessageId == target { highlightedMessageId = nil }
         }
         .task(id: timelineReady ? searchJump?.id : nil) {
             guard timelineReady, let jump = searchJump, jump.roomID == roomId else { return }
+            replyJump?.cancel()
             pendingScrollToBottom = false
             if !viewModel.messages.contains(where: { $0.eventID == jump.eventID }) {
                 await viewModel.focusOnEvent(eventId: jump.eventID)
@@ -255,13 +258,18 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
             if let message = viewModel.messages.first(where: { $0.eventID == eventId }) {
                 // Message is already loaded — scroll to it and highlight
+                replyJump?.cancel()
                 scrollToRow(id: message.id)
                 highlightedMessageId = eventId
             } else {
-                // Message is not in the loaded timeline — load an event-focused timeline
-                Task {
+                // Message is not in the loaded timeline — load an event-focused timeline.
+                // One at a time, and none once the room is left.
+                replyJump?.cancel()
+                replyJump = Task {
                     await viewModel.focusOnEvent(eventId: eventId)
-                    await scrollToEventWhenAvailable(eventId)
+                    guard !Task.isCancelled else { return }
+                    let found = await scrollToEventWhenAvailable(eventId)
+                    if !Task.isCancelled, !found { missingResult = true }
                 }
             }
         }
@@ -529,6 +537,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
         }
         .onDisappear {
+            replyJump?.cancel()
             // Save the scroll anchor before the view is destroyed so
             // returning to this room can restore the scroll position.
             if !timelineUseLazyVStack, let eventId = tableProxy.topVisibleEventId() {

@@ -34,7 +34,7 @@ struct SessionDelegateTests {
     @Test("A refresh from a live client is saved")
     func liveClientSaves() {
         let writes = OSAllocatedUnfairLock(initialState: 0)
-        let delegate = KeychainSessionDelegate(write: { _ in writes.withLock { $0 += 1 }; return true }, read: { nil })
+        let delegate = KeychainSessionDelegate(write: { _ in writes.withLock { $0 += 1 }; return true }, read: { .notFound })
 
         delegate.saveSessionInKeychain(session: session)
 
@@ -44,7 +44,7 @@ struct SessionDelegateTests {
     @Test("After invalidation, a stale client's refresh never reaches the Keychain")
     func invalidatedClientWritesNothing() {
         let writes = OSAllocatedUnfairLock(initialState: 0)
-        let delegate = KeychainSessionDelegate(write: { _ in writes.withLock { $0 += 1 }; return true }, read: { nil })
+        let delegate = KeychainSessionDelegate(write: { _ in writes.withLock { $0 += 1 }; return true }, read: { .notFound })
 
         delegate.invalidate()
         delegate.saveSessionInKeychain(session: session)
@@ -61,7 +61,7 @@ struct SessionDelegateTests {
         let delegate = KeychainSessionDelegate(write: { _ in
             state.withLock { if $0.invalidated { $0.lateWrites += 1 } }
             return true
-        }, read: { nil })
+        }, read: { .notFound })
         let session = self.session
 
         await withTaskGroup(of: Void.self) { group in
@@ -84,7 +84,7 @@ struct SessionDelegateTests {
         let delegate = KeychainSessionDelegate(write: { _ in
             writes.withLock { $0 += 1 }
             return accepts.withLock { $0 }
-        }, read: { nil })
+        }, read: { .notFound })
 
         delegate.saveSessionInKeychain(session: session)
         // The SDK asks for the session it last saved, not the spent one.
@@ -94,5 +94,43 @@ struct SessionDelegateTests {
         delegate.saveUnsaved()
         delegate.saveUnsaved()
         #expect(writes.withLock { $0 } == 2)
+    }
+
+    @Test("Kept tokens survive while the Keychain cannot be read")
+    func unreadableKeychainKeepsTokens() throws {
+        let readable = OSAllocatedUnfairLock(initialState: false)
+        let writes = OSAllocatedUnfairLock(initialState: 0)
+        let delegate = KeychainSessionDelegate(write: { _ in
+            writes.withLock { $0 += 1 }
+            return readable.withLock { $0 }
+        }, read: {
+            readable.withLock { $0 } ? .found(Data("spent".utf8)) : .failed(-25308)
+        })
+
+        delegate.saveSessionInKeychain(session: session)
+        delegate.saveUnsaved()
+        // Unlocked: what it holds are the spent tokens, not newer ones.
+        readable.withLock { $0 = true }
+        delegate.saveUnsaved()
+        #expect(delegate.unsaved == nil)
+        #expect(writes.withLock { $0 } == 2)
+    }
+
+    @Test("Newer tokens another process wrote win over kept ones")
+    func newerTokensElsewhereWin() throws {
+        let held = OSAllocatedUnfairLock(initialState: Data("old".utf8))
+        let delegate = KeychainSessionDelegate(write: { _ in false }, read: { .found(held.withLock { $0 }) })
+
+        delegate.saveSessionInKeychain(session: session)
+        held.withLock { $0 = Data("newer".utf8) }
+        #expect(delegate.newestUnsaved() == nil)
+    }
+
+    @Test("Another account's kept tokens are never handed out")
+    func otherAccountsTokensDropped() {
+        let delegate = KeychainSessionDelegate(write: { _ in false }, read: { .notFound })
+        delegate.saveSessionInKeychain(session: session)
+        #expect(throws: (any Error).self) { try delegate.retrieveSessionFromKeychain(userId: "@other:example.org") }
+        #expect(delegate.unsaved == nil)
     }
 }

@@ -172,7 +172,10 @@ nonisolated struct RoomSearchQuery: Equatable, Sendable {
     }
 
     @MainActor private static func includes(_ room: RoomSummary, space: String?) -> Bool {
-        room.membership == .joined && !room.isSpace && (space.map { room.parentSpaceIds.contains($0) } ?? true)
+        guard room.membership == .joined, !room.isSpace else { return false }
+        guard let space else { return true }
+        if space == CombinedSpaces.selectionID { return CombinedSpaces.shared.includes(room) }
+        return room.parentSpaceIds.contains(space)
     }
 
     // Message-only search skips the room index. Resolve just the result page

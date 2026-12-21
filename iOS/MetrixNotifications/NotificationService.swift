@@ -69,7 +69,15 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         }
 
         let task = Task {
-            switch await NotificationMessage.fetch(roomId: roomId, eventId: eventId) {
+            // The words go into the banner as soon as they are known: if time
+            // runs out while its pictures load, it still says them.
+            let fetched = await NotificationMessage.fetch(roomId: roomId, eventId: eventId) { [weak self] message in
+                guard NotificationMessage.preview != .nothing || message.call != nil else { return }
+                self?.pending.withLock { pending in
+                    if let content = pending?.content { message.apply(to: content) }
+                }
+            }
+            switch fetched {
             case .filteredOut:
                 // Nothing to tell. Without Apple's filtering entitlement the system
                 // may still show something, so it arrives quietly: passive, silent,
@@ -99,6 +107,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 }
                 if reveals, let content {
                     let styled = await message.communicating(content, roomId: roomId) ?? content
+                    // Nothing more to write once the banner has gone out.
+                    guard pending.withLock({ $0 != nil }) else { return }
                     finish(with: message.attachingPhoto(to: styled))
                     return
                 }

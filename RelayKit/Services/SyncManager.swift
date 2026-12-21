@@ -176,12 +176,14 @@ final class SyncManager {
     /// of reach, or the session turned away. Its room list reads what is
     /// kept on disk, so the rooms and their messages stay in view.
     private var standbyService: SyncService?
+    /// The client it reads for: another's kept rooms are never shown.
+    private weak var standbyClient: AnyObject?
 
     /// The service whose room list to show: the running one, or else one
     /// that only reads what is kept on disk.
     func roomListSource(client: any ClientProxyProtocol) async -> SyncService? {
         if let syncService { return syncService }
-        if let standbyService { return standbyService }
+        if let standbyService, standbyClient === client { return standbyService }
         let session = stops
         guard let service = try? await client.syncService()
             .withRoomListTimelineLimit(limit: Self.messagesPerRoom)
@@ -189,7 +191,10 @@ final class SyncManager {
             .finish(),
             session == stops else { return nil }
         if let syncService { return syncService }
+        // Built meanwhile by another caller for the same client: that one.
+        if let standbyService, standbyClient === client { return standbyService }
         standbyService = service
+        standbyClient = client
         return service
     }
 
@@ -272,7 +277,10 @@ final class SyncManager {
     // outage.
     private var reconnectAttempt: Int = 0
     private let baseSlotSeconds: Double = 1
-    private let maxBackoffExponent: Int = 6
+    // Up to 8 s: a dropped long poll with the network up is the usual cause,
+    // and messages wait for as long as sync does.
+    nonisolated static let maxBackoffExponent = 3
+    private var maxBackoffExponent: Int { Self.maxBackoffExponent }
 
     // MARK: - Initialization
 
@@ -375,6 +383,7 @@ final class SyncManager {
         }
         syncService = nil
         standbyService = nil
+        standbyClient = nil
         client = nil
         reconnectAttempt = 0
         onSyncServiceRestarted = nil
@@ -879,6 +888,7 @@ final class SyncManager {
         }
         syncService = service
         standbyService = nil
+        standbyClient = nil
     }
 
     /// Subscribes to the SDK sync service's state changes.
@@ -980,7 +990,7 @@ final class SyncManager {
     }
 
     nonisolated static func retrySlots(attempt: Int, pending: Bool) -> ClosedRange<Int> {
-        let cap = max(pending ? 2 : 1, reconnectWindow(attempt: attempt, maxExponent: 6))
+        let cap = max(pending ? 2 : 1, reconnectWindow(attempt: attempt, maxExponent: maxBackoffExponent))
         return max(pending ? 2 : 1, cap / 2)...cap
     }
 

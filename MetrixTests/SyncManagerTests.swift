@@ -123,7 +123,8 @@ extension SyncManagerTests {
             #expect(slots.lowerBound >= 1 && slots.upperBound <= 64)
             #expect(SyncManager.retrySlots(attempt: attempt, pending: true).lowerBound >= 2)
         }
-        #expect(SyncManager.retrySlots(attempt: 30, pending: true) == 32...64)
+        // Capped at 8 s: messages wait for as long as sync does.
+        #expect(SyncManager.retrySlots(attempt: 30, pending: true) == 4...8)
     }
 
     @Test func transientConnectivity() {

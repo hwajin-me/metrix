@@ -34,6 +34,9 @@ struct MetrixApp: App {
     /// Which window does the app-wide work: the pusher, unlocking, taking shares.
     @State private var windowOwnership = WindowOwnership()
     @AppStorage(AppLock.key) private var requireAuthentication = false
+    /// The notification icon, as the extension reads it.
+    @AppStorage(NotificationIcon.key, store: UserDefaults(suiteName: AppGroup.identifier))
+    private var notificationIcon = ""
     private let push = PushRegistration.shared
     /// the push gateway chosen in the Notifications settings.
     @AppStorage(PushServer.storageKey) private var pushServer = ""
@@ -168,6 +171,10 @@ struct MetrixApp: App {
                 // At launch, once for all windows: the lock asks only when it
                 // starts locked, and not again after a cancelled prompt.
                 .task { await appLock.returnedToForeground() }
+                // Choosing the Space's picture has the next banner show it.
+                .onChange(of: notificationIcon) {
+                    if isPrimary { writeSpacePictures() }
+                }
                 .onChange(of: scenePhase) { _, phase in
                     // The app's phase, seen by every window. Each takes shares
                     // and locks: taking a share empties it, and locking twice

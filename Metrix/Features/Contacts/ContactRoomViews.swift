@@ -39,14 +39,44 @@ enum ContactLinks {
 
     private static func key(_ base: String) -> String? { account.map { base + "." + $0 } }
 
+    /// What is stored, read once rather than for each room of each list:
+    /// read again when the account changes, when this writes it, and when
+    /// settings come from another device (``reload()``).
+    private struct Stored {
+        let account: String?
+        let links: [String: String]
+        let declined: Set<String>
+    }
+    private static var cache: Stored?
+
+    /// Reads what is stored again, as after settings came from iCloud.
+    static func reload() { cache = nil }
+
+    private static var stored: Stored {
+        if let cache, cache.account == account { return cache }
+        let fresh = Stored(
+            account: account,
+            links: key(linksKey).flatMap { UserDefaults.standard.dictionary(forKey: $0) as? [String: String] } ?? [:],
+            declined: Set(key(declinedKey).flatMap { UserDefaults.standard.stringArray(forKey: $0) } ?? [])
+        )
+        cache = fresh
+        return fresh
+    }
+
     private static var links: [String: String] {
-        get { key(linksKey).flatMap { UserDefaults.standard.dictionary(forKey: $0) as? [String: String] } ?? [:] }
-        set { if let key = key(linksKey) { UserDefaults.standard.set(newValue, forKey: key) } }
+        get { stored.links }
+        set {
+            if let key = key(linksKey) { UserDefaults.standard.set(newValue, forKey: key) }
+            cache = nil
+        }
     }
 
     private static var declined: Set<String> {
-        get { Set(key(declinedKey).flatMap { UserDefaults.standard.stringArray(forKey: $0) } ?? []) }
-        set { if let key = key(declinedKey) { UserDefaults.standard.set(newValue.sorted(), forKey: key) } }
+        get { stored.declined }
+        set {
+            if let key = key(declinedKey) { UserDefaults.standard.set(newValue.sorted(), forKey: key) }
+            cache = nil
+        }
     }
 
     /// Whether the user said that only bridges make accounts with numbers
@@ -66,6 +96,7 @@ enum ContactLinks {
     /// Forgets what an account linked, when it signs out for good.
     static func forget(account: String) {
         for base in [linksKey, declinedKey] { UserDefaults.standard.removeObject(forKey: base + "." + account) }
+        cache = nil
     }
 
     /// The contact a conversation shows.

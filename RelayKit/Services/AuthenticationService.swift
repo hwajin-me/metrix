@@ -308,7 +308,9 @@ final class AuthenticationService {
         sessionDelegate.saveUnsaved()
     }
 
-    func makeBuilder() throws -> ClientBuilderProxy {
+    /// - Parameter carryingUnsaved: false for a new sign-in, which must not
+    ///   take another session's tokens along.
+    func makeBuilder(carryingUnsaved: Bool = true) throws -> ClientBuilderProxy {
         guard let key = storeKey() else {
             activityLog?.log(
                 category: .auth, severity: .error, source: "AuthenticationService",
@@ -319,8 +321,8 @@ final class AuthenticationService {
 
         // Invalidate the previous delegate so any lingering SDK callbacks
         // from an old client are silently dropped.
-        sessionDelegate.saveUnsaved()
-        let unsaved = sessionDelegate.unsaved
+        if carryingUnsaved { sessionDelegate.saveUnsaved() }
+        let unsaved = carryingUnsaved ? sessionDelegate.unsaved : nil
         sessionDelegate.invalidate()
         sessionDelegate = KeychainSessionDelegate(carrying: unsaved)
         sessionDelegate.activityLog = activityLog
@@ -378,8 +380,7 @@ final class AuthenticationService {
         let data: Data
         // Tokens this process was issued and the Keychain refused: the saved
         // ones were spent getting them.
-        sessionDelegate.saveUnsaved()
-        switch sessionDelegate.unsaved.map({ KeychainService.Lookup.found($0.data) }) ?? KeychainService.lookUpSession() {
+        switch sessionDelegate.newestUnsaved().map({ KeychainService.Lookup.found($0) }) ?? KeychainService.lookUpSession() {
         case .found(let saved):
             data = saved
         case .notFound:
@@ -420,6 +421,8 @@ final class AuthenticationService {
                 metadata: ["userId": stored.userId]
             )
             await Self.signOut(stored)
+            // Revoked: never to be written back.
+            sessionDelegate.invalidate()
             KeychainService.delete()
             KeychainService.deleteStoreKey()
             return .noSavedSession
@@ -464,7 +467,8 @@ final class AuthenticationService {
             // nothing to discover, so the client opens without a network,
             // and the rooms and messages kept on disk show while offline.
             // A session saved with only a server name is looked up as before.
-            let hasURL = URL(string: stored.homeserverUrl)?.scheme != nil
+            // "example.org:8448" parses with a scheme of "example.org".
+            let hasURL = ["https", "http"].contains(URL(string: stored.homeserverUrl)?.scheme?.lowercased() ?? "")
             let client = try await (hasURL
                 ? makeBuilder().homeserverUrl(stored.homeserverUrl).slidingSyncVersionBuilder(.native)
                 : makeBuilder().serverNameOrHomeserverUrl(stored.homeserverUrl))
@@ -538,7 +542,7 @@ final class AuthenticationService {
     func login(username: String, password: String, homeserver: String) async throws -> (ClientProxy, String) {
         Self.resetLocalSessionData()
 
-        let client = try await makeBuilder()
+        let client = try await makeBuilder(carryingUnsaved: false)
             .serverNameOrHomeserverUrl(homeserver)
             .buildClient()
         try Self.requireSecureHomeserver(client.homeserver())
@@ -586,7 +590,7 @@ final class AuthenticationService {
     ) async throws -> (ClientProxy, String) {
         Self.resetLocalSessionData()
 
-        let client = try await makeBuilder()
+        let client = try await makeBuilder(carryingUnsaved: false)
             .serverNameOrHomeserverUrl(homeserver)
             .buildClient()
         try Self.requireSecureHomeserver(client.homeserver())
@@ -670,7 +674,7 @@ final class AuthenticationService {
         openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
     ) async throws -> (ClientProxy, String) {
         Self.resetLocalSessionData()
-        let client = try await makeBuilder()
+        let client = try await makeBuilder(carryingUnsaved: false)
             .serverNameOrHomeserverUrl(homeserver)
             .buildClient()
         try Self.requireSecureHomeserver(client.homeserver())
@@ -765,7 +769,9 @@ final class AuthenticationService {
             oauthData: session.oauthData
         )
         if let encoded = try? JSONEncoder().encode(stored) {
-            KeychainService.save(encoded)
+            // Refused, the session would live only in memory and the next
+            // launch sign in again as a new device: kept, and written again.
+            if !KeychainService.save(encoded) { sessionDelegate.keep(encoded) }
             activityLog?.log(
                 category: .auth, severity: .debug, source: "AuthenticationService",
                 summary: "Session saved to keychain"
@@ -805,18 +811,45 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
         /// What the Keychain held when it refused them. Changed since, it was
         /// written by another process, such as the notification service
         /// extension, with newer tokens still: those are kept instead.
-        var refusedOver: Data?
+        var refusedOver: Held = .unknown
+    }
+
+    /// What the Keychain held, as far as it could be read.
+    enum Held: Sendable, Equatable {
+        /// It could not be read: nothing is known of what another process
+        /// wrote, and this process's tokens are the newest it knows.
+        case unknown
+        case known(Data?)
+
+        init(_ lookup: KeychainService.Lookup) {
+            switch lookup {
+            case .found(let data): self = .known(data)
+            case .notFound: self = .known(nil)
+            case .failed: self = .unknown
+            }
+        }
+    }
+
+    /// Whether the kept tokens still are the newest: nil when the Keychain
+    /// cannot be read now, and nothing is to be decided.
+    private static func keptAreNewest(_ state: State, now: KeychainService.Lookup) -> Bool? {
+        let current = Held(now)
+        guard current != .unknown else { return nil }
+        // Unknown when refused: another process's tokens can't be told from
+        // the spent ones, so this process's are kept.
+        guard case .known = state.refusedOver else { return true }
+        return current == state.refusedOver
     }
 
     /// Where refreshed sessions are written. The Keychain in the app; a probe
     /// in tests, which must never touch the live session.
     private let write: @Sendable (Data) -> Bool
-    private let read: @Sendable () -> Data?
+    private let read: @Sendable () -> KeychainService.Lookup
 
     init(
         write: @escaping @Sendable (Data) -> Bool = { KeychainService.save($0) },
-        read: @escaping @Sendable () -> Data? = { KeychainService.load() },
-        carrying unsaved: (data: Data, over: Data?)? = nil
+        read: @escaping @Sendable () -> KeychainService.Lookup = { KeychainService.lookUpSession() },
+        carrying unsaved: (data: Data, over: Held)? = nil
     ) {
         self.write = write
         self.read = read
@@ -825,7 +858,7 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
 
     /// Tokens still to be written, and what the Keychain held when they were
     /// refused, for the delegate of the next client.
-    var unsaved: (data: Data, over: Data?)? {
+    var unsaved: (data: Data, over: Held)? {
         state.withLock { state in state.unsaved.map { ($0, state.refusedOver) } }
     }
 
@@ -845,17 +878,49 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
     func saveUnsaved() {
         let write = self.write, read = self.read
         state.withLock { state in
-            guard state.isValid, let data = state.unsaved else { return }
-            if read() != state.refusedOver {
-                state.unsaved = nil
-            } else if write(data) {
-                state.unsaved = nil
-            }
+            guard state.isValid, state.unsaved != nil else { return }
+            Self.settle(&state, read: read, write: write)
+        }
+    }
+
+    /// Kept tokens that still are the newest, written where the Keychain
+    /// takes them; dropped when another process has written newer ones.
+    private static func settle(
+        _ state: inout State, read: () -> KeychainService.Lookup, write: ((Data) -> Bool)?
+    ) {
+        guard let data = state.unsaved else { return }
+        switch keptAreNewest(state, now: read()) {
+        case nil: return
+        case false?: state.unsaved = nil
+        case true?: if write?(data) == true { state.unsaved = nil }
+        }
+    }
+
+    /// The kept tokens, while they still are the newest. Only read: the
+    /// writes are left to ``saveUnsaved()``.
+    func newestUnsaved() -> Data? {
+        let read = self.read
+        return state.withLock { state in
+            guard state.isValid else { return nil }
+            Self.settle(&state, read: read, write: nil)
+            return state.unsaved
+        }
+    }
+
+    /// A session the Keychain refused at sign-in, kept to write again.
+    func keep(_ data: Data) {
+        // Read before the lock: a slow Keychain must not hold up the SDK's
+        // refreshes waiting on it.
+        let held = Held(read())
+        state.withLock { state in
+            guard state.isValid else { return }
+            state.unsaved = data
+            state.refusedOver = held
         }
     }
 
     func retrieveSessionFromKeychain(userId: String) throws -> Session {
-        let (isValid, unsaved) = state.withLock { ($0.isValid, $0.unsaved) }
+        let isValid = state.withLock { $0.isValid }
         guard isValid else {
             Task { @MainActor [activityLog] in
                 activityLog?.log(
@@ -865,8 +930,10 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
             }
             throw KeychainSessionError.sessionNotFound
         }
-        // The newest tokens, when the Keychain has not taken them yet.
-        guard let data = unsaved ?? KeychainService.load() else {
+        // The newest tokens, when the Keychain has not taken them yet, unless
+        // another process has written newer ones since.
+        let saved: Data? = if case .found(let data) = read() { data } else { nil }
+        guard let data = newestUnsaved() ?? saved else {
             Task { @MainActor [activityLog] in
                 activityLog?.log(
                     category: .auth, severity: .warning, source: "KeychainSessionDelegate",
@@ -885,6 +952,8 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
             throw KeychainSessionError.sessionNotFound
         }
         guard stored.userId == userId else {
+            // Another account's tokens: never this one's to write.
+            state.withLock { $0.unsaved = nil }
             Task { @MainActor [activityLog] in
                 activityLog?.log(
                     category: .auth, severity: .error, source: "KeychainSessionDelegate",
@@ -924,7 +993,7 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
                     state.unsaved = nil
                     return "Token refresh saved to keychain"
                 }
-                if state.unsaved == nil { state.refusedOver = read() }
+                if state.unsaved == nil { state.refusedOver = Held(read()) }
                 state.unsaved = data
                 return "Keychain refused the refreshed session — kept to write again"
             }

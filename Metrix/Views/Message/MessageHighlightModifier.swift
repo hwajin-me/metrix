@@ -41,7 +41,7 @@ private struct MessageHighlight: ViewModifier {
                     .allowsHitTesting(false)
             }
             .task(id: active) {
-                guard active, !reduceMotion else { return }
+                guard active, !reduceMotion else { glow = false; return }
                 withAnimation(.easeOut(duration: 0.22)) { glow = true }
                 try? await Task.sleep(for: .milliseconds(420))
                 withAnimation(.easeInOut(duration: 0.5)) { glow = false }
