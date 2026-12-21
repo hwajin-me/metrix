@@ -18,7 +18,16 @@ import SwiftUI
 
 @Observable
 final class ReaderProfiles {
-    var byID: [String: RoomMemberDetails] = [:]
+    var byID: [String: RoomMemberDetails] = [:] {
+        didSet {
+            // Build once per membership refresh, shared by every row.
+            mentionNames = MentionNames(byID: byID.compactMapValues { member in
+                guard let name = member.displayName, !name.isEmpty else { return nil }
+                return name
+            })
+        }
+    }
+    private(set) var mentionNames = MentionNames()
 
     func name(_ id: String) -> String {
         if let name = byID[id]?.displayName, !name.isEmpty { return name }

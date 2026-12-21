@@ -240,6 +240,10 @@ final class NearbyLink {
     var onClose: ((NearbyLink) -> Void)?
     private var buffer = Data()
     private(set) var isClosed = false
+    private var budgetStart = ContinuousClock.now
+    private var receivedCount = 0
+    var sentSnapshot = false
+    var canReceive: (() -> Bool)?
 
     init(connection: NWConnection, dialledName: String? = nil) {
         self.connection = connection
@@ -291,10 +295,24 @@ final class NearbyLink {
         connection.receive(minimumIncompleteLength: 1, maximumLength: NearbyFrame.largest) { [weak self] data, _, isComplete, error in
             MainActor.assumeIsolated {
                 guard let self, !self.isClosed else { return }
+                guard self.canReceive?() == true else { self.close(); return }
                 if let data { self.buffer.append(data) }
                 do {
                     for message in try NearbyFrame.decode(&self.buffer) where self.isReady {
-                        if message.kind == .hello { self.hello = message }
+                        guard !self.isClosed, self.canReceive?() == true else { self.close(); return }
+                        if self.budgetStart.duration(to: .now) >= .seconds(60) {
+                            self.budgetStart = .now
+                            self.receivedCount = 0
+                        }
+                        self.receivedCount += 1
+                        // Past the budget messages are dropped; far past it the
+                        // peer is misbehaving and the link closes.
+                        guard self.receivedCount <= 1_200 else { self.close(); return }
+                        guard self.receivedCount <= 300 else { continue }
+                        if message.kind == .hello {
+                            guard self.hello == nil else { self.close(); return }
+                            self.hello = message
+                        }
                         self.onMessage?(self, message)
                     }
                 } catch {
@@ -339,7 +357,10 @@ final class NearbyDevices {
     }
 
     var isOn: Bool {
-        didSet { defaults.set(isOn, forKey: Self.enabledKey) }
+        didSet {
+            defaults.set(isOn, forKey: Self.enabledKey)
+            if !isOn { stop() }
+        }
     }
     private(set) var peers: [Peer] = []
     /// The account a signed-in device nearby told this signed-out one of.
@@ -383,6 +404,7 @@ final class NearbyDevices {
     /// until the last one goes.
     func run(service: any MatrixServiceProtocol) async {
         guard service is MatrixService else { return }
+        if greetedAs != nil && greetedAs != .some(userId) { stop() }
         runners += 1
         defer {
             runners -= 1
@@ -403,6 +425,10 @@ final class NearbyDevices {
             if listener != nil { stop() }
             problem = nil
             return
+        }
+        if greetedAs != nil && greetedAs != .some(userId) { stop() }
+        if let service, let userId {
+            CombinedSpaces.shared.updateSpaces(service.spaces, account: userId)
         }
         guard let current = NearbyKeys.load(store: store, creating: true) else {
             if listener != nil { stop() }
@@ -477,7 +503,7 @@ final class NearbyDevices {
         self.browser = browser
     }
 
-    private func stop() {
+    func stop() {
         listener?.cancel()
         listener = nil
         browser?.cancel()
@@ -514,7 +540,7 @@ final class NearbyDevices {
 
     private func found(_ results: Set<NWBrowser.Result>) {
         lastResults = results
-        guard let keys else { return }
+        guard isOn, browser != nil, let keys else { return }
         var present: Set<String> = []
         for result in results {
             guard case .service(let name, _, _, _) = result.endpoint else { continue }
@@ -532,12 +558,17 @@ final class NearbyDevices {
     private func adopt(_ connection: NWConnection, dialledName: String?) -> Bool {
         let pending = links.values.filter { $0.hello == nil }.count
         let greeted = links.count - pending
-        guard pending < Self.mostPending, greeted < Self.mostPeers else {
+        guard isOn, listener != nil, pending < Self.mostPending, greeted < Self.mostPeers else {
             connection.cancel()
             return false
         }
         let link = NearbyLink(connection: connection, dialledName: dialledName)
         links[ObjectIdentifier(link)] = link
+        link.canReceive = { [weak self, weak link] in
+            guard let self, let link else { return false }
+            return self.isOn && self.links[ObjectIdentifier(link)] === link
+                && self.greetedAs == .some(self.userId)
+        }
         link.onReady = { [weak self] link in
             self?.redials = 0
             self?.greet(link)
@@ -618,6 +649,8 @@ final class NearbyDevices {
     }
 
     private func received(_ message: NearbyMessage, from link: NearbyLink) {
+        guard isOn, !link.isClosed, links[ObjectIdentifier(link)] === link,
+              greetedAs == .some(userId) else { link.close(); return }
         switch message.kind {
         case .hello:
             refreshAccountDevices()
@@ -678,7 +711,8 @@ final class NearbyDevices {
     }
 
     private func sendSnapshot(to link: NearbyLink) {
-        guard let service else { return }
+        guard isOn, !link.isClosed, !link.sentSnapshot, let service else { return }
+        link.sentSnapshot = true
         for entry in ActivityEntry.newest(in: service.rooms, limit: Self.batchSize) {
             link.send(NearbyMessage(entry))
         }

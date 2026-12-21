@@ -25,6 +25,9 @@ final class PreviewSessionVerificationViewModel: SessionVerificationViewModelPro
 
     var state: VerificationState
     var emojis: [VerificationEmoji]
+    var counterpartUserId: String? = "@preview:example.org"
+    var counterpartDeviceId: String? = "PREVIEWDEVICE"
+    var counterpartDisplayName: String? = "Preview Account"
     var hasOtherDevices: Bool
 
     init(state: VerificationState = .idle, emojis: [VerificationEmoji] = [], hasOtherDevices: Bool = true) {

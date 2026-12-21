@@ -118,7 +118,7 @@ nonisolated struct MatrixHTTP: Sendable {
         // Ephemeral: no cookies, no cache, nothing on disk.
         let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.boundedData(for: request)
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 
@@ -153,7 +153,9 @@ extension MatrixHTTP {
     /// A public document, such as a server's well-known file. It may redirect,
     /// as nothing of the user's is in the request.
     static func document(at url: URL) async throws -> [String: Any] {
-        let (data, response) = try await URLSession(configuration: .ephemeral).data(from: url)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.boundedData(for: URLRequest(url: url), maximumBytes: 1_000_000)
         guard (response as? HTTPURLResponse)?.statusCode == 200, data.count < 1_000_000,
               let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw RoomToolError.unavailable }
         return json
@@ -161,6 +163,26 @@ extension MatrixHTTP {
 }
 
 extension URLSession {
+    /// Limit decoded response bytes, including responses without a length header.
+    nonisolated func boundedData(
+        for request: URLRequest, maximumBytes: Int = 4 * 1024 * 1024
+    ) async throws -> (Data, URLResponse) {
+        let (bytes, response) = try await bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard response.expectedContentLength <= Int64(maximumBytes) else {
+            throw URLError(.dataLengthExceedsMaximum)
+        }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < maximumBytes else {
+                throw URLError(.dataLengthExceedsMaximum)
+            }
+            data.append(byte)
+        }
+        return (data, response)
+    }
+
+
     /// For requests that carry a token or a password: it follows no
     /// redirect, which would take those along to a server nobody checked.
     nonisolated static let withoutRedirects = URLSession(

@@ -49,12 +49,18 @@ struct VerificationSheet: View {
                             : "Enter your security key to verify this session."
                     )
                 case .requesting, .waitingForOtherDevice, .sasStarted:
-                    SheetStep(
-                        title: "Waiting for Other Device",
-                        detail: "Accept the verification request on your other device."
-                    )
+                    VStack(spacing: 14) {
+                        SheetStep(
+                            title: "Waiting for Other Device",
+                            detail: "Accept the verification request on the other device."
+                        )
+                        counterpartIdentity
+                    }
                 case .waitingForApproval:
-                    SheetStep(title: "Completing Verification", detail: "Waiting for the other device to confirm.")
+                    VStack(spacing: 14) {
+                        SheetStep(title: "Completing Verification", detail: "Waiting for the other device to confirm.")
+                        counterpartIdentity
+                    }
                 case .showingEmojis:
                     emojiView
                 case .enteringRecoveryKey:
@@ -164,6 +170,22 @@ struct VerificationSheet: View {
 
     // MARK: - Emoji Comparison
 
+    private var counterpartIdentity: some View {
+        VStack(spacing: 4) {
+            if let displayName = viewModel.counterpartDisplayName, !displayName.isEmpty {
+                Text(verbatim: displayName)
+                    .font(.headline)
+            }
+            Text(verbatim: viewModel.counterpartUserId ?? "User ID unavailable")
+            Text(verbatim: "Device ID: \(viewModel.counterpartDeviceId ?? "unavailable")")
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .textSelection(.enabled)
+        .padding(.horizontal)
+    }
+
     private var emojiView: some View {
         VStack(spacing: 14) {
             SheetStep(
@@ -171,6 +193,8 @@ struct VerificationSheet: View {
                 title: "Compare Emoji",
                 detail: "Confirm that the following emoji appear on both devices, in the same order."
             )
+
+            counterpartIdentity
 
             VStack(spacing: 12) {
                 let topRow = Array(viewModel.emojis.prefix(4))

@@ -48,6 +48,7 @@ private struct AccountContent: View {
     private struct DeviceShareRun: Equatable {
         let service: ObjectIdentifier
         let isActive: Bool
+        var account: String? = nil
     }
 
     private var isActive: Bool {
@@ -56,6 +57,11 @@ private struct AccountContent: View {
         #else
         true
         #endif
+    }
+
+    /// The account signed in, if any.
+    private var signedInAccount: String? {
+        if case .loggedIn(let userId) = matrixService.authState { userId } else { nil }
     }
 
     var body: some View {
@@ -109,9 +115,18 @@ private struct AccountContent: View {
                 KeychainUnavailableView()
             }
         }
+        .onChange(of: signedInAccount) {
+            NearbyDevices.shared.stop()
+        }
+        .onChange(of: matrixService.spaces.map(\.id), initial: true) {
+            if let account = signedInAccount {
+                CombinedSpaces.shared.updateSpaces(matrixService.spaces, account: account)
+            }
+        }
         // Devices of the person nearby, signed in or not; on iOS only while
         // in front, as the app closes its stores behind.
-        .task(id: DeviceShareRun(service: ObjectIdentifier(matrixService), isActive: isActive)) {
+        .task(id: DeviceShareRun(service: ObjectIdentifier(matrixService), isActive: isActive, account: signedInAccount)) {
+            NearbyDevices.shared.stop()
             guard isActive else { return }
             await NearbyDevices.shared.run(service: matrixService)
         }

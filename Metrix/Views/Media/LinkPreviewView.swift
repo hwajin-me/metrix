@@ -48,6 +48,11 @@ actor LinkMetadataCache {
         }
 
         let task = Task<LPLinkMetadata?, Never> {
+            guard await URLPreviewExtractor.isSafeToFetch(url) else {
+                failedUntil[url] = .now + failureBackoff
+                return nil
+            }
+            // LPMetadataProvider hides redirects and resolves again; those hops cannot be vetted here.
             let provider = LPMetadataProvider()
             do {
                 let metadata = try await provider.startFetchingMetadata(for: url)

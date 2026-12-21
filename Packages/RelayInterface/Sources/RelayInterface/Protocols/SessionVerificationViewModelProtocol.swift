@@ -93,6 +93,10 @@ public protocol SessionVerificationViewModelProtocol: AnyObject, Observable {
     var state: VerificationState { get }
     /// The SAS emoji to display. Non-empty only when ``state`` is ``VerificationState/showingEmojis``.
     var emojis: [VerificationEmoji] { get }
+
+    var counterpartUserId: String? { get }
+    var counterpartDeviceId: String? { get }
+    var counterpartDisplayName: String? { get }
     /// Whether other verified devices exist for interactive (SAS) verification.
     ///
     /// When `false`, recovery key entry is the primary verification option.
@@ -112,4 +116,10 @@ public protocol SessionVerificationViewModelProtocol: AnyObject, Observable {
     func startRecoveryKeyEntry()
     /// Submits a recovery key to verify the session via secret storage.
     func submitRecoveryKey(_ key: String) async
+}
+
+public extension SessionVerificationViewModelProtocol {
+    var counterpartUserId: String? { nil }
+    var counterpartDeviceId: String? { nil }
+    var counterpartDisplayName: String? { nil }
 }

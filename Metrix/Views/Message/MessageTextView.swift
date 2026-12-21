@@ -33,6 +33,8 @@ struct MessageTextView: NSViewRepresentable {
     let attributedString: NSAttributedString
     let isOutgoing: Bool
 
+    @Environment(\.mentionNames) private var mentionNames
+
     /// Called when the user clicks a `matrix.to` user mention link, with the Matrix user ID.
     var onUserTap: ((String) -> Void)?
 
@@ -82,6 +84,7 @@ struct MessageTextView: NSViewRepresentable {
         var lastIsOutgoing: Bool?
         var lastHighlightedUserId: String?
         var lastHighlightKeywords: [String] = []
+        var lastMentionNamesRevision: UUID?
         var cachedResolved: NSAttributedString?
 
         /// Cached result from `sizeThatFits` to avoid redundant layout
@@ -148,15 +151,18 @@ struct MessageTextView: NSViewRepresentable {
         let resolved = Self.applyColorOverrides(
             attributedString, foreground: foregroundColor, linkColor: linkColor,
             pillStyle: pillStyle, highlightedUserId: highlightedUserId,
-            highlightKeywords: highlightKeywords
+            highlightKeywords: highlightKeywords,
+            mentionNames: mentionNames.byID
         )
         coordinator.lastAttributedString = attributedString
         coordinator.lastIsOutgoing = isOutgoing
         coordinator.lastHighlightedUserId = highlightedUserId
         coordinator.lastHighlightKeywords = highlightKeywords
+        coordinator.lastMentionNamesRevision = mentionNames.revision
         coordinator.cachedResolved = resolved
         view.linkTextAttributes = [.foregroundColor: linkColor]
         view.setText(resolved)
+        view.setAccessibilityLabel(Self.accessibilityText(resolved))
 
         return view
     }
@@ -201,6 +207,7 @@ struct MessageTextView: NSViewRepresentable {
             if coordinator.lastIsOutgoing != isOutgoing { return true }
             if coordinator.lastHighlightedUserId != highlightedUserId { return true }
             if coordinator.lastHighlightKeywords != highlightKeywords { return true }
+            if coordinator.lastMentionNamesRevision != mentionNames.revision { return true }
             return attributedString !== coordinator.lastAttributedString
         }()
 
@@ -211,16 +218,19 @@ struct MessageTextView: NSViewRepresentable {
                 linkColor: linkColor,
                 pillStyle: pillStyle,
                 highlightedUserId: highlightedUserId,
-                highlightKeywords: highlightKeywords
+                highlightKeywords: highlightKeywords,
+                mentionNames: mentionNames.byID
             )
             coordinator.lastAttributedString = attributedString
             coordinator.lastIsOutgoing = isOutgoing
             coordinator.lastHighlightedUserId = highlightedUserId
             coordinator.lastHighlightKeywords = highlightKeywords
+            coordinator.lastMentionNamesRevision = mentionNames.revision
             coordinator.cachedResolved = resolved
 
             view.linkTextAttributes = [.foregroundColor: linkColor]
             view.setText(resolved)
+            view.setAccessibilityLabel(Self.accessibilityText(resolved))
 
             // Invalidate the size cache — the text content changed.
             coordinator.cachedSizeResult = nil

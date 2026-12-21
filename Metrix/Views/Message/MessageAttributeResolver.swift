@@ -18,10 +18,36 @@ import AppKit
 import UIKit
 #endif
 import RelayInterface
+import SwiftUI
+
+struct MentionNames: Equatable {
+    let revision = UUID()
+    var byID: [String: String] = [:]
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.revision == rhs.revision
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var mentionNames = MentionNames()
+}
 
 // MARK: - Attribute Resolution
 
 extension MessageTextView {
+    static func accessibilityText(_ source: NSAttributedString) -> String {
+        let text = NSMutableAttributedString(attributedString: source)
+        var mentions: [(NSRange, String)] = []
+        source.enumerateAttribute(.mentionUserID, in: NSRange(location: 0, length: source.length)) { value, range, _ in
+            if let userID = value as? String { mentions.append((range, userID)) }
+        }
+        for (range, userID) in mentions.reversed() {
+            text.replaceCharacters(in: range, with: userID)
+        }
+        return text.string
+    }
+
     /// Applies foreground and link color overrides to a parsed `NSAttributedString`,
     /// respecting any existing custom colors (e.g. `data-mx-color`). Works for both
     /// HTML-parsed and markdown-parsed attributed strings.
@@ -45,7 +71,8 @@ extension MessageTextView {
         linkColor: NSColor,
         pillStyle: MentionPillStyle = .messageDefault,
         highlightedUserId: String? = nil,
-        highlightKeywords: [String] = []
+        highlightKeywords: [String] = [],
+        mentionNames: [String: String] = [:]
     ) -> NSAttributedString {
         let result = NSMutableAttributedString(attributedString: source)
         let fullRange = NSRange(location: 0, length: result.length)
@@ -83,7 +110,11 @@ extension MessageTextView {
                 if let url = attrs[keys.link] as? URL,
                    let uri = MatrixURI(url: url),
                    uri.isUser || uri.isRoom {
-                    let displayName = result.attributedSubstring(from: range).string
+                    // Use current membership rather than sender-written anchor text.
+                    let displayName = uri.isUser
+                        ? (mentionNames[uri.identifier]
+                            ?? String(uri.identifier.split(separator: ":", maxSplits: 1)[0]))
+                        : uri.identifier
                     mentionRanges.append((range, url, uri, displayName))
                 }
             } else if isInBlockquote, attrs[keys.foregroundColor] == nil {
@@ -113,6 +144,9 @@ extension MessageTextView {
                 font: baseFont,
                 style: isHighlightedUser ? .highlightedMention : pillStyle
             )
+            #if os(macOS)
+            pill.image?.accessibilityDescription = mention.uri.identifier
+            #endif
             let attachmentString = NSMutableAttributedString(attachment: pill)
             // Preserve the .link attribute so click-to-navigate still works.
             attachmentString.addAttributes([

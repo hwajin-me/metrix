@@ -31,6 +31,14 @@ enum ShareHandoff {
         }
 
         var savedFilenames: [String] = []
+        var committed = false
+        defer {
+            if !committed {
+                for filename in savedFilenames {
+                    try? FileManager.default.removeItem(at: pendingDir.appending(path: filename))
+                }
+            }
+        }
         var texts: [String] = []
         var failed = 0
         for inputItem in inputItems {
@@ -40,7 +48,9 @@ enum ShareHandoff {
                     // link once. Other words are all kept.
                     texts.removeAll { isLink($0) && containsLink($0, in: text) }
                     if !texts.contains(where: { isLink(text) && containsLink(text, in: $0) }) { texts.append(text) }
-                } else if let filename = await copyAttachment(provider: provider, to: pendingDir) {
+                } else if savedFilenames.count >= 20 {
+                    throw ShareError.limitExceeded
+                } else if let filename = try await copyAttachment(provider: provider, to: pendingDir) {
                     savedFilenames.append(filename)
                 } else {
                     failed += 1
@@ -65,7 +75,10 @@ enum ShareHandoff {
         // More than a message holds goes as a text file instead.
         if sharedText.utf8.count > maximumSharedTextBytes {
             let filename = "\(UUID().uuidString)-Shared Text.txt"
-            if (try? Data(sharedText.utf8).write(to: pendingDir.appending(path: filename))) != nil {
+            let data = Data(sharedText.utf8)
+            guard savedFilenames.count < 20 else { throw ShareError.limitExceeded }
+            try checkCapacity(bytes: data.count, directory: pendingDir)
+            if (try? writeProtected(data, to: pendingDir.appending(path: filename))) != nil {
                 savedFilenames.append(filename)
                 sharedText = ""
             } else {
@@ -92,6 +105,7 @@ enum ShareHandoff {
         )
         do {
             try savePendingShare(share)
+            committed = true
         } catch {
             // Nothing points at the copies, so nothing would ever remove them.
             for filename in savedFilenames {
@@ -168,13 +182,13 @@ enum ShareHandoff {
 
     // MARK: - File Handling
 
-    private static func copyAttachment(provider: NSItemProvider, to directory: URL) async -> String? {
+    private static func copyAttachment(provider: NSItemProvider, to directory: URL) async throws -> String? {
         let supportedTypes: [UTType] = [.image, .movie, .audio, .pdf, .data]
         guard let matchingType = supportedTypes.first(where: { provider.hasItemConformingToTypeIdentifier($0.identifier) }) else {
             return nil
         }
 
-        return await withCheckedContinuation { continuation in
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String?, Error>) in
             provider.loadFileRepresentation(forTypeIdentifier: matchingType.identifier) { url, error in
                 guard let url, error == nil else {
                     continuation.resume(returning: nil)
@@ -183,13 +197,57 @@ enum ShareHandoff {
                 let filename = "\(UUID().uuidString)-\(url.lastPathComponent)"
                 let destination = directory.appending(path: filename)
                 do {
+                    let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                    guard values.isRegularFile == true, let size = values.fileSize else {
+                        throw ShareError.limitExceeded
+                    }
+                    try checkCapacity(bytes: size, directory: directory)
                     try FileManager.default.copyItem(at: url, to: destination)
+                    try protect(destination)
+                    try FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: destination.path)
+                    let copiedSize = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                    guard copiedSize <= 200 * 1024 * 1024,
+                          try pendingBytes(directory) <= 1024 * 1024 * 1024 else {
+                        throw ShareError.limitExceeded
+                    }
                     continuation.resume(returning: filename)
                 } catch {
-                    continuation.resume(returning: nil)
+                    try? FileManager.default.removeItem(at: destination)
+                    continuation.resume(throwing: error)
                 }
             }
         }
+    }
+
+    private static func pendingBytes(_ directory: URL) throws -> Int {
+        try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])
+            .reduce(0) { try $0 + ($1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
+    }
+
+    private static func checkCapacity(bytes: Int, directory: URL) throws {
+        guard bytes >= 0, bytes <= 200 * 1024 * 1024,
+              try pendingBytes(directory) <= 1024 * 1024 * 1024 - bytes else {
+            throw ShareError.limitExceeded
+        }
+    }
+
+    private static func protect(_ url: URL) throws {
+        #if os(iOS)
+        try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
+        #endif
+        var target = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try target.setResourceValues(values)
+    }
+
+    private static func writeProtected(_ data: Data, to url: URL) throws {
+        #if os(iOS)
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        #else
+        try data.write(to: url, options: .atomic)
+        #endif
+        try protect(url)
     }
 
     // MARK: - App Group Container
@@ -216,8 +274,16 @@ enum ShareHandoff {
             path: pendingSharesDir,
             directoryHint: .isDirectory
         )
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
+        do {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try protect(url)
+            let cutoff = Date.now.addingTimeInterval(-86_400)
+            for file in try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.contentModificationDateKey]) {
+                if let date = try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                   date < cutoff { try FileManager.default.removeItem(at: file) }
+            }
+            return url
+        } catch { return nil }
     }
 
     private static func savePendingShare(_ share: PendingShare) throws {
@@ -234,9 +300,10 @@ enum ShareHandoff {
             if let data = try? Data(contentsOf: manifestURL) {
                 existing = (try? JSONDecoder().decode([PendingShare].self, from: data)) ?? []
             }
+            existing.removeAll { $0.timestamp < Date.now.addingTimeInterval(-86_400) }
             existing.append(share)
             do {
-                try JSONEncoder().encode(existing).write(to: manifestURL, options: .atomic)
+                try writeProtected(JSONEncoder().encode(existing), to: manifestURL)
             } catch {
                 writeError = error
             }
@@ -249,7 +316,7 @@ enum ShareHandoff {
     private static func writeLatestShareId(_ id: UUID) throws {
         guard let container = AppGroup.containerURL else { throw ShareError.containerUnavailable }
         let url = container.appending(path: "latest-share-id.txt")
-        try id.uuidString.write(to: url, atomically: true, encoding: .utf8)
+        try writeProtected(Data(id.uuidString.utf8), to: url)
     }
 }
 
@@ -279,6 +346,7 @@ private struct PendingShare: Codable {
 // MARK: - Errors
 
 enum ShareError: Error, LocalizedError {
+    case limitExceeded
     case containerUnavailable
     case noAttachments
     case cancelled
@@ -287,6 +355,8 @@ enum ShareError: Error, LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .limitExceeded:
+            "Share up to 20 attachments, each at most 200 MB. Pending shares must fit within 1 GB."
         case .containerUnavailable:
             "Could not access shared container."
         case .noAttachments:

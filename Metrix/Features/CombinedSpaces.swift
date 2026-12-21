@@ -31,9 +31,29 @@ final class CombinedSpaces {
 
     /// The signed-in account, whose choice this is.
     var account: String? {
-        didSet { if account != oldValue { load() } }
+        didSet {
+            if account != oldValue {
+                knownSpaces = [:]
+                pending = pending.filter { $0.key == account }
+                load()
+            }
+        }
     }
     private(set) var spaceIDs: Set<String> = []
+    private var knownSpaces: [String: Set<String>] = [:]
+    private var pending: [String: (ids: [String], time: Double)] = [:]
+
+    func updateSpaces(_ spaces: [RoomSummary], account: String) {
+        // An empty list may still be loading; keep the current choice.
+        guard !spaces.isEmpty else {
+            knownSpaces[account] = nil
+            return
+        }
+        knownSpaces = [account: Set(spaces.map(\.id))]
+        let deferred = pending.removeValue(forKey: account)
+        pending = [:]
+        if let deferred { adopt(deferred.ids, chosenAt: deferred.time, account: account, replaying: true) }
+    }
 
     var isConfigured: Bool { !spaceIDs.isEmpty }
 
@@ -75,19 +95,29 @@ final class CombinedSpaces {
     }
 
     /// Takes another device's choice when it was made after this one's.
-    func adopt(_ ids: [String], chosenAt time: Double, account: String) {
+    func adopt(_ ids: [String], chosenAt time: Double, account: String, replaying: Bool = false) {
         let ownTime = choiceTime(account: account)
         let sorted = Array(Set(ids)).sorted()
         // Chosen in the same instant on two devices: the same one wins on
         // both, or each would keep its own for ever.
-        let isNewer = time > ownTime
+        let isNewer = time > ownTime || (replaying && time == ownTime)
             || (time == ownTime && sorted.lexicographicallyPrecedes(
                 (UserDefaults.standard.stringArray(forKey: Self.key(account)) ?? []).sorted()))
         guard time.isFinite, isNewer,
               time <= Date.now.timeIntervalSince1970 + ActivityEntry.leeway, ids.count <= Self.mostSpaces,
               ids.allSatisfy({ $0.hasPrefix("!") && $0.utf8.count <= ActivityEntry.longestName }) else { return }
+        guard let known = knownSpaces[account] else {
+            if pending[account].map({ time > $0.time }) ?? true {
+                pending = [account: (ids, time)]
+            }
+            return
+        }
+        let valid = sorted.filter { known.contains($0) }
+        // Spaces not loaded yet: the whole choice is tried again as more load.
+        if valid.count < sorted.count { pending = [account: (ids, time)] }
+        guard sorted.isEmpty || !valid.isEmpty else { return }
         let defaults = UserDefaults.standard
-        defaults.set(sorted, forKey: Self.key(account))
+        defaults.set(valid, forKey: Self.key(account))
         defaults.set(time, forKey: Self.timeKey(account))
         if account == self.account { load() }
     }

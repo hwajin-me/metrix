@@ -208,6 +208,7 @@ final class MediaService {
 
             // 3a. Check on-disk cache (runs off main actor).
             if let diskData = await self.readDiskCache(key: cacheKey),
+               diskData.count <= MediaDownloadLimits.imageBytes,
                let image = await ImageDecoding.decodedThumbnail(from: diskData, maxPixelSize: CGFloat(px)),
                !Task.isCancelled {
                 self.avatarCache.setObject(image, forKey: cacheKey as NSString, cost: Self.cost(of: image))
@@ -223,6 +224,9 @@ final class MediaService {
             do {
                 let source = try MediaSource.fromUrl(url: mxcURL)
                 let data = try await client.getMediaThumbnail(mediaSource: source, width: px, height: px)
+                guard data.count <= MediaDownloadLimits.imageBytes else {
+                    throw NSError(domain: "MediaLimit", code: 1, userInfo: [NSLocalizedDescriptionKey: "Media exceeds the 50 MB in-memory limit."])
+                }
                 guard !Task.isCancelled else {
                     PerformanceSignposts.media.endInterval(
                         PerformanceSignposts.MediaName.avatarThumbnail, state, "cancelled"
@@ -320,6 +324,9 @@ final class MediaService {
             do {
                 let source = try Self.makeMediaSource(mxcURL: mxcURL, json: mediaSourceJSON)
                 let data = try await client.getMediaContent(mediaSource: source)
+                guard data.count <= MediaDownloadLimits.contentBytes else {
+                    throw NSError(domain: "MediaLimit", code: 1, userInfo: [NSLocalizedDescriptionKey: "Media exceeds the 200 MB download limit."])
+                }
                 // A logout cancels in-flight fetches. One finishing afterwards
                 // must not put the previous session's media back in memory.
                 guard !Task.isCancelled else {
@@ -390,6 +397,9 @@ final class MediaService {
             do {
                 let source = try Self.makeMediaSource(mxcURL: mxcURL, json: mediaSourceJSON)
                 let data = try await client.getMediaThumbnail(mediaSource: source, width: width, height: height)
+                guard data.count <= MediaDownloadLimits.imageBytes else {
+                    throw NSError(domain: "MediaLimit", code: 1, userInfo: [NSLocalizedDescriptionKey: "Media exceeds the 50 MB in-memory limit."])
+                }
                 guard !Task.isCancelled else {
                     PerformanceSignposts.media.endInterval(
                         PerformanceSignposts.MediaName.avatarThumbnail, state, "thumb cancelled"

@@ -39,19 +39,24 @@ final class SessionVerificationControllerProxy: SessionVerificationControllerPro
         controller.setDelegate(delegate: self)
     }
 
+    private(set) var requestDetails: SessionVerificationRequestDetails?
+
     // MARK: - State Management
 
     func resetFlowState() {
+        requestDetails = nil
         flowState = .idle
     }
 
     // MARK: - Actions
 
     func requestDeviceVerification() async throws {
+        requestDetails = nil
         try await controller.requestDeviceVerification()
     }
 
     public func requestUserVerification(userId: String) async throws {
+        requestDetails = nil
         try await controller.requestUserVerification(userId: userId)
     }
 
@@ -84,7 +89,10 @@ final class SessionVerificationControllerProxy: SessionVerificationControllerPro
 
 extension SessionVerificationControllerProxy: SessionVerificationControllerDelegate {
     public nonisolated func didReceiveVerificationRequest(details: SessionVerificationRequestDetails) {
-        Task { @MainActor [weak self] in self?.flowState = .receivedRequest(details) }
+        Task { @MainActor [weak self] in
+            self?.requestDetails = details
+            self?.flowState = .receivedRequest(details)
+        }
     }
 
     public nonisolated func didAcceptVerificationRequest() {

@@ -30,6 +30,8 @@ struct MessageTextView: UIViewRepresentable {
     let attributedString: NSAttributedString
     let isOutgoing: Bool
 
+    @Environment(\.mentionNames) private var mentionNames
+
     /// Called when the user taps a `matrix.to` user mention link, with the Matrix user ID.
     var onUserTap: ((String) -> Void)?
 
@@ -76,6 +78,7 @@ struct MessageTextView: UIViewRepresentable {
         var lastIsOutgoing: Bool?
         var lastHighlightedUserId: String?
         var lastHighlightKeywords: [String] = []
+        var lastMentionNamesRevision: UUID?
         var cachedResolved: NSAttributedString?
 
         var cachedSizeProposedWidth: CGFloat?
@@ -174,17 +177,20 @@ struct MessageTextView: UIViewRepresentable {
             || coordinator.lastIsOutgoing != isOutgoing
             || coordinator.lastHighlightedUserId != highlightedUserId
             || coordinator.lastHighlightKeywords != highlightKeywords
+            || coordinator.lastMentionNamesRevision != mentionNames.revision
             || attributedString !== coordinator.lastAttributedString
         guard changed else { return }
         let resolved = Self.applyColorOverrides(
             attributedString, foreground: foregroundColor, linkColor: linkColor,
             pillStyle: pillStyle, highlightedUserId: highlightedUserId,
-            highlightKeywords: highlightKeywords
+            highlightKeywords: highlightKeywords,
+            mentionNames: mentionNames.byID
         )
         coordinator.lastAttributedString = attributedString
         coordinator.lastIsOutgoing = isOutgoing
         coordinator.lastHighlightedUserId = highlightedUserId
         coordinator.lastHighlightKeywords = highlightKeywords
+        coordinator.lastMentionNamesRevision = mentionNames.revision
         coordinator.cachedResolved = resolved
         coordinator.cachedSizeResult = nil
         view.linkTextAttributes = [.foregroundColor: linkColor]

@@ -20,6 +20,12 @@
 import Foundation
 import Observation
 
+/// Byte limits shared by the SDK proxy and media cache.
+enum MediaDownloadLimits {
+    static let contentBytes = 200 * 1024 * 1024
+    static let imageBytes = 50 * 1024 * 1024
+}
+
 /// A proxy that wraps the Matrix SDK `Client` for use in SwiftUI.
 ///
 /// `ClientProxy` is the primary entry point for interacting with a Matrix
@@ -201,11 +207,19 @@ public final class ClientProxy: ClientProxyProtocol, @unchecked Sendable {
     }
 
     public func getMediaContent(mediaSource: MediaSource) async throws -> Data {
-        try await client.getMediaContent(mediaSource: mediaSource)
+        let data = try await client.getMediaContent(mediaSource: mediaSource)
+        guard data.count <= MediaDownloadLimits.contentBytes else {
+            throw NSError(domain: "MediaLimit", code: 1, userInfo: [NSLocalizedDescriptionKey: "Media exceeds the 200 MB download limit."])
+        }
+        return data
     }
 
     public func getMediaThumbnail(mediaSource: MediaSource, width: UInt64, height: UInt64) async throws -> Data {
-        try await client.getMediaThumbnail(mediaSource: mediaSource, width: width, height: height)
+        let data = try await client.getMediaThumbnail(mediaSource: mediaSource, width: width, height: height)
+        guard data.count <= MediaDownloadLimits.imageBytes else {
+            throw NSError(domain: "MediaLimit", code: 1, userInfo: [NSLocalizedDescriptionKey: "Thumbnail exceeds the 50 MB download limit."])
+        }
+        return data
     }
 
     // MARK: - User Profile

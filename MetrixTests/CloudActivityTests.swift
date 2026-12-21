@@ -173,6 +173,10 @@ struct CombinedSpacesChoiceTests {
             UserDefaults.standard.removeObject(forKey: "combinedSpaces.at." + account)
         }
         let spaces = CombinedSpaces.shared
+        // Choices from other devices name only this account's spaces.
+        spaces.updateSpaces(["!a:x", "!b:x", "!c:x", "!d:x"].map {
+            RoomSummary(id: $0, name: $0, isSpace: true)
+        }, account: account)
         spaces.adopt(["!b:x", "!a:x"], chosenAt: 100, account: account)
         #expect(spaces.choice(account: account)?.ids == ["!a:x", "!b:x"])
         spaces.adopt(["!c:x"], chosenAt: 50, account: account)

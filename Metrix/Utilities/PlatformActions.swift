@@ -35,8 +35,8 @@ enum PlatformActions {
     /// Puts plain text on the general pasteboard.
     ///
     /// A secret — a recovery key — is marked so it stays on this device: on
-    /// iOS it skips Universal Clipboard and expires after two minutes; on
-    /// the Mac it carries the concealed type that clipboard managers skip.
+    /// iOS it skips Universal Clipboard and expires after one minute; on
+    /// the Mac it carries the concealed type and clears after one minute.
     static func copy(_ string: String, isSecret: Bool = false) {
         #if os(macOS)
         let pasteboard = NSPasteboard.general
@@ -45,11 +45,18 @@ enum PlatformActions {
             pasteboard.declareTypes([.string, Self.concealedType], owner: nil)
         }
         pasteboard.setString(string, forType: .string)
+        if isSecret {
+            let changeCount = pasteboard.changeCount
+            DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+                guard pasteboard.changeCount == changeCount else { return }
+                pasteboard.clearContents()
+            }
+        }
         #else
         if isSecret {
             UIPasteboard.general.setItems(
                 [["public.utf8-plain-text": string]],
-                options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(120)]
+                options: [.localOnly: true, .expirationDate: Date.now.addingTimeInterval(60)]
             )
         } else {
             UIPasteboard.general.string = string

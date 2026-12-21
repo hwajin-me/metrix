@@ -48,6 +48,19 @@ extension NSAttributedString.Key {
 /// a Debug build, nested quotes 1.2 s, a body of emphasis markers 0.45 s — each
 /// freezing the whole app, once per message.
 enum MatrixMessageLimits {
+    static let maximumInputBytes = 64 * 1024
+
+    static func boundedInput(_ text: String) -> String {
+        guard text.utf8.prefix(maximumInputBytes + 1).count > maximumInputBytes else { return text }
+        let bytes = Array(text.utf8.prefix(maximumInputBytes))
+        var end = bytes.count
+        while end > 0 {
+            if let prefix = String(bytes: bytes[..<end], encoding: .utf8) { return prefix + "…" }
+            end -= 1
+        }
+        return "…"
+    }
+
     /// Container tags whose closing re-styles everything since their opening,
     /// which makes deep nesting quadratic.
     private static let containers: Set<String> = [
@@ -138,7 +151,8 @@ extension NSAttributedString {
     convenience init?(matrixHTML html: String) {
         // Refused before parsing: see ``MatrixMessageLimits``. `nil` makes the
         // caller fall back to the plain `body`.
-        guard MatrixMessageLimits.containerNesting(of: html) <= MatrixMessageLimits.maximumContainerNesting else {
+        guard html.utf8.prefix(MatrixMessageLimits.maximumInputBytes + 1).count <= MatrixMessageLimits.maximumInputBytes,
+              MatrixMessageLimits.containerNesting(of: html) <= MatrixMessageLimits.maximumContainerNesting else {
             return nil
         }
         let parser = MatrixHTMLParser(html)
@@ -153,6 +167,10 @@ extension NSAttributedString {
     ///
     /// - Parameter matrixMarkdown: The raw body string (not HTML).
     convenience init(matrixMarkdown body: String) {
+        guard body.utf8.prefix(MatrixMessageLimits.maximumInputBytes + 1).count <= MatrixMessageLimits.maximumInputBytes else {
+            self.init(string: MatrixMessageLimits.boundedInput(body))
+            return
+        }
         let resolved = Self.resolveMarkdown(body)
         self.init(attributedString: resolved)
     }

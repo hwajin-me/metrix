@@ -552,7 +552,8 @@ private struct TuwunelEvents: View {
             let known = Set(events.map(\.id))
             events += page.events.filter { !known.contains($0.id) }
             next = page.next == start ? nil : page.next
-            skipped += page.skipped
+            let sum = skipped.addingReportingOverflow(max(0, page.skipped))
+            skipped = sum.overflow ? Int.max : sum.partialValue
             hasLoaded = true
         }
     }

@@ -44,23 +44,32 @@ struct DeviceApprovalChannel {
     }
 
     /// The new device says it is asking: its own ID is what the others check.
-    func announce(deviceId: String) {
-        put(.new, deviceId, sas: nil)
+    @discardableResult
+    func announce(deviceId: String) -> String {
+        let flowId = UUID().uuidString
+        put(.new, deviceId, flowId: flowId, sas: nil)
+        return flowId
+    }
+
+    func announcedFlowId(deviceId: String) -> String? {
+        record(.new, deviceId)?["flowId"] as? String
     }
 
     /// Whether the device asked in the last minutes.
     func isAnnounced(deviceId: String) -> Bool {
-        record(.new, deviceId) != nil
+        announcedFlowId(deviceId: deviceId) != nil
     }
 
     /// Leaves a digest of the emoji this side shows.
-    func post(_ side: Side, deviceId: String, sas: String) {
-        put(side, deviceId, sas: sas)
+    func post(_ side: Side, deviceId: String, flowId: String, sas: String) {
+        put(side, deviceId, flowId: flowId, sas: sas)
     }
 
     /// The digest the given side left, if it is current.
-    func sas(of side: Side, deviceId: String) -> String? {
-        record(side, deviceId)?["sas"] as? String
+    func sas(of side: Side, deviceId: String, flowId: String) -> String? {
+        guard let value = record(side, deviceId),
+              value["flowId"] as? String == flowId else { return nil }
+        return value["sas"] as? String
     }
 
     func clear(deviceId: String) {
@@ -69,8 +78,8 @@ struct DeviceApprovalChannel {
     }
 
     /// What two devices that see the same emoji both work out, and nobody else.
-    static func digest(userId: String, newDeviceId: String, symbols: [String]) -> String {
-        let text = (["metrix.sas.v1", userId, newDeviceId] + symbols).joined(separator: "|")
+    static func digest(userId: String, newDeviceId: String, flowId: String, symbols: [String]) -> String {
+        let text = (["metrix.sas.v2", userId, newDeviceId, flowId] + symbols).joined(separator: "|")
         return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -81,8 +90,8 @@ struct DeviceApprovalChannel {
         return "deviceApproval.\(side.rawValue).\(name)"
     }
 
-    private func put(_ side: Side, _ deviceId: String, sas: String?) {
-        var value: [String: Any] = ["t": now().timeIntervalSince1970]
+    private func put(_ side: Side, _ deviceId: String, flowId: String, sas: String?) {
+        var value: [String: Any] = ["t": now().timeIntervalSince1970, "flowId": flowId]
         if let sas { value["sas"] = sas }
         cloud.put(value, key(side, deviceId))
         cloud.flush()
@@ -105,6 +114,7 @@ struct DeviceApprovalFlow {
     let channel: DeviceApprovalChannel
     let side: DeviceApprovalChannel.Side
     let newDeviceId: String
+    let flowId: String
     var wait: Duration = .milliseconds(500)
     var timeout: Duration = .seconds(180)
 
@@ -130,13 +140,13 @@ struct DeviceApprovalFlow {
                 return decided ? .refused : .timedOut
             case .showingEmojis where !decided:
                 let mine = DeviceApprovalChannel.digest(
-                    userId: channel.userId, newDeviceId: newDeviceId, symbols: model.emojis.map(\.symbol)
+                    userId: channel.userId, newDeviceId: newDeviceId, flowId: flowId, symbols: model.emojis.map(\.symbol)
                 )
                 if !posted {
-                    channel.post(side, deviceId: newDeviceId, sas: mine)
+                    channel.post(side, deviceId: newDeviceId, flowId: flowId, sas: mine)
                     posted = true
                 }
-                if let theirs = channel.sas(of: side.other, deviceId: newDeviceId) {
+                if let theirs = channel.sas(of: side.other, deviceId: newDeviceId, flowId: flowId) {
                     decided = true
                     if theirs == mine {
                         guard channel.isOn, !Task.isCancelled else {
@@ -225,12 +235,12 @@ final class DeviceApproval {
         channel: DeviceApprovalChannel, ownDevice: String
     ) async {
         guard request.senderId == channel.userId, request.deviceId != ownDevice,
-              channel.isAnnounced(deviceId: request.deviceId) else { return }
+              let flowId = channel.announcedFlowId(deviceId: request.deviceId) else { return }
         busy = true
         defer { busy = false }
         service.pendingVerificationRequest = nil
         guard let model = try? await service.makeSessionVerificationViewModel(acceptingIncomingRequest: true) else { return }
-        let outcome = await DeviceApprovalFlow(channel: channel, side: .old, newDeviceId: request.deviceId).run(model)
+        let outcome = await DeviceApprovalFlow(channel: channel, side: .old, newDeviceId: request.deviceId, flowId: flowId).run(model)
         Self.logger.info("\(outcome == .approved ? "Approved a new device through iCloud" : "Did not approve a new device", privacy: .public)")
         if outcome == .approved { lastApproval = (request.deviceId, Date()) }
     }
@@ -243,13 +253,13 @@ final class DeviceApproval {
             busy = false
             channel.clear(deviceId: deviceId)
         }
-        channel.announce(deviceId: deviceId)
+        let flowId = channel.announce(deviceId: deviceId)
         guard let model = try? await service.makeSessionVerificationViewModel(acceptingIncomingRequest: false) else { return }
         // The answer to whether other devices are verified comes a moment later.
         try? await Task.sleep(for: .seconds(1))
         guard model.hasOtherDevices else { return }
         await model.requestVerification()
-        let outcome = await DeviceApprovalFlow(channel: channel, side: .new, newDeviceId: deviceId).run(model)
+        let outcome = await DeviceApprovalFlow(channel: channel, side: .new, newDeviceId: deviceId, flowId: flowId).run(model)
         Self.logger.info("\(outcome == .approved ? "This device was approved through iCloud" : "This device was not approved through iCloud", privacy: .public)")
         if outcome == .approved { lastApproval = (deviceId, Date()) }
     }

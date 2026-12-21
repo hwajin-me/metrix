@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import Foundation
+import Darwin
 import RelayInterface
 
 /// Extracts the first previewable URL from a message body, filtering out
@@ -38,12 +39,36 @@ enum URLPreviewExtractor {
     /// which also reads the forms a plain comparison misses: `127.1` and
     /// `2130706433` are both 127.0.0.1.
     ///
-    /// A public name that resolves or redirects to a private address is not
-    /// caught here — that would need resolving it first, and vetting every
-    /// redirect LinkPresentation follows. It is one more reason previews are
-    /// off by default.
-    static func isLocalNetworkHost(_ rawHost: String) -> Bool {
+    nonisolated static func isLocalNetworkHost(_ rawHost: String) -> Bool {
         LocalNetworkHost.contains(rawHost)
+    }
+
+    /// Resolve away from the UI executor and reject mixed public/private answers.
+    nonisolated static func isSafeToFetch(_ url: URL) async -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.port == nil || url.port == 80 || url.port == 443,
+              let host = url.host, !isLocalNetworkHost(host) else { return false }
+        return await Task.detached(priority: .utility) {
+            let hostname = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            var hints = addrinfo()
+            hints.ai_family = AF_UNSPEC
+            hints.ai_socktype = SOCK_STREAM
+            var answers: UnsafeMutablePointer<addrinfo>?
+            guard getaddrinfo(hostname, nil, &hints, &answers) == 0, let first = answers else { return false }
+            defer { freeaddrinfo(first) }
+            var current: UnsafeMutablePointer<addrinfo>? = first
+            while let entry = current {
+                let info = entry.pointee
+                guard let address = info.ai_addr,
+                      info.ai_family == AF_INET || info.ai_family == AF_INET6 else { return false }
+                var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                guard getnameinfo(address, info.ai_addrlen, &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0,
+                      !isLocalNetworkHost(String(cString: buffer)) else { return false }
+                current = info.ai_next
+            }
+            return true
+        }.value
     }
 
     /// Returns the first HTTP(S) URL found in the given string, excluding
@@ -65,6 +90,7 @@ enum URLPreviewExtractor {
                       let scheme = url.scheme?.lowercased(),
                       scheme == "https" || scheme == "http",
                       url.host?.lowercased() != "matrix.to",
+                      url.port == nil || url.port == 80 || url.port == 443,
                       !isLocalNetworkHost(url.host ?? ""),
                       let matchRange = Range(match.range, in: body) else { continue }
 

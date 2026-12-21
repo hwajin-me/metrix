@@ -97,15 +97,32 @@ struct DeviceApprovalTests {
     }
 
     @Test func theDigestTellsTheEmojiAndTheDeviceApart() {
-        let base = DeviceApprovalChannel.digest(userId: user, newDeviceId: "NEW", symbols: seen)
-        #expect(base == DeviceApprovalChannel.digest(userId: user, newDeviceId: "NEW", symbols: seen))
-        #expect(base != DeviceApprovalChannel.digest(userId: user, newDeviceId: "NEW", symbols: seen.reversed()))
-        #expect(base != DeviceApprovalChannel.digest(userId: user, newDeviceId: "ANOTHER", symbols: seen))
-        #expect(base != DeviceApprovalChannel.digest(userId: "@bob:example.org", newDeviceId: "NEW", symbols: seen))
+        let base = DeviceApprovalChannel.digest(userId: user, newDeviceId: "NEW", flowId: "FLOW", symbols: seen)
+        #expect(base == DeviceApprovalChannel.digest(userId: user, newDeviceId: "NEW", flowId: "FLOW", symbols: seen))
+        #expect(base != DeviceApprovalChannel.digest(userId: user, newDeviceId: "NEW", flowId: "FLOW", symbols: seen.reversed()))
+        #expect(base != DeviceApprovalChannel.digest(userId: user, newDeviceId: "ANOTHER", flowId: "FLOW", symbols: seen))
+        #expect(base != DeviceApprovalChannel.digest(userId: "@bob:example.org", newDeviceId: "NEW", flowId: "FLOW", symbols: seen))
+    }
+
+    @Test func recordsFromAnotherFlowAreRejected() async {
+        let cloud = Cloud()
+        let channel = onChannel(cloud)
+        let digest = DeviceApprovalChannel.digest(userId: user, newDeviceId: "NEW", flowId: "FLOW", symbols: seen)
+        #expect(digest != DeviceApprovalChannel.digest(userId: user, newDeviceId: "NEW", flowId: "OTHER", symbols: seen))
+        channel.post(.new, deviceId: "NEW", flowId: "OTHER", sas: digest)
+        #expect(channel.sas(of: .new, deviceId: "NEW", flowId: "FLOW") == nil)
+        let model = Model()
+        model.show(seen)
+        let outcome = await DeviceApprovalFlow(
+            channel: channel, side: .old, newDeviceId: "NEW", flowId: "FLOW",
+            wait: .milliseconds(5), timeout: .milliseconds(100)
+        ).run(model)
+        #expect(outcome == .timedOut)
+        #expect(model.approved == 0)
     }
 
     private func flow(_ channel: DeviceApprovalChannel, _ side: DeviceApprovalChannel.Side) -> DeviceApprovalFlow {
-        DeviceApprovalFlow(channel: channel, side: side, newDeviceId: "NEW", wait: .milliseconds(5), timeout: .seconds(30))
+        DeviceApprovalFlow(channel: channel, side: side, newDeviceId: "NEW", flowId: "FLOW", wait: .milliseconds(5), timeout: .seconds(30))
     }
 
     @Test func twoDevicesThatSeeTheSameEmojiApproveEachOther() async {
@@ -141,7 +158,7 @@ struct DeviceApprovalTests {
         let model = Model()
         model.show(seen)
         let outcome = await DeviceApprovalFlow(
-            channel: onChannel(cloud), side: .old, newDeviceId: "NEW", wait: .milliseconds(5), timeout: .milliseconds(100)
+            channel: onChannel(cloud), side: .old, newDeviceId: "NEW", flowId: "FLOW", wait: .milliseconds(5), timeout: .milliseconds(100)
         ).run(model)
         #expect(outcome == .timedOut)
         #expect(model.approved == 0)
@@ -153,7 +170,7 @@ struct DeviceApprovalTests {
         let channel = channel(cloud)
         let model = Model()
         model.show(seen)
-        channel.post(.new, deviceId: "NEW", sas: DeviceApprovalChannel.digest(userId: user, newDeviceId: "NEW", symbols: seen))
+        channel.post(.new, deviceId: "NEW", flowId: "FLOW", sas: DeviceApprovalChannel.digest(userId: user, newDeviceId: "NEW", flowId: "FLOW", symbols: seen))
         let outcome = await flow(channel, .old).run(model)
         #expect(outcome == .refused)
         #expect(model.approved == 0)
@@ -164,12 +181,12 @@ struct DeviceApprovalTests {
         var time = Date(timeIntervalSince1970: 1_000_000)
         let channel = onChannel(cloud) { time }
         // The other side's digest was left an hour ago.
-        channel.post(.new, deviceId: "NEW", sas: DeviceApprovalChannel.digest(userId: user, newDeviceId: "NEW", symbols: seen))
+        channel.post(.new, deviceId: "NEW", flowId: "FLOW", sas: DeviceApprovalChannel.digest(userId: user, newDeviceId: "NEW", flowId: "FLOW", symbols: seen))
         time += 3600
         let model = Model()
         model.show(seen)
         let outcome = await DeviceApprovalFlow(
-            channel: channel, side: .old, newDeviceId: "NEW", wait: .milliseconds(5), timeout: .milliseconds(100)
+            channel: channel, side: .old, newDeviceId: "NEW", flowId: "FLOW", wait: .milliseconds(5), timeout: .milliseconds(100)
         ).run(model)
         #expect(outcome == .timedOut)
         #expect(model.approved == 0)

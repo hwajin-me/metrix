@@ -1497,12 +1497,12 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     func acknowledgeIdentityChange(userId: String) async {
-        guard let encryption,
-              let identity = try? await encryption.userIdentity(userId: userId, fallbackToServer: false) else {
-            identityChanges.removeAll { $0.userId == userId }
-            return
-        }
         do {
+            guard let encryption,
+                  let identity = try await encryption.userIdentity(userId: userId, fallbackToServer: false) else {
+                errorReporter.report(.verificationFailed("Could not load the identity. Please try again."))
+                return
+            }
             if identity.hasVerificationViolation() {
                 try await identity.withdrawVerification()
             } else {

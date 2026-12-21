@@ -41,6 +41,11 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
     /// Whether other verified devices exist for interactive (SAS) verification.
     private(set) var hasOtherDevices: Bool = true
 
+    private var requestDetails: SessionVerificationRequestDetails?
+    var counterpartUserId: String? { requestDetails?.senderProfile.userId ?? otherUserId }
+    var counterpartDeviceId: String? { requestDetails?.deviceId }
+    var counterpartDisplayName: String? { requestDetails?.senderProfile.displayName }
+
     @ObservationIgnored private let controller: any SessionVerificationControllerProxyProtocol
     @ObservationIgnored private let service: any MatrixServiceProtocol
     @ObservationIgnored private var observationTask: Task<Void, Never>?
@@ -71,6 +76,11 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
         self.service = service
         self.errorReporter = errorReporter
         self.activityLog = activityLog
+
+        if acceptingIncomingRequest,
+           let details = (controller as? SessionVerificationControllerProxy)?.requestDetails {
+            requestDetails = details
+        }
 
         if acceptingIncomingRequest {
             state = .waitingForOtherDevice
@@ -127,6 +137,7 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
             return
         }
 
+        requestDetails = nil
         state = .requesting
         do {
             if let otherUserId {
@@ -209,6 +220,7 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
 
     /// Resets the flow back to idle.
     func resetToIdle() {
+        requestDetails = nil
         state = .idle
     }
 
@@ -355,6 +367,7 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
         // While waiting for one person, a request from another must not take
         // their place: the emoji would be someone else's.
         guard isExpected(details) else { return }
+        requestDetails = details
 
         state = .waitingForOtherDevice
         do {

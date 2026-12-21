@@ -429,6 +429,8 @@ final class AuthenticationService {
             return .noSavedSession
         }
 
+        guard Self.canUseSavedHomeserver(stored.homeserverUrl) else { return .noSavedSession }
+
         #if os(iOS)
         // On iPhone and iPad the keychain outlives the app: deleted and
         // installed again, Metrix finds the session but not the stores that
@@ -516,6 +518,7 @@ final class AuthenticationService {
                 : makeBuilder().serverNameOrHomeserverUrl(stored.homeserverUrl))
                 .buildClient()
 
+            guard Self.canUseSavedHomeserver(client.homeserver()) else { return .noSavedSession }
             let session = Session(
                 accessToken: stored.accessToken,
                 refreshToken: stored.refreshToken,
@@ -785,12 +788,22 @@ final class AuthenticationService {
 
     // MARK: - Private
 
+    private static func canUseSavedHomeserver(_ homeserver: String) -> Bool {
+        guard let url = URL(string: homeserver), let host = url.host()?.lowercased(),
+              url.user == nil, url.password == nil else { return false }
+        if url.scheme?.lowercased() == "https" { return true }
+        guard url.scheme?.lowercased() == "http" else { return false }
+        return ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
+            || host.hasSuffix(".localhost") || host.hasSuffix(".test")
+    }
+
     #if os(iOS)
     /// Signs a session out on its homeserver without building a client for
     /// it, so the device it belongs to is removed. Best effort: offline, or
     /// with a token already revoked, the device simply stays listed.
     private static func signOut(_ stored: StoredSession) async {
-        guard let base = URL(string: stored.homeserverUrl) else { return }
+        guard Self.canUseSavedHomeserver(stored.homeserverUrl),
+              let base = URL(string: stored.homeserverUrl) else { return }
         var request = URLRequest(url: base.appending(path: "_matrix/client/v3/logout"))
         request.httpMethod = "POST"
         request.setValue("Bearer \(stored.accessToken)", forHTTPHeaderField: "Authorization")

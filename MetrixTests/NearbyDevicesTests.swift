@@ -102,6 +102,7 @@ struct NearbyDevicesTests {
         listener.newConnectionHandler = { connection in
             MainActor.assumeIsolated {
                 let link = NearbyLink(connection: connection)
+                link.canReceive = { true }
                 link.onMessage = { _, message in box.message = message }
                 box.links.append(link)
                 link.start()

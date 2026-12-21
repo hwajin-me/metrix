@@ -120,6 +120,7 @@ struct TimelineRowView: View, Equatable {
         }
         .padding(.horizontal, 16)
         .environment(\.timelineActions, injectedActions ?? environmentActions)
+        .environment(\.mentionNames, actions.readerProfiles.mentionNames)
         // Asked when a picture is opened: the first rows are drawn before the
         // conversation has set it.
         .environment(\.mediaNeighbours, actions.mediaNeighbours)
@@ -194,6 +195,7 @@ struct TimelineRowView: View, Equatable {
             .messageHighlight(showsHighlight)
 
             if showURLPreviews, message.kind == .text,
+               !(message.formattedBody?.localizedCaseInsensitiveContains("data-mx-spoiler") ?? false),
                let url = URLPreviewExtractor.firstPreviewURL(in: message.body) {
                 LinkPreviewView(url: url, isOutgoing: message.isOutgoing, messageID: message.id)
                     // Bind identity to the URL so a recycled cell reused for a

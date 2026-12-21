@@ -348,8 +348,14 @@ extension MatrixService {
             let json = try await extAdmin(
                 "POST", ["rooms", roomId, "e2ee", "decrypt"], query: from.map { ["from": $0] } ?? [:]
             )
-            decrypted += json["decrypted"] as? Int ?? 0
-            missing += json["missing_keys"] as? Int ?? 0
+            let decryptedCount = json["decrypted"] as? Int ?? 0
+            let missingCount = json["missing_keys"] as? Int ?? 0
+            let decryptedSum = decrypted.addingReportingOverflow(decryptedCount)
+            let missingSum = missing.addingReportingOverflow(missingCount)
+            guard decryptedCount >= 0, missingCount >= 0,
+                  !decryptedSum.overflow, !missingSum.overflow else { throw RoomToolError.unavailable }
+            decrypted = decryptedSum.partialValue
+            missing = missingSum.partialValue
             let next = Self.string(json["next"])
             guard next != from else { break }
             from = next
@@ -390,13 +396,15 @@ extension MatrixService {
     }
 
     public func adminMedia(search: String, from: String?) async throws -> AdminPage<AdminMedia> {
-        let start = from.flatMap(Int.init) ?? 0
+        guard let start = Int(from ?? "0"), start >= 0 else { throw RoomToolError.unavailable }
         var query = ["from": String(start), "limit": "50"]
         if !search.isEmpty { query["q"] = search }
         let json = try await extAdmin("GET", ["media"], query: query)
         let rows = json["media"] as? [[String: Any]] ?? []
         let total = json["total"] as? Int
-        let end = start + rows.count
+        let sum = start.addingReportingOverflow(rows.count)
+        guard !sum.overflow, (total ?? 0) >= 0 else { throw RoomToolError.unavailable }
+        let end = sum.partialValue
         return AdminPage(
             items: rows.compactMap(Self.media), next: !rows.isEmpty && end < total ?? 0 ? String(end) : nil, total: total
         )
