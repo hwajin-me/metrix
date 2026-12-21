@@ -158,7 +158,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         tableView.topEdgeEffect.isHidden = true
         tableView.bottomEdgeEffect.isHidden = true
         tableView.delegate = self
-        tableView.register(UITableViewCell.self, forCellReuseIdentifier: "row")
+        tableView.register(TimelineRowCell.self, forCellReuseIdentifier: "row")
         dataSource = UITableViewDiffableDataSource(tableView: tableView) { [weak self] tableView, indexPath, id in
             let cell = tableView.dequeueReusableCell(withIdentifier: "row", for: indexPath)
             guard let self, let row = rows[id] else { return cell }
@@ -264,8 +264,9 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
                 || message.eventID == previous?.highlightedEvent || message.eventID == nextPresentation.highlightedEvent
         }
         let anchor = readingAnchor()
-        if refreshAll { measured.removeAll() }
-        for id in changed { measured[id] = nil }
+        // Heights measured before stay as estimates: a changed row is
+        // measured again when shown, from about the right height, so rows
+        // above the reading position do not move it by tens of points.
         if measured.count > next.count + 64 { measured = measured.filter { next.index(for: $0.key) != nil } }
         let unchangedOrder = rows.ids == ids
         rows = next
@@ -302,7 +303,6 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         let ids = pendingMeasurements.filter { snapshot.indexOfItem($0) != nil }
         pendingMeasurements.removeAll()
         guard !ids.isEmpty else { return }
-        for id in ids { measured[id] = nil }
         snapshot.reconfigureItems(Array(ids))
         apply(snapshot, anchor: readingAnchor())
     }
@@ -399,12 +399,19 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             if isNearBottom { revealLiveTail() }
             guard !pinnedToLatest, let anchor = readingAnchor() else { return }
             heldAnchor = anchor
-            // Resolve estimates on the newly exposed rows now, not on the
-            // next incoming message. This does not reload their content.
+            // Only rows shown at a height other than their measured one are
+            // sized again: resizing every visible row after each scroll moved
+            // the reading position when the finger lifted.
+            let stale = tableView.indexPathsForVisibleRows?.contains { path in
+                guard let id = dataSource?.itemIdentifier(for: path),
+                      let cell = tableView.cellForRow(at: path) else { return false }
+                let fitting = cell.contentView.systemLayoutSizeFitting(
+                    CGSize(width: tableView.bounds.width, height: UIView.layoutFittingCompressedSize.height),
+                    withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
+                return abs(fitting - cell.bounds.height) > 1 || measured[id] == nil
+            } ?? false
+            guard stale else { return }
             UIView.performWithoutAnimation {
-                for cell in tableView.visibleCells {
-                    cell.contentView.invalidateIntrinsicContentSize()
-                }
                 tableView.performBatchUpdates(nil)
                 tableView.layoutIfNeeded()
                 restoreReadingPosition()
@@ -414,7 +421,23 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
 
     func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
         guard let id = dataSource?.itemIdentifier(for: indexPath) else { return 60 }
-        return measured[id] ?? 60
+        if let height = measured[id] { return height }
+        return rows[id].map(Self.estimate) ?? 60
+    }
+
+    /// Close to what a row will measure, before it has been: pictures and
+    /// videos are far taller than a line of text.
+    private static func estimate(_ row: MessageRow) -> CGFloat {
+        var height: CGFloat = switch row.message.kind {
+        case .image, .video, .sticker: 260
+        case .location: 200
+        case .poll: 180
+        case .file, .audio: 76
+        default: 52
+        }
+        if row.info.showDateHeader { height += 36 }
+        if row.info.showSenderName { height += 20 }
+        return height
     }
 
     private func configure(_ cell: UITableViewCell, with row: MessageRow) {
@@ -427,6 +450,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             cell.addInteraction(UIContextMenuInteraction(delegate: self))
         }
         cell.backgroundColor = .clear
+        (cell as? TimelineRowCell)?.rowID = row.id
         cell.contentConfiguration = UIHostingConfiguration {
             SwipeableTimelineRow(row: row, swipeState: swipeState, callbacks: callbacks)
                 .id(row.id)
@@ -513,6 +537,14 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         guard let id = dataSource?.itemIdentifier(for: indexPath), let row = rows[id] else { return }
         measured[id] = cell.bounds.height
         callbacks.onMessageAppeared(row)
+    }
+
+    func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
+        // Its final height, after any self-sizing while it was shown. The
+        // index path may already name another row after an update: the
+        // cell says which it showed.
+        guard let id = (cell as? TimelineRowCell)?.rowID, rows[id] != nil, cell.bounds.height > 0 else { return }
+        measured[id] = cell.bounds.height
     }
 
     func contextMenuInteraction(
@@ -795,4 +827,9 @@ private enum TimelineMessageMenu {
             return nil
         }
     }
+}
+
+/// A timeline row's cell, knowing which row it last showed.
+final class TimelineRowCell: UITableViewCell {
+    var rowID: String?
 }

@@ -99,6 +99,8 @@ struct RoomListView: View {
         }
         #if os(iOS)
         .listStyle(.plain)
+        // Pulled down: the sync and the open conversations brought up to date.
+        .refreshable { await matrixService.refreshNow() }
         .scrollEdgeEffectHidden(true, for: .top)
         .safeAreaInset(edge: .top, spacing: 0) {
             statusBanners

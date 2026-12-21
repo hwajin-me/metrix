@@ -85,6 +85,16 @@ struct MetrixMacApp: App {
                     showClearCacheConfirmation = true
                 }
             }
+            CommandGroup(after: .toolbar) {
+                // What pulling down does on iPhone: the sync and the open
+                // conversations brought up to date.
+                Button("Refresh") {
+                    let service = shownService
+                    Task { await service.refreshNow() }
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled({ if case .loggedIn = shownService.authState { false } else { true } }())
+            }
             CommandGroup(after: .windowArrangement) {
                 Button("Metrix") {
                     MainWindow.show { openWindow(id: "main") }

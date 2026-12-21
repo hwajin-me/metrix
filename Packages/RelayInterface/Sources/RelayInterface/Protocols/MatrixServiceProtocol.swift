@@ -227,6 +227,10 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// Starts the background sync service if it is not already running.
     func startSyncIfNeeded()
 
+    /// For a person who pulls to refresh: the sync woken or built again, and
+    /// the open conversations reopened from what the SDK has.
+    func refreshNow() async
+
     /// Returns the Matrix user ID of the currently authenticated user, if any.
     func userId() -> String?
 
@@ -943,6 +947,7 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
 }
 
 public extension MatrixServiceProtocol {
+    func refreshNow() async {}
     var searchIndexStatus: String { "Unavailable" }
     func rebuildSearchIndexOnNextLaunch() {}
     func fetchJoinedMembers(roomId: String) async throws -> [RoomMemberDetails] {

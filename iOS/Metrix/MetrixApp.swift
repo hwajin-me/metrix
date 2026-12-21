@@ -65,6 +65,8 @@ struct MetrixApp: App {
             push: PushRegistration.shared
         )
         matrixService.keepStoresOpen { [weak callManager] in callManager?.hasActiveCall ?? false }
+        // Before launch ends, as iOS asks for the handlers by then.
+        BackgroundFetch.shared.register(service: matrixService)
         _matrixService = State(initialValue: matrixService)
         _appActions = State(initialValue: appActions)
         _callManager = State(initialValue: callManager)

@@ -355,9 +355,14 @@ private final class ExtensionSessionDelegate: ClientSessionDelegate {
             homeserverUrl: session.homeserverUrl,
             oauthData: session.oauthData
         )
-        if let data = try? JSONEncoder().encode(stored) {
-            _ = KeychainService.save(data)
+        // The refresh spent the old tokens: a write the Keychain refuses is
+        // tried again, as the app would find only spent ones.
+        guard let data = try? JSONEncoder().encode(stored) else { return }
+        for attempt in 0..<3 {
+            if KeychainService.save(data) { return }
+            if attempt < 2 { Thread.sleep(forTimeInterval: 0.2) }
         }
+        Logger(subsystem: "us.myong.metrix", category: "NotificationService").error("Keychain refused a refreshed session")
     }
 }
 

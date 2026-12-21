@@ -14,17 +14,16 @@ struct AccountSecuritySection: View {
     @State private var canDelete = false
 
     private enum Sheet: String, Identifiable {
-        case password, status, delete
+        case password, delete
         var id: String { rawValue }
     }
 
     var body: some View {
         Section {
-            Button("Set Status…") { sheet = .status }
+            OwnStatusButton()
                 .sheet(item: $sheet) { sheet in
                     switch sheet {
                     case .password: PasswordSheet()
-                    case .status: StatusSheet()
                     case .delete: DeleteAccountSheet()
                     }
                 }
@@ -199,11 +198,20 @@ private struct PasswordSheet: View {
     }
 }
 
-private struct StatusSheet: View {
+struct StatusSheet: View {
     @Environment(\.matrixService) private var matrixService
     @Environment(\.dismiss) private var dismiss
+    /// Told of the status saved.
+    var onSave: (Presence) -> Void = { _ in }
     @State private var presence: Presence?
     @State private var isLoading = true
+
+    /// `initial`: the status already loaded, so the sheet need not ask again.
+    init(initial: Presence? = nil, onSave: @escaping (Presence) -> Void = { _ in }) {
+        _presence = State(initialValue: initial)
+        _isLoading = State(initialValue: initial == nil)
+        self.onSave = onSave
+    }
     @State private var isWorking = false
     @State private var failure: String?
 
@@ -238,6 +246,7 @@ private struct StatusSheet: View {
         }
         .sheetFrame(width: 440, height: 310)
         .task {
+            guard presence == nil else { return }
             if let service = matrixService as? MatrixService, let userId = service.userId() {
                 presence = await service.presence(userId: userId)
             }
@@ -252,11 +261,62 @@ private struct StatusSheet: View {
             defer { isWorking = false }
             do {
                 try await service.setPresence(presence)
+                onSave(presence)
                 dismiss()
             } catch {
                 failure = error.readableDescription
             }
         }
+    }
+}
+
+/// The person's own status, shown where they open their own profile, and
+/// set from there.
+struct OwnStatusButton: View {
+    @Environment(\.matrixService) private var matrixService
+    @State private var presence: Presence?
+    @State private var isEditing = false
+
+    var body: some View {
+        Button {
+            isEditing = true
+        } label: {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(presence?.state.color ?? .gray)
+                    .frame(width: 10, height: 10)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(presence.map { $0.state.label } ?? String(localized: "Status"))
+                    if let message = presence?.message, !message.isEmpty {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 8)
+                Text("Set Status\u{2026}")
+                    .foregroundStyle(.tint)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Set Status"))
+        .accessibilityValue(Text(accessibilityValue))
+        .sheet(isPresented: $isEditing) {
+            StatusSheet(initial: presence) { presence = $0 }
+        }
+        .task(id: matrixService.syncState == .running) {
+            guard let service = matrixService as? MatrixService, let userId = service.userId() else { return }
+            presence = await service.presence(userId: userId)
+        }
+    }
+
+    private var accessibilityValue: String {
+        guard let presence else { return "" }
+        guard !presence.message.isEmpty else { return presence.state.label }
+        return "\(presence.state.label), \(presence.message)"
     }
 }
 

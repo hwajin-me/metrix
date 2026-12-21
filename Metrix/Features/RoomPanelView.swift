@@ -11,13 +11,13 @@ struct RoomPanelView: View {
     let onClose: () -> Void
 
     @Environment(\.matrixService) private var matrixService
-    @AppStorage("safety.mediaPreviewMode") private var mediaPreviewMode = "privateOnly"
+    @AppStorage(MediaPreviewMode.key) private var mediaPreviewMode = MediaPreviewMode.standard
 
     /// As the conversation does, hidden media stays hidden here.
     private var revealsMedia: Bool {
         RoomBehaviorStore.shared.overrides(for: roomId).showMediaPreviews
-            ?? (mediaPreviewMode == "allRooms" || matrixService is DemoMatrixService
-                || matrixService.rooms.first { $0.id == roomId }?.isOneToOne == true)
+            ?? (matrixService is DemoMatrixService
+                || mediaPreviewMode.reveals(isPrivate: matrixService.rooms.first { $0.id == roomId }?.isOneToOne == true))
     }
 
     var body: some View {

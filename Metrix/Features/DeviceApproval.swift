@@ -247,7 +247,7 @@ final class DeviceApproval {
     }
 }
 
-/// In the Behavior settings, under the iCloud section.
+/// In the Devices & Sync settings, under the iCloud sections.
 struct DeviceApprovalSection: View {
     @Environment(\.matrixService) private var matrixService
     private var approval = DeviceApproval.shared

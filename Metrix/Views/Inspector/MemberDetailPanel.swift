@@ -104,6 +104,9 @@ struct MemberDetailPanel: View {
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
             }
+            if isSelf, !(matrixService is DemoMatrixService) {
+                Section { OwnStatusButton() }
+            }
             infoSection
             if !isSelf {
                 if !(matrixService is DemoMatrixService) {

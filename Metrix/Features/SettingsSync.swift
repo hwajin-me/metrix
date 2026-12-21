@@ -55,7 +55,7 @@ final class SettingsSync {
         BubbleSize.key, BubbleSpacing.key, ConversationGround.Depth.key,
         ConversationGround.FieldDepth.key, ConversationGround.BarShadow.key, "behavior.alwaysLoadNewest",
         "behavior.animateGIFs", "behavior.showMembershipEvents", "behavior.showStateEvents", LinkPreviewSetting.key, ContactGrouping.key,
-        "safety.mediaPreviewMode", "safety.sendReadReceipts", "safety.sendTypingNotifications", NotificationPreview.key
+        "safety.mediaPreviewMode", "timeline.timeHeaders", "safety.sendReadReceipts", "safety.sendTypingNotifications", NotificationPreview.key
     ]
     /// Settings keyed by room IDs, which belong to one account.
     static let perAccount = [PinnedOrder.storageKey, RoomBehaviorStore.storageKey]
@@ -304,7 +304,7 @@ extension View {
     func syncsSettings() -> some View { modifier(SyncsSettings()) }
 }
 
-/// In the Behavior settings.
+/// In the Devices & Sync settings.
 struct SettingsSyncSection: View {
     private var sync = SettingsSync.shared
     @State private var confirmsErase = false

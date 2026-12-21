@@ -14,6 +14,9 @@
 
 import RelayInterface
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// Shown when the Keychain will not supply what Metrix needs to open its data.
 ///
@@ -89,6 +92,22 @@ struct KeychainUnavailableView: View {
         .padding(.vertical, 28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .scrollableLoginPage()
+        // Often only the first unlock, or the app started early by iOS: it
+        // tries again by itself, a few times, and as soon as data opens.
+        .task {
+            for wait in [2, 5, 15, 30] {
+                do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+                guard !isRetrying else { continue }
+                isRetrying = true
+                await matrixService.restoreSession()
+                isRetrying = false
+            }
+        }
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+            if !isRetrying { retry() }
+        }
+        #endif
     }
 
     private func retry() {

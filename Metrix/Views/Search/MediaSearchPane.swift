@@ -152,7 +152,7 @@ private struct RoomMediaResults: View {
     let text: String
     let select: (String) -> Void
     @Environment(\.matrixService) private var service
-    @AppStorage("safety.mediaPreviewMode") private var previewMode = "privateOnly"
+    @AppStorage(MediaPreviewMode.key) private var previewMode = MediaPreviewMode.standard
     @State private var timeline: (any TimelineViewModelProtocol)?
     @State private var unavailable = false
     @State private var scan = false
@@ -163,7 +163,7 @@ private struct RoomMediaResults: View {
 
     private var reveal: Bool {
         RoomBehaviorStore.shared.overrides(for: room.id).showMediaPreviews
-            ?? (previewMode == "allRooms" || room.isDirect || service is DemoMatrixService)
+            ?? (service is DemoMatrixService || previewMode.reveals(isPrivate: room.isDirect))
     }
 
     private struct Source: Equatable {

@@ -154,7 +154,8 @@ enum MessageRowBuilder {
         for messages: [TimelineMessage],
         hasReachedStart: Bool,
         receiptSource: [TimelineMessage]? = nil,
-        readerFilter: ReaderFilter = .init()
+        readerFilter: ReaderFilter = .init(),
+        timeHeaders: TimeHeaderSpacing = .standard
     ) -> [MessageRow] {
         guard !messages.isEmpty else { return [] }
         let calendar = Calendar.current
@@ -175,11 +176,8 @@ enum MessageRowBuilder {
             if index == 0 {
                 info.showDateHeader = true
             } else {
-                info.showDateHeader = !calendar.isDate(
-                    message.timestamp,
-                    equalTo: messages[index - 1].timestamp,
-                    toGranularity: .hour
-                )
+                info.showDateHeader = timeHeaders.separates(
+                    messages[index - 1].timestamp, message.timestamp, calendar: calendar)
             }
 
             // Classify each boundary once, using the same local hour on
@@ -338,6 +336,7 @@ final class TimelineRowCache {
         let membership: Bool
         let state: Bool
         var readerFilter = ReaderFilter()
+        var timeHeaders = TimeHeaderSpacing.standard
     }
 
     struct Snapshot {
@@ -364,7 +363,7 @@ final class TimelineRowCache {
         }
         let snapshot = Snapshot(
             rows: MessageRowBuilder.buildRows(for: visible, hasReachedStart: key.reachedStart, receiptSource: source,
-                                              readerFilter: key.readerFilter),
+                                              readerFilter: key.readerFilter, timeHeaders: key.timeHeaders),
             membershipCount: source.lazy.filter { $0.kind == .membership }.count
         )
         entry = (key, snapshot)
@@ -390,5 +389,41 @@ nonisolated struct ReaderFilter: Equatable, Sendable {
         guard !hidden.contains(id) else { return false }
         guard hideBridges, id.first == "@", let colon = id.firstIndex(of: ":") else { return true }
         return !Self.known.contains(id[id.index(after: id.startIndex)..<colon].lowercased())
+    }
+}
+
+/// How far apart messages must be for the time to show between them, as in
+/// Messages: a new day always shows it.
+enum TimeHeaderSpacing: String, CaseIterable, Sendable {
+    case fifteenMinutes
+    case hour
+    case threeHours
+    case day
+
+    static let key = "timeline.timeHeaders"
+    static let standard = TimeHeaderSpacing.hour
+
+    var label: String {
+        switch self {
+        case .fifteenMinutes: String(localized: "After 15 Minutes")
+        case .hour: String(localized: "After an Hour")
+        case .threeHours: String(localized: "After 3 Hours")
+        case .day: String(localized: "Each Day Only")
+        }
+    }
+
+    private var gap: TimeInterval? {
+        switch self {
+        case .fifteenMinutes: 15 * 60
+        case .hour: 60 * 60
+        case .threeHours: 3 * 60 * 60
+        case .day: nil
+        }
+    }
+
+    func separates(_ earlier: Date, _ later: Date, calendar: Calendar = .current) -> Bool {
+        if !calendar.isDate(earlier, inSameDayAs: later) { return true }
+        guard let gap else { return false }
+        return later.timeIntervalSince(earlier) >= gap
     }
 }

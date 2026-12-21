@@ -792,3 +792,26 @@ extension AuditFixesTests {
         #expect(EastAsianSearch("ㅈㅎ검증")?.match("정확확인") == nil)
     }
 }
+
+struct TimeHeaderSpacingTests {
+    @Test func separatesByGapAndDay() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let base = Date(timeIntervalSince1970: 1_800_000_000)  // 08:00 UTC
+        let soon = base.addingTimeInterval(20 * 60)
+        let later = base.addingTimeInterval(90 * 60)
+        #expect(TimeHeaderSpacing.fifteenMinutes.separates(base, soon, calendar: calendar))
+        #expect(!TimeHeaderSpacing.hour.separates(base, soon, calendar: calendar))
+        #expect(TimeHeaderSpacing.hour.separates(base, later, calendar: calendar))
+        #expect(!TimeHeaderSpacing.threeHours.separates(base, later, calendar: calendar))
+        #expect(!TimeHeaderSpacing.day.separates(base, later, calendar: calendar))
+        #expect(TimeHeaderSpacing.day.separates(base, base.addingTimeInterval(20 * 3600), calendar: calendar))
+    }
+
+    @Test func mediaShownEverywhereByDefault() {
+        #expect(MediaPreviewMode.standard.reveals(isPrivate: false))
+        #expect(!MediaPreviewMode.nowhere.reveals(isPrivate: true))
+        #expect(MediaPreviewMode.privateOnly.reveals(isPrivate: true))
+        #expect(!MediaPreviewMode.privateOnly.reveals(isPrivate: false))
+    }
+}

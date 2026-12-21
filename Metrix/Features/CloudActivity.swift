@@ -493,7 +493,7 @@ final class CloudActivity {
     }
 }
 
-/// In the Behavior settings, beside syncing settings.
+/// In the Devices & Sync settings, beside syncing settings.
 struct CloudActivitySection: View {
     private var activity = CloudActivity.shared
     private var sync = SettingsSync.shared

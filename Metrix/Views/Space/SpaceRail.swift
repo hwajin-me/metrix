@@ -58,6 +58,8 @@ struct SpaceRail: View {
     }
 
     var body: some View {
+        // From the index, not from every room: the rail follows one value.
+        let unread = SpaceUnreadIndex.shared.snapshot.bySpace
         ScrollView {
             VStack(spacing: 6) {
                 homeButton
@@ -68,14 +70,14 @@ struct SpaceRail: View {
                 }
 
                 ForEach(topLevelSpaces) { space in
-                    spaceButton(space)
+                    spaceButton(space, unread: unread[space.id])
 
                     // Expanded sub-spaces
                     if isExpanded(space.id) {
                         let children = subSpaces(of: space.id)
                         if !children.isEmpty {
                             ForEach(children) { child in
-                                subSpaceButton(child)
+                                subSpaceButton(child, unread: unread[child.id])
                                     .transition(.asymmetric(
                                         insertion: .scale(scale: 0.5).combined(with: .opacity),
                                         removal: .scale(scale: 0.5).combined(with: .opacity)
@@ -115,6 +117,7 @@ struct SpaceRail: View {
         .accessibilityLabel("Spaces")
         // On the rail, not a button: both the house and the combined spaces open it.
         .sheet(isPresented: $combining) { CombinedSpacesEditor() }
+        .task(id: ObjectIdentifier(matrixService)) { await SpaceUnreadIndex.shared.follow(matrixService) }
     }
 
     // MARK: - Buttons
@@ -168,7 +171,7 @@ struct SpaceRail: View {
         }
     }
 
-    private func spaceButton(_ space: RoomSummary) -> some View {
+    private func spaceButton(_ space: RoomSummary, unread: SpaceUnread?) -> some View {
         SpaceRailButton(
             isSelected: selectedSpaceId == space.id
         ) {
@@ -186,7 +189,7 @@ struct SpaceRail: View {
             selectedSpaceId = space.id
         }
         .overlay(alignment: .topTrailing) {
-            spaceUnreadBadge(for: space)
+            spaceUnreadBadge(unread)
                 .offset(x: -2, y: 2)
         }
         .contextMenu {
@@ -203,7 +206,7 @@ struct SpaceRail: View {
         }
     }
 
-    private func subSpaceButton(_ space: RoomSummary) -> some View {
+    private func subSpaceButton(_ space: RoomSummary, unread: SpaceUnread?) -> some View {
         SpaceRailButton(
             isSelected: selectedSpaceId == space.id, size: 26
         ) {
@@ -221,7 +224,7 @@ struct SpaceRail: View {
             selectedSpaceId = space.id
         }
         .overlay(alignment: .topTrailing) {
-            spaceUnreadBadge(for: space)
+            spaceUnreadBadge(unread)
                 .offset(x: -2, y: 2)
         }
         .contextMenu {
@@ -240,37 +243,10 @@ struct SpaceRail: View {
 
     // MARK: - Helpers
 
-    /// A colored dot badge for the space icon, or nothing when there are no unreads.
-    @ViewBuilder
-    private func spaceUnreadBadge(for space: RoomSummary) -> some View {
-        if let color = spaceUnreadColor(space) {
-            Circle()
-                .fill(color)
-                .frame(width: 8, height: 8)
-        }
-    }
-
-    /// The badge color for unread activity in a space, or `nil` when there are no unreads.
-    ///
-    /// Returns red when any child room has unread mentions, keyword highlights, or is a
-    /// DM with unread messages. Returns accent color for plain unread messages in group rooms.
-    private func spaceUnreadColor(_ space: RoomSummary) -> Color? {
-        var hasUnread = false
-        var hasHighPriority = false
-
-        for room in matrixService.rooms where room.parentSpaceIds.contains(space.id) && !room.isMuted {
-            if room.highlightCount > 0 || (room.isDirect && room.notificationCount > 0) {
-                hasHighPriority = true
-                break
-            }
-            if room.notificationCount > 0 {
-                hasUnread = true
-            }
-        }
-
-        if hasHighPriority { return .red }
-        if hasUnread { return .accentColor }
-        return nil
+    /// A colored dot badge for the space icon, or nothing when there are no unreads:
+    /// red for a mention or a direct conversation, the accent color otherwise.
+    private func spaceUnreadBadge(_ unread: SpaceUnread?) -> some View {
+        UnreadDot(unread: unread)
     }
 }
 

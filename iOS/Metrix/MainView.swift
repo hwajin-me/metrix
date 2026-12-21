@@ -217,7 +217,11 @@ struct MainView: View {
     @ToolbarContentBuilder
     private var listToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button { showingSpaces = true } label: { AccountAvatar() }
+            Button { showingSpaces = true } label: {
+                AccountAvatar()
+                    // New messages in another space than the one shown.
+                    .overlay(alignment: .topTrailing) { ElsewhereDot(selected: selectedSpaceId) }
+            }
                 .accessibilityLabel("Account and Spaces")
                 .accessibilityIdentifier("spaces.open")
         }
@@ -495,6 +499,32 @@ struct RoomInfoSelection: Identifiable {
     var id: String { roomId + (profile?.userId ?? "") }
 }
 
+/// On the button that opens the spaces: a dot for unread messages in
+/// another space than the one shown. Its own view, following only the
+/// unread index, so the list around it is not redrawn for every message.
+private struct ElsewhereDot: View {
+    @Environment(\.matrixService) private var matrixService
+    let selected: String?
+
+    var body: some View {
+        let unread = SpaceUnreadIndex.shared.snapshot.elsewhere(selected: selected) { spaces in
+            selected == CombinedSpaces.selectionID && !spaces.isDisjoint(with: CombinedSpaces.shared.spaceIDs)
+        }
+        // Always a view, empty or not, so the task below runs.
+        ZStack {
+            Color.clear
+            UnreadDot(unread: unread, size: 10)
+            if unread.color != nil { Circle().stroke(.background, lineWidth: 1.5) }
+        }
+        .frame(width: 10, height: 10)
+        .offset(x: 2, y: -2)
+            .accessibilityElement()
+            .accessibilityLabel(unread.roomCount > 0 ? Text("New messages in other spaces") : Text(""))
+            .accessibilityHidden(unread.roomCount == 0)
+            .task(id: ObjectIdentifier(matrixService)) { await SpaceUnreadIndex.shared.follow(matrixService) }
+    }
+}
+
 /// The account's own photo, or its initials, on the button that opens the
 /// account and spaces menu, as Messages and Mail show the person signed in.
 private struct AccountAvatar: View {
@@ -544,6 +574,9 @@ private struct SpacePickerSheet: View {
                             if let server = service.homeserverAddress() { ServerAliasLabel(server: server) }
                         }
                     }.padding(.vertical, 4)
+                    // Tapping one's own profile sets one's status.
+                    OwnStatusButton()
+                        .frame(minHeight: 44)
                 }
                 Section {
                     choice(nil)
@@ -555,7 +588,8 @@ private struct SpacePickerSheet: View {
                     ) { combining = true }
                         .frame(minHeight: 36)
                         .disabled(service.spaces.isEmpty)
-                    ForEach(service.spaces) { space in choice(space) }
+                    let unread = SpaceUnreadIndex.shared.snapshot.bySpace
+                    ForEach(service.spaces) { space in choice(space, unread: unread[space.id]) }
                     Button("New Space…", systemImage: "plus") { perform(.create) }
                         .frame(minHeight: 36)
                 }
@@ -619,7 +653,7 @@ private struct SpacePickerSheet: View {
         .accessibilityIdentifier("spaces.combined")
     }
 
-    private func choice(_ space: RoomSummary?) -> some View {
+    private func choice(_ space: RoomSummary?, unread: SpaceUnread? = nil) -> some View {
         let active = selected == space?.id
         return Button {
             selected = space?.id
@@ -635,6 +669,8 @@ private struct SpacePickerSheet: View {
                 Text(space?.name ?? String(localized: "All Messages"))
                     .fontWeight(active ? .semibold : .regular).lineLimit(2)
                 Spacer(minLength: 0)
+                // New messages in a space show here, without opening it.
+                if let unread { UnreadCountBadge(unread: unread) }
                 if active { Image(systemName: "checkmark").font(.headline).foregroundStyle(.tint) }
             }
             .frame(minHeight: 44).contentShape(Rectangle())

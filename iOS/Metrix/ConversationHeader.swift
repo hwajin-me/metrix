@@ -29,7 +29,12 @@ private struct ConversationHeader: ViewModifier {
     let onTap: () -> Void
 
     /// How far the name reaches into the conversation.
-    @ScaledMetric(relativeTo: .footnote) private var initialHeight: CGFloat = 44
+    @ScaledMetric(relativeTo: .footnote) private var initialHeight: CGFloat = 32
+    /// The picture reaches below the bar, as in Messages, and the name sits
+    /// just under it, overlapping its edge.
+    private static let avatarSize: CGFloat = 52
+    private static let avatarDrop: CGFloat = 6
+    private static let nameLift: CGFloat = 10
     @State private var measuredHeight: CGFloat?
     private var nameHeight: CGFloat { measuredHeight ?? initialHeight }
 
@@ -46,24 +51,27 @@ private struct ConversationHeader: ViewModifier {
                             .foregroundStyle(.secondary)
                     }
                     .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
                     .glassEffect(.regular.interactive(), in: .capsule)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .padding(.vertical, 4)
+                    .frame(minWidth: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .frame(maxWidth: 280)
                 .accessibilityHint("Shows the conversation\u{2019}s info")
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredHeight = $0 }
+                .offset(y: Self.avatarDrop - Self.nameLift)
             }
             .toolbarBackground(.hidden, for: .navigationBar)
             .navigationTitle(room.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Button(action: onAvatar) { ContactAvatarView(room: room, size: 44) }
+                    Button(action: onAvatar) { ContactAvatarView(room: room, size: Self.avatarSize) }
                         .buttonStyle(.plain)
+                        .offset(y: Self.avatarDrop)
                         .accessibilityLabel(room.isOneToOne ? "Show profile" : "Conversation info")
                 }
             }

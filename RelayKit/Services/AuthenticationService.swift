@@ -17,6 +17,9 @@ import Foundation
 import os
 import RelayInterface
 import Synchronization
+#if os(iOS)
+import UIKit
+#endif
 
 private let logger = Logger(subsystem: "us.myong.metrix", category: "Authentication")
 
@@ -252,10 +255,27 @@ final class AuthenticationService {
     ///
     /// An empty or absent directory is a first run, not a loss.
     static func hasLocalStoreData() -> Bool {
-        let contents = try? FileManager.default.contentsOfDirectory(
-            atPath: dataDirectory.path
-        )
-        return !(contents ?? []).isEmpty
+        localStores() == .present
+    }
+
+    enum LocalStores: Equatable { case present, absent, unknown }
+
+    /// Whether the stores are there, kept apart from "cannot tell": a folder
+    /// that cannot be read is not an empty one. Creates nothing.
+    static func localStores() -> LocalStores {
+        #if os(iOS)
+        // Without the app group's container the path is the app's own, where
+        // the stores never were.
+        guard AppGroup.containerURL != nil else { return .unknown }
+        #endif
+        do {
+            let contents = try FileManager.default.contentsOfDirectory(atPath: StoreLocation.data.path)
+            return contents.isEmpty ? .absent : .present
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return .absent
+        } catch {
+            return .unknown
+        }
     }
 
     static func resetLocalSessionData() {
@@ -323,7 +343,9 @@ final class AuthenticationService {
         // from an old client are silently dropped.
         if carryingUnsaved { sessionDelegate.saveUnsaved() }
         let unsaved = carryingUnsaved ? sessionDelegate.unsaved : nil
-        sessionDelegate.invalidate()
+        // Not revoked: a refresh the old client finishes still gets written,
+        // or its spent refresh token would be all the Keychain has.
+        sessionDelegate.invalidate(revoked: false)
         sessionDelegate = KeychainSessionDelegate(carrying: unsaved)
         sessionDelegate.activityLog = activityLog
 
@@ -414,7 +436,27 @@ final class AuthenticationService {
         // them, a device the user's others no longer trust. It is signed out
         // instead, as far as the server can be reached, and forgotten; the
         // user signs in again as a new device.
-        if !Self.hasLocalStoreData() {
+        //
+        // Only when that is certain: revoking is for good. Before the first
+        // unlock, when iOS starts the app ahead of time, or when the app
+        // group's container or the folder cannot be read, the stores may be
+        // there unseen. The session is then kept for a later try.
+        switch Self.localStores() {
+        case .present:
+            break
+        case .unknown:
+            activityLog?.log(
+                category: .auth, severity: .warning, source: "AuthenticationService",
+                summary: "Local stores cannot be checked yet — keeping the session"
+            )
+            return .keychainUnavailable
+        case .absent where !UIApplication.shared.isProtectedDataAvailable:
+            activityLog?.log(
+                category: .auth, severity: .warning, source: "AuthenticationService",
+                summary: "Protected data unavailable — keeping the session"
+            )
+            return .keychainUnavailable
+        case .absent:
             activityLog?.log(
                 category: .auth, severity: .warning, source: "AuthenticationService",
                 summary: "Saved session has no local stores — signing it out",
@@ -422,8 +464,8 @@ final class AuthenticationService {
             )
             await Self.signOut(stored)
             // Revoked: never to be written back.
-            sessionDelegate.invalidate()
-            KeychainService.delete()
+            sessionDelegate.invalidate(revoked: true)
+            SessionSaveOrder.shared.barrier { KeychainService.delete() }
             KeychainService.deleteStoreKey()
             return .noSavedSession
         }
@@ -729,8 +771,8 @@ final class AuthenticationService {
     /// Also invalidates the current session delegate so any lingering
     /// SDK callbacks from the old client cannot write stale tokens.
     func clearSession() {
-        sessionDelegate.invalidate()
-        KeychainService.delete()
+        sessionDelegate.invalidate(revoked: true)
+        SessionSaveOrder.shared.barrier { KeychainService.delete() }
         // Everything, not only the stores: the search index holds decrypted
         // text, and the next account must not inherit it, nor the key.
         Self.resetAllLocalData()
@@ -771,7 +813,7 @@ final class AuthenticationService {
         if let encoded = try? JSONEncoder().encode(stored) {
             // Refused, the session would live only in memory and the next
             // launch sign in again as a new device: kept, and written again.
-            if !KeychainService.save(encoded) { sessionDelegate.keep(encoded) }
+            if !sessionDelegate.saveFirst(encoded) { sessionDelegate.keep(encoded) }
             activityLog?.log(
                 category: .auth, severity: .debug, source: "AuthenticationService",
                 summary: "Session saved to keychain"
@@ -786,6 +828,86 @@ final class AuthenticationService {
 }
 
 // MARK: - OIDC Session Delegate
+
+/// The order of the session delegates, one per client: a refresh a replaced
+/// client finishes late is written only while the client after it has
+/// written nothing newer, and one the Keychain refuses is handed to the
+/// newest delegate instead of being lost.
+nonisolated final class SessionSaveOrder: Sendable {
+    static let shared = SessionSaveOrder()
+
+    private struct State {
+        var next = 0
+        var newestWritten = -1
+        var late: (data: Data, generation: Int)?
+    }
+    private let state = Mutex(State())
+
+    init() {}
+
+    /// A new delegate's place in the order.
+    func begin() -> Int {
+        state.withLock { state in
+            defer { state.next += 1 }
+            return state.next
+        }
+    }
+
+    /// Whether nothing newer than `generation`'s has been written.
+    func mayWrite(_ generation: Int) -> Bool {
+        state.withLock { $0.newestWritten <= generation }
+    }
+
+    /// Writes `data` for `generation` unless a newer client's tokens were
+    /// written first, checked and written as one step across every client.
+    /// - Returns: nil when newer tokens are there, else whether it was written.
+    func commit(_ data: Data, from generation: Int, with write: (Data) -> Bool) -> Bool? {
+        state.withLock { state in
+            guard state.newestWritten <= generation else { return nil }
+            guard write(data) else { return false }
+            state.newestWritten = max(state.newestWritten, generation)
+            if let late = state.late, late.generation <= generation { state.late = nil }
+            return true
+        }
+    }
+
+    /// Runs `body` (signing out: deleting the session) as newer than every
+    /// client so far, so none of their late saves can write after it.
+    func barrier(_ body: () -> Void) {
+        state.withLock { state in
+            state.newestWritten = state.next
+            state.next += 1
+            state.late = nil
+            body()
+        }
+    }
+
+    func wrote(_ generation: Int) {
+        state.withLock { state in
+            state.newestWritten = max(state.newestWritten, generation)
+            if let late = state.late, late.generation <= generation { state.late = nil }
+        }
+    }
+
+    func keepLate(_ data: Data, from generation: Int) {
+        state.withLock { state in
+            guard state.newestWritten <= generation else { return }
+            state.late = (data, generation)
+        }
+    }
+
+    /// Late tokens nothing newer has replaced.
+    func late() -> Data? {
+        state.withLock { state in
+            guard let late = state.late, state.newestWritten <= late.generation else { return nil }
+            return late.data
+        }
+    }
+
+    func forgetLate() {
+        state.withLock { $0.late = nil }
+    }
+}
 
 final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable {
     /// Guards against stale callbacks from a previous SDK client.
@@ -804,6 +926,8 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
 
     private struct State {
         var isValid = true
+        /// Signed out: nothing of the session is written again.
+        var isRevoked = false
         /// Tokens the server issued that the Keychain has not taken yet. The
         /// server has already spent the ones before them: they are kept, given
         /// to the SDK when it asks, and written again until one write holds.
@@ -845,14 +969,20 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
     /// in tests, which must never touch the live session.
     private let write: @Sendable (Data) -> Bool
     private let read: @Sendable () -> KeychainService.Lookup
+    /// Which of the delegates, one per client in turn, this one is.
+    private let order: SessionSaveOrder
+    private let generation: Int
 
     init(
         write: @escaping @Sendable (Data) -> Bool = { KeychainService.save($0) },
         read: @escaping @Sendable () -> KeychainService.Lookup = { KeychainService.lookUpSession() },
-        carrying unsaved: (data: Data, over: Held)? = nil
+        carrying unsaved: (data: Data, over: Held)? = nil,
+        order: SessionSaveOrder = .shared
     ) {
         self.write = write
         self.read = read
+        self.order = order
+        generation = order.begin()
         if let unsaved { state.withLock { $0.unsaved = unsaved.data; $0.refusedOver = unsaved.over } }
     }
 
@@ -869,16 +999,33 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
     /// to `@MainActor`.
     weak var activityLog: ActivityLog?
 
-    /// Marks this delegate as invalid so all future callbacks are ignored.
-    func invalidate() {
-        state.withLock { $0 = State(isValid: false) }
+    /// Marks this delegate as replaced. Its client's retrieve callbacks are
+    /// ignored from now on. A refreshed session it is still told of is
+    /// written, unless `revoked`, and only over the same account and device:
+    /// a refresh spends the old refresh token, so dropping the new one would
+    /// end the session.
+    func invalidate(revoked: Bool) {
+        state.withLock { $0 = State(isValid: false, isRevoked: revoked) }
+        if revoked { order.forgetLate() }
     }
 
     /// Writes tokens the Keychain refused before, if any.
     func saveUnsaved() {
-        let write = self.write, read = self.read
+        let read = self.read, order = self.order, generation = self.generation
+        let write: (Data) -> Bool = { [write] data in order.commit(data, from: generation, with: write) == true }
         state.withLock { state in
-            guard state.isValid, state.unsaved != nil else { return }
+            guard state.isValid else { return }
+            // A replaced client's refresh the Keychain refused, still newest,
+            // written over the same account's session only.
+            if state.unsaved == nil, let late = order.late() {
+                guard case .found(let current) = read(),
+                      let held = try? JSONDecoder().decode(StoredSession.self, from: current),
+                      let kept = try? JSONDecoder().decode(StoredSession.self, from: late),
+                      held.userId == kept.userId, held.deviceId == kept.deviceId else { return }
+                _ = write(late)
+                return
+            }
+            guard state.unsaved != nil else { return }
             Self.settle(&state, read: read, write: write)
         }
     }
@@ -903,8 +1050,23 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
         return state.withLock { state in
             guard state.isValid else { return nil }
             Self.settle(&state, read: read, write: nil)
-            return state.unsaved
+            if let own = state.unsaved { return own }
+            guard let late = order.late() else { return nil }
+            // Never another account's or device's tokens.
+            if case .found(let current) = read(),
+               let held = try? JSONDecoder().decode(StoredSession.self, from: current),
+               let kept = try? JSONDecoder().decode(StoredSession.self, from: late),
+               held.userId != kept.userId || held.deviceId != kept.deviceId {
+                return nil
+            }
+            return late
         }
+    }
+
+    /// The session of a sign-in, written as this client's, newer than any
+    /// client's before it.
+    func saveFirst(_ data: Data) -> Bool {
+        order.commit(data, from: generation, with: write) == true
     }
 
     /// A session the Keychain refused at sign-in, kept to write again.
@@ -987,9 +1149,42 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
             // Checked and written under one lock, so invalidate() cannot slip
             // between them.
             let write = self.write
+            let read = self.read
+            let order = self.order
+            let generation = self.generation
+            // Read before the lock, as a slow Keychain must not hold up the
+            // SDK: whose session the Keychain holds, for a replaced client.
+            let lookup = read()
+            let held: StoredSession? = if case .found(let data) = lookup {
+                try? JSONDecoder().decode(StoredSession.self, from: data)
+            } else { nil }
             let outcome = state.withLock { state -> String in
-                guard state.isValid else { return "Stale session save callback ignored" }
-                if write(data) {
+                guard state.isValid else {
+                    guard !state.isRevoked else { return "Stale session save callback ignored" }
+                    // The Keychain could not be read (locked, busy): whose
+                    // session it holds is unknown, and these tokens may be the
+                    // only ones still valid. Handed on, checked when written.
+                    if case .failed = lookup {
+                        order.keepLate(data, from: generation)
+                        return "Late token refresh kept — keychain unreadable"
+                    }
+                    // Replaced, not signed out: the tokens of the session the
+                    // Keychain still holds, unless the client that replaced
+                    // this one has written newer ones since.
+                    guard let held, held.userId == stored.userId, held.deviceId == stored.deviceId else {
+                        return "Stale session save callback ignored"
+                    }
+                    switch order.commit(data, from: generation, with: write) {
+                    case true?: return "Late token refresh saved to keychain"
+                    case nil: return "Stale session save callback ignored"
+                    case false?:
+                        // Spent tokens are all the Keychain has: the next
+                        // client writes these, and hands them out meanwhile.
+                        order.keepLate(data, from: generation)
+                        return "Late token refresh refused by keychain — handed on"
+                    }
+                }
+                if order.commit(data, from: generation, with: write) == true {
                     state.unsaved = nil
                     return "Token refresh saved to keychain"
                 }

@@ -53,12 +53,30 @@ public final class HistoryFetcher {
         didSet {
             guard isForeground != oldValue else { return }
             #if os(iOS)
-            if isForeground { resume() } else { pause() }
+            if isForeground { resume() } else if !isBoosted { pause() }
             #else
             if isForeground { wake() }
             #endif
         }
     }
+
+    /// Set while iOS gives the app time in the background to fetch: it then
+    /// fetches as when open, and faster.
+    public private(set) var isBoosted = false
+    /// Boosted fetches under way: two background tasks may overlap.
+    @ObservationIgnored private var boosts = 0
+
+    /// How long one room's fetch may take: one the server never answers must
+    /// not hold up every room after it.
+    static let visitDeadline: Duration = .seconds(90)
+    /// Failures in a row after which a room is set aside until the next
+    /// launch, so the rooms left can reach none.
+    static let mostFailures = 3
+    /// Rooms that failed, and how often in a row.
+    @ObservationIgnored private var failures: [String: Int] = [:]
+    /// Rooms whose fetch, given up on, still runs in the SDK: none is
+    /// started over it.
+    @ObservationIgnored private var inFlight: Set<String> = []
 
     /// Rooms of the current account whose start was reached.
     @ObservationIgnored private var complete: Set<String> = []
@@ -129,6 +147,45 @@ public final class HistoryFetcher {
         pause()
         account = nil
         active = [:]
+        failures = [:]
+    }
+
+    /// Fetches until `deadline`, every room left is done, or the caller is
+    /// cancelled, as in time iOS gave the app in the background. `report`
+    /// hears of the progress about once a second.
+    public func fetchBoosted(until deadline: ContinuousClock.Instant, report: (Progress) -> Void = { _ in }) async {
+        guard account != nil else { return }
+        boosts += 1
+        isBoosted = true
+        defer {
+            boosts -= 1
+            if boosts == 0 {
+                isBoosted = false
+                persist()
+                #if os(iOS)
+                if !isForeground { pause() }
+                #endif
+            }
+        }
+        // Rooms set aside may have failed only while offline: tried again.
+        if !failures.isEmpty {
+            failures = [:]
+            refreshCounts(Set(rooms().filter { $0.membership == .joined && !$0.isSpace }.map(\.id)))
+        }
+        resume()
+        fetchNow()
+        let started = ContinuousClock.now
+        while !Task.isCancelled, ContinuousClock.now < deadline {
+            report(progress)
+            if progress.rooms > 0, progress.roomsRemaining == 0 {
+                // Rooms still busy are caught up later, not waited for long.
+                if active.isEmpty || ContinuousClock.now - started > .seconds(60) { break }
+            } else if progress.rooms == 0, ContinuousClock.now - started > .seconds(20) {
+                break  // Nothing to fetch from.
+            }
+            try? await Task.sleep(for: .seconds(1))
+        }
+        report(progress)
     }
 
     /// Stops fetching, a fetch under way included, and keeps the account.
@@ -202,7 +259,7 @@ public final class HistoryFetcher {
         if let file = file(for: account) { try? FileManager.default.removeItem(at: file) }
     }
 
-    private var isFast: Bool { fetchesFaster && isForeground }
+    private var isFast: Bool { (fetchesFaster && isForeground) || isBoosted }
 
     private func run(generation current: Int) async {
         var nextPass = ContinuousClock.now
@@ -242,7 +299,7 @@ public final class HistoryFetcher {
         complete.formIntersection(present)
         depth = depth.filter { present.contains($0.key) }
         refreshCounts(present)
-        let todo = joined.filter { !complete.contains($0.id) }
+        let todo = joined.filter { !complete.contains($0.id) && (failures[$0.id] ?? 0) < Self.mostFailures }
         var index = 0
         while index < todo.count, !Task.isCancelled, current == generation, canFetch() {
             // New activity goes first, even in the middle of a pass.
@@ -288,7 +345,18 @@ public final class HistoryFetcher {
         if let name { progress.current = name }
         let reached = depth[roomId] ?? 0
         let target = fresh ? 50 : min(Self.deepest, reached + (isFast ? 500 : 100))
-        guard let reachedStart = await paginate(roomId, target), current == generation else { return }
+        // nil: given up waiting, or it failed; nil inside: still running from before.
+        guard let answer = await paginate(roomId, target, within: Self.visitDeadline) else {
+            // Offline meanwhile: not the room's fault.
+            if current == generation, !fresh, canFetch() { failures[roomId, default: 0] += 1 }
+            // Given up on, it may still run in the SDK: the next room waits a
+            // little rather than piling up beside it.
+            if !inFlight.isEmpty { try? await Task.sleep(for: .seconds(5)) }
+            return
+        }
+        guard let reachedStart = answer else { return }
+        guard current == generation else { return }
+        failures[roomId] = nil
         if target > reached {
             progress.eventsFetched += target - reached
             depth[roomId] = target
@@ -302,7 +370,9 @@ public final class HistoryFetcher {
     private func refreshCounts(_ joined: Set<String>) {
         var next = progress
         next.rooms = joined.count
-        next.roomsComplete = complete.intersection(joined).count
+        // Rooms set aside count as gone through: there is nothing to wait for.
+        let setAside = failures.filter { $0.value >= Self.mostFailures && joined.contains($0.key) }.keys
+        next.roomsComplete = complete.intersection(joined).count + setAside.filter { !complete.contains($0) }.count
         if next != progress { progress = next }
     }
 
@@ -313,6 +383,34 @@ public final class HistoryFetcher {
         guard stored != lastWritten, let data = try? JSONEncoder().encode(stored) else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         if (try? data.write(to: file, options: .atomic)) != nil { lastWritten = stored }
+    }
+
+    /// `paginate`, given up on after `limit` or when the caller is
+    /// cancelled. The SDK's call cannot be cancelled and goes on by itself;
+    /// only the wait for it ends, and the room is not fetched again until it
+    /// has. - Returns: nil when it failed or was given up on, `.some(nil)`
+    /// when one from before still runs.
+    private func paginate(_ roomId: String, _ target: Int, within limit: Duration) async -> Bool?? {
+        guard !inFlight.contains(roomId) else { return .some(nil) }
+        inFlight.insert(roomId)
+        let race = PaginationRace()
+        let paginate = self.paginate
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                race.hold(continuation)
+                Task { @MainActor [weak self] in
+                    let result = await paginate(roomId, target)
+                    self?.inFlight.remove(roomId)
+                    race.give(.some(result))
+                }
+                race.timer = Task { @MainActor in
+                    try? await Task.sleep(for: limit)
+                    race.give(nil)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in race.give(nil) }
+        }
     }
 
     /// Which nap a timer is for: an old timer must not end a newer nap.
@@ -347,5 +445,27 @@ public final class HistoryFetcher {
         if count == nil { napTimer?.cancel() }
         napTimer = nil
         nap.resume()
+    }
+}
+
+/// A fetch against its deadline: the first answer wins, once, and the
+/// deadline's timer is not left sleeping after it.
+@MainActor
+private final class PaginationRace {
+    private var continuation: CheckedContinuation<Bool??, Never>?
+    private var answered = false
+    var timer: Task<Void, Never>?
+
+    func hold(_ continuation: CheckedContinuation<Bool??, Never>) {
+        self.continuation = continuation
+    }
+
+    func give(_ value: Bool??) {
+        guard !answered, let continuation else { return }
+        answered = true
+        self.continuation = nil
+        timer?.cancel()
+        timer = nil
+        continuation.resume(returning: value)
     }
 }

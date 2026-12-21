@@ -892,6 +892,13 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// released but the cached ``messages`` array is preserved for instant display
     /// if the user returns to this room.
     private(set) var isSuspended = false
+    /// Its last resume failed: it is to be opened again, unlike one put away.
+    private(set) var needsResume = false
+    @ObservationIgnored private var resumeFailures = 0
+    /// Counts ``suspend()`` calls: a resume that fails after one was not
+    /// wanted any more, and must not be tried again.
+    @ObservationIgnored private var suspends = 0
+    @ObservationIgnored private var resumeRetry: Task<Void, Never>?
 
     /// Suspends background timeline observation to save resources while off-screen.
     ///
@@ -900,6 +907,11 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// content immediately if the user returns. Call ``resume()`` to re-establish
     /// live timeline observation.
     func suspend() {
+        // Put away on purpose: a resume that failed tries no more.
+        resumeRetry?.cancel()
+        resumeRetry = nil
+        needsResume = false
+        suspends &+= 1
         guard !isSuspended, sdkTimeline != nil || openingLiveTimeline != nil else { return }
         openingLiveTimeline?.cancel()
         openingLiveTimeline = nil
@@ -956,12 +968,15 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             roomId: roomId
         )
         isSuspended = false
+        let suspendsBefore = suspends
 
         do {
             try await setupTimeline(focus: .live(hideThreadedEvents: true))
             timelineFocus = .live
             hasReachedEnd = true
             observeTypingNotifications()
+            needsResume = false
+            resumeFailures = 0
             PerformanceSignposts.roomSwitch.endInterval(
                 PerformanceSignposts.RoomSwitchName.resume,
                 resumeState,
@@ -984,8 +999,38 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 summary: "Failed to resume timeline for \(roomLabel)",
                 detail: error.localizedDescription, roomId: roomId
             )
+            // Put away meanwhile on purpose: stays so.
+            guard suspends == suspendsBefore else { return }
+            // Left suspended, so a later resume tries again: a conversation
+            // whose timeline failed to open would otherwise never show a new
+            // message until it was opened again. Tried again here too.
+            isSuspended = true
+            needsResume = true
+            let attempt = resumeFailures
+            resumeFailures += 1
+            guard attempt < 5 else { return }
+            resumeRetry?.cancel()
+            resumeRetry = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(min(30, 2 << attempt)))
+                guard !Task.isCancelled, let self, self.needsResume else { return }
+                await self.resume()
+            }
         }
     }
+
+    /// Opens the live timeline again from what the SDK has, for a person
+    /// who pulls to refresh.
+    func reload() async {
+        if !isSuspended { suspend() }
+        // Still opening for the first time: what it opens is the newest.
+        guard isSuspended else { return }
+        needsResume = true
+        await resume()
+    }
+
+    /// Whether it should be showing its live timeline: open, or opening again
+    /// after a resume that failed.
+    var shouldBeLive: Bool { !isSuspended || needsResume }
 
     /// Tears down the current timeline: cancels observation tasks, releases SDK handles,
     /// and clears the in-memory timeline items and messages.

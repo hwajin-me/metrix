@@ -40,6 +40,7 @@ struct SettingsSheet: View {
                     link("Notifications", "bell.badge.fill", .red) { SettingsNotificationsTab() }
                     link("Appearance", "paintbrush.fill", .blue) { SettingsAppearanceTab() }
                     link("Behavior", "gearshape.fill", .gray) { SettingsBehaviorTab() }
+                    link("Devices & Sync", "laptopcomputer.and.iphone", .teal) { SettingsDevicesTab() }
                     link("Contacts", "person.crop.circle.fill", .brown) { SettingsContactsTab() }
                 }
                 Section {

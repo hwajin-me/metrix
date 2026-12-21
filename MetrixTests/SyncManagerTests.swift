@@ -55,7 +55,7 @@ struct SyncManagerTests {
         #expect(action(.active, .sdkState(.idle)) == .ignore)
         #expect(action(.active, .sdkState(.offline)) == .tearDownForOfflineAndReconnect)
         #expect(action(.active, .sdkState(.error)) == .tearDownForOfflineAndReconnect)
-        #expect(action(.active, .sdkState(.terminated)) == .publishTerminated(backToActive: false))
+        #expect(action(.active, .sdkState(.terminated)) == .tearDownForOfflineAndReconnect)
         #expect(action(.active, .networkOnline) == .ignore)
         #expect(action(.active, .reconnectTimerFired) == .ignore)
     }
@@ -173,5 +173,29 @@ extension SyncManagerTests {
         manager.retryNow()
         monitor.stop()
         #expect(manager.syncState == .idle && attempts == 2)
+    }
+}
+
+@MainActor
+struct RoomRefreshGateTests {
+    @Test func urgentFirstButWaitingRoomsStillGetTurns() async {
+        let gate = RoomRefreshGate(capacity: 1)
+        await gate.acquire()
+        var order: [String] = []
+        var tasks: [Task<Void, Never>] = []
+        for name in ["n1", "n2"] {
+            tasks.append(Task { await gate.acquire(); order.append(name) })
+        }
+        for name in ["u1", "u2", "u3", "u4"] {
+            tasks.append(Task { await gate.acquire(urgent: true); order.append(name) })
+        }
+        while gate.waiting < 6 { await Task.yield() }
+        for _ in 0..<6 {
+            let before = order.count
+            gate.release()
+            while order.count == before { await Task.yield() }
+        }
+        #expect(order == ["u1", "u2", "u3", "n1", "u4", "n2"])
+        for task in tasks { await task.value }
     }
 }

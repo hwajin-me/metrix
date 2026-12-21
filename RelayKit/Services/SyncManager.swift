@@ -495,7 +495,10 @@ final class SyncManager {
         case (.active, .sdkState(.running)): .publishRunning
         case (.active, .sdkState(.idle)): .ignore
         case (.active, .sdkState(.offline)), (.active, .sdkState(.error)): .tearDownForOfflineAndReconnect
-        case (.active, .sdkState(.terminated)): .publishTerminated(backToActive: false)
+        // Ended by itself, not by a stop: torn down and built again after a
+        // wait, as for an error. Left as it was, nothing new would arrive
+        // until the app was opened again.
+        case (.active, .sdkState(.terminated)): .tearDownForOfflineAndReconnect
         case (.active, .networkOnline), (.active, .reconnectTimerFired): .ignore
 
         // ── Sleeping ────────────────────────────────────────────────

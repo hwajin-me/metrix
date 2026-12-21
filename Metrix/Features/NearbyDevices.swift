@@ -47,6 +47,8 @@ struct NearbyMessage: Codable, Equatable, Sendable {
     /// ``spaceIds``.
     var time: Double?
     var spaceIds: [String]?
+    /// In a hello: the Matrix device this Metrix is signed in as.
+    var matrixDeviceId: String?
 
     /// The room's entry in an ``Kind/activity`` message.
     var entry: ActivityEntry? {
@@ -332,6 +334,8 @@ final class NearbyDevices {
         let id: ObjectIdentifier
         let name: String
         let standing: Standing
+        /// The Matrix device it is signed in as, for a device of the same account.
+        var matrixDeviceId: String?
     }
 
     var isOn: Bool {
@@ -516,6 +520,7 @@ final class NearbyDevices {
         if userId != nil, let account = (service as? MatrixService)?.knownAccount() {
             hello.userId = account.userId
             hello.homeserver = account.homeserver
+            hello.matrixDeviceId = service?.deviceId()
         }
         link.send(hello)
     }
@@ -643,7 +648,9 @@ final class NearbyDevices {
             .map { link in
                 let standing: Peer.Standing = link.hello?.userId == nil
                     ? .signedOut : isSameAccount(link) ? .sameAccount : .otherAccount
-                return Peer(id: ObjectIdentifier(link), name: String((link.hello?.deviceName ?? "Metrix").prefix(64)), standing: standing)
+                return Peer(
+                    id: ObjectIdentifier(link), name: String((link.hello?.deviceName ?? "Metrix").prefix(64)), standing: standing,
+                    matrixDeviceId: standing == .sameAccount ? link.hello?.matrixDeviceId.map { String($0.prefix(64)) } : nil)
             }
             .sorted { $0.name < $1.name }
         if next != peers { peers = next }
@@ -658,7 +665,7 @@ final class NearbyDevices {
     }
 }
 
-/// In the Behavior settings.
+/// In the Devices & Sync settings.
 struct NearbyDevicesSection: View {
     @Bindable private var nearby = NearbyDevices.shared
 

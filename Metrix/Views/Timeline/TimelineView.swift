@@ -158,7 +158,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     private var rowSnapshot: TimelineRowCache.Snapshot {
         rowCache.snapshot(.init(version: viewModel.messagesVersion, reachedStart: viewModel.hasReachedStart,
-                                membership: showMembershipEvents, state: showStateEvents, readerFilter: readerFilter),
+                                membership: showMembershipEvents, state: showStateEvents, readerFilter: readerFilter,
+                                timeHeaders: timeHeaders),
                           messages: viewModel.messages)
     }
 
@@ -176,7 +177,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @AppStorage("safety.sendReadReceipts") private var sendReadReceipts = true
     @Environment(\.scenePhase) private var typingScenePhase
     @AppStorage("safety.sendTypingNotifications") private var sendTypingNotifications = true
-    @AppStorage("safety.mediaPreviewMode") private var mediaPreviewMode = "privateOnly"
+    @AppStorage(MediaPreviewMode.key) private var mediaPreviewMode = MediaPreviewMode.standard
+    @AppStorage(TimeHeaderSpacing.key) private var timeHeaders = TimeHeaderSpacing.standard
     @AppStorage(ConversationGround.Depth.key)
     private var conversationGroundDepth = ConversationGround.Depth.standard
     @AppStorage(LinkPreviewSetting.key) private var globalShowURLPreviews = LinkPreviewSetting.standard
@@ -224,8 +226,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     private var shouldAutoRevealMedia: Bool {
         if let override = roomOverrides.showMediaPreviews { return override }
-        if mediaPreviewMode == "allRooms" || matrixService is DemoMatrixService { return true }
-        return isDirectRoom
+        if matrixService is DemoMatrixService { return true }
+        return mediaPreviewMode.reveals(isPrivate: isDirectRoom)
     }
 
     var body: some View {

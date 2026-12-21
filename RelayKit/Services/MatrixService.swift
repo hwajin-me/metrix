@@ -232,6 +232,35 @@ public final class MatrixService: MatrixServiceProtocol {
     public func withStores<Value>(_ body: () async throws -> Value) async rethrows -> Value {
         try await storeSuspension.withStores(body)
     }
+
+    /// Time iOS gave the app in the background: the session is restored if
+    /// the app was started for it, the sync brings what came meanwhile, and
+    /// with `history` older messages are fetched, until `deadline`.
+    public func fetchInBackground(
+        until deadline: ContinuousClock.Instant, history: Bool,
+        report: @escaping (HistoryFetcher.Progress) -> Void = { _ in }
+    ) async {
+        await withStores {
+            // Started for this, or deferred earlier while data was locked.
+            if authState == .unknown || authState == .keychainUnavailable { await restoreSession() }
+            guard case .loggedIn = authState, !errorReporter.needsSignIn else { return }
+            startSyncIfNeeded()
+            // Not for ever: offline, iOS would see a task that does nothing.
+            let syncDeadline = min(deadline, ContinuousClock.now + .seconds(30))
+            while !Task.isCancelled, ContinuousClock.now < syncDeadline, syncState != .running {
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            guard syncState == .running, !Task.isCancelled else { return }
+            if history {
+                await historyFetcher.fetchBoosted(until: deadline, report: report)
+            } else {
+                // What came while away arrives with the first answers: a few
+                // seconds once running, not the whole time iOS allows.
+                let settled = min(deadline, ContinuousClock.now + .seconds(5))
+                while !Task.isCancelled, ContinuousClock.now < settled { try? await Task.sleep(for: .seconds(1)) }
+            }
+        }
+    }
     #endif
 
     // MARK: - Session Restore
@@ -285,6 +314,9 @@ public final class MatrixService: MatrixServiceProtocol {
 
         case .restored(let restoredClient, let userId):
             client = restoredClient
+            // Tokens refused later may be tried from the Keychain again; the
+            // same ones never, as they are no longer different.
+            triedKeychainTokens = false
             await restoredClient.loadProfile()
             authState = .loggedIn(userId: userId)
             _activityLog.log(
@@ -585,6 +617,92 @@ public final class MatrixService: MatrixServiceProtocol {
         startSyncIfNeeded()
     }
 
+    // MARK: - Refresh
+
+    public func refreshNow() async {
+        guard case .loggedIn = authState, !errorReporter.needsSignIn, !isTearingDown, client != nil else { return }
+        #if os(iOS)
+        guard await storeSuspension.ready() else { return }
+        #endif
+        switch syncManager.syncState {
+        case .offline:
+            syncManager.retryNow()
+        case .idle where syncTask == nil:
+            startSyncIfNeeded()
+        case .error:
+            // Built again, which subscribes the room list and the open
+            // conversations anew: nothing more to do here.
+            syncManager.rebuildFromSleep()
+            await waitForSync(seconds: 5)
+            return
+        default:
+            break
+        }
+        // Open conversations whose timeline failed are opened again; the rest
+        // keep their place, and all their rooms are asked for in full again.
+        var open: [String] = []
+        for (roomId, viewModel) in timelineViewModels where viewModel.shouldBeLive {
+            if viewModel.needsResume { await viewModel.reload() }
+            if timelineViewModels[roomId] === viewModel { open.append(roomId) }
+        }
+        if !open.isEmpty, let rls = roomListManager.roomListService {
+            try? await rls.subscribeToRooms(roomIds: open)
+        }
+        await waitForSync(seconds: 5)
+    }
+
+    /// Waits up to `seconds` for the sync to be running.
+    private func waitForSync(seconds: Int) async {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        while !Task.isCancelled, syncManager.syncState != .running, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
+    // MARK: - Refused Session
+
+    /// Whether the Keychain was already tried for this refusal: once only.
+    @ObservationIgnored private var triedKeychainTokens = false
+    @ObservationIgnored private var recovery: Task<Bool, Never>?
+
+    /// The server turned the session's tokens away. Another process, such as
+    /// the notification extension, may have refreshed them meanwhile and
+    /// written the new ones to the Keychain: then the client is built again
+    /// with those, once, before the person is asked to sign in again.
+    func sessionRefused(by refused: ClientProxy?) async {
+        // About a client since replaced: nothing to say of this one.
+        guard refused === client else { return }
+        // One recovery at a time; another refusal meanwhile waits for it.
+        let attempt = recovery ?? Task { [weak self] in await self?.recoverWithKeychainTokens() ?? false }
+        recovery = attempt
+        let recovered = await attempt.value
+        if recovery == attempt { recovery = nil }
+        guard !recovered, refused === client else { return }
+        _activityLog.log(
+            category: .auth, severity: .error, source: "MatrixService",
+            summary: "Session invalidated — sign-in required"
+        )
+        errorReporter.report(.sessionExpired)
+    }
+
+    private func recoverWithKeychainTokens() async -> Bool {
+        guard !triedKeychainTokens, !isTearingDown, let client, let current = try? client.session(),
+              case .found(let data) = KeychainService.lookUpSession(),
+              let stored = try? JSONDecoder().decode(StoredSession.self, from: data),
+              stored.userId == current.userId, stored.deviceId == current.deviceId,
+              stored.accessToken != current.accessToken || stored.refreshToken != current.refreshToken else { return false }
+        triedKeychainTokens = true
+        _activityLog.log(
+            category: .auth, severity: .warning, source: "MatrixService",
+            summary: "Session refused — trying newer tokens from the Keychain"
+        )
+        await teardown()
+        await restoreSession()
+        guard case .loggedIn = authState, self.client != nil else { return false }
+        startSyncIfNeeded()
+        return true
+    }
+
     /// Cancels all background tasks, stops sync, and resets all in-memory state.
     private func teardown() async {
         tearDowns += 1
@@ -687,11 +805,9 @@ public final class MatrixService: MatrixServiceProtocol {
             // until the user explicitly confirms the device reset.
             syncManager.onAuthenticationFailure = { [weak self] in
                 guard let self else { return }
-                self._activityLog.log(
-                    category: .auth, severity: .error, source: "MatrixService",
-                    summary: "Session invalidated — sign-in required"
-                )
-                self.errorReporter.report(.sessionExpired)
+                // Out of the sync manager's own call: recovering tears it down.
+                let refused = self.client
+                Task { @MainActor [weak self] in await self?.sessionRefused(by: refused) }
             }
 
             // Wire the restart callback so SyncManager can notify us when
@@ -708,7 +824,7 @@ public final class MatrixService: MatrixServiceProtocol {
                 // reconnect hold stale references and never receive new
                 // events.
                 var activeRoomIds: [String] = []
-                for (roomId, vm) in self.timelineViewModels where !vm.isSuspended {
+                for (roomId, vm) in self.timelineViewModels where vm.shouldBeLive {
                     // Dropped from the cache during an earlier resume: left alone.
                     guard self.timelineViewModels[roomId] === vm else { continue }
                     vm.suspend()
@@ -799,8 +915,9 @@ public final class MatrixService: MatrixServiceProtocol {
             // asks for signing in instead.
             guard !NetworkErrorClassifier.isAuthenticationError(error) else {
                 await syncManager.stop()
-                errorReporter.report(.sessionExpired)
                 await showRoomsKeptOnDisk(of: client)
+                let refused = self.client
+                Task { @MainActor [weak self] in await self?.sessionRefused(by: refused) }
                 return
             }
             await showRoomsKeptOnDisk(of: client)
@@ -1198,8 +1315,22 @@ public final class MatrixService: MatrixServiceProtocol {
     /// and is lost when the sync service is rebuilt.
     private func subscribeToRoom(_ roomId: String) {
         guard let rls = roomListManager.roomListService else { return }
-        Task {
-            try? await rls.subscribeToRooms(roomIds: [roomId])
+        Task { [weak self] in
+            // Without it the room's new messages come late or not at all:
+            // a refusal is tried again a few times, while the service lasts.
+            for wait in [0, 1, 3, 10] {
+                if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+                guard let self, !Task.isCancelled, self.roomListManager.roomListService === rls else { return }
+                do {
+                    try await rls.subscribeToRooms(roomIds: [roomId])
+                    return
+                } catch {
+                    self._activityLog.log(
+                        category: .sync, severity: .warning, source: "MatrixService",
+                        summary: "Room subscription refused", detail: error.localizedDescription, roomId: roomId
+                    )
+                }
+            }
         }
     }
 

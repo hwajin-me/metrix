@@ -46,13 +46,41 @@ struct SessionDelegateTests {
         let writes = OSAllocatedUnfairLock(initialState: 0)
         let delegate = KeychainSessionDelegate(write: { _ in writes.withLock { $0 += 1 }; return true }, read: { .notFound })
 
-        delegate.invalidate()
+        delegate.invalidate(revoked: true)
         delegate.saveSessionInKeychain(session: session)
 
         // Written after the new session's, these tokens would be revoked ones,
         // and the next launch would find itself signed out.
         #expect(writes.withLock { $0 } == 0)
         #expect(throws: (any Error).self) { try delegate.retrieveSessionFromKeychain(userId: "@me:example.org") }
+    }
+
+    @Test("A replaced client's late refresh is still written over the same session, never another")
+    func replacedClientKeepsLateRefresh() throws {
+        func held(_ userId: String, _ deviceId: String) throws -> Data {
+            try JSONEncoder().encode(StoredSession(
+                accessToken: "old", refreshToken: "spent", userId: userId, deviceId: deviceId,
+                homeserverUrl: "https://example.org", oauthData: nil))
+        }
+        for (keychain, expected) in [
+            (try held("@me:example.org", "DEVICE"), 1),
+            (try held("@me:example.org", "OTHER"), 0),
+            (try held("@you:example.org", "DEVICE"), 0),
+        ] {
+            let writes = OSAllocatedUnfairLock(initialState: 0)
+            let delegate = KeychainSessionDelegate(
+                write: { _ in writes.withLock { $0 += 1 }; return true }, read: { .found(keychain) }, order: SessionSaveOrder())
+            delegate.invalidate(revoked: false)
+            delegate.saveSessionInKeychain(session: session)
+            #expect(writes.withLock { $0 } == expected)
+            #expect(throws: (any Error).self) { try delegate.retrieveSessionFromKeychain(userId: "@me:example.org") }
+        }
+        // Signed out meanwhile: nothing comes back.
+        let writes = OSAllocatedUnfairLock(initialState: 0)
+        let gone = KeychainSessionDelegate(write: { _ in writes.withLock { $0 += 1 }; return true }, read: { .notFound }, order: SessionSaveOrder())
+        gone.invalidate(revoked: false)
+        gone.saveSessionInKeychain(session: session)
+        #expect(writes.withLock { $0 } == 0)
     }
 
     @Test("Concurrent refreshes and an invalidation never write after it returns")
@@ -69,7 +97,7 @@ struct SessionDelegateTests {
                 group.addTask { delegate.saveSessionInKeychain(session: session) }
             }
             group.addTask { @MainActor in
-                delegate.invalidate()
+                delegate.invalidate(revoked: true)
                 state.withLock { $0.invalidated = true }
             }
         }
@@ -132,5 +160,65 @@ struct SessionDelegateTests {
         delegate.saveSessionInKeychain(session: session)
         #expect(throws: (any Error).self) { try delegate.retrieveSessionFromKeychain(userId: "@other:example.org") }
         #expect(delegate.unsaved == nil)
+    }
+}
+
+/// Which of several clients' token saves wins.
+struct SessionSaveOrderTests {
+    @Test func olderClientNeverOverwritesNewer() {
+        let order = SessionSaveOrder()
+        let old = order.begin()
+        let new = order.begin()
+        #expect(order.mayWrite(old))
+        order.wrote(new)
+        #expect(!order.mayWrite(old))
+        #expect(order.mayWrite(new))
+    }
+
+    @Test func lateValueKeptUntilSomethingNewerIsWritten() {
+        let order = SessionSaveOrder()
+        let old = order.begin()
+        let new = order.begin()
+        order.keepLate(Data([1]), from: old)
+        #expect(order.late() == Data([1]))
+        order.wrote(new)
+        #expect(order.late() == nil)
+        order.keepLate(Data([2]), from: old)
+        #expect(order.late() == nil)
+    }
+
+    @Test func signingOutForgetsLateValue() {
+        let order = SessionSaveOrder()
+        order.keepLate(Data([1]), from: order.begin())
+        order.forgetLate()
+        #expect(order.late() == nil)
+    }
+}
+
+extension SessionSaveOrderTests {
+    @Test func commitChecksAndWritesAsOneStep() {
+        let order = SessionSaveOrder()
+        let old = order.begin()
+        let new = order.begin()
+        #expect(order.commit(Data([2]), from: new) { _ in true } == true)
+        var wrote = false
+        #expect(order.commit(Data([1]), from: old) { _ in wrote = true; return true } == nil)
+        #expect(!wrote)
+        #expect(order.commit(Data([3]), from: new) { _ in false } == false)
+    }
+}
+
+extension SessionSaveOrderTests {
+    @Test func signOutBarrierStopsEarlierClients() {
+        let order = SessionSaveOrder()
+        let old = order.begin()
+        order.keepLate(Data([1]), from: old)
+        var deleted = false
+        order.barrier { deleted = true }
+        #expect(deleted)
+        #expect(order.late() == nil)
+        #expect(order.commit(Data([1]), from: old) { _ in true } == nil)
+        let next = order.begin()
+        #expect(order.commit(Data([2]), from: next) { _ in true } == true)
     }
 }

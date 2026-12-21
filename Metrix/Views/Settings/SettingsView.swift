@@ -79,6 +79,8 @@ struct SettingsView: View {
                         .tabItem { Label("Appearance", systemImage: "paintbrush") }
                     SettingsBehaviorTab()
                         .tabItem { Label("Behavior", systemImage: "gearshape") }
+                    SettingsDevicesTab()
+                        .tabItem { Label("Devices & Sync", systemImage: "laptopcomputer.and.iphone") }
                     SettingsNotificationsTab()
                         .tabItem { Label("Notifications", systemImage: "bell") }
                     SettingsSessionsTab()
@@ -113,6 +115,7 @@ struct SettingsView: View {
         case .account: SettingsAccountTab()
         case .appearance: SettingsAppearanceTab()
         case .behavior: SettingsBehaviorTab()
+        case .devices: SettingsDevicesTab()
         case .contacts: SettingsContactsTab()
         case .notifications: SettingsNotificationsTab()
         case .sessions: SettingsSessionsTab()
@@ -157,6 +160,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     case account = "Account"
     case appearance = "Appearance"
     case behavior = "Behavior"
+    case devices = "Devices & Sync"
     case contacts = "Contacts"
     case notifications = "Notifications"
     case sessions = "Sessions"
@@ -171,7 +175,8 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .account: ["Display Name", "Photo", "User ID", "Homeserver", "Search Index", "Password", "Cache", "Log Out", "Delete Account"]
         case .appearance: ["Dark", "Light", "Liquid Glass", "Profile Pictures", "Avatar", "Space Icon", "List Size", "Message Font", "Text Size", "Bubbles", "Background"]
-        case .behavior: ["iCloud", "Read Receipts", "Typing", "Link Previews", "GIF", "Media", "Timeline", "Ignored Users"]
+        case .behavior: ["Combined Spaces", "Read Receipts", "Typing", "Link Previews", "GIF", "Media", "Timeline", "Ignored Users"]
+        case .devices: ["My Devices", "iCloud", "Nearby", "Peer", "P2P", "Messages in iCloud", "Approve", "Background"]
         case .contacts: ["Address Book"]
         case .notifications: ["Mentions", "Keywords", "Calls", "Invitations", "Preview", "Reminder"]
         case .sessions: ["Devices", "Verify", "QR Code", "Sign Out"]
@@ -186,6 +191,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         case .account: "person.crop.circle"
         case .appearance: "paintbrush"
         case .behavior: "gearshape"
+        case .devices: "laptopcomputer.and.iphone"
         case .contacts: "person.crop.circle.badge.checkmark"
         case .notifications: "bell.fill"
         case .sessions: "desktopcomputer"

@@ -776,10 +776,11 @@ private final class RoomEntry: Identifiable {
         // must be checked for a notification, not taken as the baseline.
         let hasBaseline = hasLatestEventBaseline
 
-        // Re-fetch info and re-subscribe on the new room reference
+        // Re-fetch info and re-subscribe on the new room reference: news,
+        // so ahead of rooms still loading.
         refreshTask = Task { [weak self] in
             guard let self else { return }
-            await RoomRefreshGate.shared.acquire()
+            await RoomRefreshGate.shared.acquire(urgent: hasBaseline)
             defer { RoomRefreshGate.shared.release() }
             guard !Task.isCancelled else { return }
             await self.fetchAndApplyRoomInfo(checkNotification: hasBaseline, generation: generation)
@@ -1372,16 +1373,57 @@ private final class RoomEntry: Identifiable {
 
 /// FIFO admission keeps early rooms responsive without flooding the SDK with fetches.
 @MainActor
-private final class RoomRefreshGate {
+final class RoomRefreshGate {
     static let shared = RoomRefreshGate()
+    private let capacity: Int
     private var active = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-    func acquire() async {
-        if active < 8 { active += 1; return }
-        await withCheckedContinuation { waiters.append($0) }
+    private var waiters = Queue()
+    /// Rooms with a new message: let in before the rooms still loading, or
+    /// a message would wait behind thousands of them to show.
+    private var urgent = Queue()
+    /// Urgent ones let in since a waiting room last was: rooms still loading
+    /// get a turn now and then, however busy the account.
+    private var urgentStreak = 0
+
+    init(capacity: Int = 8) { self.capacity = capacity }
+
+    func acquire(urgent isUrgent: Bool = false) async {
+        if active < capacity { active += 1; return }
+        await withCheckedContinuation { continuation in
+            if isUrgent { urgent.push(continuation) } else { waiters.push(continuation) }
+        }
     }
+
     func release() {
-        if waiters.isEmpty { active -= 1 }
-        else { waiters.removeFirst().resume() }
+        if !urgent.isEmpty, urgentStreak < 3 || waiters.isEmpty {
+            urgentStreak += 1
+            urgent.pop()?.resume()
+        } else if let next = waiters.pop() {
+            urgentStreak = 0
+            next.resume()
+        } else {
+            active -= 1
+        }
+    }
+
+    var waiting: Int { urgent.count + waiters.count }
+
+    /// First in, first out, without moving every element on each take.
+    private struct Queue {
+        private var items: [CheckedContinuation<Void, Never>] = []
+        private var head = 0
+        var isEmpty: Bool { head == items.count }
+        var count: Int { items.count - head }
+        mutating func push(_ item: CheckedContinuation<Void, Never>) { items.append(item) }
+        mutating func pop() -> CheckedContinuation<Void, Never>? {
+            guard head < items.count else { return nil }
+            let item = items[head]
+            head += 1
+            if head > 64, head * 2 > items.count {
+                items.removeFirst(head)
+                head = 0
+            }
+            return item
+        }
     }
 }

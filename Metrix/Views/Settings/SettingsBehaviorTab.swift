@@ -20,7 +20,8 @@ import SwiftUI
 struct SettingsBehaviorTab: View {
     @AppStorage("safety.sendReadReceipts") private var sendReadReceipts = true
     @AppStorage("safety.sendTypingNotifications") private var sendTypingNotifications = true
-    @AppStorage("safety.mediaPreviewMode") private var mediaPreviewMode = MediaPreviewMode.privateOnly
+    @AppStorage(MediaPreviewMode.key) private var mediaPreviewMode = MediaPreviewMode.standard
+    @AppStorage(TimeHeaderSpacing.key) private var timeHeaders = TimeHeaderSpacing.standard
     @AppStorage(LinkPreviewSetting.key) private var showURLPreviews = LinkPreviewSetting.standard
     @AppStorage("behavior.animateGIFs") private var animateGIFs = GIFAnimationMode.onHover
     @AppStorage("behavior.alwaysLoadNewest") private var alwaysLoadNewest = true
@@ -29,10 +30,7 @@ struct SettingsBehaviorTab: View {
 
     var body: some View {
         Form {
-            SettingsSyncSection()
-            CloudActivitySection()
-            DeviceApprovalSection()
-            NearbyDevicesSection()
+            CombinedSpacesSettingsSection()
 
             Section("Privacy") {
                 Toggle("Send Read Receipts", isOn: $sendReadReceipts)
@@ -67,6 +65,16 @@ struct SettingsBehaviorTab: View {
             }
 
             Section {
+                Picker("Show the Time", selection: $timeHeaders) {
+                    ForEach(TimeHeaderSpacing.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+            } header: {
+                Text("Conversations")
+            } footer: {
+                Text("The time shows between messages sent this far apart, and at each new day.")
+            }
+
+            Section {
                 Picker("Animate GIFs", selection: $animateGIFs) {
                     ForEach(GIFAnimationMode.allCases, id: \.self) { mode in
                         Text(mode.label).tag(mode)
@@ -80,7 +88,7 @@ struct SettingsBehaviorTab: View {
                 }
             } header: {
                 Text("Media")
-                Text("Hidden previews can always be revealed by clicking on the media.")
+                Text("Photos, videos and files show as they arrive unless you choose otherwise. Hidden ones show when you tap or click them.")
             }
 
             IgnoredUsersSection()
@@ -111,11 +119,26 @@ enum GIFAnimationMode: String, CaseIterable {
 enum MediaPreviewMode: String, CaseIterable {
     case allRooms
     case privateOnly
+    case nowhere
+
+    static let key = "safety.mediaPreviewMode"
+    /// Shown everywhere, as in other messaging apps, until changed.
+    static let standard = MediaPreviewMode.allRooms
 
     var label: String {
         switch self {
-        case .allRooms: "All rooms"
-        case .privateOnly: "Private rooms only"
+        case .allRooms: "All conversations"
+        case .privateOnly: "Private conversations only"
+        case .nowhere: "Nowhere"
+        }
+    }
+
+    /// Whether media in a conversation shows without a tap.
+    func reveals(isPrivate: Bool) -> Bool {
+        switch self {
+        case .allRooms: true
+        case .privateOnly: isPrivate
+        case .nowhere: false
         }
     }
 }
@@ -175,5 +198,44 @@ private struct ReaderFilterSettings: View {
         } footer: {
             Text("Hide imessagebot, kakaotalkbot and kakaobot from reader lists. Add other Matrix IDs to hide on this device. This only changes what you see, not which receipts you send.")
         }
+    }
+}
+
+/// Which spaces show together, chosen here as well as from the space list.
+struct CombinedSpacesSettingsSection: View {
+    @Environment(\.matrixService) private var matrixService
+    private var combined = CombinedSpaces.shared
+    @State private var isEditing = false
+    @State private var isConfirmingStop = false
+
+    var body: some View {
+        Section {
+            LabeledContent("Spaces") {
+                Text(summary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.trailing)
+            }
+            Button(combined.isConfigured ? "Edit Combined Spaces\u{2026}" : "Combine Spaces\u{2026}") { isEditing = true }
+                .disabled(matrixService.spaces.isEmpty)
+                .sheet(isPresented: $isEditing) { CombinedSpacesEditor() }
+            if combined.isConfigured {
+                Button("Stop Combining\u{2026}", role: .destructive) { isConfirmingStop = true }
+                    .confirmationDialog("Stop combining these spaces?", isPresented: $isConfirmingStop, titleVisibility: .visible) {
+                        Button("Stop Combining", role: .destructive) { combined.set([]) }
+                    } message: {
+                        Text("Each space shows its own conversations again. Your spaces and conversations are not changed.")
+                    }
+            }
+        } header: {
+            Text("Combined Spaces")
+        } footer: {
+            Text("Conversations in the spaces you choose show in one list, and a person's conversations from different services, such as text messages and chats, show as one.")
+        }
+    }
+
+    private var summary: String {
+        let names = matrixService.spaces.filter { combined.spaceIDs.contains($0.id) }.map(\.name)
+        if names.isEmpty { return String(localized: "None") }
+        return names.sorted().formatted(.list(type: .and))
     }
 }
