@@ -144,7 +144,9 @@ struct SettingsNotificationsTab: View {
                     systemPermissionSection
                 }
                 defaultLevelsSection
+                InAppNotificationSection()
                 NotificationPreviewSection()
+                NotificationTrySection()
                 mentionsSection
                 otherSection
                 PushServerSection()
@@ -500,6 +502,93 @@ private struct NotificationPreviewSection: View {
                 Text(option.title).tag(option)
             }
         }
+    }
+}
+
+/// While Metrix is open: how a new message shows.
+private struct InAppNotificationSection: View {
+    @AppStorage(InAppNotificationStyle.key) private var style = InAppNotificationStyle.standard
+    @AppStorage(InAppNotificationStyle.soundKey) private var playsSound = true
+
+    var body: some View {
+        Section {
+            Picker("Show", selection: $style) {
+                ForEach(InAppNotificationStyle.allCases) { Text($0.title).tag($0) }
+            }
+            Toggle("Play Sound", isOn: $playsSound)
+                .disabled(style == .off)
+        } header: {
+            Text("While Using Metrix")
+        } footer: {
+            Text("A message in the conversation you are reading never shows a banner. The Metrix banner opens the conversation when you \(tapOrClick) it, and swipes away.")
+        }
+    }
+
+    private var tapOrClick: String {
+        #if os(iOS)
+        String(localized: "tap")
+        #else
+        String(localized: "click")
+        #endif
+    }
+}
+
+/// What a notification will look like, with the choices above, and a way to
+/// see a real one.
+private struct NotificationTrySection: View {
+    @AppStorage(NotificationPreview.key) private var preview = NotificationPreview.standard
+    @AppStorage(InAppNotificationStyle.key) private var style = InAppNotificationStyle.standard
+    @State private var sentSystem = false
+
+    var body: some View {
+        Section {
+            InAppBannerView(
+                message: sample, onTap: {}, onDismiss: {}, onHold: { _ in })
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .allowsHitTesting(false)
+                .accessibilityLabel(Text("Preview: \(sample.title), \(sample.body)"))
+            Button("Show Metrix Banner", systemImage: "rectangle.topthird.inset.filled") {
+                InAppBanners.shared.showSample(preview: preview)
+            }
+            .disabled(style != .banner)
+            Button(sentSystem ? "Sent \u{2014} Leave Metrix to See It" : "Send Test Notification", systemImage: "bell.badge") {
+                Task { await sendSystemSample() }
+            }
+        } header: {
+            Text("Preview")
+        } footer: {
+            Text("The test notification arrives in 5 seconds, as the system shows notifications from Metrix.")
+        }
+    }
+
+    private var sample: InAppMessage {
+        let banner = preview.banner(
+            roomName: String(localized: "Alex"), author: String(localized: "Alex"),
+            message: String(localized: "Are we still on for lunch tomorrow?"), isDirect: true)
+        var message = InAppMessage(
+            roomId: "", title: banner.title, body: banner.body,
+            pictureName: preview == .nothing ? "Metrix" : String(localized: "Alex"),
+            pictureURL: nil, pictureID: nil, isMention: false)
+        message.isSample = true
+        return message
+    }
+
+    private func sendSystemSample() async {
+        let center = UNUserNotificationCenter.current()
+        let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+        guard granted else { return }
+        let content = UNMutableNotificationContent()
+        content.title = sample.title
+        content.body = sample.body
+        content.sound = .default
+        content.threadIdentifier = "metrix.sample"
+        try? await center.add(UNNotificationRequest(
+            identifier: "metrix.sample", content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false)))
+        sentSystem = true
+        try? await Task.sleep(for: .seconds(6))
+        sentSystem = false
     }
 }
 

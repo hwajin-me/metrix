@@ -76,11 +76,18 @@ final class CombinedSpaces {
 
     /// Takes another device's choice when it was made after this one's.
     func adopt(_ ids: [String], chosenAt time: Double, account: String) {
-        guard time.isFinite, time > choiceTime(account: account),
+        let ownTime = choiceTime(account: account)
+        let sorted = Array(Set(ids)).sorted()
+        // Chosen in the same instant on two devices: the same one wins on
+        // both, or each would keep its own for ever.
+        let isNewer = time > ownTime
+            || (time == ownTime && sorted.lexicographicallyPrecedes(
+                (UserDefaults.standard.stringArray(forKey: Self.key(account)) ?? []).sorted()))
+        guard time.isFinite, isNewer,
               time <= Date.now.timeIntervalSince1970 + ActivityEntry.leeway, ids.count <= Self.mostSpaces,
               ids.allSatisfy({ $0.hasPrefix("!") && $0.utf8.count <= ActivityEntry.longestName }) else { return }
         let defaults = UserDefaults.standard
-        defaults.set(Array(Set(ids)).sorted(), forKey: Self.key(account))
+        defaults.set(sorted, forKey: Self.key(account))
         defaults.set(time, forKey: Self.timeKey(account))
         if account == self.account { load() }
     }

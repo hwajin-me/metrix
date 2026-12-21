@@ -39,6 +39,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     nonisolated static let acceptAction = "ACCEPT_VERIFICATION"
     nonisolated static let roomMessageCategory = "ROOM_MESSAGE"
     nonisolated static let replyAction = "REPLY_TO_ROOM"
+    nonisolated static let markReadAction = "MARK_ROOM_READ"
 
     @ObservationIgnored private weak var matrixService: MatrixService?
     @ObservationIgnored private weak var appActions: AppActions?
@@ -99,9 +100,15 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             identifier: Self.replyAction, title: "Reply", options: [],
             textInputButtonTitle: "Send", textInputPlaceholder: "Message"
         )
+        // Says nothing of the conversation: offered behind Face ID too.
+        let markRead = UNNotificationAction(
+            identifier: Self.markReadAction, title: String(localized: "Mark as Read"), options: [],
+            icon: UNNotificationActionIcon(systemImageName: "checkmark.message"))
         UNUserNotificationCenter.current().setNotificationCategories([
             UNNotificationCategory(identifier: Self.verificationCategory, actions: [accept], intentIdentifiers: []),
-            UNNotificationCategory(identifier: Self.roomMessageCategory, actions: isLockEnabled ? [] : [reply], intentIdentifiers: []),
+            UNNotificationCategory(
+                identifier: Self.roomMessageCategory,
+                actions: isLockEnabled ? [markRead] : [reply, markRead], intentIdentifiers: []),
         ])
     }
 
@@ -116,7 +123,9 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
 
     /// Whether the user has this room in front of them.
     private func isWatching(_ roomId: String) -> Bool {
+        // Behind Face ID, nothing is on screen: the banner is the system's.
         UIApplication.shared.applicationState == .active && focus?.roomId == roomId
+            && !InAppBanners.shared.isCovered
     }
 
     // MARK: - Messages
@@ -151,7 +160,13 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         content.threadIdentifier = event.roomId
         content.userInfo = ["roomId": event.roomId, "userId": matrixService?.userId() ?? ""]
         content.categoryIdentifier = Self.roomMessageCategory
-        if isWatching(event.roomId) { content.interruptionLevel = .passive }
+        if isWatching(event.roomId) {
+            content.interruptionLevel = .passive
+        } else if InAppBanners.shared.present(
+            event, preview: preview, isAppActive: UIApplication.shared.applicationState == .active) {
+            // In front: the app's own banner, not the system's.
+            return
+        }
 
         UNUserNotificationCenter.current().add(UNNotificationRequest(
             identifier: "room-\(event.roomId)-\(Date.now.timeIntervalSince1970)",
@@ -212,6 +227,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         center.setBadgeCount(0)
         UnreadBadge.store([:])
         CallRinger.shared.stop()
+        InAppBanners.shared.clear()
     }
 
     // MARK: - UNUserNotificationCenterDelegate
@@ -244,7 +260,30 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             .flatMap { response.actionIdentifier == Self.replyAction ? $0.userText : nil }?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
+        if response.actionIdentifier == Self.markReadAction {
+            if let roomId { await markRead(roomId) }
+            return
+        }
         await respond(category: category, roomId: roomId, replyText: replyText)
+    }
+
+    /// Marks the conversation read from its banner, without opening the app,
+    /// and takes its other banners away.
+    private func markRead(_ roomId: String) async {
+        guard let matrixService else { return }
+        await matrixService.withStores {
+            if matrixService.authState == .unknown || matrixService.authState == .keychainUnavailable {
+                await matrixService.restoreSession()
+            }
+            guard case .loggedIn = matrixService.authState else { return }
+            let sendReceipt = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
+            await matrixService.markAsRead(roomId: roomId, sendPublicReceipt: sendReceipt)
+        }
+        let center = UNUserNotificationCenter.current()
+        let delivered = await center.deliveredNotifications()
+        center.removeDeliveredNotifications(withIdentifiers: delivered
+            .filter { $0.request.content.threadIdentifier == roomId }
+            .map(\.request.identifier))
     }
 
     private func respond(category: String, roomId: String?, replyText: String?) async {

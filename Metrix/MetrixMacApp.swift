@@ -56,6 +56,7 @@ struct MetrixMacApp: App {
     /// Held here so playback outlives every timeline rebuild below it.
     @State private var audioPlayback = AudioPlaybackCoordinator()
     @State private var showClearCacheConfirmation = false
+    private var macBackground = MacBackground.shared
 
     @Environment(\.openWindow) private var openWindow
 
@@ -110,6 +111,22 @@ struct MetrixMacApp: App {
             }
         }
 
+        MenuBarExtra(isInserted: Binding(
+            get: { macBackground.showsMenuBar },
+            // Set again with the same value as the scene updates: only a
+            // change is written, or every write updates the scene again.
+            set: { if macBackground.showsMenuBar != $0 { macBackground.showsMenuBar = $0 } })) {
+            MetrixMenuBarContent(
+                service: shownService,
+                open: { MainWindow.show { openWindow(id: "main") } },
+                openRoom: { roomId in
+                    UserDefaults.standard.set(roomId, forKey: "selectedRoomId")
+                    appActions.pendingRoomId = roomId
+                    MainWindow.show { openWindow(id: "main") }
+                })
+        } label: {
+            MetrixMenuBarLabel(service: shownService)
+        }
         Settings {
             SettingsView()
                 .environment(appActions)
@@ -169,6 +186,7 @@ struct MetrixMacApp: App {
                 .windowTheme()
         } else {
             ContentView()
+                .inAppBanners { appActions.pendingRoomId = $0 }
                 .environment(\.matrixService, shownService)
                 .environment(\.callManager, callManager)
                 .environment(\.errorReporter, matrixService.errorReporter)
@@ -183,13 +201,16 @@ struct MetrixMacApp: App {
                     CallRinger.shared.stop()
                 }
                 .background { DockBadgeObserver(matrixService: matrixService) }
+                .onChange(of: matrixService.authState, initial: true) { _, state in
+                    if case .loggedIn = state { MacBackground.shared.signedIn(true) } else { MacBackground.shared.signedIn(false) }
+                }
                 .onChange(of: matrixService.authState) { _, state in
                     if state == .loggedOut {
                         catchUpDigest.reset()
                         composeDraftStore.removeAll()
                         // Delivered banners hold decrypted text; the last
                         // room is the previous account's.
-                        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+                        UNUserNotificationCenter.current().removeAllDeliveredNotifications(); InAppBanners.shared.clear()
                         selectedRoomId = nil
                         // Per-room settings are keyed by room ID, and those
                         // IDs are the previous account's too.
@@ -275,9 +296,14 @@ struct MetrixMacApp: App {
             textInputButtonTitle: "Send",
             textInputPlaceholder: "Message"
         )
+        let markReadAction = UNNotificationAction(
+            identifier: NotificationDelegate.markReadActionIdentifier,
+            title: String(localized: "Mark as Read"),
+            options: []
+        )
         let roomMessageCategory = UNNotificationCategory(
             identifier: NotificationDelegate.roomMessageCategoryIdentifier,
-            actions: [replyAction],
+            actions: [replyAction, markReadAction],
             intentIdentifiers: []
         )
         center.setNotificationCategories([verificationCategory, roomMessageCategory])
@@ -357,8 +383,12 @@ struct MetrixMacApp: App {
 
         // Suppress the banner when the user is actively viewing this room,
         // but still deliver the notification so the sound plays.
-        if NSApp.isActive, selectedRoomId == event.roomId {
+        // Only with the conversation window in front, not Settings or a menu.
+        if NSApp.isActive, selectedRoomId == event.roomId, InAppBanners.shared.canShowInApp {
             content.interruptionLevel = .passive
+        } else if InAppBanners.shared.present(event, preview: preview, isAppActive: NSApp.isActive) {
+            // In front: the app's own banner, not the system's.
+            return
         }
 
         // With the picture the user chose; the plain banner when it has none.
@@ -611,6 +641,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     nonisolated static let acceptActionIdentifier = "ACCEPT_VERIFICATION"
     nonisolated static let roomMessageCategoryIdentifier = "ROOM_MESSAGE"
     nonisolated static let replyActionIdentifier = "REPLY_TO_ROOM"
+    nonisolated static let markReadActionIdentifier = "MARK_ROOM_READ"
 
     weak var matrixService: MatrixService?
     weak var appActions: AppActions?
@@ -688,6 +719,16 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
                 let text = reply.userText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let roomId, !text.isEmpty else { return }
                 await sendReply(text, to: roomId)
+                return
+            }
+            if response.actionIdentifier == Self.markReadActionIdentifier {
+                guard let roomId else { return }
+                let sendReceipt = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
+                await matrixService?.markAsRead(roomId: roomId, sendPublicReceipt: sendReceipt)
+                let delivered = await center.deliveredNotifications()
+                center.removeDeliveredNotifications(withIdentifiers: delivered
+                    .filter { $0.request.content.threadIdentifier == roomId }
+                    .map(\.request.identifier))
                 return
             }
 

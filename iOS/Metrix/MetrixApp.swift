@@ -133,6 +133,7 @@ struct MetrixApp: App {
     private var mainContent: some View {
         PrimaryWindowGate(ownership: windowOwnership) { isPrimary in
             ContentView()
+                .inAppBanners { appActions.pendingRoomId = $0 }
                 .respectsReduceMotion()
                 .environment(\.matrixService, contentService)
                 .environment(\.errorReporter, matrixService.errorReporter)
@@ -163,6 +164,11 @@ struct MetrixApp: App {
                 }
                 .onChange(of: appLock.isLocked || (requireAuthentication && scenePhase != .active), initial: true) { _, cover in
                     if cover { appLockWindows.show(appLock) } else { appLockWindows.hide() }
+                }
+                // Behind Face ID, nothing of a message shows or is read aloud
+                // in the app: the system's banner, as set, takes over.
+                .onChange(of: appLock.isLocked, initial: true) { _, locked in
+                    InAppBanners.shared.isCovered = locked
                 }
                 // A window opened while locked is covered as well.
                 .onReceive(NotificationCenter.default.publisher(for: UIScene.willEnterForegroundNotification)) { _ in

@@ -231,10 +231,17 @@ struct BackgroundFetchSection: View {
     @Environment(\.matrixService) private var matrixService
     @Environment(\.openURL) private var openURL
     @State private var refreshStatus = UIApplication.shared.backgroundRefreshStatus
+    /// Read by RelayKit's sync when the app leaves the screen.
+    @AppStorage("background.syncAfterLeaving") private var syncAfterLeaving = 20
 
     var body: some View {
         Section {
             Toggle("Fetch in the Background", isOn: $fetch.isOn)
+            Picker("Keep Syncing After Leaving", selection: $syncAfterLeaving) {
+                Text("Off").tag(0)
+                Text("10 Seconds").tag(10)
+                Text("20 Seconds").tag(20)
+            }
             if fetch.isOn, refreshStatus != .available {
                 // iOS never wakes it: said where the switch is.
                 VStack(alignment: .leading, spacing: 6) {
@@ -273,7 +280,7 @@ struct BackgroundFetchSection: View {
         } header: {
             Text("Background Fetch")
         } footer: {
-            Text("iOS wakes Metrix from time to time to bring new messages and older history, more often the more you use it. Fetch All History Now goes on after you leave Metrix, with its progress on the Lock Screen; iOS may stop it to save power.")
+            Text("After you leave Metrix, messages keep arriving for the time chosen, so a reply that comes right after shows at once. iOS also wakes Metrix from time to time to bring new messages and older history, more often the more you use it. Fetch All History Now goes on after you leave Metrix, with its progress on the Lock Screen; iOS may stop it to save power.")
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.backgroundRefreshStatusDidChangeNotification)) { _ in
             refreshStatus = UIApplication.shared.backgroundRefreshStatus

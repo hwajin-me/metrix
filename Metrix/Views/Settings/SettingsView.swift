@@ -178,7 +178,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         case .behavior: ["Combined Spaces", "Read Receipts", "Typing", "Link Previews", "GIF", "Media", "Timeline", "Ignored Users"]
         case .devices: ["My Devices", "iCloud", "Nearby", "Peer", "P2P", "Messages in iCloud", "Approve", "Background"]
         case .contacts: ["Address Book"]
-        case .notifications: ["Mentions", "Keywords", "Calls", "Invitations", "Preview", "Reminder"]
+        case .notifications: ["Mentions", "Keywords", "Calls", "Invitations", "Preview", "Reminder", "Banner", "In-App", "Sound", "Test Notification", "Push"]
         case .sessions: ["Devices", "Verify", "QR Code", "Sign Out"]
         case .encryption: ["Recovery Key", "Key Backup", "Verification", "Verification Reminder", "Session Not Verified"]
         case .labs: ["Experiments"]

@@ -35,8 +35,9 @@ final class StoreSuspension {
     /// Told after they open again, and whether the app is in the foreground.
     var didResume: (_ isForeground: Bool) -> Void = { _ in }
 
-    /// How long messages on their way out may still go.
-    private static let grace: Duration = .seconds(15)
+    /// How long messages on their way out may still go, and the sync that
+    /// goes on after leaving: closed only once it has stopped.
+    private static var grace: Duration { .seconds(max(15, SyncManager.syncAfterLeaving + 3)) }
 
     private var isBackground = false
     /// Work in the background that needs the databases, such as a reply

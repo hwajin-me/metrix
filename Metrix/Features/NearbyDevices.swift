@@ -355,6 +355,12 @@ final class NearbyDevices {
     @ObservationIgnored private var browser: NWBrowser?
     @ObservationIgnored private var links: [ObjectIdentifier: NearbyLink] = [:]
     @ObservationIgnored private var dialled: Set<String> = []
+    /// What the browser last saw, to dial again from.
+    @ObservationIgnored private var lastResults: Set<NWBrowser.Result> = []
+    @ObservationIgnored private var redials = 0
+    @ObservationIgnored private var redialTask: Task<Void, Never>?
+    /// The most rooms kept as shared by peers.
+    private static let mostShared = 2_000
     /// The newest message of each room that devices nearby already have.
     @ObservationIgnored private var shared: [String: Date] = [:]
     /// Whose rooms ``shared`` is about.
@@ -472,12 +478,33 @@ final class NearbyDevices {
         for link in Array(links.values) { link.close() }
         links = [:]
         dialled = []
+        lastResults = []
+        redialTask?.cancel()
+        redialTask = nil
+        redials = 0
+        accountDevices = nil
+        devicesFetched = nil
         peers = []
         keys = nil
         greetedAs = nil
     }
 
+    /// Dials again a device still advertised whose link dropped: the
+    /// browser tells only of changes, and it has not changed. Waits longer
+    /// each time, up to a minute.
+    private func redial(after link: NearbyLink) {
+        redials = min(redials + 1, 6)
+        let wait = Duration.seconds(min(60, 2 << redials))
+        redialTask?.cancel()
+        redialTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: wait)
+            guard !Task.isCancelled, let self, self.browser != nil else { return }
+            self.found(self.lastResults)
+        }
+    }
+
     private func found(_ results: Set<NWBrowser.Result>) {
+        lastResults = results
         guard let keys else { return }
         var present: Set<String> = []
         for result in results {
@@ -502,13 +529,18 @@ final class NearbyDevices {
         }
         let link = NearbyLink(connection: connection, dialledName: dialledName)
         links[ObjectIdentifier(link)] = link
-        link.onReady = { [weak self] link in self?.greet(link) }
+        link.onReady = { [weak self] link in
+            self?.redials = 0
+            self?.greet(link)
+        }
         link.onMessage = { [weak self] link, message in self?.received(message, from: link) }
         link.onClose = { [weak self] link in
             guard let self else { return }
             links[ObjectIdentifier(link)] = nil
-            // Reached again when the browser next sees it.
-            if let name = link.dialledName { dialled.remove(name) }
+            if let name = link.dialledName {
+                dialled.remove(name)
+                redial(after: link)
+            }
             refreshPeers()
         }
         link.start()
@@ -533,13 +565,34 @@ final class NearbyDevices {
     }
 
     private func isSameAccount(_ link: NearbyLink) -> Bool {
-        guard let userId, let other = link.hello?.userId else { return false }
-        return userId == other
+        guard let userId, let other = link.hello?.userId, userId == other else { return false }
+        // The peer also names a device of this account the server lists,
+        // once the list is known: a name alone is not enough.
+        guard let devices = accountDevices else { return true }
+        guard let device = link.hello?.matrixDeviceId else { return false }
+        return devices.contains(device)
+    }
+
+    /// The account's devices, as the server lists them, for checking peers.
+    @ObservationIgnored private var accountDevices: Set<String>?
+    @ObservationIgnored private var devicesFetched: ContinuousClock.Instant?
+
+    /// Fetched now and then: a device signed in since shows up.
+    private func refreshAccountDevices() {
+        guard let service, userId != nil else { return }
+        if let devicesFetched, ContinuousClock.now - devicesFetched < .seconds(300) { return }
+        devicesFetched = .now
+        Task { @MainActor [weak self] in
+            guard let list = try? await service.getDevices() else { return }
+            self?.accountDevices = Set(list.map(\.id))
+            self?.refreshPeers()
+        }
     }
 
     private func received(_ message: NearbyMessage, from link: NearbyLink) {
         switch message.kind {
         case .hello:
+            refreshAccountDevices()
             refreshPeers()
             if userId == nil, let account = Self.account(in: message) {
                 offeredAccount = account
@@ -568,10 +621,17 @@ final class NearbyDevices {
         // Checked before trimming: a time far ahead is refused, not made "now".
         guard let service, let userId, sharedFor == userId, let raw = message.entry, raw.isPlausible else { return }
         let entry = raw.trimmed
+        // Only rooms this account is in: anything else is not kept, so what
+        // a peer sends cannot grow without end.
+        guard let room = service.rooms.first(where: { $0.id == entry.roomId }) else { return }
         let time = Date(timeIntervalSince1970: entry.time)
         shared[entry.roomId] = max(shared[entry.roomId] ?? .distantPast, time)
+        if shared.count > Self.mostShared {
+            let known = Set(service.rooms.map(\.id))
+            shared = shared.filter { known.contains($0.key) }
+        }
         syncSoon()
-        if let room = service.rooms.first(where: { $0.id == entry.roomId }) { entry.apply(to: room) }
+        entry.apply(to: room)
     }
 
     /// One sync for any number of messages that came together.

@@ -359,7 +359,24 @@ private final class ExtensionSessionDelegate: ClientSessionDelegate {
         // tried again, as the app would find only spent ones.
         guard let data = try? JSONEncoder().encode(stored) else { return }
         for attempt in 0..<3 {
-            if KeychainService.save(data) { return }
+            // Checked and written with the app kept out, so a sign-out or
+            // another sign-in there cannot fall between the two.
+            // nil: the lock, or the Keychain, could not be had; tried again.
+            let outcome: Bool?? = KeychainService.exclusively { () -> Bool? in
+                switch KeychainService.lookUpSession() {
+                case .notFound:
+                    // Signed out in the app meanwhile: never written back.
+                    return true
+                case .found(let current):
+                    // Another account or device signed in since: theirs stays.
+                    guard let held = try? JSONDecoder().decode(StoredSession.self, from: current),
+                          held.userId == stored.userId, held.deviceId == stored.deviceId else { return true }
+                    return KeychainService.save(data) ? true : nil
+                case .failed:
+                    return nil
+                }
+            }
+            if case .some(.some) = outcome { return }
             if attempt < 2 { Thread.sleep(forTimeInterval: 0.2) }
         }
         Logger(subsystem: "us.myong.metrix", category: "NotificationService").error("Keychain refused a refreshed session")

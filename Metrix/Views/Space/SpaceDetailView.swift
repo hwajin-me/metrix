@@ -45,6 +45,7 @@ struct SpaceDetailView: View {
     @State private var showCreateSubSpaceSheet = false
     @State private var filter = RoomFilter.all
     @State private var feed = RoomFeed<SpaceFeedQuery, SpaceDigest>()
+    @State private var insights = SpaceInsights(spaceId: "")
 
     private enum RoomFilter: Hashable { case all, unread, joinable }
 
@@ -93,9 +94,10 @@ struct SpaceDetailView: View {
                 } else if children.isEmpty {
                     emptySpace
                 } else {
-                    if children.count > 6 {
-                        DashboardSection(title: "Recent Activity", rooms: Array(recent.prefix(4)), selectedRoomId: $selectedRoomId)
-                    }
+                    SpaceRecentMessagesCard(rooms: Array(recent.prefix(5)), selectedRoomId: $selectedRoomId)
+                    SpacePeopleCard(people: insights.people, selectedRoomId: $selectedRoomId)
+                    SpacePhotosCard(photos: insights.photos, selectedRoomId: $selectedRoomId)
+                    SpaceFilesCard(files: insights.files, selectedRoomId: $selectedRoomId)
                     subSpaces(children.filter { $0.roomType == .space })
                     roomList(children.filter { $0.roomType != .space }, joined: rooms)
                 }
@@ -115,7 +117,15 @@ struct SpaceDetailView: View {
             while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
             feed.stop(following: token)
         }
+        // The cards, from the rooms most recently active: gathered again only
+        // when those change, and a while after, not at every message.
+        .task(id: Array(recent.prefix(SpaceInsights.roomsSampled).map(\.id))) {
+            do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
+            await insights.load(rooms: Array(rooms.values), service: matrixService)
+        }
         .task(id: currentSpaceId) {
+            // Another space's cards never show under this one's name.
+            if insights.hasLoaded(for: currentSpaceId) == false { insights = SpaceInsights(spaceId: currentSpaceId) }
             hasLoaded = false
             let vm = matrixService.makeSpaceHierarchyViewModel(spaceId: currentSpaceId)
             viewModel = vm

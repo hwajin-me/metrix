@@ -434,6 +434,40 @@ final class SyncManager {
         let wakeName = UIApplication.willEnterForegroundNotification
         #endif
 
+        #if os(iOS)
+        // Leaving the app, the sync goes on a while, as long as the person
+        // chose and iOS allows, so what arrives just after still comes in.
+        // Back before then, nothing was stopped and nothing is woken.
+        nonisolated(unsafe) var pendingSleep: Task<Void, Never>?
+        nonisolated(unsafe) var slept = false
+        nonisolated(unsafe) let sleepObserver = workspace.addObserver(
+            forName: sleepName, object: nil, queue: .main
+        ) { _ in
+            pendingSleep?.cancel()
+            let delay = Self.syncAfterLeaving
+            guard delay > 0 else {
+                slept = true
+                continuation.yield(.systemWillSleep)
+                return
+            }
+            pendingSleep = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled else { return }
+                slept = true
+                continuation.yield(.systemWillSleep)
+            }
+        }
+
+        nonisolated(unsafe) let wakeObserver = workspace.addObserver(
+            forName: wakeName, object: nil, queue: .main
+        ) { _ in
+            pendingSleep?.cancel()
+            pendingSleep = nil
+            guard slept else { return }
+            slept = false
+            continuation.yield(.systemDidWake)
+        }
+        #else
         nonisolated(unsafe) let sleepObserver = workspace.addObserver(
             forName: sleepName, object: nil, queue: .main
         ) { _ in continuation.yield(.systemWillSleep) }
@@ -441,6 +475,7 @@ final class SyncManager {
         nonisolated(unsafe) let wakeObserver = workspace.addObserver(
             forName: wakeName, object: nil, queue: .main
         ) { _ in continuation.yield(.systemDidWake) }
+        #endif
 
         // --- Consumer ---
         eventLoopTask = Task { [weak self] in
@@ -648,6 +683,19 @@ final class SyncManager {
     func wake() {
         inputContinuation?.yield(.systemDidWake)
     }
+
+    #if os(iOS)
+    /// Seconds the sync goes on after leaving the app, from the setting.
+    nonisolated public static let syncAfterLeavingKey = "background.syncAfterLeaving"
+    nonisolated public static let standardSyncAfterLeaving = 20
+    /// Never longer: iOS gives an app about half a minute once it leaves,
+    /// and the databases must close before then.
+    nonisolated public static let longestSyncAfterLeaving = 22
+    nonisolated static var syncAfterLeaving: Int {
+        let chosen = UserDefaults.standard.object(forKey: syncAfterLeavingKey) as? Int ?? standardSyncAfterLeaving
+        return min(max(chosen, 0), longestSyncAfterLeaving)
+    }
+    #endif
 
     /// Stops the sync service, for an app started in the background.
     func sleep() {

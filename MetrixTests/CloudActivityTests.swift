@@ -183,6 +183,11 @@ struct CombinedSpacesChoiceTests {
         #expect(spaces.choice(account: account)?.time == 100)
         spaces.adopt(["!c:x"], chosenAt: 200, account: account)
         #expect(spaces.choice(account: account)?.ids == ["!c:x"])
+        // Chosen in the same instant: the same one wins whichever arrives.
+        spaces.adopt(["!e:x"], chosenAt: 200, account: account)
+        #expect(spaces.choice(account: account)?.ids == ["!c:x"])
+        spaces.adopt(["!a:x"], chosenAt: 200, account: account)
+        #expect(spaces.choice(account: account)?.ids == ["!a:x"])
     }
 
     @Test("A message from an older Metrix still reads")

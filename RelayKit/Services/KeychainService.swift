@@ -222,6 +222,29 @@ nonisolated enum KeychainService: Sendable {
         save(data, account: account)
     }
 
+    /// Runs `body` while no other process of the app (the notification
+    /// extension) changes the saved session: a check of whose session the
+    /// Keychain holds and the write after it happen as one.
+    /// - Returns: nil when the lock could not be taken, and `body` did not
+    ///   run: the caller keeps what it would have written, to try again.
+    static func exclusively<Value>(_ body: () -> Value) -> Value? {
+        #if os(macOS)
+        // No other process of the app writes the session on the Mac.
+        return body()
+        #else
+        guard let url = AppGroup.containerURL?.appendingPathComponent("session.lock") else { return nil }
+        let descriptor = open(url.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        // Waits for the other process: its holds are a Keychain write long.
+        var result: Int32
+        repeat { result = flock(descriptor, LOCK_EX) } while result != 0 && errno == EINTR
+        guard result == 0 else { return nil }
+        defer { flock(descriptor, LOCK_UN) }
+        return body()
+        #endif
+    }
+
     /// Account-parameterised variant.
     ///
     /// Exists so tests can exercise the update-or-add semantics against a

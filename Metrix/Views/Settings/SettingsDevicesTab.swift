@@ -18,6 +18,8 @@ struct SettingsDevicesTab: View {
             DeviceApprovalSection()
             #if os(iOS)
             BackgroundFetchSection()
+            #else
+            MacBackgroundSection()
             #endif
         }
         .formStyle(.grouped)

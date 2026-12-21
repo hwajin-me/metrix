@@ -864,7 +864,7 @@ nonisolated final class SessionSaveOrder: Sendable {
     func commit(_ data: Data, from generation: Int, with write: (Data) -> Bool) -> Bool? {
         state.withLock { state in
             guard state.newestWritten <= generation else { return nil }
-            guard write(data) else { return false }
+            guard KeychainService.exclusively({ write(data) }) == true else { return false }
             state.newestWritten = max(state.newestWritten, generation)
             if let late = state.late, late.generation <= generation { state.late = nil }
             return true
@@ -878,7 +878,26 @@ nonisolated final class SessionSaveOrder: Sendable {
             state.newestWritten = state.next
             state.next += 1
             state.late = nil
+            for _ in 0..<3 {
+                if KeychainService.exclusively(body) != nil { return }
+            }
+            // Signing out must happen, so without the lock it deletes all the
+            // same; the extension writes only under the lock, and its lock
+            // fails as this one did. Whatever it wrote meanwhile of the same
+            // session is deleted again once the lock can be had.
+            let gone: StoredSession? = if case .found(let data) = KeychainService.lookUpSession() {
+                try? JSONDecoder().decode(StoredSession.self, from: data)
+            } else { nil }
             body()
+            guard let gone else { return }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) {
+                _ = KeychainService.exclusively {
+                    guard case .found(let data) = KeychainService.lookUpSession(),
+                          let held = try? JSONDecoder().decode(StoredSession.self, from: data),
+                          held.userId == gone.userId, held.deviceId == gone.deviceId else { return }
+                    KeychainService.delete()
+                }
+            }
         }
     }
 
