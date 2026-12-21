@@ -68,11 +68,10 @@ struct RoomPreviewView: View {
                 }
             }
         }
-        .onAppear {
-            if viewModel == nil {
-                viewModel = matrixService.makeRoomPreviewViewModel(roomId: room.roomId, via: room.via)
-                Task { await viewModel?.loadPreview() }
-            }
+        .task(id: room.roomId) {
+            let preview = matrixService.makeRoomPreviewViewModel(roomId: room.roomId, via: room.via)
+            viewModel = preview
+            await preview?.loadPreview()
         }
     }
 

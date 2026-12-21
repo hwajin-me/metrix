@@ -153,6 +153,7 @@ final class InAppBanners {
     }
 
     private func showNext() {
+        isHeld = false
         guard !queue.isEmpty else {
             withAnimation(.snappy) { current = nil }
             return

@@ -88,12 +88,21 @@ struct JoinRoomSheet: View {
             do {
                 try await matrixService.joinRoom(idOrAlias: identifier)
 
-                // Wait briefly for the room list to sync.
-                try? await Task.sleep(for: .milliseconds(500))
-                if let joined = matrixService.rooms.first(where: {
-                    $0.id == identifier || $0.canonicalAlias == identifier
-                }) {
-                    selectedRoomId = joined.id
+                let deadline = ContinuousClock.now + .seconds(10)
+                while true {
+                    try Task.checkCancellation()
+                    if let joined = matrixService.rooms.first(where: {
+                        $0.id == identifier || $0.canonicalAlias == identifier
+                    }) {
+                        selectedRoomId = joined.id
+                        break
+                    }
+                    guard ContinuousClock.now < deadline else {
+                        throw NSError(domain: "RoomJoin", code: 1, userInfo: [
+                            NSLocalizedDescriptionKey: "The room was joined, but has not appeared yet. Please try again shortly."
+                        ])
+                    }
+                    try await Task.sleep(for: .milliseconds(250))
                 }
                 dismiss()
             } catch {

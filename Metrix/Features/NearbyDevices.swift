@@ -417,6 +417,10 @@ final class NearbyDevices {
         }
         if greetedAs != .some(userId) {
             greetedAs = .some(userId)
+            accountDevices = nil
+            devicesAccount = nil
+            devicesRequest = nil
+            devicesFetched = nil
             sentSpaces = 0
             if userId != nil { offeredAccount = nil }
             for link in links.values where link.isReady {
@@ -424,6 +428,9 @@ final class NearbyDevices {
                 if isSameAccount(link) { sendSnapshot(to: link) }
             }
             refreshPeers()
+        }
+        if links.values.contains(where: { $0.isReady && $0.hello?.userId == userId && !isSameAccount($0) }) {
+            refreshAccountDevices()
         }
         shareNewMessages()
         shareSpaces()
@@ -483,6 +490,8 @@ final class NearbyDevices {
         redialTask = nil
         redials = 0
         accountDevices = nil
+        devicesAccount = nil
+        devicesRequest = nil
         devicesFetched = nil
         peers = []
         keys = nil
@@ -566,26 +575,45 @@ final class NearbyDevices {
 
     private func isSameAccount(_ link: NearbyLink) -> Bool {
         guard let userId, let other = link.hello?.userId, userId == other else { return false }
-        // The peer also names a device of this account the server lists,
-        // once the list is known: a name alone is not enough.
-        guard let devices = accountDevices else { return true }
+        // Share only after the server lists this device for the current account.
+        guard devicesAccount == userId, let devices = accountDevices else { return false }
         guard let device = link.hello?.matrixDeviceId else { return false }
         return devices.contains(device)
     }
 
     /// The account's devices, as the server lists them, for checking peers.
     @ObservationIgnored private var accountDevices: Set<String>?
+    @ObservationIgnored private var devicesAccount: String?
+    @ObservationIgnored private var devicesRequest: UUID?
     @ObservationIgnored private var devicesFetched: ContinuousClock.Instant?
 
     /// Fetched now and then: a device signed in since shows up.
     private func refreshAccountDevices() {
-        guard let service, userId != nil else { return }
-        if let devicesFetched, ContinuousClock.now - devicesFetched < .seconds(300) { return }
+        guard let service, let account = userId else { return }
+        if devicesAccount != account {
+            accountDevices = nil
+            devicesFetched = nil
+            devicesRequest = nil
+            devicesAccount = account
+        }
+        guard devicesRequest == nil else { return }
+        if let devicesFetched, ContinuousClock.now - devicesFetched < .seconds(60) { return }
         devicesFetched = .now
+        let request = UUID()
+        devicesRequest = request
         Task { @MainActor [weak self] in
-            guard let list = try? await service.getDevices() else { return }
-            self?.accountDevices = Set(list.map(\.id))
-            self?.refreshPeers()
+            let list = try? await service.getDevices()
+            guard let self, devicesRequest == request else { return }
+            devicesRequest = nil
+            guard userId == account, devicesAccount == account else { return }
+            let previouslyAllowed = Set(links.values.filter { isSameAccount($0) }.map { ObjectIdentifier($0) })
+            accountDevices = list.map { Set($0.map(\.id)) }
+            refreshPeers()
+            guard list != nil else { return }
+            for link in links.values where link.isReady && isSameAccount(link)
+                && !previouslyAllowed.contains(ObjectIdentifier(link)) {
+                sendSnapshot(to: link)
+            }
         }
     }
 

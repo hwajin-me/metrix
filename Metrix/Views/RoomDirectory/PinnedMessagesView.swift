@@ -49,8 +49,11 @@ struct PinnedMessagesView: View {
                     .frame(width: 200, height: 80)
             }
         }
-        .task {
-            pinnedMessages = await matrixService.pinnedMessages(roomId: roomId)
+        .task(id: [roomId] + (matrixService.rooms.first { $0.id == roomId }?.pinnedEventIds ?? [])) {
+            pinnedMessages = nil
+            let messages = await matrixService.pinnedMessages(roomId: roomId)
+            guard !Task.isCancelled else { return }
+            pinnedMessages = messages
         }
     }
 

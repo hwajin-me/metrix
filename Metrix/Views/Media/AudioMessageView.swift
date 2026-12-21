@@ -197,27 +197,31 @@ struct AudioMessageView: View {
     }
 
     private func togglePlayback() async {
+        guard !isPreparingPlayback else { return }
+        let requestID = playback.beginPlayRequest()
         if playback.isLoaded(messageID) {
             playback.togglePlayback(for: messageID)
             return
         }
 
-        guard !isPreparingPlayback else { return }
         isPreparingPlayback = true
         defer { isPreparingPlayback = false }
 
         guard let data = await matrixService.mediaContent(
             mxcURL: mediaInfo.mxcURL, mediaSourceJSON: mediaInfo.mediaSourceJSON
         ) else {
+            guard playback.isCurrentPlayRequest(requestID), !Task.isCancelled else { return }
             guard !errorReporter.needsSignIn else { errorReporter.report(.sessionExpired); return }
             errorReporter.report(
                 .mediaPreviewFailed(filename: mediaInfo.filename, reason: "The audio could not be downloaded.")
             )
             return
         }
+        guard playback.isCurrentPlayRequest(requestID), !Task.isCancelled else { return }
         // Played from memory: the decrypted audio is never written to disk.
-        if let buffer = await InMemoryAudio.decodeInBackground(data),
-           playback.load(buffer, for: messageID) {
+        let buffer = await InMemoryAudio.decodeInBackground(data)
+        guard playback.isCurrentPlayRequest(requestID), !Task.isCancelled else { return }
+        if let buffer, playback.load(buffer, for: messageID) {
             playback.togglePlayback(for: messageID)
             if mediaInfo.isVoiceMessage, waveform == nil {
                 waveform = WaveformExtractor.extract(from: buffer, buckets: Self.barCount)

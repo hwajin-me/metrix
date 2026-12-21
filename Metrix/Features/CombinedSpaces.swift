@@ -136,20 +136,16 @@ final class CombinedSpaces {
         return phoneNumber(in: String(rest))
     }
 
-    /// The last ten digits of a phone number, which a country code or a
-    /// leading zero does not change: "+82 10-1234-5678" and "010-1234-5678"
-    /// are one number. Only what is written as a phone number, digits and
-    /// separators alone: with a "+" and country code, a trunk zero, or 11
-    /// digits or more.
+    /// Keep all digits so country codes and local numbers stay distinct.
     nonisolated static func phoneNumber(in text: String?) -> String? {
         guard let text = text?.trimmingCharacters(in: .whitespaces), text.first == "+" || text.first == "0"
                 || text.first == "(" || text.first?.isNumber == true else { return nil }
         guard text.allSatisfy({ $0.isASCII && ($0.isNumber || " +-().".contains($0)) }) else { return nil }
         let digits = text.filter(\.isNumber)
         guard digits.count >= 9, digits.count <= 15 else { return nil }
-        // Without a country code, a number begins with a trunk zero.
-        guard text.contains("+") || digits.first == "0" || digits.count >= 11 else { return nil }
-        return String(digits.suffix(10))
+        guard !text.contains("+") || (text.first == "+" && text.dropFirst().contains("+") == false) else { return nil }
+        guard text.first == "+" || digits.first == "0" || digits.count >= 11 else { return nil }
+        return digits
     }
 
     /// One row per person: the conversation that heard from them last leads,

@@ -168,6 +168,9 @@ struct TimelineInspectorView: View {
                 selectedTab = tab
                 initialTab = nil
             }
+            if selectedProfile != nil {
+                selectedTab = .members
+            }
         }
     }
 

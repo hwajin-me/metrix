@@ -94,7 +94,11 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
     }
 
     func load() async {
-        guard spaceRoomList == nil, !isLoading else { return }
+        guard !isLoading else { return }
+        if spaceRoomList != nil {
+            await loadMore()
+            return
+        }
         isLoading = true
 
         do {
@@ -164,9 +168,7 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
             logger.error("Failed to load space hierarchy: \(error)")
             // Offline or signed out: what this device keeps stays readable,
             // so only a space with nothing kept is worth telling about.
-            // No endless spinner while it cannot be reached; opening the
-            // space again tries again.
-            isAtEnd = true
+            // Keep pagination available for another attempt.
             if !isJoined && children.isEmpty {
                 errorReporter.report(.spaceLoadFailed(error.localizedDescription))
             }
@@ -187,7 +189,6 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
             // Ignore
         } catch {
             logger.error("Failed to load more hierarchy results: \(error)")
-            isAtEnd = true
         }
 
         isLoading = false

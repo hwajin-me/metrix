@@ -53,6 +53,8 @@ final class SpaceListManager {
     /// The space filters received from the SDK, used to build ``spaceDescendants``.
     private var spaceFilters: [SpaceFilter] = []
 
+    private var departedSpaces: Set<String> = []
+
     private var spaceService: SpaceService?
     /// Counts starts and resets, so a start that was overtaken while it waited
     /// leaves nothing behind.
@@ -139,6 +141,7 @@ final class SpaceListManager {
         spaceService = nil
         spaceRooms = []
         spaceFilters = []
+        departedSpaces = []
         spaces = []
         spaceDescendants = [:]
         parentsByRoom = [:]
@@ -218,7 +221,10 @@ final class SpaceListManager {
             }
         }
 
-        spaces = allSpaces
+        // Keep SDK positions intact until both streams remove the space.
+        let present = Set(spaceRooms.map(\.roomId) + spaceFilters.map { $0.spaceRoom.roomId })
+        departedSpaces.formIntersection(present)
+        spaces = allSpaces.filter { !departedSpaces.contains($0.id) }
         // Re-apply parentSpaceIds so new spaces get their parent mappings
         onDescendantsChanged?()
     }
@@ -277,6 +283,11 @@ final class SpaceListManager {
             merged[subSpaceId, default: []].formUnion(descendants)
         }
 
+        merged = merged.filter { !departedSpaces.contains($0.key) }
+        for spaceId in merged.keys {
+            merged[spaceId]?.subtract(departedSpaces)
+        }
+
         if spaceDescendants != merged {
             parentsByRoom = Self.parentIndex(for: merged)
             spaceDescendants = merged
@@ -300,8 +311,7 @@ final class SpaceListManager {
     /// The SDK will eventually deliver a diff that removes these spaces, but
     /// calling this immediately after leaving avoids a visible delay.
     func removeSpaces(ids: Set<String>) {
-        spaceRooms.removeAll { ids.contains($0.roomId) }
-        spaceFilters.removeAll { ids.contains($0.spaceRoom.roomId) }
+        departedSpaces.formUnion(ids)
         rebuildSpaceDescendants()
     }
 }

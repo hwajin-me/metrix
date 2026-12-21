@@ -66,6 +66,17 @@ final class AudioPlaybackCoordinator {
         activeMessageID == messageID ? controller.duration : 0
     }
 
+    @ObservationIgnored private var playRequestID = UUID()
+
+    func beginPlayRequest() -> UUID {
+        playRequestID = UUID()
+        return playRequestID
+    }
+
+    func isCurrentPlayRequest(_ requestID: UUID) -> Bool {
+        playRequestID == requestID
+    }
+
     // MARK: - Control
 
     /// Loads a message's decoded audio, replacing whatever was playing.
@@ -96,6 +107,7 @@ final class AudioPlaybackCoordinator {
 
     /// Stops playback and forgets the loaded file.
     func stop() {
+        playRequestID = UUID()
         controller.stop()
         activeMessageID = nil
     }

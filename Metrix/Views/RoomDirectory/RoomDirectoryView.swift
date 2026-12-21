@@ -165,12 +165,21 @@ struct RoomDirectoryView: View {
                 let idOrAlias = room.alias ?? room.roomId
                 try await matrixService.joinRoom(idOrAlias: idOrAlias)
 
-                try? await Task.sleep(for: .milliseconds(500))
-                if let joined = matrixService.rooms.first(where: {
-                    // Many rooms have no alias, and those are not this one.
-                    $0.id == room.roomId || (room.alias != nil && $0.canonicalAlias == room.alias)
-                }) {
-                    selectedRoomId = joined.id
+                let deadline = ContinuousClock.now + .seconds(10)
+                while true {
+                    try Task.checkCancellation()
+                    if let joined = matrixService.rooms.first(where: {
+                        $0.id == room.roomId || (room.alias != nil && $0.canonicalAlias == room.alias)
+                    }) {
+                        selectedRoomId = joined.id
+                        break
+                    }
+                    guard ContinuousClock.now < deadline else {
+                        throw NSError(domain: "RoomJoin", code: 1, userInfo: [
+                            NSLocalizedDescriptionKey: "The room was joined, but has not appeared yet. Please try again shortly."
+                        ])
+                    }
+                    try await Task.sleep(for: .milliseconds(250))
                 }
                 dismiss()
             } catch {
