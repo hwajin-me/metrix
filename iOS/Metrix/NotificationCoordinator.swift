@@ -287,6 +287,26 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             await matrixService.markAsRead(roomId: roomId, sendPublicReceipt: sendReceipt)
         }
         let center = UNUserNotificationCenter.current()
+        var counts: [String: UInt] = [:]
+        for room in matrixService.rooms where room.successorRoomId == nil && room.id != roomId {
+            let mode: DefaultNotificationMode = switch room.notificationMode {
+            case .mute: .mute
+            case .mentionsAndKeywordsOnly: .mentionsAndKeywordsOnly
+            case .allMessages: .allMessages
+            case nil:
+                room.isDirect
+                    ? matrixService.defaultDirectNotificationMode
+                    : matrixService.defaultGroupNotificationMode
+            }
+            let count: UInt = switch mode {
+            case .mute: 0
+            case .mentionsAndKeywordsOnly: room.highlightCount
+            case .allMessages: room.notificationCount
+            }
+            if count > 0 { counts[room.id] = count }
+        }
+        UnreadBadge.store(counts)
+        try? await center.setBadgeCount(Int(counts.values.reduce(0, +)))
         let delivered = await center.deliveredNotifications()
         center.removeDeliveredNotifications(withIdentifiers: delivered
             .filter { $0.request.content.threadIdentifier == roomId }

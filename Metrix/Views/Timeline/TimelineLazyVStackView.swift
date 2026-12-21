@@ -407,10 +407,8 @@ final class SwipeScrollHandler {
         #endif
     }
 
-    deinit {
-        MainActor.assumeIsolated {
-            stopMonitoring()
-        }
+    isolated deinit {
+        stopMonitoring()
     }
 
     #if os(macOS)

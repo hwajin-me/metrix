@@ -437,18 +437,16 @@ final class TimelineTableViewController: NSViewController {
 
     // MARK: - Lifecycle
 
-    deinit {
+    isolated deinit {
         NotificationCenter.default.removeObserver(self)
         // Posted on the workspace's own centre, so the line above does not
         // reach it.
         NSWorkspace.shared.notificationCenter.removeObserver(self)
-        MainActor.assumeIsolated {
-            paginateTask?.cancel()
-            remeasureDebounceTask?.cancel()
-            remeasureMaxWaitTask?.cancel()
-            textScaleRemeasureTask?.cancel()
-            resizeRemeasureTask?.cancel()
-        }
+        paginateTask?.cancel()
+        remeasureDebounceTask?.cancel()
+        remeasureMaxWaitTask?.cancel()
+        textScaleRemeasureTask?.cancel()
+        resizeRemeasureTask?.cancel()
     }
 
     override func loadView() {

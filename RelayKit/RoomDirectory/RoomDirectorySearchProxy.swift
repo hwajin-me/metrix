@@ -165,9 +165,12 @@ final class RoomDirectorySearchProxy: RoomDirectorySearchProxyProtocol, @uncheck
                 lock.unlock()
                 continuation.resume(returning: snapshot)
             } else {
+                let previous = pendingContinuation
+                let snapshot = _storage
                 pendingContinuation = continuation
                 pendingAfterCounter = previousCounter
                 lock.unlock()
+                previous?.resume(returning: snapshot)
 
                 // Both the listener and the check above ignore empty
                 // snapshots, so a homeserver that publishes no rooms at all

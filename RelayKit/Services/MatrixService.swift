@@ -303,7 +303,11 @@ public final class MatrixService: MatrixServiceProtocol {
         // wake us up when the network returns after an offline restore.
         networkMonitor.start()
 
-        switch await auth.restoreSession() {
+        let generation = sessionGeneration
+        guard logoutInFlight == nil, !isTearingDown else { return }
+        let result = await auth.restoreSession()
+        guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
+        switch result {
         case .noSavedSession:
             authState = .loggedOut
             _activityLog.log(
@@ -315,11 +319,12 @@ public final class MatrixService: MatrixServiceProtocol {
             await forgetShareTargets()
 
         case .restored(let restoredClient, let userId):
-            client = restoredClient
             // Tokens refused later may be tried from the Keychain again; the
             // same ones never, as they are no longer different.
             triedKeychainTokens = false
             await restoredClient.loadProfile()
+            guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
+            client = restoredClient
             authState = .loggedIn(userId: userId)
             _activityLog.log(
                 category: .auth, severity: .info, source: "MatrixService",
@@ -512,6 +517,8 @@ public final class MatrixService: MatrixServiceProtocol {
     /// sign-in waits for it (``finishSignOut()``), or it would lose its
     /// session and stores to the rest of this sign-out.
     private func signingOut(_ work: @escaping @MainActor () async -> Void) async {
+        sessionGeneration = UUID()
+        cancelTokenCheck()
         // Queued, not dropped: a reset asked for during a sign-out still resets.
         let previous = logoutInFlight
         let task = Task {
@@ -606,6 +613,7 @@ public final class MatrixService: MatrixServiceProtocol {
     // MARK: - Clear Local Data
 
     public func clearLocalData() async {
+        await finishSignOut()
         await teardown()
 
         // Delete only the rebuildable cache (sync state, timeline events).
@@ -663,41 +671,55 @@ public final class MatrixService: MatrixServiceProtocol {
 
     // MARK: - Refused Session
 
+    @ObservationIgnored private var sessionGeneration = UUID()
+    @ObservationIgnored private var tokenCheckGeneration = UUID()
     @ObservationIgnored private var tokenCheck: Task<Void, Never>?
     @ObservationIgnored private var lastTokenCheck: ContinuousClock.Instant?
+
+    private func cancelTokenCheck() {
+        tokenCheckGeneration = UUID()
+        tokenCheck?.cancel()
+        tokenCheck = nil
+        lastTokenCheck = nil
+    }
 
     /// A request failed for its access token. Usually the token had only
     /// expired and the SDK refreshes it: one request through the SDK, a
     /// moment later, tells which. Only a session the server still refuses
     /// asks the person to sign in, once, after the Keychain was tried.
     func tokenRejected() {
-        guard tokenCheck == nil, !errorReporter.needsSignIn, !isTearingDown, let checked = client else { return }
+        guard case .loggedIn = authState, tokenCheck == nil, !errorReporter.needsSignIn, !isTearingDown, let checked = client else { return }
         if let lastTokenCheck, ContinuousClock.now - lastTokenCheck < .seconds(30) { return }
         lastTokenCheck = .now
+        let generation = UUID()
+        tokenCheckGeneration = generation
         tokenCheck = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard let self else { return }
-            defer { self.tokenCheck = nil }
-            guard checked === self.client, let userId = self.userId() else { return }
+            defer {
+                if self.tokenCheckGeneration == generation { self.tokenCheck = nil }
+            }
+            guard !Task.isCancelled, !self.isTearingDown, case .loggedIn = self.authState, checked === self.client, let userId = self.userId() else { return }
             do {
                 // Through the SDK first, which renews an expired token, then
                 // the server asked who the token belongs to: only an
                 // authenticated answer proves the session.
                 _ = try? await checked.getProfile(userId: userId)
-                guard checked === self.client else { return }
+                guard !Task.isCancelled, !self.isTearingDown, case .loggedIn = self.authState, checked === self.client else { return }
                 switch await self.whoAmI(checked) {
                 case .valid: break
                 case .refused: throw RelayError.sessionExpired
                 case .unknown: return
                 }
                 // Signed out or replaced while asking: not this client's queues.
-                guard checked === self.client, !Task.isCancelled else { return }
+                guard checked === self.client, !Task.isCancelled, !self.isTearingDown, case .loggedIn = self.authState else { return }
                 _activityLog.log(
                     category: .auth, severity: .info, source: "MatrixService",
                     summary: "Access token was refused once; the session still works")
                 // Sending stopped at the refusal goes on.
                 await checked.enableAllSendQueues(enable: true)
             } catch {
+                guard !Task.isCancelled, !self.isTearingDown, case .loggedIn = self.authState, checked === self.client else { return }
                 await self.sessionRefused(by: checked)
             }
         }
@@ -778,6 +800,9 @@ public final class MatrixService: MatrixServiceProtocol {
 
     /// Cancels all background tasks, stops sync, and resets all in-memory state.
     private func teardown() async {
+        sessionGeneration = UUID()
+        cancelTokenCheck()
+        triedKeychainTokens = false
         tearDowns += 1
         defer { tearDowns -= 1 }
         syncTask?.cancel()

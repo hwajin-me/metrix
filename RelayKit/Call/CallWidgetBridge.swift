@@ -109,6 +109,7 @@ final class CallWidgetBridge: @unchecked Sendable {
     /// Pending requests resume with `Void` — callers fire and forget. If a
     /// future caller needs the response body, wire a separate sink.
     private struct State {
+        var isShutdown = false
         var pendingRequests: [String: CheckedContinuation<Void, Error>] = [:]
         var readyContinuations: [CheckedContinuation<Void, Never>] = []
         var isReady: Bool = false
@@ -258,6 +259,7 @@ final class CallWidgetBridge: @unchecked Sendable {
 
         // Fail any pending outbound continuations so callers don't hang.
         let pending = state.withLock { s -> [CheckedContinuation<Void, Error>] in
+            s.isShutdown = true
             let values = Array(s.pendingRequests.values)
             s.pendingRequests.removeAll()
             return values
@@ -450,7 +452,15 @@ final class CallWidgetBridge: @unchecked Sendable {
         let json = try Self.encode(msg)
 
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            state.withLock { $0.pendingRequests[requestId] = cont }
+            let inserted = state.withLock { s in
+                guard !s.isShutdown else { return false }
+                s.pendingRequests[requestId] = cont
+                return true
+            }
+            guard inserted else {
+                cont.resume(throwing: CallWidgetBridgeError.shutdown)
+                return
+            }
 
             Task {
                 let ok = await handle.send(msg: json)

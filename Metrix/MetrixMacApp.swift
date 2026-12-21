@@ -758,6 +758,7 @@ private struct DockBadgeObserver: View {
     }
     private var dockBadgeCount: UInt {
         matrixService.rooms.reduce(0 as UInt) { total, room in
+            guard room.successorRoomId == nil else { return total }
             switch room.notificationMode {
             case .mute:
                 return total

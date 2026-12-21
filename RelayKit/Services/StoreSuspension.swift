@@ -53,14 +53,20 @@ final class StoreSuspension {
     private var last: Task<Void, Never>?
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
 
+    private var observers: [NSObjectProtocol] = []
+
+    isolated deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    }
+
     init() {
         let center = NotificationCenter.default
-        center.addObserver(
+        observers.append(center.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.enterBackground() } }
-        center.addObserver(
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.enterBackground() } })
+        observers.append(center.addObserver(
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.enterForeground() } }
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.enterForeground() } })
     }
 
     /// Whether the databases may be used now, after opening them if need be.
