@@ -346,6 +346,22 @@ final class TimelineRowCache {
 
     private var entry: (Key, Snapshot)?
 
+    private struct Owned {
+        weak var timeline: AnyObject?
+        let cache: TimelineRowCache
+    }
+    /// One per timeline still alive, so a conversation shown again reuses it.
+    private static var byTimeline: [ObjectIdentifier: Owned] = [:]
+
+    static func shared(for timeline: AnyObject) -> TimelineRowCache {
+        let id = ObjectIdentifier(timeline)
+        if let owned = byTimeline[id], owned.timeline === timeline { return owned.cache }
+        byTimeline = byTimeline.filter { $0.value.timeline != nil }
+        let cache = TimelineRowCache()
+        byTimeline[id] = Owned(timeline: timeline, cache: cache)
+        return cache
+    }
+
     func snapshot(_ key: Key, messages: @autoclosure () -> [TimelineMessage]) -> Snapshot {
         if let entry, entry.0 == key { return entry.1 }
         let source = messages()

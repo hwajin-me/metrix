@@ -1137,8 +1137,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 guard generation == setupGeneration else { throw CancellationError() }
                 // Without a subscription there will be no idle event to finish loading.
                 isLoading = false
-                if ErrorReporter.rejectedRefresh(error.localizedDescription) {
-                    errorReporter.report(.sessionExpired)
+                if ErrorReporter.rejectedRefresh(error.localizedDescription)
+                    || ErrorReporter.rejectedToken(error.localizedDescription) {
+                    errorReporter.sessionDoubted()
                 }
                 activityLog?.log(
                     category: .timeline, severity: .error, source: "TimelineViewModel",
@@ -1368,8 +1369,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 return false
             } catch {
                 guard !Task.isCancelled else { return false }
-                if ErrorReporter.rejectedRefresh(error.localizedDescription) {
-                    errorReporter.report(.sessionExpired)
+                if ErrorReporter.rejectedRefresh(error.localizedDescription)
+                    || ErrorReporter.rejectedToken(error.localizedDescription) {
+                    errorReporter.sessionDoubted()
                     return false
                 }
                 let isTransient = NetworkErrorClassifier.isOfflineShaped(error)

@@ -129,7 +129,8 @@ public final class MatrixService: MatrixServiceProtocol {
     @ObservationIgnored private var timelineAccessOrder: [String] = []
     /// Maximum number of ``TimelineViewModel`` instances to keep cached.
     /// When exceeded, the least-recently-used entry is evicted.
-    private let timelineCacheCapacity = 10
+    /// Going back to a recent conversation shows it at once.
+    private let timelineCacheCapacity = 16
     private var cachedNotificationKeywords: [String] = []
     private var verificationController: SessionVerificationControllerProxy?
     private var verificationObservationTask: Task<Void, Never>?
@@ -159,6 +160,7 @@ public final class MatrixService: MatrixServiceProtocol {
         networkMonitor.activityLog = _activityLog
         roomListManager.activityLog = _activityLog
         media.errorReporter = errorReporter
+        errorReporter.onTokenRejected = { [weak self] in self?.tokenRejected() }
         // Tokens refreshed while the Keychain was out of reach are written
         // as soon as the app is back in front.
         #if os(macOS)
@@ -661,6 +663,37 @@ public final class MatrixService: MatrixServiceProtocol {
 
     // MARK: - Refused Session
 
+    @ObservationIgnored private var tokenCheck: Task<Void, Never>?
+    @ObservationIgnored private var lastTokenCheck: ContinuousClock.Instant?
+
+    /// A request failed for its access token. Usually the token had only
+    /// expired and the SDK refreshes it: one request through the SDK, a
+    /// moment later, tells which. Only a session the server still refuses
+    /// asks the person to sign in, once, after the Keychain was tried.
+    func tokenRejected() {
+        guard tokenCheck == nil, !errorReporter.needsSignIn, !isTearingDown, let checked = client else { return }
+        if let lastTokenCheck, ContinuousClock.now - lastTokenCheck < .seconds(30) { return }
+        lastTokenCheck = .now
+        tokenCheck = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self else { return }
+            defer { self.tokenCheck = nil }
+            guard checked === self.client, let userId = self.userId() else { return }
+            do {
+                _ = try await checked.getProfile(userId: userId)
+                _activityLog.log(
+                    category: .auth, severity: .info, source: "MatrixService",
+                    summary: "Access token was refused once; the session still works")
+                // Sending stopped at the refusal goes on.
+                await checked.enableAllSendQueues(enable: true)
+            } catch {
+                let text = "\(error) \(error.localizedDescription)"
+                guard ErrorReporter.rejectedToken(text) || ErrorReporter.rejectedRefresh(text) else { return }
+                await self.sessionRefused(by: checked)
+            }
+        }
+    }
+
     /// Whether the Keychain was already tried for this refusal: once only.
     @ObservationIgnored private var triedKeychainTokens = false
     @ObservationIgnored private var recovery: Task<Bool, Never>?
@@ -1149,7 +1182,8 @@ public final class MatrixService: MatrixServiceProtocol {
     /// - Parameter id: The Matrix room ID.
     /// - Returns: The SDK `Room` object, or `nil` if not found.
     func room(id: String) -> Room? {
-        roomListManager.sdkRoom(id: id) ?? client?.rooms().first { $0.id() == id }
+        // The one room asked for, not every room made to find it.
+        roomListManager.sdkRoom(id: id) ?? (try? client?.getRoom(roomId: id)) ?? nil
     }
 
     /// Returns the client proxy, throwing ``RelayError/notLoggedIn`` if nil.
@@ -1665,8 +1699,18 @@ public final class MatrixService: MatrixServiceProtocol {
 
     // MARK: - Read Receipts & Typing
 
+    public var canSendReadMarkers: Bool {
+        guard isNetworkConnected, !errorReporter.needsSignIn else { return false }
+        switch syncManager.syncState {
+        case .running, .syncing: return true
+        default: return false
+        }
+    }
+
     public func markAsRead(roomId: String, sendPublicReceipt: Bool) async {
-        guard let room = room(id: roomId) else { return }
+        // Offline the conversation is only shown: no receipt, and the unread
+        // count stays as it is, to be cleared once reading can be recorded.
+        guard canSendReadMarkers, let room = room(id: roomId) else { return }
 
         // Reading a room ends a mark as unread (MSC2867), as Element and
         // Messages do.

@@ -231,6 +231,11 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// the open conversations reopened from what the SDK has.
     func refreshNow() async
 
+    /// Whether reading may be recorded now: connected and syncing. Offline,
+    /// a conversation is only shown; nothing is marked read, here, on the
+    /// server or for the other devices.
+    var canSendReadMarkers: Bool { get }
+
     /// Returns the Matrix user ID of the currently authenticated user, if any.
     func userId() -> String?
 
@@ -948,6 +953,7 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
 
 public extension MatrixServiceProtocol {
     func refreshNow() async {}
+    var canSendReadMarkers: Bool { true }
     var searchIndexStatus: String { "Unavailable" }
     func rebuildSearchIndexOnNextLaunch() {}
     func fetchJoinedMembers(roomId: String) async throws -> [RoomMemberDetails] {

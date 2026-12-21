@@ -41,6 +41,23 @@ public final class ErrorReporter {
         if case .sessionExpired = currentError { currentError = nil }
     }
 
+    /// Told when the server turned an access token away: the session is
+    /// checked once, rather than each failed request saying so. Without it,
+    /// the person is asked to sign in again.
+    public var onTokenRejected: (() -> Void)?
+
+    /// A request failed for the session's tokens: checked once, then asked
+    /// to sign in only if it is really gone.
+    public func sessionDoubted() {
+        if let onTokenRejected { onTokenRejected() } else { report(.sessionExpired) }
+    }
+
+    /// An access token the server did not take. Often only expired, and
+    /// refreshed by the SDK a moment later, so not by itself a lost session.
+    nonisolated public static func rejectedToken(_ reason: String) -> Bool {
+        reason.contains("M_UNKNOWN_TOKEN") || reason.contains("M_MISSING_TOKEN")
+    }
+
     /// Restrict this to refresh failures. A normal M_FORBIDDEN can be room permissions.
     public static func rejectedRefresh(_ reason: String) -> Bool {
         let text = reason.lowercased()
@@ -61,8 +78,8 @@ public final class ErrorReporter {
         case .messageLoadFailed(let reason), .messageSendFailed(let reason),
              .unreadUpdateFailed(let reason), .priorityUpdateFailed(let reason),
              .pinFailed(let reason), .syncFailed(let reason), .attachmentSendFailed(_, let reason):
-            if Self.rejectedRefresh(reason) {
-                report(.sessionExpired)
+            if Self.rejectedRefresh(reason) || Self.rejectedToken(reason) {
+                sessionDoubted()
                 return
             }
         case .mediaPreviewFailed, .mediaSaveFailed:

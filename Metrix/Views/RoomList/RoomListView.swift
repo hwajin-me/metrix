@@ -97,10 +97,11 @@ struct RoomListView: View {
                 }
             }
         }
+        // Pulled down: the sync and the open conversations brought up to date,
+        // with the trackpad on the Mac too.
+        .pullToRefresh { @MainActor in await matrixService.refreshNow() }
         #if os(iOS)
         .listStyle(.plain)
-        // Pulled down: the sync and the open conversations brought up to date.
-        .refreshable { await matrixService.refreshNow() }
         .scrollEdgeEffectHidden(true, for: .top)
         .safeAreaInset(edge: .top, spacing: 0) {
             statusBanners
@@ -577,6 +578,7 @@ extension RoomListView {
                 Task { await matrixService.markAsRead(roomId: room.id, sendPublicReceipt: sendReceipt) }
             }
             .tint(.blue)
+            .disabled(!matrixService.canSendReadMarkers)
         } else {
             Button("Unread", systemImage: "envelope.badge") { setMarkedUnread(room, true) }
                 .tint(.blue)
@@ -615,6 +617,8 @@ extension RoomListView {
                 let sendReceipt = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
                 Task { await matrixService.markAsRead(roomId: room.id, sendPublicReceipt: sendReceipt) }
             }
+            // Offline nothing can be marked read.
+            .disabled(!matrixService.canSendReadMarkers)
         } else {
             Button("Mark as Unread", systemImage: "envelope.badge") { setMarkedUnread(room, true) }
         }

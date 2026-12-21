@@ -276,6 +276,13 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
                 await matrixService.restoreSession()
             }
             guard case .loggedIn = matrixService.authState else { return }
+            // Recorded only when reachable: started from the banner, the sync
+            // is brought up first, for a few seconds at most.
+            matrixService.startSyncIfNeeded()
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !matrixService.canSendReadMarkers, ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
             let sendReceipt = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
             await matrixService.markAsRead(roomId: roomId, sendPublicReceipt: sendReceipt)
         }

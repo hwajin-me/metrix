@@ -338,7 +338,7 @@ final class MediaService {
                 return data
             } catch {
                 if !Task.isCancelled, ErrorReporter.rejectedRefresh(error.localizedDescription) {
-                    self.errorReporter?.report(.sessionExpired)
+                    self.errorReporter?.sessionDoubted()
                 }
                 PerformanceSignposts.media.endInterval(
                     PerformanceSignposts.MediaName.mediaContent,
@@ -406,7 +406,7 @@ final class MediaService {
                 return data
             } catch {
                 if !Task.isCancelled, ErrorReporter.rejectedRefresh(error.localizedDescription) {
-                    self.errorReporter?.report(.sessionExpired)
+                    self.errorReporter?.sessionDoubted()
                 }
                 PerformanceSignposts.media.endInterval(
                     PerformanceSignposts.MediaName.avatarThumbnail,

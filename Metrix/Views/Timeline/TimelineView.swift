@@ -103,6 +103,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var unreadMarkerDismissTask: Task<Void, Never>?
     @State private var fullyReadDebounceTask: Task<Void, Never>?
     @State private var lastFullyReadEventId: String?
+    /// The furthest message read while offline, sent when back online.
+    @State private var offlineFullyReadEventId: String?
     @State private var isDirectRoom = false
     @State private var roomPermissions: RoomPermissions?
     private var highlightedMessageId: String? {
@@ -112,7 +114,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var memberRefreshTask: Task<Void, Never>?
     /// A jump to a replied-to message that had to be loaded first.
     @State private var replyJump: Task<Void, Never>?
-    @State private var rowCache = TimelineRowCache()
+    @State private var rowCache: TimelineRowCache
     @State private var isTimelineDropTargeted = false
     @State private var timelineActionsRef: TimelineActions
     @State private var successorRoomId: String?
@@ -141,6 +143,9 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         self.oneToOne = isOneToOne
         self.roomAvatarURL = roomAvatarURL
         _viewModel = State(wrappedValue: viewModel)
+        // The rows made the last time this timeline was shown: going back
+        // to a conversation shows them without grouping it all again.
+        _rowCache = State(wrappedValue: TimelineRowCache.shared(for: viewModel))
         _focusedMessageId = focusedMessageId
         _searchJump = searchJump
         self.onUserTap = onUserTap
@@ -233,6 +238,16 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     var body: some View {
         timelineHandlers
             .onChange(of: canAnnounceTyping) { configureTyping() }
+            // Back online with the conversation in view: what was read
+            // offline is recorded now.
+            .onChange(of: matrixService.canSendReadMarkers) { _, can in
+                guard can else { return }
+                if let pending = offlineFullyReadEventId {
+                    offlineFullyReadEventId = nil
+                    advanceFullyReadMarker(to: pending)
+                }
+                markAsReadIfNeeded()
+            }
         .task(id: timelineActionsRef.highlight.arrivals) {
             guard let target = highlightedMessageId else { return }
             do { try await Task.sleep(for: .seconds(2.2)) } catch { return }
@@ -761,7 +776,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     private func markAsReadIfNeeded() {
         // The end of what was loaded around an old message is not the end of
         // the conversation, and this marks all of it.
-        guard !readOnly, isNearBottom, viewModel.timelineFocus == .live, PlatformActions.isAppActive else { return }
+        guard !readOnly, isNearBottom, viewModel.timelineFocus == .live, PlatformActions.isAppActive,
+              matrixService.canSendReadMarkers else { return }
         Task { await matrixService.markAsRead(roomId: roomId, sendPublicReceipt: sendReadReceipts) }
         DeliveredNotifications.remove(forRoom: roomId)
     }
@@ -1007,13 +1023,35 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             return
         }
 
+        // Offline nothing is recorded: the furthest read is kept, and sent
+        // once back online.
+        guard matrixService.canSendReadMarkers else {
+            keepOffline(eventId)
+            return
+        }
         lastFullyReadEventId = eventId
         fullyReadDebounceTask?.cancel()
         fullyReadDebounceTask = Task {
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }
+            // Gone offline meanwhile: kept for when it is back.
+            guard matrixService.canSendReadMarkers else {
+                keepOffline(eventId)
+                lastFullyReadEventId = nil
+                return
+            }
             await viewModel.sendFullyReadReceipt(upTo: eventId)
         }
+    }
+
+    /// Keeps the furthest of what was read offline.
+    private func keepOffline(_ eventId: String) {
+        if let kept = offlineFullyReadEventId,
+           let later = viewModel.messages.last(where: { $0.eventID == kept || $0.eventID == eventId }),
+           later.eventID == kept {
+            return
+        }
+        offlineFullyReadEventId = eventId
     }
 
     // MARK: - Edit Last Message

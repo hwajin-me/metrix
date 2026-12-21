@@ -671,7 +671,9 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
         case .invalidMimeType(let mimeType):
             "Invalid file type: \(mimeType)"
         case .genericApiError(let msg):
-            ErrorText.readable(msg)
+            // Mostly an expired token the SDK renews: the session is checked
+            // apart, and a sign-in asked for there if it is really gone.
+            ErrorReporter.rejectedToken(msg) ? "Not sent. Try again." : ErrorText.readable(msg)
         }
     }
 
