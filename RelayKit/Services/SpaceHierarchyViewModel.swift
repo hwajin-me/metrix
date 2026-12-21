@@ -37,12 +37,22 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
     private(set) var isLoading = false
     private(set) var isAtEnd = false
 
+    /// What this device already knows of the space, shown until the server
+    /// answers and kept when it cannot.
+    struct Known {
+        var isJoined = false
+        var avatarURL: String?
+        var topic: String?
+        var children: [SpaceChild] = []
+    }
+
     private let spaceId: String
     private let client: any ClientProxyProtocol
     private let errorReporter: ErrorReporter
     /// Told of every room joined here.
     private let onJoined: (String) -> Void
 
+    private let knownChildren: [SpaceChild]
     private var spaceRoomList: SpaceRoomList?
     private var spaceRooms: [SpaceRoom] = []
     private var entriesHandle: TaskHandle?
@@ -62,9 +72,15 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
         spaceName: String,
         client: any ClientProxyProtocol,
         errorReporter: ErrorReporter,
+        known: Known = Known(),
         onJoined: @escaping (String) -> Void = { _ in }
     ) {
         self.onJoined = onJoined
+        self.isJoined = known.isJoined
+        self.spaceAvatarURL = known.avatarURL
+        self.spaceTopic = known.topic
+        self.children = known.children
+        self.knownChildren = known.children
         self.spaceId = spaceId
         self.spaceName = spaceName
         self.client = client
@@ -78,7 +94,7 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
     }
 
     func load() async {
-        guard spaceRoomList == nil else { return }
+        guard spaceRoomList == nil, !isLoading else { return }
         isLoading = true
 
         do {
@@ -92,6 +108,7 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
                 spaceTopic = space.topic
                 spaceAvatarURL = space.avatarUrl
                 spaceMemberCount = space.numJoinedMembers
+                // The server's answer wins over what this device kept.
                 isJoined = space.state == .joined
             }
 
@@ -145,7 +162,14 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
             // Ignore
         } catch {
             logger.error("Failed to load space hierarchy: \(error)")
-            errorReporter.report(.roomJoinFailed(error.localizedDescription))
+            // Offline or signed out: what this device keeps stays readable,
+            // so only a space with nothing kept is worth telling about.
+            // No endless spinner while it cannot be reached; opening the
+            // space again tries again.
+            isAtEnd = true
+            if !isJoined && children.isEmpty {
+                errorReporter.report(.spaceLoadFailed(error.localizedDescription))
+            }
         }
 
         isLoading = false
@@ -163,6 +187,7 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
             // Ignore
         } catch {
             logger.error("Failed to load more hierarchy results: \(error)")
+            isAtEnd = true
         }
 
         isLoading = false
@@ -218,7 +243,7 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
         // The /hierarchy endpoint can return duplicate entries for the same room.
         // Deduplicate by roomId, keeping the first occurrence.
         var seen = Set<String>()
-        children = spaceRooms
+        let listed = spaceRooms
             .filter { $0.roomId != spaceId } // Exclude the space itself
             .filter { seen.insert($0.roomId).inserted }
             .map { room in
@@ -235,6 +260,9 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
                     canonicalAlias: room.canonicalAlias
                 )
             }
+        // Rooms this device kept that the server has not listed (yet, or at
+        // all while it cannot be reached) stay after what it did list.
+        children = listed + knownChildren.filter { seen.insert($0.roomId).inserted }
     }
 
     private func mapJoinRule(_ joinRule: JoinRule?) -> SpaceChildJoinRule? {

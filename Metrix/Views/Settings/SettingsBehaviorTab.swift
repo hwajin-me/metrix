@@ -30,6 +30,7 @@ struct SettingsBehaviorTab: View {
     var body: some View {
         Form {
             SettingsSyncSection()
+            CloudActivitySection()
             DeviceApprovalSection()
             NearbyDevicesSection()
 

@@ -1369,14 +1369,50 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func makeSpaceHierarchyViewModel(spaceId: String) -> (any SpaceHierarchyViewModelProtocol)? {
         guard let client = currentClient else { return nil }
-        let spaceName = spaceListManager.spaces.first(where: { $0.id == spaceId })?.name ?? ""
+        let space = spaceListManager.spaces.first(where: { $0.id == spaceId })
         return SpaceHierarchyViewModel(
             spaceId: spaceId,
-            spaceName: spaceName,
+            spaceName: space?.name ?? "",
             client: client,
             errorReporter: errorReporter,
+            known: .init(
+                isJoined: space?.membership == .joined,
+                avatarURL: space?.avatarURL,
+                topic: space?.topic,
+                children: knownChildren(of: spaceId)
+            ),
             onJoined: { [weak self] in self?.roomListManager.roomJoined(id: $0) }
         )
+    }
+
+    /// The rooms and spaces kept on this device that sit in a space, so the
+    /// space can still be browsed when the server cannot be reached.
+    /// Rooms inside one of its sub-spaces are left to that sub-space.
+    func knownChildren(of spaceId: String) -> [SpaceChild] {
+        let joined = { (summary: RelayInterface.RoomSummary) in
+            summary.membership == .joined && summary.parentSpaceIds.contains(spaceId)
+        }
+        let subSpaces = spaceListManager.spaces.filter { $0.id != spaceId && joined($0) }
+        let nested = Set(subSpaces.map(\.id))
+        let rooms = roomListManager.rooms.filter {
+            !$0.isSpace && joined($0) && $0.parentSpaceIds.isDisjoint(with: nested)
+        }
+        func child(_ summary: RelayInterface.RoomSummary, type: SpaceChildType) -> SpaceChild {
+            SpaceChild(
+                roomId: summary.id,
+                name: summary.name,
+                topic: summary.topic,
+                avatarURL: summary.avatarURL,
+                roomType: type,
+                isJoined: true,
+                canonicalAlias: summary.canonicalAlias
+            )
+        }
+        var seen = Set<String>()
+        return (subSpaces.map { child($0, type: .space) }
+            + rooms.sorted { ($0.lastMessageTimestamp ?? .distantPast) > ($1.lastMessageTimestamp ?? .distantPast) }
+                .map { child($0, type: .room) })
+            .filter { seen.insert($0.roomId).inserted }
     }
 
     public func leaveRoom(id: String) async throws {

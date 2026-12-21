@@ -37,15 +37,52 @@ final class CombinedSpaces {
 
     var isConfigured: Bool { !spaceIDs.isEmpty }
 
-    private func key(_ account: String) -> String { "combinedSpaces." + account }
+    static func key(_ account: String) -> String { "combinedSpaces." + account }
+    /// When the choice was made, so the newest wins between devices.
+    private static func timeKey(_ account: String) -> String { "combinedSpaces.at." + account }
+    /// Room IDs a choice may hold, at most.
+    static let mostSpaces = 200
 
     private func load() {
-        spaceIDs = Set(account.flatMap { UserDefaults.standard.stringArray(forKey: key($0)) } ?? [])
+        spaceIDs = Set(account.flatMap { UserDefaults.standard.stringArray(forKey: Self.key($0)) } ?? [])
     }
 
+    /// Reads the choice again, after another device changed it.
+    func reload() { load() }
+
     func set(_ ids: Set<String>) {
-        spaceIDs = ids
-        if let account { UserDefaults.standard.set(ids.sorted(), forKey: key(account)) }
+        let kept = Array(ids.sorted().prefix(Self.mostSpaces))
+        spaceIDs = Set(kept)
+        guard let account else { return }
+        // After the last choice even when this clock is behind another
+        // device's, so the newest choice is the one made last.
+        let time = max(Date.now.timeIntervalSince1970, (choice(account: account)?.time ?? 0) + 0.001)
+        UserDefaults.standard.set(kept, forKey: Self.key(account))
+        UserDefaults.standard.set(time, forKey: Self.timeKey(account))
+    }
+
+    /// When the account's choice was made, without reading the choice.
+    func choiceTime(account: String) -> Double {
+        UserDefaults.standard.double(forKey: Self.timeKey(account))
+    }
+
+    /// The account's choice and when it was made, if it was.
+    func choice(account: String) -> (ids: [String], time: Double)? {
+        let defaults = UserDefaults.standard
+        let time = choiceTime(account: account)
+        guard time > 0, let ids = defaults.stringArray(forKey: Self.key(account)) else { return nil }
+        return (ids, time)
+    }
+
+    /// Takes another device's choice when it was made after this one's.
+    func adopt(_ ids: [String], chosenAt time: Double, account: String) {
+        guard time.isFinite, time > choiceTime(account: account),
+              time <= Date.now.timeIntervalSince1970 + ActivityEntry.leeway, ids.count <= Self.mostSpaces,
+              ids.allSatisfy({ $0.hasPrefix("!") && $0.utf8.count <= ActivityEntry.longestName }) else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(Array(Set(ids)).sorted(), forKey: Self.key(account))
+        defaults.set(time, forKey: Self.timeKey(account))
+        if account == self.account { load() }
     }
 
     func includes(_ room: RoomSummary) -> Bool {

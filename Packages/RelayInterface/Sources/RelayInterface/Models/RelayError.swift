@@ -58,6 +58,9 @@ public enum RelayError: LocalizedError, Sendable {
     /// Leaving a room failed.
     case roomLeaveFailed(String)
 
+    /// The rooms of a space could not be loaded.
+    case spaceLoadFailed(String)
+
     /// The requested room was not found.
     case roomNotFound(String)
 
@@ -156,6 +159,8 @@ public enum RelayError: LocalizedError, Sendable {
             "Could Not Join Room"
         case .roomLeaveFailed:
             "Could Not Leave Room"
+        case .spaceLoadFailed:
+            "Could Not Load Space"
         case .roomNotFound:
             "Room Not Found"
         case .messageSendFailed:
@@ -224,6 +229,8 @@ public enum RelayError: LocalizedError, Sendable {
         case .roomJoinFailed(let reason):
             ErrorText.readable(reason)
         case .roomLeaveFailed(let reason):
+            ErrorText.readable(reason)
+        case .spaceLoadFailed(let reason):
             ErrorText.readable(reason)
         case .roomNotFound(let reason):
             ErrorText.readable(reason)

@@ -107,8 +107,9 @@ final class SettingsSync {
     /// Takes everything out of iCloud, for the other devices as well.
     func erase() {
         turn(on: false)
-        // Those of accounts used before, too: the store holds nothing else.
-        for key in cloud.keys { cloud.delete(key) }
+        // Those of accounts used before, too. The sealed recent messages of
+        // ``CloudActivity`` have their own switch and their own removal.
+        for key in cloud.keys where !key.hasSuffix(CloudActivity.suffix) { cloud.delete(key) }
         cloud.flush()
     }
 
@@ -145,6 +146,38 @@ final class SettingsSync {
             InterfaceStyle.migrateAppearance(in: defaults)
             if local == RoomBehaviorStore.storageKey, defaults === UserDefaults.standard { RoomBehaviorStore.shared.reload() }
         }
+        if let remote = cloudKey(Self.spacesKey), keys?.contains(remote) ?? true { pullSpaces(from: remote) }
+    }
+
+    // MARK: - Spaces shown together
+
+    /// The choice of spaces shown together, with when it was made: the newest
+    /// choice wins, wherever it was made.
+    static let spacesKey = "combinedSpaces"
+
+    private struct SpacesChoice: Codable, Equatable {
+        var time: Double
+        var ids: [String]
+    }
+
+    private func pullSpaces(from remote: String) {
+        guard let account, defaults === UserDefaults.standard, let text = cloud.value(remote) as? String,
+              let choice = try? JSONDecoder().decode(SpacesChoice.self, from: Data(text.utf8)) else { return }
+        CombinedSpaces.shared.adopt(choice.ids, chosenAt: choice.time, account: account.userId)
+    }
+
+    /// - Returns: Whether iCloud was changed.
+    private func pushSpaces() -> Bool {
+        guard let account, defaults === UserDefaults.standard, let remote = cloudKey(Self.spacesKey),
+              let local = CombinedSpaces.shared.choice(account: account.userId) else { return false }
+        let held = (cloud.value(remote) as? String).flatMap { try? JSONDecoder().decode(SpacesChoice.self, from: Data($0.utf8)) }
+        // A choice dated far ahead came from a wrong clock and gives way.
+        let heldTime = held.map { $0.time > Date.now.timeIntervalSince1970 + ActivityEntry.leeway ? 0 : $0.time } ?? 0
+        guard local.time > heldTime,
+              let data = try? JSONEncoder().encode(SpacesChoice(time: local.time, ids: local.ids)),
+              data.count < Self.largestValue, let text = String(data: data, encoding: .utf8) else { return false }
+        cloud.put(text, remote)
+        return true
     }
 
     func push() {
@@ -158,6 +191,7 @@ final class SettingsSync {
             cloud.put(value, remote)
             didChange = true
         }
+        if pushSpaces() { didChange = true }
         let known = ["userId": account.userId, "homeserver": account.homeserver]
         if cloud.value(Self.accountKey) as? [String: String] != known {
             cloud.put(known, Self.accountKey)
@@ -236,6 +270,7 @@ final class SettingsSync {
 enum OverlayAccountData {
     static func removeAll() {
         SettingsSync.shared.end()
+        CloudActivity.shared.end()
         if let account = ContactLinks.account {
             ContactLinks.forget(account: account)
             RecentRooms.forget(account: account)
@@ -289,7 +324,7 @@ struct SettingsSyncSection: View {
             Text("iCloud")
         } footer: {
             Text(sync.isAvailable
-                 ? "Your conversation list, pins' order, per-room behavior, appearance and other settings stay the same on your devices, and a new device knows your Matrix ID and server. Turn this on on each device that is signed in to your iCloud account. The IDs of rooms are part of this. Passwords, keys and messages are not."
+                 ? "Your conversation list, pins' order, per-room behavior, appearance and other settings stay the same on your devices, and a new device knows your Matrix ID and server. Turn this on on each device that is signed in to your iCloud account. The IDs of rooms are part of this. Passwords and keys are not, and messages only if you share them below."
                  : "This build of Metrix was not signed for iCloud.")
         }
     }

@@ -85,7 +85,8 @@ struct SpaceDetailView: View {
 
                 DashboardSection(title: "Needs Attention", rooms: Array(mentions.prefix(5)), selectedRoomId: $selectedRoomId)
 
-                if !hasLoaded {
+                // What this device kept shows at once, before the server answers.
+                if !hasLoaded && children.isEmpty {
                     ProgressView("Loading rooms\u{2026}")
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 24)

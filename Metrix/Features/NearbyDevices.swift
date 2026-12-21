@@ -31,6 +31,8 @@ struct NearbyMessage: Codable, Equatable, Sendable {
         case hello
         /// The newest message of a room.
         case activity
+        /// The spaces chosen to be shown together, and when.
+        case spaces
     }
 
     var kind: Kind
@@ -41,8 +43,38 @@ struct NearbyMessage: Codable, Equatable, Sendable {
     var author: String?
     var senderId: String?
     var body: String?
-    /// Seconds since 1970 of the message in ``body``.
+    /// Seconds since 1970 of the message in ``body``, or of the choice of
+    /// ``spaceIds``.
     var time: Double?
+    var spaceIds: [String]?
+
+    /// The room's entry in an ``Kind/activity`` message.
+    var entry: ActivityEntry? {
+        guard kind == .activity, let roomId, let time else { return nil }
+        return ActivityEntry(roomId: roomId, author: author, senderId: senderId, body: body, time: time)
+    }
+
+    init(
+        kind: Kind, userId: String? = nil, homeserver: String? = nil, deviceName: String? = nil, roomId: String? = nil,
+        author: String? = nil, senderId: String? = nil, body: String? = nil, time: Double? = nil, spaceIds: [String]? = nil
+    ) {
+        self.kind = kind
+        self.userId = userId
+        self.homeserver = homeserver
+        self.deviceName = deviceName
+        self.roomId = roomId
+        self.author = author
+        self.senderId = senderId
+        self.body = body
+        self.time = time
+        self.spaceIds = spaceIds
+    }
+
+    init(_ entry: ActivityEntry) {
+        self.init(
+            kind: .activity, roomId: entry.roomId, author: entry.author, senderId: entry.senderId, body: entry.body,
+            time: entry.time)
+    }
 }
 
 /// Messages on the wire: each is four bytes of length, big-endian, then JSON.
@@ -328,6 +360,8 @@ final class NearbyDevices {
     @ObservationIgnored private var service: (any MatrixServiceProtocol)?
     @ObservationIgnored private var runners = 0
     @ObservationIgnored private var syncsSoon = false
+    /// When the newest choice of spaces sent to devices nearby was made.
+    @ObservationIgnored private var sentSpaces: Double = 0
 
     init(store: any NearbySecretStore = KeychainNearbySecret(), defaults: UserDefaults = .standard) {
         self.store = store
@@ -373,6 +407,7 @@ final class NearbyDevices {
         }
         if greetedAs != .some(userId) {
             greetedAs = .some(userId)
+            sentSpaces = 0
             if userId != nil { offeredAccount = nil }
             for link in links.values where link.isReady {
                 greet(link)
@@ -381,6 +416,7 @@ final class NearbyDevices {
             refreshPeers()
         }
         shareNewMessages()
+        shareSpaces()
     }
 
     // MARK: - Network
@@ -507,6 +543,9 @@ final class NearbyDevices {
         case .activity:
             guard isSameAccount(link) else { return }
             apply(message)
+        case .spaces:
+            guard isSameAccount(link), let userId, let ids = message.spaceIds, let time = message.time else { return }
+            CombinedSpaces.shared.adopt(ids, chosenAt: time, account: userId)
         }
     }
 
@@ -521,18 +560,13 @@ final class NearbyDevices {
     /// than what this device has, and has this device sync now. The row's
     /// next update from the server replaces it.
     func apply(_ message: NearbyMessage) {
-        guard let service, let userId, sharedFor == userId, let roomId = message.roomId,
-              let seconds = message.time, seconds.isFinite else { return }
-        let time = min(Date(timeIntervalSince1970: seconds), .now)
-        shared[roomId] = max(shared[roomId] ?? .distantPast, time)
+        // Checked before trimming: a time far ahead is refused, not made "now".
+        guard let service, let userId, sharedFor == userId, let raw = message.entry, raw.isPlausible else { return }
+        let entry = raw.trimmed
+        let time = Date(timeIntervalSince1970: entry.time)
+        shared[entry.roomId] = max(shared[entry.roomId] ?? .distantPast, time)
         syncSoon()
-        guard let room = service.rooms.first(where: { $0.id == roomId }),
-              time > (room.lastMessageTimestamp ?? .distantPast) else { return }
-        room.lastAuthor = message.author.map { String($0.prefix(255)) }
-        room.lastSenderId = message.senderId.map { String($0.prefix(255)) }
-        room.lastMessage = message.body.map { AttributedString(String($0.prefix(500))) }
-        room.lastMessageTimestamp = time
-        room.publishListOrder()
+        if let room = service.rooms.first(where: { $0.id == entry.roomId }) { entry.apply(to: room) }
     }
 
     /// One sync for any number of messages that came together.
@@ -547,22 +581,30 @@ final class NearbyDevices {
     }
 
     private func activity(of room: RoomSummary) -> NearbyMessage? {
-        guard let time = room.lastMessageTimestamp else { return nil }
-        let body = room.lastMessage.map { String(String($0.characters).prefix(500)) }
-        return NearbyMessage(
-            kind: .activity, roomId: room.id, author: room.lastAuthor, senderId: room.lastSenderId,
-            body: body, time: time.timeIntervalSince1970)
+        ActivityEntry(room).map(NearbyMessage.init)
     }
 
     private func sendSnapshot(to link: NearbyLink) {
         guard let service else { return }
-        let newest = service.rooms
-            .filter { $0.lastMessageTimestamp != nil }
-            .sorted { ($0.lastMessageTimestamp ?? .distantPast) > ($1.lastMessageTimestamp ?? .distantPast) }
-            .prefix(Self.batchSize)
-        for room in newest {
-            if let message = activity(of: room) { link.send(message) }
+        for entry in ActivityEntry.newest(in: service.rooms, limit: Self.batchSize) {
+            link.send(NearbyMessage(entry))
         }
+        if let message = spacesMessage() { link.send(message) }
+    }
+
+    /// The account's choice of spaces shown together, if one was made here
+    /// or came from another device.
+    private func spacesMessage() -> NearbyMessage? {
+        guard let userId, let choice = CombinedSpaces.shared.choice(account: userId) else { return nil }
+        return NearbyMessage(kind: .spaces, time: choice.time, spaceIds: choice.ids)
+    }
+
+    /// Tells the devices of the same account of a new choice of spaces.
+    private func shareSpaces() {
+        guard let userId, CombinedSpaces.shared.choiceTime(account: userId) > sentSpaces,
+              let message = spacesMessage(), let time = message.time else { return }
+        sentSpaces = time
+        for link in links.values where link.isReady && isSameAccount(link) { link.send(message) }
     }
 
     /// Sends the rooms whose newest message changed since the last look.

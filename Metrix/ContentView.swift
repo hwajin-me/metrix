@@ -45,7 +45,7 @@ private struct AccountContent: View {
     @Environment(\.matrixService) private var matrixService
     @Environment(\.scenePhase) private var scenePhase
 
-    private struct NearbyRun: Equatable {
+    private struct DeviceShareRun: Equatable {
         let service: ObjectIdentifier
         let isActive: Bool
     }
@@ -111,9 +111,14 @@ private struct AccountContent: View {
         }
         // Devices of the person nearby, signed in or not; on iOS only while
         // in front, as the app closes its stores behind.
-        .task(id: NearbyRun(service: ObjectIdentifier(matrixService), isActive: isActive)) {
+        .task(id: DeviceShareRun(service: ObjectIdentifier(matrixService), isActive: isActive)) {
             guard isActive else { return }
             await NearbyDevices.shared.run(service: matrixService)
+        }
+        // The newest messages through iCloud, for the same devices.
+        .task(id: DeviceShareRun(service: ObjectIdentifier(matrixService), isActive: isActive)) {
+            guard isActive else { return }
+            await CloudActivity.shared.run(service: matrixService)
         }
     }
 }
