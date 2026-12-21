@@ -25,20 +25,38 @@ struct CatchUpDigestTests {
         }
     }
 
-    @Test func everyMessageIsAnnouncedOnce() {
+    @Test func everyMessageIsAnnouncedOnceByEventID() {
         var room = AnnouncedMessages()
-        // Five in one sync: all show, and the latest event adds none.
-        let burst = (0..<5).map {
-            room.admitSynced(eventID: "$\($0)", timestamp: 100, sender: "@a:x", body: "\($0)")
-        }
+        // Five in one sync, even in one millisecond from one sender: all show.
+        let burst = (0..<5).map { room.admitSynced(eventID: "$\($0)") }
         #expect(burst == Array(repeating: true, count: 5))
-        let latestOfBurst = room.admitLatest(timestamp: 100, sender: "@a:x", body: "4")
-        let repeated = room.admitSynced(eventID: "$4", timestamp: 100, sender: "@a:x", body: "4")
-        #expect(!latestOfBurst && !repeated)
-        // The latest event first: the sync adds none.
-        let latest = room.admitLatest(timestamp: 200, sender: "@a:x", body: "hi")
-        let same = room.admitSynced(eventID: "$5", timestamp: 200, sender: "@a:x", body: "hi")
-        let next = room.admitSynced(eventID: "$6", timestamp: 201, sender: "@a:x", body: "hi")
-        #expect(latest && !same && next)
+        let r1 = room.admitSynced(eventID: "$4")
+        #expect(!r1)
+        // A latest event the sync announced, or never brought, adds none.
+        let r2 = room.admitDecrypted(timestamp: 100, sender: "@a:x")
+        #expect(!r2)
+    }
+
+    @Test func anEventReadLaterIsAnnouncedOnce() {
+        var room = AnnouncedMessages()
+        room.noteUndecrypted(eventID: "$e", timestamp: 300, sender: "@a:x")
+        // Another sender or time is not that event.
+        let r3 = room.admitDecrypted(timestamp: 300, sender: "@b:x")
+        #expect(!r3)
+        let r4 = room.admitDecrypted(timestamp: 300, sender: "@a:x")
+        #expect(r4)
+        let r5 = room.admitDecrypted(timestamp: 300, sender: "@a:x")
+        #expect(!r5)
+        let r6 = room.admitSynced(eventID: "$e")
+        #expect(!r6)
+    }
+
+    @Test func aDecryptedSyncEventIsNotAnnouncedAgain() {
+        var room = AnnouncedMessages()
+        room.noteUndecrypted(eventID: "$e", timestamp: 300, sender: "@a:x")
+        let r7 = room.admitSynced(eventID: "$e")
+        #expect(r7)
+        let r8 = room.admitDecrypted(timestamp: 300, sender: "@a:x")
+        #expect(!r8)
     }
 }

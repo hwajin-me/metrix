@@ -1095,8 +1095,10 @@ private final class RoomEntry: Identifiable {
 
         guard let eventInfo else { return }
 
-        // Keep edits of the same sender/timestamp from notifying again.
-        let eventKey = eventInfo.senderId ?? ""
+        // The SDK's latest event carries no event ID (LatestEventValue has
+        // only timestamp, sender and content), so sender and what was sent
+        // tell apart two messages of the same millisecond.
+        let eventKey = (eventInfo.senderId ?? "") + "\u{1F}" + (eventInfo.body ?? "")
         let timing = RelayInterface.RoomNotificationTiming.classify(
             timestampMilliseconds: eventInfo.timestamp, sessionStarted: sessionStarted,
             hasEarlierEvent: hadEarlierEvent
@@ -1118,6 +1120,9 @@ private final class RoomEntry: Identifiable {
         lastNotifiedEventTimestamp = eventInfo.timestamp
         eventKeysAtLastTimestamp.insert(eventKey)
 
+        // An edit changes a message already shown; it is not a new one.
+        guard !eventInfo.isEdit else { return }
+
         // Only notify for actual messages, not state events
         // (joins, name changes, topic changes, etc.).
         guard eventInfo.body != nil else { return }
@@ -1134,10 +1139,12 @@ private final class RoomEntry: Identifiable {
             return
         }
 
-        // The sync may have announced it already.
-        guard announced.admitLatest(
-            timestamp: eventInfo.timestamp, sender: eventInfo.senderId ?? "", body: eventInfo.body ?? ""
-        ) else { return }
+        // Live messages are the sync's to announce, by event ID; the latest
+        // event only adds one the sync brought before it could be decrypted.
+        if !isCatchUp {
+            guard announced.admitDecrypted(timestamp: eventInfo.timestamp, sender: eventInfo.senderId ?? "")
+            else { return }
+        }
 
         // Determine whether this message is a mention or keyword match.
         var isMention = false
@@ -1178,6 +1185,8 @@ private final class RoomEntry: Identifiable {
         let mentions: Mentions?
         var avatarURL: String?
         var photo: NotificationPhoto?
+        /// An edit: the message it changes was already announced.
+        var isEdit = false
     }
 
     /// Preview information extracted from the latest event.
@@ -1224,8 +1233,10 @@ private final class RoomEntry: Identifiable {
         var body: String?
         var mentions: Mentions?
         var photo: NotificationPhoto?
+        var isEdit = false
         if case .msgLike(let msgLike) = content,
            case .message(let mc) = msgLike.kind {
+            isEdit = mc.isEdited
             mentions = mc.mentions
             body = notificationBody(mc.msgType)
             if case .image(let image) = mc.msgType { photo = NotificationPhoto(image) }
@@ -1234,7 +1245,7 @@ private final class RoomEntry: Identifiable {
         return LatestEventInfo(
             timestamp: timestamp, senderId: senderId,
             author: author, body: body, mentions: mentions,
-            avatarURL: avatarURL, photo: photo
+            avatarURL: avatarURL, photo: photo, isEdit: isEdit
         )
     }
 
@@ -1264,18 +1275,23 @@ private final class RoomEntry: Identifiable {
     /// Messages from before the session are left to the catch-up, and one that
     /// cannot be read yet to the latest event, which changes once it can.
     func announce(_ item: NotificationItem) {
-        guard case .timeline(let event) = item.event,
-              case .messageLike(.roomMessage(let type, _)) = try? event.content(),
-              let body = Self.notificationBody(type) else { return }
+        guard case .timeline(let event) = item.event else { return }
         let timestamp = UInt64(event.timestamp())
         let sender = event.senderId()
         guard RelayInterface.RoomNotificationTiming.classify(
             timestampMilliseconds: timestamp, sessionStarted: sessionStarted, hasEarlierEvent: true
         ) == .live else { return }
         let context = highlightContextProvider?()
-        guard sender != context?.userId, announced.admitSynced(
-            eventID: event.eventId(), timestamp: timestamp, sender: sender, body: body
-        ) else { return }
+        guard sender != context?.userId else { return }
+        let content = try? event.content()
+        if case .messageLike(.roomEncrypted) = content {
+            // Announced once readable, when it shows as the latest event.
+            announced.noteUndecrypted(eventID: event.eventId(), timestamp: timestamp, sender: sender)
+            return
+        }
+        guard case .messageLike(.roomMessage(let type, _)) = content,
+              let body = Self.notificationBody(type),
+              announced.admitSynced(eventID: event.eventId()) else { return }
         onNotificationEvent?(RoomNotificationEvent(
             roomId: id,
             roomName: summary.name,
