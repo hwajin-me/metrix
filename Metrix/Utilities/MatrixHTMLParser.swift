@@ -849,7 +849,25 @@ private struct MatrixHTMLParser {
             if scalars[index] == "<" {
                 // Try to parse a tag.
                 let afterLT = scalars.index(after: index)
-                if let tagEnd = scalars[afterLT...].firstIndex(of: ">") {
+                if scalars[afterLT...].starts(with: "!--".unicodeScalars) {
+                    index = Self.endOfComment(in: scalars, from: afterLT) ?? scalars.endIndex
+                    continue
+                }
+                var cursor = afterLT
+                var quote: Unicode.Scalar?
+                while cursor < scalars.endIndex {
+                    let scalar = scalars[cursor]
+                    if let activeQuote = quote {
+                        if scalar == activeQuote { quote = nil }
+                    } else if scalar == "\"" || scalar == "'" {
+                        quote = scalar
+                    } else if scalar == ">" {
+                        break
+                    }
+                    cursor = scalars.index(after: cursor)
+                }
+                if cursor < scalars.endIndex {
+                    let tagEnd = cursor
                     let tagContent = String(scalars[afterLT..<tagEnd])
                     let tagString = tagContent.trimmingCharacters(in: .whitespaces)
 
@@ -947,63 +965,42 @@ private struct MatrixHTMLParser {
 
         // Parse attributes.
         var attributes: [String: String] = [:]
-        var remaining = cleaned[index...].trimmingCharacters(in: .whitespaces)
-
-        while !remaining.isEmpty {
-            // Find attribute name.
-            guard let eqIndex = remaining.firstIndex(of: "=") else {
-                // Bare attribute (e.g. `data-mx-spoiler` without a value).
-                let attrName = remaining.trimmingCharacters(in: .whitespaces).lowercased()
-                if !attrName.isEmpty {
-                    attributes[attrName] = ""
-                }
-                break
+        while index < cleaned.endIndex {
+            while index < cleaned.endIndex && cleaned[index].isWhitespace {
+                index = cleaned.index(after: index)
             }
-
-            let attrName = remaining[remaining.startIndex..<eqIndex]
-                .trimmingCharacters(in: .whitespaces).lowercased()
-            var afterEq = remaining[remaining.index(after: eqIndex)...]
-                .trimmingCharacters(in: .whitespaces)
-
-            let value: String
-            if afterEq.hasPrefix("\"") {
-                afterEq = String(afterEq.dropFirst())
-                if let closeQuote = afterEq.firstIndex(of: "\"") {
-                    value = String(afterEq[afterEq.startIndex..<closeQuote])
-                    remaining = String(
-                        afterEq[afterEq.index(after: closeQuote)...]
-                    ).trimmingCharacters(in: .whitespaces)
-                } else {
-                    value = afterEq
-                    remaining = ""
+            let nameStart = index
+            while index < cleaned.endIndex && !cleaned[index].isWhitespace && cleaned[index] != "=" {
+                index = cleaned.index(after: index)
+            }
+            let attrName = String(cleaned[nameStart..<index]).lowercased()
+            while index < cleaned.endIndex && cleaned[index].isWhitespace {
+                index = cleaned.index(after: index)
+            }
+            var value = ""
+            if index < cleaned.endIndex && cleaned[index] == "=" {
+                index = cleaned.index(after: index)
+                while index < cleaned.endIndex && cleaned[index].isWhitespace {
+                    index = cleaned.index(after: index)
                 }
-            } else if afterEq.hasPrefix("'") {
-                afterEq = String(afterEq.dropFirst())
-                if let closeQuote = afterEq.firstIndex(of: "'") {
-                    value = String(afterEq[afterEq.startIndex..<closeQuote])
-                    remaining = String(
-                        afterEq[afterEq.index(after: closeQuote)...]
-                    ).trimmingCharacters(in: .whitespaces)
+                if index < cleaned.endIndex && (cleaned[index] == "\"" || cleaned[index] == "'") {
+                    let quote = cleaned[index]
+                    index = cleaned.index(after: index)
+                    let valueStart = index
+                    while index < cleaned.endIndex && cleaned[index] != quote {
+                        index = cleaned.index(after: index)
+                    }
+                    value = String(cleaned[valueStart..<index])
+                    if index < cleaned.endIndex { index = cleaned.index(after: index) }
                 } else {
-                    value = afterEq
-                    remaining = ""
-                }
-            } else {
-                // Unquoted value — read until whitespace.
-                if let spaceIndex = afterEq.firstIndex(where: \.isWhitespace) {
-                    value = String(afterEq[afterEq.startIndex..<spaceIndex])
-                    remaining = String(
-                        afterEq[spaceIndex...]
-                    ).trimmingCharacters(in: .whitespaces)
-                } else {
-                    value = afterEq
-                    remaining = ""
+                    let valueStart = index
+                    while index < cleaned.endIndex && !cleaned[index].isWhitespace {
+                        index = cleaned.index(after: index)
+                    }
+                    value = String(cleaned[valueStart..<index])
                 }
             }
-
-            if !attrName.isEmpty {
-                attributes[attrName] = decodeHTMLEntities(value)
-            }
+            if !attrName.isEmpty { attributes[attrName] = decodeHTMLEntities(value) }
         }
 
         return (name, attributes)
@@ -1037,57 +1034,41 @@ private struct MatrixHTMLParser {
     private func decodeHTMLEntities(_ text: String) -> String {
         guard text.contains("&") else { return text }
 
-        var result = text
-        // Named entities (common subset).
-        result = result.replacing("&amp;", with: "&")
-        result = result.replacing("&lt;", with: "<")
-        result = result.replacing("&gt;", with: ">")
-        result = result.replacing("&quot;", with: "\"")
-        result = result.replacing("&apos;", with: "'")
-        result = result.replacing("&nbsp;", with: "\u{00A0}")
-
-        // Numeric character references: &#123; or &#x1F4A9;
-        result = decodeNumericEntities(result)
-
-        return result
-    }
-
-    /// Decodes `&#NNN;` and `&#xHHH;` numeric character references.
-    private func decodeNumericEntities(_ text: String) -> String {
-        guard text.contains("&#") else { return text }
+        let named = ["amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": "\u{00A0}"]
         var result = ""
         var index = text.startIndex
-
         while index < text.endIndex {
-            if text[index] == "&",
-               text.index(after: index) < text.endIndex,
-               text[text.index(after: index)] == "#" {
-                // Try to parse numeric entity.
-                let entityStart = index
-                index = text.index(index, offsetBy: 2)
-                let isHex = index < text.endIndex && (text[index] == "x" || text[index] == "X")
-                if isHex { index = text.index(after: index) }
-
-                var digits = ""
-                while index < text.endIndex && text[index] != ";" {
-                    digits.append(text[index])
-                    index = text.index(after: index)
-                }
-                if index < text.endIndex && text[index] == ";" {
-                    index = text.index(after: index) // skip ;
-                    let codePoint = isHex
-                        ? UInt32(digits, radix: 16)
-                        : UInt32(digits, radix: 10)
-                    if let cp = codePoint, let scalar = Unicode.Scalar(cp) {
-                        result.append(Character(scalar))
-                        continue
-                    }
-                }
-                // Failed to parse — output as-is.
-                result.append(contentsOf: text[entityStart..<index])
-            } else {
+            guard text[index] == "&" else {
                 result.append(text[index])
                 index = text.index(after: index)
+                continue
+            }
+            let start = text.index(after: index)
+            var end = start
+            while end < text.endIndex && text[end] != ";" && text[end] != "&" && !text[end].isWhitespace {
+                end = text.index(after: end)
+            }
+            if end < text.endIndex && text[end] == ";" {
+                let entity = String(text[start..<end])
+                var decoded = named[entity]
+                if entity.hasPrefix("#") {
+                    let digits = entity.dropFirst()
+                    let isHex = digits.hasPrefix("x") || digits.hasPrefix("X")
+                    if let value = UInt32(isHex ? String(digits.dropFirst()) : String(digits), radix: isHex ? 16 : 10),
+                       let scalar = Unicode.Scalar(value) {
+                        decoded = String(scalar)
+                    }
+                }
+                if let decoded {
+                    result.append(decoded)
+                    index = text.index(after: end)
+                    continue
+                }
+                result.append(contentsOf: text[index...end])
+                index = text.index(after: end)
+            } else {
+                result.append(contentsOf: text[index..<end])
+                index = end
             }
         }
         return result

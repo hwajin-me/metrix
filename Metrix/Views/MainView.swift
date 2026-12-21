@@ -229,7 +229,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
             appActions: appActions,
             matrixService: matrixService,
             errorReporter: errorReporter,
-            isJoiningLinkedRoom: $isJoiningLinkedRoom
+            onJoinLinkedRoom: joinLinkedRoom
         ))
         .sheet(isPresented: Bindable(appActions).showRoomDirectory) {
             RoomDirectoryView(selectedRoomId: $selectedRoomId)
@@ -808,7 +808,11 @@ struct MainView: View { // swiftlint:disable:this type_body_length
 
         Task {
             do {
-                let roomId = try await matrixService.joinAndWait(room)
+                let roomId = try await matrixService.joinRoom(idOrAlias: room.alias ?? room.roomId, via: room.via)
+                for _ in 0..<40 {
+                    if matrixService.rooms.contains(where: { $0.id == roomId }) { break }
+                    try await Task.sleep(for: .milliseconds(250))
+                }
                 let preview = previewedLink.flatMap { $0.identifier == room.roomId ? $0 : nil }
                 let link = (preview ?? .roomId(id: roomId, via: [])).joined(as: roomId)
                 if matrixService.knownRoom(roomId) != nil {
@@ -948,7 +952,7 @@ private struct SheetModifiers: ViewModifier {
     let appActions: AppActions
     let matrixService: any MatrixServiceProtocol
     let errorReporter: ErrorReporter
-    @Binding var isJoiningLinkedRoom: Bool
+    let onJoinLinkedRoom: (DirectoryRoom) -> Void
 
     func body(content: Content) -> some View {
         content
@@ -981,7 +985,7 @@ private struct SheetModifiers: ViewModifier {
             .sheet(item: $previewingLinkedRoom) { room in
                 RoomPreviewView(
                     room: room,
-                    onJoin: { joinLinkedRoom(room) },
+                    onJoin: { onJoinLinkedRoom(room) },
                     onClose: { previewingLinkedRoom = nil }
                 )
                 .frame(minWidth: 500, idealWidth: 600, minHeight: 400, idealHeight: 500)
@@ -995,29 +999,6 @@ private struct SheetModifiers: ViewModifier {
             .sheet(item: $spaceInviteItem) { item in
                 InviteToSpaceSheet(spaceId: item.id, spaceName: item.name)
             }
-    }
-
-    private func joinLinkedRoom(_ room: DirectoryRoom) {
-        guard !isJoiningLinkedRoom else { return }
-        isJoiningLinkedRoom = true
-
-        Task {
-            do {
-                let idOrAlias = room.alias ?? room.roomId
-                try await matrixService.joinRoom(idOrAlias: idOrAlias)
-
-                try? await Task.sleep(for: .milliseconds(500))
-                if let joined = matrixService.rooms.first(where: {
-                    $0.id == room.roomId
-                }) {
-                    selectedRoomId = joined.id
-                }
-                previewingLinkedRoom = nil
-            } catch {
-                errorReporter.report(.roomJoinFailed(error.readableDescription))
-            }
-            isJoiningLinkedRoom = false
-        }
     }
 }
 

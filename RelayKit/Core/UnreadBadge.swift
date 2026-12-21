@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import Foundation
+import Darwin
 
 /// The unread messages the iOS icon badge counts, conversation by
 /// conversation, kept in the app group.
@@ -26,29 +27,53 @@ public enum UnreadBadge: Sendable {
 
     nonisolated private static var defaults: UserDefaults? { UserDefaults(suiteName: AppGroup.identifier) }
 
+    /// Serializes readers and writers across the app and extension.
+    nonisolated private static func access<T>(write: Bool, _ body: (inout [String: Int]?) -> T) -> T? {
+        guard let directory = AppGroup.containerURL else { return nil }
+        let lockURL = directory.appendingPathComponent("badge-unread.lock")
+        let descriptor = open(lockURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        guard flock(descriptor, LOCK_EX) == 0 else { return nil }
+        defer { flock(descriptor, LOCK_UN) }
+        let url = directory.appendingPathComponent("badge-unread.plist")
+        var counts: [String: Int]?
+        if FileManager.default.fileExists(atPath: url.path) {
+            if let data = try? Data(contentsOf: url) {
+                counts = try? PropertyListDecoder().decode([String: Int].self, from: data)
+            }
+        } else {
+            counts = defaults?.dictionary(forKey: key) as? [String: Int]
+        }
+        let result = body(&counts)
+        if write, let counts {
+            guard let data = try? PropertyListEncoder().encode(counts) else { return nil }
+            do { try data.write(to: url, options: .atomic) } catch { return nil }
+        }
+        return result
+    }
+
     /// Records the unread messages the app counts, by room ID.
     nonisolated public static func store(_ counts: [String: UInt]) {
-        defaults?.set(counts.filter { $0.value > 0 }.mapValues { Int($0) }, forKey: key)
+        _ = access(write: true) { stored in
+            stored = counts.filter { $0.value > 0 }.mapValues { Int(clamping: $0) }
+        }
     }
 
-    /// The badge as the app last counted it, nothing added.
-    /// Nil without the app group, when it is not known.
     nonisolated public static var current: Int? {
-        guard let counts = defaults?.dictionary(forKey: key) as? [String: Int] else { return nil }
-        // What another process wrote is not trusted to add up.
-        return max(0, counts.values.reduce(0, &+))
+        access(write: false) { counts in
+            counts.map { max(0, $0.values.reduce(0, &+)) }
+        } ?? nil
     }
 
-    /// Adds a new message in a conversation, and returns the badge to show.
-    ///
-    /// `serverUnread` is the homeserver's count of unread conversations:
-    /// at 1, this conversation is the only one unread, and the others were
-    /// read on another device since the app last counted.
+    /// Adds one message while holding the shared lock.
     nonisolated public static func adding(_ roomId: String, serverUnread: Int?) -> Int {
-        var counts = (defaults?.dictionary(forKey: key) as? [String: Int]) ?? [:]
-        if serverUnread == 1 { counts = counts.filter { $0.key == roomId } }
-        counts[roomId, default: 0] += 1
-        defaults?.set(counts, forKey: key)
-        return counts.values.reduce(0, +)
+        access(write: true) { stored in
+            var counts = stored ?? [:]
+            if serverUnread == 1 { counts = counts.filter { $0.key == roomId } }
+            counts[roomId] = min(counts[roomId] ?? 0, Int.max - 1) + 1
+            stored = counts
+            return max(0, counts.values.reduce(0, &+))
+        } ?? 0
     }
 }

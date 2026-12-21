@@ -43,6 +43,7 @@ struct ThreadPanel: View {
                 Spacer()
             }
         }
+        .onDisappear { viewModel = nil }
         .task(id: rootEventId) {
             // One view model per thread, kept for as long as the panel shows it.
             viewModel = matrixService.makeThreadTimelineViewModel(roomId: roomId)

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import CryptoKit
 import Foundation
 import RelayInterface
 
@@ -150,6 +151,18 @@ public final class HistoryFetcher {
         failures = [:]
     }
 
+    /// Clears markers when the timeline cache is discarded.
+    func resetProgress() {
+        let previousAccount = account
+        stop()
+        complete = []
+        depth = [:]
+        progress = Progress()
+        lastWritten = nil
+        passRequested = true
+        if let previousAccount { Self.forget(account: previousAccount) }
+    }
+
     /// Fetches until `deadline`, every room left is done, or the caller is
     /// cancelled, as in time iOS gave the app in the background. `report`
     /// hears of the progress about once a second.
@@ -242,7 +255,7 @@ public final class HistoryFetcher {
     }
 
     static func file(for account: String) -> URL? {
-        let name = String(account.map { $0.isLetter || $0.isNumber ? $0 : "_" })
+        let name = SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appending(path: "History", directoryHint: .isDirectory)
             .appending(path: name + ".json")

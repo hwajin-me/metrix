@@ -522,6 +522,8 @@ private struct InspectorAliasSection: View {
     @State private var isAddingAlias = false
     @State private var newAliasLocalPart = ""
     @State private var aliasError: String?
+    @State private var publishedAliases: Set<String> = []
+    @State private var removedAliases: Set<String> = []
     @State private var isProcessing = false
 
     private var details: RoomDetails? { viewModel.details }
@@ -554,6 +556,10 @@ private struct InspectorAliasSection: View {
 
             if isAddingAlias {
                 addAliasField
+            }
+            if let error = aliasError {
+                Text(error)
+                    .foregroundStyle(.red)
             }
         } header: {
             HStack {
@@ -649,10 +655,6 @@ private struct InspectorAliasSection: View {
             }
             .buttonBorderShape(.capsule)
 
-            if let error = aliasError {
-                Text(error)
-                    .foregroundStyle(.red)
-            }
         }
     }
 
@@ -673,15 +675,19 @@ private struct InspectorAliasSection: View {
         Task {
             defer { isProcessing = false }
             do {
-                // Check availability first.
-                let available = try await viewModel.isRoomAliasAvailable(fullAlias)
-                guard available else {
-                    aliasError = "Alias is already in use."
-                    return
+                if !publishedAliases.contains(fullAlias) {
+                    let available = try await viewModel.isRoomAliasAvailable(fullAlias)
+                    guard available else {
+                        aliasError = "Alias is already in use."
+                        return
+                    }
+                    guard try await viewModel.publishRoomAlias(fullAlias) else {
+                        aliasError = "Unable to publish address."
+                        return
+                    }
+                    publishedAliases.insert(fullAlias)
+                    removedAliases.remove(fullAlias)
                 }
-
-                // Publish the alias in the public rooms directory.
-                try await viewModel.publishRoomAlias(fullAlias)
 
                 // Add to the canonical alias state event.
                 if canonicalAlias == nil {
@@ -712,7 +718,11 @@ private struct InspectorAliasSection: View {
             if let oldCanonical = canonicalAlias {
                 newAlt.insert(oldCanonical, at: 0)
             }
-            try? await viewModel.updateCanonicalAlias(alias, altAliases: newAlt)
+            do {
+                try await viewModel.updateCanonicalAlias(alias, altAliases: newAlt)
+            } catch {
+                aliasError = error.readableDescription
+            }
         }
     }
 
@@ -720,19 +730,23 @@ private struct InspectorAliasSection: View {
         isProcessing = true
         Task {
             defer { isProcessing = false }
-            // Unpublish from the public rooms directory.
-            _ = try? await viewModel.removeRoomAlias(alias)
-
-            // Update the canonical alias state event.
-            if alias == canonicalAlias {
-                // Removing the canonical -- promote the first alt, or clear.
-                let newCanonical = altAliases.first
-                let newAlt = Array(altAliases.dropFirst())
-                try? await viewModel.updateCanonicalAlias(newCanonical, altAliases: newAlt)
-            } else {
-                // Removing an alternative alias.
-                let newAlt = altAliases.filter { $0 != alias }
-                try? await viewModel.updateCanonicalAlias(canonicalAlias, altAliases: newAlt)
+            do {
+                if !removedAliases.contains(alias) {
+                    guard try await viewModel.removeRoomAlias(alias) else {
+                        aliasError = "Unable to remove address."
+                        return
+                    }
+                    removedAliases.insert(alias)
+                    publishedAliases.remove(alias)
+                }
+                let remaining = altAliases.filter { $0 != alias }
+                if alias == canonicalAlias {
+                    try await viewModel.updateCanonicalAlias(remaining.first, altAliases: Array(remaining.dropFirst()))
+                } else {
+                    try await viewModel.updateCanonicalAlias(canonicalAlias, altAliases: remaining)
+                }
+            } catch {
+                aliasError = error.readableDescription
             }
         }
     }

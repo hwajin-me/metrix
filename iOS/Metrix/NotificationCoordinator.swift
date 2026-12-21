@@ -252,9 +252,14 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     ) async {
         let content = response.notification.request.content
         let category = content.categoryIdentifier
+        guard let matrixService else { return }
+        if matrixService.authState == .unknown || matrixService.authState == .keychainUnavailable {
+            await matrixService.restoreSession()
+        }
+        guard case .loggedIn = matrixService.authState else { return }
         // A banner left from an account signed out since opens nothing here.
         let owner = content.userInfo["userId"] as? String ?? ""
-        let isOwnAccount = owner.isEmpty || owner == matrixService?.userId()
+        let isOwnAccount = owner.isEmpty || owner == matrixService.userId()
         let roomId = isOwnAccount ? content.userInfo["roomId"] as? String : nil
         let replyText = (response as? UNTextInputNotificationResponse)
             .flatMap { response.actionIdentifier == Self.replyAction ? $0.userText : nil }?
@@ -271,21 +276,31 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     /// and takes its other banners away.
     private func markRead(_ roomId: String) async {
         guard let matrixService else { return }
-        await matrixService.withStores {
+        let didRecord = await matrixService.withStores {
             if matrixService.authState == .unknown || matrixService.authState == .keychainUnavailable {
                 await matrixService.restoreSession()
             }
-            guard case .loggedIn = matrixService.authState else { return }
+            guard case .loggedIn = matrixService.authState,
+                  let owner = matrixService.userId() else { return false }
             // Recorded only when reachable: started from the banner, the sync
             // is brought up first, for a few seconds at most.
             matrixService.startSyncIfNeeded()
             let deadline = ContinuousClock.now + .seconds(8)
-            while !matrixService.canSendReadMarkers, ContinuousClock.now < deadline {
-                try? await Task.sleep(for: .milliseconds(250))
+            while !matrixService.canSendReadMarkers || !matrixService.rooms.contains(where: { $0.id == roomId }) {
+                guard ContinuousClock.now < deadline, !Task.isCancelled,
+                      matrixService.userId() == owner else { return false }
+                do {
+                    try await Task.sleep(for: .milliseconds(250))
+                } catch { return false }
             }
+            guard matrixService.canSendReadMarkers, !Task.isCancelled,
+                  matrixService.userId() == owner,
+                  matrixService.rooms.contains(where: { $0.id == roomId }) else { return false }
             let sendReceipt = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
             await matrixService.markAsRead(roomId: roomId, sendPublicReceipt: sendReceipt)
+            return matrixService.canSendReadMarkers && matrixService.userId() == owner && !Task.isCancelled
         }
+        guard didRecord else { return }
         let center = UNUserNotificationCenter.current()
         var counts: [String: UInt] = [:]
         for room in matrixService.rooms where room.successorRoomId == nil && room.id != roomId {

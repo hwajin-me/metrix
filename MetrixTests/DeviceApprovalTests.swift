@@ -46,6 +46,13 @@ struct DeviceApprovalTests {
         DeviceApprovalChannel(cloud: cloud, userId: user, now: date)
     }
 
+    /// A channel with approval turned on, as a running flow needs.
+    private func onChannel(_ cloud: Cloud, at date: @escaping () -> Date = { Date() }) -> DeviceApprovalChannel {
+        let channel = channel(cloud, at: date)
+        channel.turn(on: true)
+        return channel
+    }
+
     @Test func aNewDeviceIsKnownForTenMinutes() {
         let cloud = Cloud()
         var time = Date(timeIntervalSince1970: 1_000_000)
@@ -103,7 +110,7 @@ struct DeviceApprovalTests {
 
     @Test func twoDevicesThatSeeTheSameEmojiApproveEachOther() async {
         let cloud = Cloud()
-        let channel = channel(cloud)
+        let channel = onChannel(cloud)
         let old = Model(), new = Model()
         old.show(seen)
         new.show(seen)
@@ -117,7 +124,7 @@ struct DeviceApprovalTests {
 
     @Test func differentEmojiAreRefusedOnBothSides() async {
         let cloud = Cloud()
-        let channel = channel(cloud)
+        let channel = onChannel(cloud)
         let old = Model(), new = Model()
         old.show(seen)
         new.show(seen.reversed())
@@ -134,17 +141,28 @@ struct DeviceApprovalTests {
         let model = Model()
         model.show(seen)
         let outcome = await DeviceApprovalFlow(
-            channel: channel(cloud), side: .old, newDeviceId: "NEW", wait: .milliseconds(5), timeout: .milliseconds(100)
+            channel: onChannel(cloud), side: .old, newDeviceId: "NEW", wait: .milliseconds(5), timeout: .milliseconds(100)
         ).run(model)
         #expect(outcome == .timedOut)
         #expect(model.approved == 0)
         #expect(model.cancelled == 1)
     }
 
+    @Test func approvalTurnedOffApprovesNothing() async {
+        let cloud = Cloud()
+        let channel = channel(cloud)
+        let model = Model()
+        model.show(seen)
+        channel.post(.new, deviceId: "NEW", sas: DeviceApprovalChannel.digest(userId: user, newDeviceId: "NEW", symbols: seen))
+        let outcome = await flow(channel, .old).run(model)
+        #expect(outcome == .refused)
+        #expect(model.approved == 0)
+    }
+
     @Test func aStaleAnswerIsNotTaken() async {
         let cloud = Cloud()
         var time = Date(timeIntervalSince1970: 1_000_000)
-        let channel = channel(cloud) { time }
+        let channel = onChannel(cloud) { time }
         // The other side's digest was left an hour ago.
         channel.post(.new, deviceId: "NEW", sas: DeviceApprovalChannel.digest(userId: user, newDeviceId: "NEW", symbols: seen))
         time += 3600

@@ -67,7 +67,9 @@ extension MessageTextView {
             let isBlockquoteBar = attrs[keys.blockquoteBar] as? Bool == true
             let isInBlockquote = attrs[keys.blockquoteDepth] != nil
 
-            if isBlockquoteBar {
+            if isSpoiler {
+                // Keep hidden text ahead of link and pill styling.
+            } else if isBlockquoteBar {
                 result.addAttribute(keys.foregroundColor, value: barColor, range: range)
             } else if hasLink {
                 result.addAttribute(keys.foregroundColor, value: linkColor, range: range)
@@ -84,8 +86,6 @@ extension MessageTextView {
                     let displayName = result.attributedSubstring(from: range).string
                     mentionRanges.append((range, url, uri, displayName))
                 }
-            } else if isSpoiler {
-                // Keep spoiler coloring as-is.
             } else if isInBlockquote, attrs[keys.foregroundColor] == nil {
                 result.addAttribute(keys.foregroundColor, value: mutedForeground, range: range)
             } else if attrs[keys.foregroundColor] == nil {
@@ -136,7 +136,14 @@ extension MessageTextView {
                 ) {
                     let nsRange = NSRange(matchRange, in: plainText)
                     let matchedText = String(plainText[matchRange])
-                    keywordRanges.append((nsRange, matchedText))
+                    var containsSpoiler = false
+                    result.enumerateAttribute(keys.matrixSpoiler, in: nsRange) { value, _, stop in
+                        if value as? Bool == true {
+                            containsSpoiler = true
+                            stop.pointee = true
+                        }
+                    }
+                    if !containsSpoiler { keywordRanges.append((nsRange, matchedText)) }
                     searchRange = matchRange.upperBound..<plainText.endIndex
                 }
             }

@@ -189,6 +189,7 @@ final class CallWidgetBridge: @unchecked Sendable {
     /// (including capability negotiation). We fire that proactively so the
     /// driver progresses and eventually sends us the `capabilities` request.
     func start() {
+        guard !state.withLock({ $0.isShutdown }) else { return }
         guard let driver, let handle else { return }
         guard driverTask == nil, recvTask == nil else { return }
 
@@ -204,7 +205,7 @@ final class CallWidgetBridge: @unchecked Sendable {
                     roomId: self.roomId
                 )
             }
-            self.resolveReady()
+            self.shutdown()
         }
 
         recvTask = Task { [weak self] in
@@ -252,6 +253,11 @@ final class CallWidgetBridge: @unchecked Sendable {
 
     /// Cancels both tasks and fails any outstanding pending requests.
     func shutdown() {
+        guard state.withLock({ s in
+            guard !s.isShutdown else { return false }
+            s.isShutdown = true
+            return true
+        }) else { return }
         recvTask?.cancel()
         driverTask?.cancel()
         recvTask = nil
@@ -477,6 +483,7 @@ final class CallWidgetBridge: @unchecked Sendable {
     // MARK: - Recv loop
 
     private func recvLoop(handle: WidgetDriverHandle) async {
+        defer { shutdown() }
         while !Task.isCancelled {
             guard let raw = await handle.recv() else {
                 Task { @MainActor [weak self] in

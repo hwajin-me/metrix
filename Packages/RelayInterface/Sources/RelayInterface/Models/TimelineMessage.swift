@@ -123,6 +123,7 @@ public struct TimelineMessage: Identifiable, Sendable, Equatable {
         /// image. Used by ``ReplyPreviewBubble`` to show a small thumbnail
         /// instead of the filename text.
         public let imageURL: String?
+        public let mediaSourceJSON: String?
 
         /// Creates a new ``ReplyDetail`` value.
         ///
@@ -139,7 +140,8 @@ public struct TimelineMessage: Identifiable, Sendable, Equatable {
             senderDisplayName: String? = nil,
             body: String,
             formattedBody: String? = nil,
-            imageURL: String? = nil
+            imageURL: String? = nil,
+            mediaSourceJSON: String? = nil
         ) {
             self.eventID = eventID
             self.senderID = senderID
@@ -147,6 +149,7 @@ public struct TimelineMessage: Identifiable, Sendable, Equatable {
             self.body = body
             self.formattedBody = formattedBody
             self.imageURL = imageURL
+            self.mediaSourceJSON = mediaSourceJSON
         }
 
         /// The best available display name for the original sender, falling back to the user ID.
@@ -317,6 +320,7 @@ public struct TimelineMessage: Identifiable, Sendable, Equatable {
     public var highlightKeywords: [String]
 
     /// Reply context, present when this message is a reply to another message.
+    public var hasUnresolvedReply: Bool = false
     public var replyDetail: ReplyDetail?
 
     /// Whether this message has been edited since it was originally sent.

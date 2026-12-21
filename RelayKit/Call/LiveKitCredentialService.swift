@@ -214,7 +214,17 @@ struct LiveKitCredentialService {
         var candidates: [Candidate] = []
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
 
-        for event in events {
+        let memberships = events.flatMap { event -> [[String: Any]] in
+            guard let content = event["content"] as? [String: Any],
+                  content["device_id"] == nil,
+                  let entries = content["memberships"] as? [[String: Any]] else { return [event] }
+            return entries.map { entry in
+                var normalized = event
+                normalized["content"] = entry
+                return normalized
+            }
+        }
+        for event in memberships {
             guard let type = event["type"] as? String,
                   type == "org.matrix.msc3401.call.member",
                   let content = event["content"] as? [String: Any],
@@ -225,15 +235,8 @@ struct LiveKitCredentialService {
                   Self.isAcceptableServiceURL(serviceURL)
             else { continue }
 
-            // Never converge on our OWN membership. We're about to publish a
-            // fresh one, and a leftover entry from a previous session (not
-            // yet expired/tombstoned) can be the *oldest* — which would make
-            // us pick our own homeserver's SFU, momentarily share it with a
-            // peer who converged there, then split the call the instant our
-            // fresh membership flips the oldest_membership winner to the
-            // peer's SFU. `oldest_membership` must be computed over the
-            // other participants.
-            if (event["sender"] as? String) == userID { continue }
+            if (event["sender"] as? String) == userID,
+               (content["device_id"] as? String) == deviceID { continue }
 
             // Drop expired memberships. Default `expires` is 4h
             // (14400000ms). `created_ts` falls back to event-level
@@ -272,7 +275,8 @@ struct LiveKitCredentialService {
 
     private func requestOpenIDToken() async throws -> OpenIDTokenPayload {
         let base = homeserver.trimmingCharacters(in: .init(charactersIn: "/"))
-        let encoded = userID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? userID
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let encoded = userID.addingPercentEncoding(withAllowedCharacters: allowed) ?? userID
         guard let url = URL(string: "\(base)/_matrix/client/v3/user/\(encoded)/openid/request_token") else {
             throw LiveKitCredentialError.invalidURL
         }

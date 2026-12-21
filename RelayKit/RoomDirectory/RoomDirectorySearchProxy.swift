@@ -148,14 +148,20 @@ final class RoomDirectorySearchProxy: RoomDirectorySearchProxyProtocol, @uncheck
     /// Synchronous on purpose: `NSLock` cannot be used from an async context,
     /// and whichever path gets here first clears the continuation, so it can
     /// never be resumed twice.
-    private func takePendingWaiter() -> (CheckedContinuation<[RoomDescription], Never>?, [RoomDescription]) {
+    private func takePendingWaiter(id: UUID) -> (CheckedContinuation<[RoomDescription], Never>?, [RoomDescription]) {
         lock.lock()
+        guard pendingWaiterID == id else {
+            lock.unlock()
+            return (nil, [])
+        }
         let waiter = pendingContinuation
         pendingContinuation = nil
         let snapshot = _storage
         lock.unlock()
         return (waiter, snapshot)
     }
+
+    @ObservationIgnored nonisolated(unsafe) private var pendingWaiterID: UUID?
 
     func waitForNextUpdate(after previousCounter: UInt64) async -> [RoomDescription] {
         await withCheckedContinuation { continuation in
@@ -165,6 +171,8 @@ final class RoomDirectorySearchProxy: RoomDirectorySearchProxyProtocol, @uncheck
                 lock.unlock()
                 continuation.resume(returning: snapshot)
             } else {
+                let waiterID = UUID()
+                pendingWaiterID = waiterID
                 let previous = pendingContinuation
                 let snapshot = _storage
                 pendingContinuation = continuation
@@ -181,7 +189,7 @@ final class RoomDirectorySearchProxy: RoomDirectorySearchProxyProtocol, @uncheck
                 Task { [weak self] in
                     try? await Task.sleep(for: Self.updateDeliveryTimeout)
                     guard let self else { return }
-                    let (waiter, snapshot) = self.takePendingWaiter()
+                    let (waiter, snapshot) = self.takePendingWaiter(id: waiterID)
                     waiter?.resume(returning: snapshot)
                 }
             }

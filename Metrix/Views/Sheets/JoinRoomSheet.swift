@@ -86,13 +86,13 @@ struct JoinRoomSheet: View {
 
         Task {
             do {
-                try await matrixService.joinRoom(idOrAlias: identifier)
+                let joinedRoomId = try await matrixService.joinRoom(idOrAlias: identifier, via: [])
 
                 let deadline = ContinuousClock.now + .seconds(10)
                 while true {
                     try Task.checkCancellation()
                     if let joined = matrixService.rooms.first(where: {
-                        $0.id == identifier || $0.canonicalAlias == identifier
+                        $0.id == joinedRoomId
                     }) {
                         selectedRoomId = joined.id
                         break

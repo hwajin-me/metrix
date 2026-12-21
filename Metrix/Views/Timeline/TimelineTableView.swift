@@ -120,6 +120,7 @@ final class BottomAnchoredTableView: NSTableView {
     private enum GestureAxis { case undecided, horizontal, vertical }
     private var gestureAxis: GestureAxis = .undecided
     private var accumulatedDeltaX: CGFloat = 0
+    var onSwipeBegin: ((Int) -> Void)?
     private var swipingRow: Int = -1
 
     override func scrollWheel(with event: NSEvent) {
@@ -129,6 +130,7 @@ final class BottomAnchoredTableView: NSTableView {
             // Determine which row the cursor is over.
             let location = convert(event.locationInWindow, from: nil)
             swipingRow = row(at: location)
+            onSwipeBegin?(swipingRow)
             // If the row is already locked, seed the accumulated delta from
             // the current offset so the swipe resumes rather than snapping
             // back to zero.
@@ -255,6 +257,7 @@ final class TimelineTableViewController: NSViewController {
 
     /// Observable swipe state shared with `TimelineRowView` instances.
     let swipeState = TimelineSwipeState()
+    private var activeSwipeMessageID: String?
 
     /// Additional content insets applied to the scroll view so that table
     /// content can scroll underneath overlapping SwiftUI chrome (toolbar,
@@ -463,6 +466,10 @@ final class TimelineTableViewController: NSViewController {
         tableView.delegate = self
 
         // Wire swipe-to-reply gesture from the table view.
+        tableView.onSwipeBegin = { [weak self] row in
+            guard let self else { return }
+            self.activeSwipeMessageID = self.messageIndex(forTableRow: row).map { self.rows[$0].id }
+        }
         tableView.onSwipeDelta = { [weak self] row, offset in
             self?.handleSwipeDelta(row: row, offset: offset)
         }
@@ -890,7 +897,7 @@ final class TimelineTableViewController: NSViewController {
     // MARK: - Swipe-to-Reply
 
     private func handleSwipeDelta(row: Int, offset: CGFloat) {
-        guard let mi = messageIndex(forTableRow: row) else { return }
+        guard let id = activeSwipeMessageID, let mi = rows.index(for: id) else { return }
         // If a different row was being swiped, reset its hosting view first.
         let newID = rows[mi].message.id
         if let oldID = swipeState.swipingMessageId, oldID != newID,
@@ -908,8 +915,9 @@ final class TimelineTableViewController: NSViewController {
     private func handleSwipeEnd(row: Int) {
         // The message the swipe began on: a message arriving meanwhile moves
         // every row by one, and the row number would name its neighbour.
-        let swiped = swipeState.swipingMessageId.flatMap { rows.index(for: $0) }
-        guard let mi = swiped ?? messageIndex(forTableRow: row), !rows[mi].message.isSystemEvent else {
+        let swiped = activeSwipeMessageID.flatMap { rows.index(for: $0) }
+        defer { activeSwipeMessageID = nil }
+        guard let mi = swiped, !rows[mi].message.isSystemEvent else {
             dismissSwipeActionBar()
             return
         }

@@ -127,7 +127,9 @@ struct MemberDetailPanel: View {
                 from: UserDefaults.standard.data(forKey: contactKey) ?? Data())) ?? PeerContactLinks()
             // Another person: not the one before's answer meanwhile.
             isIgnored = false
-            isIgnored = (try? await matrixService.isUserIgnored(userId: profile.userId)) ?? false
+            let ignored = (try? await matrixService.isUserIgnored(userId: profile.userId)) ?? false
+            guard !Task.isCancelled else { return }
+            isIgnored = ignored
         }
         .confirmationDialog(
             confirmationAction?.title ?? "",

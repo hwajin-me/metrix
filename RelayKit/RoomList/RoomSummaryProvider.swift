@@ -48,6 +48,7 @@ final class RoomSummaryProvider: RoomSummaryProviderProtocol, @unchecked Sendabl
 
     /// Maps Room ID -> Room for building summaries.
     private var roomMap: [String: Room] = [:]
+    private var orderedRooms: [Room] = []
 
     /// The current list of room summaries.
     private(set) var rooms: [RoomSummary] = []
@@ -105,7 +106,7 @@ final class RoomSummaryProvider: RoomSummaryProviderProtocol, @unchecked Sendabl
             let operations = updates.map { update -> DiffOperation<Room> in
                 roomListEntryUpdateToOperation(update)
             }
-            let currentRooms = roomMap.values.map { $0 }
+            let currentRooms = orderedRooms
             let updatedRoomList = DiffEngine.applyBatch(operations, to: Array(currentRooms))
 
             // Rebuild room map and summaries
@@ -118,6 +119,7 @@ final class RoomSummaryProvider: RoomSummaryProviderProtocol, @unchecked Sendabl
                     newSummaries.append(RoomSummary(roomInfo: info))
                 }
             }
+            orderedRooms = updatedRoomList
             roomMap = newMap
             rooms = newSummaries
         }

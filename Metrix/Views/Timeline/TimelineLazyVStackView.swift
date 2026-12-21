@@ -37,6 +37,8 @@ import SwiftUI
 /// from content-size geometry updates.
 struct TimelineLazyVStackView: View {
     let rows: [MessageRow]
+    /// Bumped when `rows` are rebuilt, so edits refresh swipes without comparing every row.
+    var rowsRevision: UInt = 0
 
     let showUnreadMarker: Bool
     let firstUnreadMessageId: String?
@@ -268,7 +270,7 @@ struct TimelineLazyVStackView: View {
             }
         }
         .onDisappear { swipeHandler.stopMonitoring() }
-        .onChange(of: rows.count) {
+        .onChange(of: rowsRevision) {
             swipeHandler.rows = rows
         }
         .onChange(of: rows.last?.id) {

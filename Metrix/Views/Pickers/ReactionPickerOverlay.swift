@@ -36,6 +36,8 @@ struct ReactionPickerOverlay: View {
     /// Called when the overlay should be dismissed (backdrop tap or selection).
     let onDismiss: () -> Void
 
+    @State private var capsuleSize: CGSize = .zero
+
     @Environment(\.colorScheme) private var colorScheme
 
     /// Vertical gap between the bottom of the capsule and the top of the bubble.
@@ -50,34 +52,27 @@ struct ReactionPickerOverlay: View {
                 .ignoresSafeArea()
                 .onTapGesture { onDismiss() }
 
-            // Anchor the capsule's bottom edge `gap` above the bubble's top.
-            // Outgoing: trailing-aligned to the bubble's trailing edge.
-            // Incoming: leading-aligned to the bubble's leading edge so the
-            // capsule extends rightward into the visible timeline area.
+            // Prefer above the bubble, then clamp to the visible overlay.
             GeometryReader { geo in
                 // Convert the bubble's global frame into this overlay's local
                 // space by subtracting the overlay's own global origin.
                 let origin = geo.frame(in: .global).origin
                 let bubble = bubbleFrame.offsetBy(dx: -origin.x, dy: -origin.y)
-                let bottomInset = max(0, geo.size.height - (bubble.minY - gap))
+                let halfWidth = capsuleSize.width / 2
+                let halfHeight = capsuleSize.height / 2
+                let desiredX = isOutgoing ? bubble.maxX - halfWidth : bubble.minX + halfWidth
+                let aboveY = bubble.minY - gap - halfHeight
+                let desiredY = aboveY >= halfHeight ? aboveY : bubble.maxY + gap + halfHeight
+                let centerX = min(max(halfWidth, desiredX), max(halfWidth, geo.size.width - halfWidth))
+                let centerY = min(max(halfHeight, desiredY), max(halfHeight, geo.size.height - halfHeight))
 
                 ReactionPickerCapsule { emoji in
                     onSelect(emoji)
                     onDismiss()
                 }
                 .fixedSize()
-                .padding(.bottom, bottomInset)
-                .padding(
-                    isOutgoing ? .trailing : .leading,
-                    isOutgoing
-                        ? max(0, geo.size.width - bubble.maxX)
-                        : max(0, bubble.minX)
-                )
-                .frame(
-                    width: geo.size.width,
-                    height: geo.size.height,
-                    alignment: isOutgoing ? .bottomTrailing : .bottomLeading
-                )
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { capsuleSize = $0 }
+                .position(x: centerX, y: centerY)
             }
         }
         .transition(.opacity)

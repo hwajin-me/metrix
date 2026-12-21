@@ -694,8 +694,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         let utType = UTType(filenameExtension: url.pathExtension) ?? .data
         let mime = utType.preferredMIMEType
 
-        // Convert a plain-text caption to simple HTML for formattedCaption
-        let formattedCaption: String? = caption.map { "<p>\($0)</p>" }
+        // Keep attachment captions as plain text.
+        let formattedCaption: String? = nil
 
         do {
             let handle: SendAttachmentJoinHandle
@@ -780,9 +780,11 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 let videoWidth: UInt64
                 let videoHeight: UInt64
                 if let track = try? await asset.loadTracks(withMediaType: .video).first {
-                    let size = try? await track.load(.naturalSize)
-                    videoWidth = UInt64(size?.width ?? 0)
-                    videoHeight = UInt64(size?.height ?? 0)
+                    let size = (try? await track.load(.naturalSize)) ?? .zero
+                    let transform = (try? await track.load(.preferredTransform)) ?? .identity
+                    let bounds = CGRect(origin: .zero, size: size).applying(transform)
+                    videoWidth = UInt64(abs(bounds.width))
+                    videoHeight = UInt64(abs(bounds.height))
                 } else {
                     videoWidth = 0
                     videoHeight = 0
@@ -906,13 +908,15 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// but preserves the current ``messages`` array so the view can display cached
     /// content immediately if the user returns. Call ``resume()`` to re-establish
     /// live timeline observation.
+    @ObservationIgnored private var pendingSetups = 0
+
     func suspend() {
         // Put away on purpose: a resume that failed tries no more.
         resumeRetry?.cancel()
         resumeRetry = nil
         needsResume = false
         suspends &+= 1
-        guard !isSuspended, sdkTimeline != nil || openingLiveTimeline != nil else { return }
+        guard !isSuspended, sdkTimeline != nil || openingLiveTimeline != nil || pendingSetups > 0 else { return }
         openingLiveTimeline?.cancel()
         openingLiveTimeline = nil
         activityLog?.log(
@@ -1077,6 +1081,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// Throws `CancellationError` when the view model was suspended or torn
     /// down while the SDK was building the timeline; nothing is installed then.
     private func setupTimeline(focus: TimelineFocus) async throws {
+        try Task.checkCancellation()
+        guard !isSuspended else { throw CancellationError() }
+        pendingSetups += 1
+        defer { pendingSetups -= 1 }
         if case .live = focus { trackingLiveTimeline = true } else { trackingLiveTimeline = false }
         let label = roomLabel
         let generation = setupGeneration
@@ -1112,7 +1120,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             PerformanceSignposts.RoomSwitchName.sdkTimelineCreate,
             createState
         )
-        guard generation == setupGeneration else { throw CancellationError() }
+        guard generation == setupGeneration, !isSuspended, !Task.isCancelled else { throw CancellationError() }
 
         sdkTimeline = tl
         observeTimeline(tl)
@@ -1134,7 +1142,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                guard generation == setupGeneration else { throw CancellationError() }
+                guard generation == setupGeneration, !isSuspended, !Task.isCancelled else { throw CancellationError() }
                 // Without a subscription there will be no idle event to finish loading.
                 isLoading = false
                 if ErrorReporter.rejectedRefresh(error.localizedDescription)
@@ -1151,6 +1159,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             break
         }
 
+        guard generation == setupGeneration, !isSuspended, !Task.isCancelled else { throw CancellationError() }
         PerformanceSignposts.roomSwitch.endInterval(
             PerformanceSignposts.RoomSwitchName.setupTimeline,
             setupState
@@ -1185,7 +1194,6 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
         observationTask?.cancel()
         observationTask = Task { [weak self] in
-            guard let self else { return }
 
             let addListenerState = PerformanceSignposts.roomSwitch.beginInterval(
                 PerformanceSignposts.RoomSwitchName.addListener,
@@ -1193,10 +1201,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             )
             let handle = await tl.addListener(listener: listener)
             guard !Task.isCancelled else { return }
-            self.timelineHandle = handle
+            self?.timelineHandle = handle
             // Identity updates have their own listener. Do not hold queued messages
             // until the identity subscription has completed.
-            async let identities: Void = self.observeIdentityChanges()
+            async let identities: Void? = self?.observeIdentityChanges()
 
             PerformanceSignposts.roomSwitch.endInterval(
                 PerformanceSignposts.RoomSwitchName.addListener,
@@ -1213,7 +1221,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             var hasSignaledInitialDiffs = false
 
             for await _ in buffer.wakeups {
-                guard !Task.isCancelled else { break }
+                guard !Task.isCancelled, let self else { break }
                 let batches = buffer.take()
                 guard !batches.isEmpty else { continue }
                 delayedClear?.cancel()
@@ -1262,7 +1270,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             continuation.yield(status)
         }
         let handle = try await tl.subscribeToBackPaginationStatus(listener: listener)
-        guard generation == setupGeneration else { throw CancellationError() }
+        guard generation == setupGeneration, !isSuspended, !Task.isCancelled else { throw CancellationError() }
         paginationHandle = handle
 
         paginationTask = Task { [weak self] in

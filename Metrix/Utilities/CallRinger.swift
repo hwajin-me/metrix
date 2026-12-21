@@ -28,6 +28,7 @@ import UIKit
 final class CallRinger {
     static let shared = CallRinger()
 
+    private var generation = UUID()
     private var ringTask: Task<Void, Never>?
     #if os(macOS)
     private let sound = NSSound(named: "Glass")
@@ -40,6 +41,8 @@ final class CallRinger {
 
     func start() {
         guard ringTask == nil else { return }
+        generation = UUID()
+        let generation = generation
         ringTask = Task {
             for _ in 0..<Self.rings {
                 guard !Task.isCancelled else { break }
@@ -47,11 +50,12 @@ final class CallRinger {
                 sound?.play()
                 try? await Task.sleep(for: .seconds(2))
             }
-            ringTask = nil
+            if self.generation == generation { ringTask = nil }
         }
     }
 
     func stop() {
+        generation = UUID()
         ringTask?.cancel()
         ringTask = nil
         sound?.stop()

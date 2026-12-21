@@ -305,15 +305,18 @@ nonisolated enum KeychainService: Sendable {
         // launch is risk with no upside.
         let marker = "us.myong.metrix.legacyKeychainPurged"
         guard !UserDefaults.standard.bool(forKey: marker) else { return }
-        purgeLegacyItems(accounts: [account, storeKeyAccount])
-        UserDefaults.standard.set(true, forKey: marker)
+        if purgeLegacyItems(accounts: [account, storeKeyAccount]) {
+            UserDefaults.standard.set(true, forKey: marker)
+        }
     }
 
     /// Account-parameterised variant.
     ///
     /// Exists so tests can run the real purge against a scratch account. See
     /// ``save(_:account:)`` for why tests must not touch the live accounts.
-    static func purgeLegacyItems(accounts: [String]) {
+    @discardableResult
+    static func purgeLegacyItems(accounts: [String]) -> Bool {
+        var succeeded = true
         for legacyAccount in accounts {
             let query: [String: Any] = [
                 kSecClass as String: kSecClassGenericPassword,
@@ -328,10 +331,12 @@ nonisolated enum KeychainService: Sendable {
                 kSecAttrAccount as String: legacyAccount
             ]
             let status = SecItemDelete(query as CFDictionary)
+            if status != errSecSuccess && status != errSecItemNotFound { succeeded = false }
             if status == errSecSuccess {
                 logger.info("Removed a legacy-keychain item (account: \(legacyAccount, privacy: .public))")
             }
         }
+        return succeeded
     }
 
     /// Loads the previously saved session data from the keychain.

@@ -31,7 +31,8 @@ import XCTest
         XCTAssertTrue(field.waitForExistence(timeout: 6))
         field.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 13, dy: 9)).doubleClick()
         capture("macSelection")
-        let copy = app.buttons["selection.copy"]
+        // The Mac sheet's action button carries its title, not an identifier.
+        let copy = app.buttons.matching(NSPredicate(format: "identifier == 'selection.copy' OR label == 'Copy'")).firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 5))
         XCTAssertTrue(copy.isEnabled)
         copy.click()

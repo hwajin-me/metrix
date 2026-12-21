@@ -151,15 +151,14 @@ public enum OggOpusEncoder {
         progress: (@Sendable (Double) -> Void)?
     ) throws {
         let frame = Int(frameSize)
-        // Opus only accepts whole frames, so pad the tail with silence rather
-        // than dropping the last fraction of a second of speech.
-        let frameCount = (samples.count + frame - 1) / frame
+        // Drain the encoder delay before rounding up to whole frames.
+        let frameCount = (samples.count + Int(preSkip) + frame - 1) / frame
         var padded = samples
         padded.append(contentsOf: repeatElement(0, count: frameCount * frame - samples.count))
 
         var encoded = [UInt8](repeating: 0, count: 4_000)
         var packetNumber: Int64 = 2
-        var granule = Int64(preSkip)
+        var granule: Int64 = 0
         var lastReportedPercent = -1
 
         for index in 0..<frameCount {
@@ -183,7 +182,7 @@ public enum OggOpusEncoder {
                 Data(encoded[0..<Int(bytes)]),
                 into: &stream,
                 packetNumber: packetNumber,
-                granulePosition: granule,
+                granulePosition: isLast ? Int64(preSkip) + Int64(samples.count) : granule,
                 beginsStream: false,
                 endsStream: isLast
             )

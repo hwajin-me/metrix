@@ -269,31 +269,33 @@ final class VoiceRecorder {
         endedEarly = false
         ticker = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self, let recorder = self.recorder, self.isRecording else { return }
+                do {
+                    guard let self, let recorder = self.recorder, self.isRecording else { return }
 
-                // The encoder can give up mid-recording and stop the transport
-                // without raising anything. Notice it rather than carrying on
-                // appending silence to a waveform nothing is feeding.
-                guard recorder.isRecording else {
-                    Self.logger.error(
-                        "Recorder stopped on its own after \(self.duration, format: .fixed(precision: 2)) s"
-                    )
-                    // Stop sampling but leave the strip on screen. Whatever was
-                    // captured before the encoder quit is still worth sending,
-                    // and a UI that vanishes mid-recording looks like a crash.
-                    self.endedEarly = true
-                    self.stopTicking()
-                    return
+                    // The encoder can give up mid-recording and stop the transport
+                    // without raising anything. Notice it rather than carrying on
+                    // appending silence to a waveform nothing is feeding.
+                    guard recorder.isRecording else {
+                        Self.logger.error(
+                            "Recorder stopped on its own after \(self.duration, format: .fixed(precision: 2)) s"
+                        )
+                        // Stop sampling but leave the strip on screen. Whatever was
+                        // captured before the encoder quit is still worth sending,
+                        // and a UI that vanishes mid-recording looks like a crash.
+                        self.endedEarly = true
+                        self.stopTicking()
+                        return
+                    }
+
+                    recorder.updateMeters()
+                    self.ticks += 1
+                    self.duration = Double(self.ticks) * 0.1
+                    // Peak, not average: speech alternates between attacks and gaps
+                    // many times within 100 ms, and averaging over that window flattens
+                    // exactly the shape the waveform exists to show. This matches what
+                    // WaveformExtractor already does for received messages.
+                    self.levels.append(Self.amplitude(fromDecibels: recorder.peakPower(forChannel: 0)))
                 }
-
-                recorder.updateMeters()
-                self.ticks += 1
-                self.duration = Double(self.ticks) * 0.1
-                // Peak, not average: speech alternates between attacks and gaps
-                // many times within 100 ms, and averaging over that window flattens
-                // exactly the shape the waveform exists to show. This matches what
-                // WaveformExtractor already does for received messages.
-                self.levels.append(Self.amplitude(fromDecibels: recorder.peakPower(forChannel: 0)))
                 try? await Task.sleep(for: Self.sampleInterval)
             }
         }

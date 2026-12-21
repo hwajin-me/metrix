@@ -426,7 +426,9 @@ public final class MatrixService: MatrixServiceProtocol {
             // A new session: the warning about the old one no longer holds,
             // and would keep its sync from starting.
             errorReporter.resetSessionWarning()
+            let generation = sessionGeneration
             await newClient.loadProfile()
+            guard isCurrentSession(client: newClient, generation: generation) else { return }
             authState = .loggedIn(userId: userId)
         } catch is KeychainUnavailableError {
             authState = .keychainUnavailable
@@ -479,7 +481,9 @@ public final class MatrixService: MatrixServiceProtocol {
             // A new session: the warning about the old one no longer holds,
             // and would keep its sync from starting.
             errorReporter.resetSessionWarning()
+            let generation = sessionGeneration
             await newClient.loadProfile()
+            guard isCurrentSession(client: newClient, generation: generation) else { return }
             authState = .loggedIn(userId: userId)
         } catch is KeychainUnavailableError {
             authState = .keychainUnavailable
@@ -614,6 +618,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func clearLocalData() async {
         await finishSignOut()
+        historyFetcher.resetProgress()
         await teardown()
 
         // Delete only the rebuildable cache (sync state, timeline events).
@@ -671,7 +676,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     // MARK: - Refused Session
 
-    @ObservationIgnored private var sessionGeneration = UUID()
+    @ObservationIgnored private(set) var sessionGeneration = UUID()
     @ObservationIgnored private var tokenCheckGeneration = UUID()
     @ObservationIgnored private var tokenCheck: Task<Void, Never>?
     @ObservationIgnored private var lastTokenCheck: ContinuousClock.Instant?
@@ -1095,11 +1100,13 @@ public final class MatrixService: MatrixServiceProtocol {
         verificationStateTask?.cancel()
         isSessionVerified = client.encryption().verificationState() == .verified
         hasCheckedVerificationState = true
+        let generation = sessionGeneration
         verificationStateTask = Task { [weak self] in
             let encryption = client.encryption()
             let listener = SDKListener<MatrixRustSDK.VerificationState> { [weak self] state in
                 Task { @MainActor [weak self] in
-                    self?.isSessionVerified = state == .verified
+                    guard let self, self.isCurrentSession(client: client, generation: generation) else { return }
+                    self.isSessionVerified = state == .verified
                 }
             }
             let handle = encryption.verificationStateListener(listener: listener)
@@ -1262,6 +1269,10 @@ public final class MatrixService: MatrixServiceProtocol {
     /// Returns the client proxy, or `nil` with a logged warning if not available.
     ///
     /// Use in non-throwing methods where a nil client indicates an unexpected state.
+    func isCurrentSession(client checkedClient: ClientProxy, generation: UUID) -> Bool {
+        generation == sessionGeneration && client === checkedClient && logoutInFlight == nil && !isTearingDown
+    }
+
     var currentClient: ClientProxy? {
         guard let client else {
             _activityLog.log(
@@ -1646,8 +1657,10 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     public func leaveRoom(id: String) async throws {
-        guard let room = room(id: id) else { return }
+        guard let client, let room = room(id: id) else { return }
+        let generation = sessionGeneration
         try await room.leave()
+        guard isCurrentSession(client: client, generation: generation) else { return }
         discardTimelines(ids: [id])
         roomListManager.removeRooms(ids: [id])
     }
@@ -1670,6 +1683,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func confirmLeaveSpace(spaceId: String, roomIds: [String]) async throws {
         guard let client = currentClient else { return }
+        let generation = sessionGeneration
         let service = await client.spaceService()
         let handle = try await service.leaveSpace(spaceId: spaceId)
         var allIds = roomIds
@@ -1677,6 +1691,7 @@ public final class MatrixService: MatrixServiceProtocol {
             allIds.append(spaceId)
         }
         try await handle.leave(roomIds: allIds)
+        guard isCurrentSession(client: client, generation: generation) else { return }
         discardTimelines(ids: allIds)
         let idSet = Set(allIds)
         roomListManager.removeRooms(ids: idSet)
@@ -2211,9 +2226,14 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     public func setDefaultNotificationMode(isOneToOne: Bool, mode: DefaultNotificationMode) async throws {
-        let settings = try await notificationSettings()
+        let client = try requireClient()
+        let generation = sessionGeneration
+        let settings = await client.getNotificationSettings()
+        guard isCurrentSession(client: client, generation: generation) else { return }
         try await settings.setDefaultRoomNotificationMode(isEncrypted: true, isOneToOne: isOneToOne, mode: mode.sdkMode)
+        guard isCurrentSession(client: client, generation: generation) else { return }
         try await settings.setDefaultRoomNotificationMode(isEncrypted: false, isOneToOne: isOneToOne, mode: mode.sdkMode)
+        guard isCurrentSession(client: client, generation: generation) else { return }
         if isOneToOne {
             defaultDirectNotificationMode = mode
         } else {
@@ -2225,8 +2245,14 @@ public final class MatrixService: MatrixServiceProtocol {
     /// badge: a room without a rule of its own counts by these, not by a
     /// guess of what they might be.
     private func refreshDefaultNotificationModes() async {
-        defaultDirectNotificationMode = (try? await getDefaultNotificationMode(isOneToOne: true)) ?? .allMessages
-        defaultGroupNotificationMode = (try? await getDefaultNotificationMode(isOneToOne: false)) ?? .mentionsAndKeywordsOnly
+        guard let client else { return }
+        let generation = sessionGeneration
+        let settings = await client.getNotificationSettings()
+        let direct = await settings.getDefaultRoomNotificationMode(isEncrypted: true, isOneToOne: true)
+        let group = await settings.getDefaultRoomNotificationMode(isEncrypted: true, isOneToOne: false)
+        guard isCurrentSession(client: client, generation: generation) else { return }
+        defaultDirectNotificationMode = DefaultNotificationMode(sdkMode: direct)
+        defaultGroupNotificationMode = DefaultNotificationMode(sdkMode: group)
     }
 
     public func hasConsistentNotificationSettings() async throws -> Bool {

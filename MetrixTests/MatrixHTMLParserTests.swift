@@ -240,6 +240,33 @@ struct MatrixHTMLParserTests {
         #expect(isSpoiler == true)
     }
 
+    @Test(arguments: [
+        #"<span data-mx-spoiler title="hint">secret</span>"#,
+        #"<span data-mx-spoiler hidden>secret</span>"#,
+        #"<span title="a>b" data-mx-spoiler>secret</span>"#,
+    ])
+    func spoilerSurvivesOtherAttributes(_ html: String) {
+        let result = NSAttributedString(matrixHTML: html)!
+        #expect(result.string == "secret")
+        for offset in 0..<result.length {
+            #expect(attrs(result, at: offset)[.matrixSpoiler] as? Bool == true)
+        }
+    }
+
+    @Test func quotedGreaterThanStaysInsideTag() {
+        let result = NSAttributedString(matrixHTML: "<span title='a>b'>text</span>")!
+        #expect(result.string == "text")
+    }
+
+    @Test(arguments: [
+        ("&amp;lt;", "&lt;"),
+        ("&amp;#60;", "&#60;"),
+        ("&lt;&#62;&#x26;", "<>&"),
+    ])
+    func entitiesDecodeOnce(_ html: String, _ expected: String) {
+        #expect(NSAttributedString(matrixHTML: html)!.string == expected)
+    }
+
     @Test func spoilerHasObscuredColors() {
         let result = NSAttributedString(matrixHTML:
             #"<span data-mx-spoiler>secret</span>"#

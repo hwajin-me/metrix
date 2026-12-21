@@ -96,6 +96,9 @@ struct ComposeTextView: NSViewRepresentable {
         textView.placeholderString = "Message"
         textView.delegate = context.coordinator
         textView.keyDelegate = context.coordinator
+        textView.onWidthHeightChange = { [weak coordinator = context.coordinator] height in
+            Task { @MainActor in coordinator?.parent.onHeightChange?(height) }
+        }
 
         let scrollView = ComposeScrollView()
         scrollView.documentView = textView
@@ -388,7 +391,7 @@ struct ComposeTextView: NSViewRepresentable {
                 storage.replaceCharacters(in: partialPillRange, with: "")
                 storage.endEditing()
                 textView.setSelectedRange(NSRange(location: partialPillRange.location, length: 0))
-                textDidChange(Notification(name: NSText.didChangeNotification, object: textView))
+                textView.didChangeText()
                 return false
             }
 
@@ -540,12 +543,13 @@ struct ComposeTextView: NSViewRepresentable {
                 .foregroundColor: NSColor.textColor,
             ])
 
+            guard textView.shouldChangeText(in: range, replacementString: insertion.string) else { return }
             storage.beginEditing()
             storage.replaceCharacters(in: range, with: insertion)
             storage.endEditing()
 
             textView.setSelectedRange(NSRange(location: range.location + insertion.length, length: 0))
-            textDidChange(Notification(name: NSText.didChangeNotification, object: textView))
+            textView.didChangeText()
         }
 
         func insertMention(userId: String, displayName: String) {
@@ -599,6 +603,7 @@ struct ComposeTextView: NSViewRepresentable {
             replacement.append(attachmentString)
             replacement.append(trailing)
 
+            guard textView.shouldChangeText(in: replaceRange, replacementString: replacement.string) else { return }
             storage.beginEditing()
             storage.replaceCharacters(in: replaceRange, with: replacement)
             storage.endEditing()
@@ -606,7 +611,7 @@ struct ComposeTextView: NSViewRepresentable {
             let newCursor = atIndex + replacement.length
             textView.setSelectedRange(NSRange(location: newCursor, length: 0))
 
-            textDidChange(Notification(name: NSText.didChangeNotification, object: textView))
+            textView.didChangeText()
         }
     }
 }
@@ -652,6 +657,16 @@ final class ComposeInputTextView: NSTextView {
     /// Initialized to a sensible single-line height (lineHeight + insets).
     private(set) var cachedHeight: CGFloat = MessageTextScale.baseFontSize * 1.2 + 20
     private var isRecalculatingHeight = false
+    var onWidthHeightChange: ((CGFloat) -> Void)?
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = frame.width != newSize.width
+        super.setFrameSize(newSize)
+        if widthChanged {
+            recalculateHeight()
+            onWidthHeightChange?(cachedHeight)
+        }
+    }
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: cachedHeight)

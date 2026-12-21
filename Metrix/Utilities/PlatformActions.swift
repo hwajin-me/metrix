@@ -23,6 +23,15 @@ import SwiftUI
 /// The few things views ask of the system that AppKit and UIKit spell
 /// differently: copying text, and handing a URL to whichever app opens it.
 enum PlatformActions {
+    static func openNotificationSettings() {
+        #if os(macOS)
+        let address = "x-apple.systempreferences:com.apple.Notifications-Settings"
+        #else
+        let address = UIApplication.openSettingsURLString
+        #endif
+        if let url = URL(string: address) { open(url) }
+    }
+
     /// Puts plain text on the general pasteboard.
     ///
     /// A secret — a recovery key — is marked so it stays on this device: on

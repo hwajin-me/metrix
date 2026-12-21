@@ -39,6 +39,7 @@ final class TimelineInspectorViewModel {
     var roomNotificationMode: RoomNotificationMode?
     var isNotificationDefault: Bool { roomNotificationMode == nil }
     var isLoadingNotifications = true
+    private var notificationGeneration = 0
 
     // MARK: - Context
 
@@ -95,12 +96,15 @@ final class TimelineInspectorViewModel {
 
     func setNotificationMode(_ mode: RoomNotificationMode) {
         guard let matrixService else { return }
+        notificationGeneration += 1
+        let generation = notificationGeneration
         let previousMode = roomNotificationMode
         roomNotificationMode = mode
         Task {
             do {
                 try await matrixService.setRoomNotificationMode(roomId: roomId, mode: mode)
             } catch {
+                guard generation == notificationGeneration else { return }
                 roomNotificationMode = previousMode
             }
         }
@@ -108,12 +112,15 @@ final class TimelineInspectorViewModel {
 
     func restoreDefaultNotifications() {
         guard let matrixService else { return }
+        notificationGeneration += 1
+        let generation = notificationGeneration
         let previousMode = roomNotificationMode
         roomNotificationMode = nil
         Task {
             do {
                 try await matrixService.restoreDefaultRoomNotificationMode(roomId: roomId)
             } catch {
+                guard generation == notificationGeneration else { return }
                 roomNotificationMode = previousMode
             }
         }
@@ -289,7 +296,7 @@ final class TimelineInspectorViewModel {
     }
 
     /// Reloads room details from the server.
-    private func reload() async {
+    func reload() async {
         guard let matrixService else { return }
         details = await matrixService.roomDetails(roomId: roomId)
     }

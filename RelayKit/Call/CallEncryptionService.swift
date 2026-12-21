@@ -240,9 +240,7 @@ struct CallEncryptionService {
     /// `<userID>:<deviceID>` (the legacy shape) silently misroutes every
     /// frame on v2-only deployments.
     ///
-    /// Inputs are all ASCII (Matrix IDs, device IDs, UUIDs), so Swift's
-    /// `JSONSerialization` produces byte-identical output to Go's
-    /// `json.Marshal` for the same array. Reference:
+    /// Preserve array order and Go JSON string escaping. Reference:
     /// `lk-jwt-service/helper.go::LiveKitIdentityFor`.
     static func liveKitIdentity(
         matrixID: String,
@@ -252,11 +250,17 @@ struct CallEncryptionService {
         let parts: [String] = [matrixID, claimedDeviceID, memberID]
         guard let jsonData = try? JSONSerialization.data(
             withJSONObject: parts,
-            options: []
+            options: [.withoutEscapingSlashes]
         ) else {
             return ""
         }
-        let digest = SHA256.hash(data: jsonData)
+        let goJSON = String(decoding: jsonData, as: UTF8.self)
+            .replacing("<", with: "\\u003c")
+            .replacing(">", with: "\\u003e")
+            .replacing("&", with: "\\u0026")
+            .replacing("\u{2028}", with: "\\u2028")
+            .replacing("\u{2029}", with: "\\u2029")
+        let digest = SHA256.hash(data: Data(goJSON.utf8))
         // SHA-256 outputs 32 bytes; standard base64 = 44 chars with exactly
         // one '=' of padding. Strip it to match Go's `unpaddedBase64`.
         return Data(digest)

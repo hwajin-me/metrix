@@ -156,6 +156,8 @@ final class CallViewModel: CallViewModelProtocol {
     /// subscribed; torn down when captions are turned off, the participant
     /// leaves, or the call ends.
     @ObservationIgnored
+    private var captionStartupTasks: [String: Task<Void, Never>] = [:]
+    private var captionGenerations: [String: UUID] = [:]
     private var captionTranscribers: [String: CaptionTranscriber] = [:]
     /// The track sid each active transcriber is attached to, keyed by
     /// participant identity. Lets attach/detach distinguish "same live track"
@@ -985,11 +987,14 @@ final class CallViewModel: CallViewModelProtocol {
             if captionTrackSids[identity] == trackSid { return }
             await detachCaptionTranscriber(identity: identity)
         }
+        let generation = UUID()
+        captionGenerations[identity] = generation
         let transcriber = CaptionTranscriber(
             participantId: identity,
             onUpdate: { [weak self] text, isFinal in
                 Task { @MainActor [weak self] in
-                    self?.applyCaption(participantId: identity, text: text, isFinal: isFinal)
+                    guard let self, self.captionGenerations[identity] == generation else { return }
+                    self.applyCaption(participantId: identity, text: text, isFinal: isFinal)
                 }
             },
             onLog: { [weak self] severity, summary, detail in
@@ -1004,15 +1009,17 @@ final class CallViewModel: CallViewModelProtocol {
         captionTranscribers[identity] = transcriber
         captionTrackSids[identity] = trackSid
         track.add(audioRenderer: transcriber)
-        Task {
+        captionStartupTasks[identity] = Task { [weak self] in
             do {
                 try await transcriber.start()
+            } catch is CancellationError {
+                // Expected when the track is detached.
             } catch {
-                activityLog?.log(
+                self?.activityLog?.log(
                     category: .call, severity: .warning, source: "CallViewModel",
                     summary: "Caption transcriber start failed",
                     detail: "Identity: \(identity). Error: \(error.localizedDescription)",
-                    roomId: roomID
+                    roomId: self?.roomID
                 )
             }
         }
@@ -1029,6 +1036,9 @@ final class CallViewModel: CallViewModelProtocol {
     private func detachCaptionTranscriber(identity: String, ifTrackSid: Track.Sid? = nil) async {
         if let ifTrackSid, captionTrackSids[identity] != ifTrackSid { return }
         guard let transcriber = captionTranscribers.removeValue(forKey: identity) else { return }
+        let generation = UUID()
+        captionGenerations[identity] = generation
+        captionStartupTasks.removeValue(forKey: identity)?.cancel()
         captionTrackSids.removeValue(forKey: identity)
         for participant in room.remoteParticipants.values where participant.identity?.stringValue == identity {
             for publication in participant.audioTracks {
@@ -1038,6 +1048,7 @@ final class CallViewModel: CallViewModelProtocol {
             }
         }
         await transcriber.stop()
+        guard captionGenerations[identity] == generation else { return }
         captionFadeTasks.removeValue(forKey: identity)?.cancel()
         captionVolatileDebounceTasks.removeValue(forKey: identity)?.cancel()
         captionStates.removeValue(forKey: identity)

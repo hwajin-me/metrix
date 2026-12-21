@@ -530,7 +530,9 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                     // snapshot before we attempt the scroll.
                     try? await Task.sleep(for: .milliseconds(50))
                     if !timelineUseLazyVStack {
-                        tableProxy.scrollToRow(id: savedAnchor.eventId, animated: false)
+                        if let message = viewModel.messages.first(where: { $0.eventID == savedAnchor.eventId }) {
+                            tableProxy.scrollToRow(id: message.id, animated: false)
+                        }
                     }
                     isNearBottom = false
                 } else if timelineUseLazyVStack, isNearBottom {
@@ -776,7 +778,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     private func markAsReadIfNeeded() {
         // The end of what was loaded around an old message is not the end of
         // the conversation, and this marks all of it.
-        guard !readOnly, isNearBottom, viewModel.timelineFocus == .live, PlatformActions.isAppActive,
+        guard !readOnly, threadRootEventId == nil, isNearBottom, viewModel.timelineFocus == .live, PlatformActions.isAppActive,
               matrixService.canSendReadMarkers else { return }
         Task { await matrixService.markAsRead(roomId: roomId, sendPublicReceipt: sendReadReceipts) }
         DeliveredNotifications.remove(forRoom: roomId)
@@ -812,6 +814,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         if timelineUseLazyVStack {
             TimelineLazyVStackView(
                 rows: cachedMessageRows,
+                rowsRevision: rowSnapshot.revision,
                 showUnreadMarker: showUnreadMarker,
                 firstUnreadMessageId: viewModel.firstUnreadMessageId,
                 highlightedMessageId: highlightedMessageId,

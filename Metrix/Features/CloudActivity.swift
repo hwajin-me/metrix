@@ -137,7 +137,7 @@ struct CloudActivityRecord: Codable, Equatable, Sendable {
         var newest: [String: ActivityEntry] = [:]
         for entry in lists.joined() where entry.isPlausible && entry.time >= cutoff {
             let entry = entry.trimmed
-            if let known = newest[entry.roomId], known.time >= entry.time { continue }
+            if let known = newest[entry.roomId], known.time > entry.time { continue }
             newest[entry.roomId] = entry
         }
         return newest.values
@@ -242,8 +242,8 @@ final class CloudActivity {
     /// The account signed out of, which nothing is sent for until it signs in again.
     @ObservationIgnored private var endedUser: String?
     @ObservationIgnored private var seal: (value: CloudActivitySeal, read: Date)?
-    /// What the rooms' times added up to at the last look: a cheap sign of news.
-    @ObservationIgnored private var signature: Double?
+    /// Last shared content, including edits and cleared message text.
+    @ObservationIgnored private var signature: [ActivityEntry]?
     /// Whether iCloud may lack something this device has.
     @ObservationIgnored private var isDirty = true
     @ObservationIgnored private var needsPull = true
@@ -400,7 +400,7 @@ final class CloudActivity {
         // Until this device's own sync runs, what changes is what it loads
         // from its store, not news.
         guard service.syncState == .running else { return }
-        let next = service.rooms.reduce(Double(service.rooms.count)) { $0 + ($1.lastMessageTimestamp?.timeIntervalSince1970 ?? 0) }
+        let next = ActivityEntry.newest(in: service.rooms, limit: Self.mostRooms, longestBody: Self.longestBody)
         if next != signature {
             signature = next
             isDirty = true

@@ -21,6 +21,8 @@ import RelayInterface
 /// waiting, emoji comparison, and verified states.
 @Observable
 final class PreviewSessionVerificationViewModel: SessionVerificationViewModelProtocol {
+    private var generation = UUID()
+
     var state: VerificationState
     var emojis: [VerificationEmoji]
     var hasOtherDevices: Bool
@@ -32,39 +34,53 @@ final class PreviewSessionVerificationViewModel: SessionVerificationViewModelPro
     }
 
     func requestVerification() async {
+        generation = UUID()
+        let currentGeneration = generation
         state = .requesting
         try? await Task.sleep(for: .seconds(1))
+        guard generation == currentGeneration, !Task.isCancelled else { return }
         state = .waitingForOtherDevice
         try? await Task.sleep(for: .seconds(2))
+        guard generation == currentGeneration, !Task.isCancelled else { return }
         emojis = Self.sampleEmojis
         state = .showingEmojis
     }
 
     func approveVerification() async {
+        generation = UUID()
+        let currentGeneration = generation
         state = .waitingForApproval
         try? await Task.sleep(for: .seconds(1))
+        guard generation == currentGeneration, !Task.isCancelled else { return }
         state = .verified
     }
 
     func declineVerification() async {
+        generation = UUID()
         state = .cancelled
     }
 
     func cancelVerification() async {
+        generation = UUID()
         state = .cancelled
     }
 
     func resetToIdle() {
+        generation = UUID()
         state = .idle
     }
 
     func startRecoveryKeyEntry() {
+        generation = UUID()
         state = .enteringRecoveryKey
     }
 
     func submitRecoveryKey(_ key: String) async {
+        generation = UUID()
+        let currentGeneration = generation
         state = .recoveringWithKey
         try? await Task.sleep(for: .seconds(2))
+        guard generation == currentGeneration, !Task.isCancelled else { return }
         state = .verified
     }
 

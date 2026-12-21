@@ -62,14 +62,17 @@ struct ReplyPreviewBubble: View {
         }
         .buttonStyle(.plain)
         .help("Show the original message")
-        .task(id: reply.imageURL) {
+        .task(id: reply) {
+            thumbnailImage = nil
             guard let mxcURL = reply.imageURL else { return }
             let size = UInt64(Self.thumbnailSize * 2)
             if let data = await matrixService.mediaThumbnail(
-                mxcURL: mxcURL, mediaSourceJSON: nil,
+                mxcURL: mxcURL, mediaSourceJSON: reply.mediaSourceJSON,
                 width: size, height: size
             ) {
-                thumbnailImage = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: CGFloat(size))
+                let image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: CGFloat(size))
+                guard !Task.isCancelled else { return }
+                thumbnailImage = image
             }
         }
     }

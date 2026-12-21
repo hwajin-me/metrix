@@ -149,6 +149,8 @@ struct MetrixApp: App {
                 .onChange(of: matrixService.authState, initial: true) { _, state in
                     if case .loggedIn = state {
                         Task { await notifications.requestAuthorization() }
+                    } else {
+                        audioPlayback.stop()
                     }
                     if state == .loggedOut {
                         composeDraftStore.removeAll()

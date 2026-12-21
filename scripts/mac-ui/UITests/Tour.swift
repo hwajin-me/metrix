@@ -15,7 +15,8 @@ import XCTest
 
     private func element(_ text: String) -> XCUIElement {
         app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label == %@ OR value == %@ OR title == %@", text, text, text)).firstMatch
+            .matching(NSPredicate(format: "label == %@ OR value == %@ OR title == %@ OR label BEGINSWITH %@",
+                                  text, text, text, text + ", ")).firstMatch
     }
 
     private func launch() {
@@ -40,9 +41,15 @@ import XCTest
             row.click()
             // This conversation's row selected, then its composer: the last
             // one's composer alone would answer at once.
-            let selected = app.windows.firstMatch.cells.matching(NSPredicate(format: "selected == true"))
+            // A list row, or a pinned tile labelled "Name, Pinned, …".
+            let cell = app.windows.firstMatch.cells.matching(NSPredicate(format: "selected == true"))
                 .containing(NSPredicate(format: "label == %@ OR value == %@", name, name)).firstMatch
-            let picked = selected.waitForExistence(timeout: 8)
+            let tile = app.windows.firstMatch.buttons.matching(NSPredicate(
+                format: "selected == true AND label BEGINSWITH %@", name + ", ")).firstMatch
+            // Either one, polled together: waiting on one first would add its timeout.
+            let deadline = Date().addingTimeInterval(8)
+            var picked = false
+            while !picked, Date() < deadline { picked = cell.exists || tile.exists }
             _ = input.waitForExistence(timeout: 8)
             guard picked else {
                 capture("unselected-\(name)")
@@ -130,7 +137,7 @@ import XCTest
         app.launch()
         defer { app.terminate() }
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 20))
-        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Load '")).firstMatch
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Load ' OR value BEGINSWITH 'Load '")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15))
         var opens: [Int] = []
         for _ in 0..<3 {

@@ -119,6 +119,10 @@ struct DeviceApprovalFlow {
         var posted = false
         var decided = false
         while clock.now < deadline, !Task.isCancelled {
+            guard channel.isOn else {
+                await model.cancelVerification()
+                return .refused
+            }
             switch model.state {
             case .verified:
                 return .approved
@@ -135,6 +139,10 @@ struct DeviceApprovalFlow {
                 if let theirs = channel.sas(of: side.other, deviceId: newDeviceId) {
                     decided = true
                     if theirs == mine {
+                        guard channel.isOn, !Task.isCancelled else {
+                            await model.cancelVerification()
+                            return .refused
+                        }
                         await model.approveVerification()
                     } else {
                         await model.declineVerification()

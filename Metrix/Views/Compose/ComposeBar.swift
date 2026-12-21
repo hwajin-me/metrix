@@ -95,6 +95,7 @@ struct ComposeBar: View {
         .onAppear { voiceOwner.isGone = false }
         .onDisappear {
             voiceOwner.isGone = true
+            recorder.cancel()
             if let unsentVoice, !isSendingVoice { try? FileManager.default.removeItem(at: unsentVoice.url) }
             if !isSendingVoice { unsentVoice = nil }
         }
@@ -240,6 +241,7 @@ struct ComposeBar: View {
             .buttonStyle(.plain)
             .foregroundStyle(.red)
             .help("Discard recording")
+            .disabled(isSendingVoice)
 
             Label("Voice message not sent", systemImage: "exclamationmark.circle")
                 .font(.callout)
@@ -324,6 +326,7 @@ struct ComposeBar: View {
             }
             .buttonStyle(.plain)
             .help("Discard recording")
+            .disabled(isSendingVoice)
 
             // All bars accent-coloured: during capture there is no played and
             // unplayed portion, only what has been heard so far.

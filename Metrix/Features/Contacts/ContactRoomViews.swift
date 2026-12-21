@@ -201,7 +201,8 @@ struct ContactAvatarView: View {
                 AvatarView(name: person?.name ?? room.name, mxcURL: room.avatarURL, size: size, symbol: room.avatarSymbol)
             }
         }
-        .task(id: person?.hasImage == true ? person?.id : nil) {
+        .task(id: "\(person?.id ?? ""):\(person?.hasImage == true):\(ContactsDirectory.shared.revision)") {
+            photo = nil
             guard let person, person.hasImage else { photo = nil; return }
             guard let data = await ContactsDirectory.shared.thumbnail(for: person.id),
                   !Task.isCancelled, let image = PlatformImage(data: data) else { return }

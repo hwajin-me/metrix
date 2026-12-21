@@ -30,7 +30,6 @@ struct InspectorPermissionsTab: View {
     @State private var settings: RoomPowerLevelSettings?
     @State private var isSaving = false
     @State private var saveFailure: String?
-    @State private var hasPopulated = false
 
     var body: some View {
         Group {
@@ -50,7 +49,7 @@ struct InspectorPermissionsTab: View {
         } message: {
             Text(saveFailure ?? "")
         }
-        .onChange(of: viewModel.isLoading) {
+        .onChange(of: viewModel.powerLevelSettings) {
             populateFromDetails()
         }
         .onAppear {
@@ -210,16 +209,15 @@ struct InspectorPermissionsTab: View {
     // MARK: - Populate
 
     private func populateFromDetails() {
-        guard viewModel.powerLevelSettings != nil, !hasPopulated else { return }
+        guard !isSaving else { return }
         settings = viewModel.powerLevelSettings
-        hasPopulated = true
     }
 
     // MARK: - Save
 
     /// Builds a new settings value with one field overridden and saves it.
     private func save(
-        _ current: RoomPowerLevelSettings,
+        _: RoomPowerLevelSettings,
         ban: Int64? = nil,
         kick: Int64? = nil,
         invite: Int64? = nil,
@@ -231,27 +229,32 @@ struct InspectorPermissionsTab: View {
         roomTopic: Int64? = nil,
         roomAvatar: Int64? = nil
     ) {
-        let updated = RoomPowerLevelSettings(
-            ban: ban ?? current.ban,
-            kick: kick ?? current.kick,
-            invite: invite ?? current.invite,
-            redact: redact ?? current.redact,
-            eventsDefault: eventsDefault ?? current.eventsDefault,
-            stateDefault: stateDefault ?? current.stateDefault,
-            usersDefault: usersDefault ?? current.usersDefault,
-            roomName: roomName ?? current.roomName,
-            roomTopic: roomTopic ?? current.roomTopic,
-            roomAvatar: roomAvatar ?? current.roomAvatar
-        )
-        settings = updated
         isSaving = true
         Task {
             defer { isSaving = false }
+            await viewModel.reload()
+            guard let current = viewModel.powerLevelSettings else {
+                saveFailure = "Unable to load current permissions."
+                return
+            }
+            let updated = RoomPowerLevelSettings(
+                ban: ban ?? current.ban,
+                kick: kick ?? current.kick,
+                invite: invite ?? current.invite,
+                redact: redact ?? current.redact,
+                eventsDefault: eventsDefault ?? current.eventsDefault,
+                stateDefault: stateDefault ?? current.stateDefault,
+                usersDefault: usersDefault ?? current.usersDefault,
+                roomName: roomName ?? current.roomName,
+                roomTopic: roomTopic ?? current.roomTopic,
+                roomAvatar: roomAvatar ?? current.roomAvatar
+            )
+            settings = updated
             do {
                 try await viewModel.updatePowerLevelSettings(updated)
+                settings = viewModel.powerLevelSettings
             } catch {
-                // Not applied: the room has what it had.
-                if settings == updated { settings = current }
+                settings = viewModel.powerLevelSettings
                 saveFailure = error.readableDescription
             }
         }

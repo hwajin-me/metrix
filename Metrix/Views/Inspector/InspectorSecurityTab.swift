@@ -26,6 +26,7 @@ struct InspectorSecurityTab: View {
     let viewModel: TimelineInspectorViewModel
 
     @State private var isSaving = false
+    @State private var saveFailure: String?
 
     /// Directory visibility is a server-side setting that requires admin privileges.
     private var canEditVisibility: Bool { viewModel.isCurrentUserAdmin }
@@ -52,6 +53,9 @@ struct InspectorSecurityTab: View {
             }
         }
         .disabled(isSaving)
+        .alert("Couldn’t Save", isPresented: Binding(get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(saveFailure ?? "") }
     }
 
     // MARK: - Encryption
@@ -197,7 +201,12 @@ struct InspectorSecurityTab: View {
         isSaving = true
         Task {
             defer { isSaving = false }
-            try? await action()
+            do {
+                try await action()
+            } catch {
+                await viewModel.reload()
+                saveFailure = error.readableDescription
+            }
         }
     }
 }

@@ -259,6 +259,8 @@ final class RoomListManager {
     func reset() {
         publicationTask?.cancel()
         publicationTask = nil
+        for entry in roomEntries { entry.stop() }
+        for entry in entriesByID.values { entry.stop() }
         entriesByID = [:]
         resets += 1
         stateObservationTask?.cancel()
@@ -702,6 +704,7 @@ private final class RoomEntry: Identifiable {
     /// Counts the fetches of the latest event, so that one overtaken by a
     /// later fetch does not put its older answer back.
     @ObservationIgnored private var latestEventGeneration = 0
+    @ObservationIgnored private var latestEventTask: Task<Void, Never>?
     /// Whether a fetch of the latest event that has not applied its answer
     /// yet was to check it for a notification.
     @ObservationIgnored private var owesNotificationCheck = false
@@ -712,7 +715,20 @@ private final class RoomEntry: Identifiable {
     /// when a later one is removed.
     @ObservationIgnored private var eventKeysAtLastTimestamp: Set<String> = []
 
+    func stop() {
+        roomGeneration &+= 1
+        onInfoUpdated = nil
+        onCallStarted = nil
+        latestEventGeneration &+= 1
+        latestEventTask?.cancel()
+        refreshTask?.cancel()
+        listenerTask?.cancel()
+        roomInfoHandle?.cancel()
+        onNotificationEvent = nil
+    }
+
     deinit {
+        latestEventTask?.cancel()
         roomInfoHandle?.cancel()
         listenerTask?.cancel()
         refreshTask?.cancel()
@@ -763,6 +779,7 @@ private final class RoomEntry: Identifiable {
     /// Updates the underlying room reference in-place without replacing this entry.
     func updateRoom(_ newRoom: Room) {
         assert(id == newRoom.id())
+        latestEventGeneration &+= 1
         room = newRoom
         listenerTask?.cancel()
         roomInfoHandle = nil
@@ -993,10 +1010,10 @@ private final class RoomEntry: Identifiable {
             return
         }
         isRefreshingLatestEvent = true
-        Task { [weak self] in
+        latestEventTask = Task { [weak self] in
             var next: Bool? = checkNotification
             while let check = next {
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 if check {
                     // May be a message to announce, so it does not queue.
                     await self.fetchAndApplyLatestEvent(checkNotification: true)
@@ -1078,10 +1095,7 @@ private final class RoomEntry: Identifiable {
 
         guard let eventInfo else { return }
 
-        // On the first info fetch, just record the baseline.
-        // Two messages may carry the same millisecond: then who sent them
-        // tells them apart. Not what they say: an edit keeps its message's
-        // time and sender, and is not a new message to announce.
+        // Keep edits of the same sender/timestamp from notifying again.
         let eventKey = eventInfo.senderId ?? ""
         let timing = RelayInterface.RoomNotificationTiming.classify(
             timestampMilliseconds: eventInfo.timestamp, sessionStarted: sessionStarted,

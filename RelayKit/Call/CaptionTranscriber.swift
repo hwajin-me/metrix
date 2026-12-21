@@ -90,6 +90,7 @@ final class CaptionTranscriber: NSObject, AudioRenderer, @unchecked Sendable {
         var converterSource: AVAudioFormat?
         var converterTarget: AVAudioFormat?
         var stopped: Bool = false
+        var generation = UUID()
         // Diagnostic counters — used to log a one-shot "first frame
         // delivered" message and to surface drop reasons. Reset on stop.
         var totalRendered: Int = 0
@@ -117,6 +118,8 @@ final class CaptionTranscriber: NSObject, AudioRenderer, @unchecked Sendable {
     /// draining results. Errors propagate so the caller can log + skip
     /// transcribing this track.
     func start() async throws {
+        let generation = state.withLock { $0.generation }
+        try checkStartup(generation)
         // Use the progressive preset — Apple's tuned configuration for
         // streaming live captioning. Layer on `.fastResults` (less LM
         // verification, lower latency) and `.volatileResults` (per-syllable
@@ -130,20 +133,29 @@ final class CaptionTranscriber: NSObject, AudioRenderer, @unchecked Sendable {
         let transcriber = SpeechTranscriber(locale: locale, preset: preset)
 
         try await Self.ensureModelInstalled(for: transcriber, onLog: onLog)
+        try checkStartup(generation)
 
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         let target = await SpeechAnalyzer.bestAvailableAudioFormat(
             compatibleWith: [transcriber]
         )
 
+        try checkStartup(generation)
         let (input, builder) = AsyncStream<AnalyzerInput>.makeStream()
         try await analyzer.start(inputSequence: input)
 
-        self.transcriber = transcriber
-        self.analyzer = analyzer
-        state.withLock {
-            $0.inputBuilder = builder
-            $0.converterTarget = target
+        let installed = state.withLock { s in
+            guard !s.stopped, s.generation == generation, !Task.isCancelled else { return false }
+            self.transcriber = transcriber
+            self.analyzer = analyzer
+            s.inputBuilder = builder
+            s.converterTarget = target
+            return true
+        }
+        guard installed else {
+            builder.finish()
+            try? await analyzer.finalizeAndFinishThroughEndOfInput()
+            throw CancellationError()
         }
 
         // Drain results in a long-lived task. AttributedString is converted to
@@ -151,10 +163,11 @@ final class CaptionTranscriber: NSObject, AudioRenderer, @unchecked Sendable {
         // free of UI imports.
         let pid = participantId
         let cb = onUpdate
-        resultsTask = Task {
+        let task = Task {
             var loggedFirst = false
             do {
                 for try await result in transcriber.results {
+                    guard !Task.isCancelled else { break }
                     let text = String(result.text.characters)
                     if !loggedFirst {
                         loggedFirst = true
@@ -170,29 +183,43 @@ final class CaptionTranscriber: NSObject, AudioRenderer, @unchecked Sendable {
             }
         }
 
+        state.withLock { s in
+            if !s.stopped, s.generation == generation {
+                resultsTask = task
+            } else {
+                task.cancel()
+            }
+        }
         let formatDesc = target.map { "\($0.sampleRate)Hz \($0.channelCount)ch" } ?? "nil"
         onLog(.info, "Caption transcriber started", "Identity: \(pid), locale: \(self.locale.identifier), target: \(formatDesc)")
     }
 
     /// Tears the analyzer down. Safe to call multiple times.
     func stop() async {
-        let builder = state.withLock { s -> AsyncStream<AnalyzerInput>.Continuation? in
-            guard !s.stopped else { return nil }
+        let cleanup = state.withLock { s -> (AsyncStream<AnalyzerInput>.Continuation?, SpeechAnalyzer?, Task<Void, Never>?) in
             s.stopped = true
-            let b = s.inputBuilder
+            s.generation = UUID()
+            let cleanup = (s.inputBuilder, analyzer, resultsTask)
             s.inputBuilder = nil
             s.converter = nil
             s.converterSource = nil
             s.converterTarget = nil
-            return b
+            analyzer = nil
+            transcriber = nil
+            resultsTask = nil
+            return cleanup
         }
-        builder?.finish()
-        try? await analyzer?.finalizeAndFinishThroughEndOfInput()
-        resultsTask?.cancel()
-        resultsTask = nil
-        analyzer = nil
-        transcriber = nil
+        cleanup.0?.finish()
+        cleanup.2?.cancel()
+        try? await cleanup.1?.finalizeAndFinishThroughEndOfInput()
         onLog(.info, "Caption transcriber stopped", "Identity: \(self.participantId)")
+    }
+
+    private func checkStartup(_ generation: UUID) throws {
+        try Task.checkCancellation()
+        guard state.withLock({ !$0.stopped && $0.generation == generation }) else {
+            throw CancellationError()
+        }
     }
 
     // MARK: - AudioRenderer
@@ -296,7 +323,9 @@ final class CaptionTranscriber: NSObject, AudioRenderer, @unchecked Sendable {
     private static func ensureModelInstalled(for transcriber: SpeechTranscriber, onLog: LogEmit) async throws {
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
             onLog(.info, "Downloading captions model", nil)
+            try Task.checkCancellation()
             try await request.downloadAndInstall()
+            try Task.checkCancellation()
         }
     }
 }

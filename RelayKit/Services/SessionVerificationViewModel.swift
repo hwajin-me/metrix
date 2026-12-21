@@ -81,7 +81,23 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
             if acceptingIncomingRequest {
                 await self?.acceptPendingIncomingRequest()
             }
-            await self?.observeFlowState()
+            var lastProcessedState: SessionVerificationFlowState?
+            while !Task.isCancelled {
+                let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                let current = withObservationTracking {
+                    controller.flowState
+                } onChange: {
+                    continuation.yield(())
+                    continuation.finish()
+                }
+                if !current.isEqual(to: lastProcessedState) {
+                    lastProcessedState = current
+                    await self?.handleFlowState(current)
+                } else {
+                    for await _ in stream { break }
+                }
+                guard self != nil else { break }
+            }
         }
     }
 
@@ -172,6 +188,7 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
 
     /// Cancels the verification flow entirely.
     func cancelVerification() async {
+        stopObserving()
         do {
             try await controller.cancelVerification()
             activityLog?.log(
@@ -243,39 +260,9 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
     /// Continuously observes the proxy's ``SessionVerificationFlowState`` and maps
     /// transitions to ``VerificationState`` updates. Certain transitions trigger
     /// follow-up actions (auto-accepting incoming requests, starting SAS for outgoing).
-    private func observeFlowState() async {
-        var lastProcessedState: SessionVerificationFlowState?
-
-        while !Task.isCancelled {
-            let currentState = controller.flowState
-
-            // Process the current state if it differs from the last one we handled.
-            // This catches states that changed during an earlier async handler
-            // (e.g. `.accepted` arriving while `handleIncomingRequest` was awaiting)
-            // without requiring a new observation cycle.
-            if !currentState.isEqual(to: lastProcessedState) {
-                lastProcessedState = currentState
-                await handleFlowState(currentState)
-                // After handling, loop back to re-check — the handler may have
-                // triggered further state changes via async SDK calls.
-                continue
-            }
-
-            // Wait for the next state change.
-            let flowState = await withCheckedContinuation { continuation in
-                withObservationTracking {
-                    _ = controller.flowState
-                } onChange: {
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        continuation.resume(returning: controller.flowState)
-                    }
-                }
-            }
-
-            lastProcessedState = flowState
-            await handleFlowState(flowState)
-        }
+    func stopObserving() {
+        observationTask?.cancel()
+        observationTask = nil
     }
 
     /// Maps a proxy flow state to UI state, performing any required follow-up actions.

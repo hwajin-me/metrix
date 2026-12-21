@@ -507,7 +507,13 @@ extension RoomListView {
             } catch {
                 reported = false
             }
-            if let person { try? await matrixService.ignoreUser(userId: person) }
+            if let person {
+                do {
+                    try await matrixService.ignoreUser(userId: person)
+                } catch {
+                    errorReporter.report(.reportFailed("Couldn’t block user: \(error.readableDescription)"))
+                }
+            }
             var left = true
             do {
                 if room.isInvited {

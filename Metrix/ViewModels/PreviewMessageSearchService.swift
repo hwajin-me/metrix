@@ -21,14 +21,23 @@ import RelayInterface
 /// pagination is a no-op.
 @Observable
 final class PreviewMessageSearchService: MessageSearchServiceProtocol {
+    private var generation = UUID()
+
     var results: [MessageSearchResult] = []
     var isSearching = false
     var hasMore = false
     var totalCount: Int?
 
     func search(term: String, filter: MessageSearchFilter?) async throws {
+        generation = UUID()
+        let currentGeneration = generation
         isSearching = true
-        try? await Task.sleep(for: .milliseconds(300))
+        defer {
+            if generation == currentGeneration { isSearching = false }
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        guard generation == currentGeneration else { return }
+        try Task.checkCancellation()
         results = Self.sampleResults
         totalCount = results.count
         isSearching = false
@@ -37,6 +46,7 @@ final class PreviewMessageSearchService: MessageSearchServiceProtocol {
     func loadMore() async throws {}
 
     func cancel() {
+        generation = UUID()
         isSearching = false
     }
 

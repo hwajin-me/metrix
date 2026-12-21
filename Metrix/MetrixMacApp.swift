@@ -202,7 +202,12 @@ struct MetrixMacApp: App {
                 }
                 .background { DockBadgeObserver(matrixService: matrixService) }
                 .onChange(of: matrixService.authState, initial: true) { _, state in
-                    if case .loggedIn = state { MacBackground.shared.signedIn(true) } else { MacBackground.shared.signedIn(false) }
+                    if case .loggedIn = state {
+                        MacBackground.shared.signedIn(true)
+                    } else {
+                        audioPlayback.stop()
+                        MacBackground.shared.signedIn(false)
+                    }
                 }
                 .onChange(of: matrixService.authState) { _, state in
                     if state == .loggedOut {
@@ -665,21 +670,31 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     /// Sends a reply typed into a banner. One that cannot go out says so, and
     /// becomes the conversation's draft unless something else is written there.
     private func sendReply(_ text: String, to roomId: String) async {
+        guard let matrixService, let owner = matrixService.userId(),
+              case .loggedIn = matrixService.authState else { return }
         do {
-            guard let matrixService else { throw RelayError.notLoggedIn }
             try await matrixService.sendText(roomId: roomId, text: text)
         } catch {
+            guard matrixService.userId() == owner,
+                  case .loggedIn = matrixService.authState else { return }
             var isKept = false
-            if let matrixService, (await matrixService.loadDraft(roomId: roomId) ?? "").isEmpty {
+            let draft = await matrixService.loadDraft(roomId: roomId)
+            guard matrixService.userId() == owner,
+                  case .loggedIn = matrixService.authState else { return }
+            if (draft ?? "").isEmpty {
                 await matrixService.saveDraft(roomId: roomId, text: text)
+                guard matrixService.userId() == owner,
+                      case .loggedIn = matrixService.authState else { return }
                 isKept = await matrixService.loadDraft(roomId: roomId) == text
+                guard matrixService.userId() == owner,
+                      case .loggedIn = matrixService.authState else { return }
             }
             let content = UNMutableNotificationContent()
             content.title = "Reply Not Sent"
             content.body = isKept ? "It is kept as a draft in the conversation." : "Open the conversation to send it again."
             content.sound = .default
             content.threadIdentifier = roomId
-            content.userInfo = ["roomId": roomId]
+            content.userInfo = ["roomId": roomId, "userId": owner]
             content.categoryIdentifier = Self.roomMessageCategoryIdentifier
             try? await UNUserNotificationCenter.current().add(UNNotificationRequest(
                 identifier: "reply-failed-\(roomId)-\(Date.now.timeIntervalSince1970)", content: content, trigger: nil

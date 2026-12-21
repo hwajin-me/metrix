@@ -481,7 +481,8 @@ final class ComposeViewModel {
             let didAccessScope = url.startAccessingSecurityScopedResource()
             defer { if didAccessScope { url.stopAccessingSecurityScopedResource() } }
 
-            if url.path().hasPrefix(tempDir.path()) {
+            if url.path().hasPrefix(tempDir.path()),
+               !attachments.contains(where: { $0.url.standardizedFileURL == url.standardizedFileURL }) {
                 let thumbnail = generateThumbnail(for: url)
                 let staged = StagedAttachment(
                     url: url, filename: url.stagedFileOriginalName, thumbnail: thumbnail
@@ -620,6 +621,10 @@ final class ComposeViewModel {
             }
 
             Task { @MainActor in
+                guard !self.isDiscarded else {
+                    try? FileManager.default.removeItem(at: tempURL)
+                    return
+                }
                 let thumbnail = self.generateThumbnail(for: tempURL)
                 let staged = StagedAttachment(
                     url: tempURL,

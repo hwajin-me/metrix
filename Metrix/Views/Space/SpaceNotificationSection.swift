@@ -25,6 +25,7 @@ struct SpaceNotificationSection: View {
 
     let spaceId: String
     @Binding var notificationMode: RoomNotificationMode?
+    @State private var notificationGeneration = 0
     @Binding var isLoading: Bool
 
     var body: some View {
@@ -53,24 +54,30 @@ struct SpaceNotificationSection: View {
     }
 
     private func setMode(_ mode: RoomNotificationMode) {
+        notificationGeneration += 1
+        let generation = notificationGeneration
         let previousMode = notificationMode
         notificationMode = mode
         Task {
             do {
                 try await matrixService.setRoomNotificationMode(roomId: spaceId, mode: mode)
             } catch {
+                guard generation == notificationGeneration else { return }
                 notificationMode = previousMode
             }
         }
     }
 
     private func restoreDefault() {
+        notificationGeneration += 1
+        let generation = notificationGeneration
         let previousMode = notificationMode
         notificationMode = nil
         Task {
             do {
                 try await matrixService.restoreDefaultRoomNotificationMode(roomId: spaceId)
             } catch {
+                guard generation == notificationGeneration else { return }
                 notificationMode = previousMode
             }
         }

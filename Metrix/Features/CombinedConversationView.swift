@@ -242,7 +242,7 @@ private struct CombinedComposer: View {
             let sent = await send(target.id, text)
             isSending = false
             if !sent {
-                if draft.isEmpty { draft = text }
+                draft = draft.isEmpty ? text : text + "\n" + draft
                 sendFailed = true
             }
         }

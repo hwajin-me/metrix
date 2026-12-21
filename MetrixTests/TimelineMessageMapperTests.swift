@@ -98,12 +98,13 @@ struct TimelineMessageMapperTests {
         #expect(keys.body == nil)
     }
 
-    @Test("Consecutive call events from one sender fold into the first")
+    @Test("Consecutive call memberships fold even with distinct event IDs")
     func callEventsFold() {
         func message(_ id: String, _ sender: String, _ kind: TimelineMessage.Kind) -> TimelineMessage {
-            TimelineMessage(id: id, senderID: sender, body: "", timestamp: .now, isOutgoing: false, kind: kind)
+            TimelineMessage(id: id, eventID: id, senderID: sender, body: "", timestamp: .now, isOutgoing: false, kind: kind)
         }
         let folded = TimelineMessageMapper.deduplicateCallEvents([
+            message("1", "@a:example.org", .callEvent),
             message("1", "@a:example.org", .callEvent),
             message("2", "@a:example.org", .callEvent),
             message("3", "@b:example.org", .callEvent),
@@ -112,4 +113,17 @@ struct TimelineMessageMapperTests {
         ])
         #expect(folded.map(\.id) == ["1", "3", "4", "5"])
     }
+    @Test("Reply media source survives model copying")
+    func replyMediaSource() {
+        let detail = TimelineMessage.ReplyDetail(
+            eventID: "$reply", senderID: "@a:example.org", body: "",
+            imageURL: "mxc://example.org/image", mediaSourceJSON: "encrypted-source"
+        )
+        #expect(detail.mediaSourceJSON == "encrypted-source")
+        var message = TimelineMessage(id: "reply", senderID: "@a:example.org", body: "", timestamp: .now, isOutgoing: false)
+        message.hasUnresolvedReply = true
+        let cached = message
+        #expect(cached.hasUnresolvedReply)
+    }
+
 }

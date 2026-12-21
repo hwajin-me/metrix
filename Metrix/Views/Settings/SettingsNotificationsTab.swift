@@ -204,9 +204,7 @@ struct SettingsNotificationsTab: View {
                 .foregroundStyle(.secondary)
 
                 Button("Open System Settings…") {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings") {
-                        PlatformActions.open(url)
-                    }
+                    PlatformActions.openNotificationSettings()
                 }
             }
             .padding(.vertical, 4)

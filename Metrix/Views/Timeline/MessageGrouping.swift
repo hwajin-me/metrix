@@ -342,9 +342,12 @@ final class TimelineRowCache {
     struct Snapshot {
         let rows: [MessageRow]
         let membershipCount: Int
+        /// Changes whenever the rows are built again, cheaper to watch than the rows.
+        var revision: UInt = 0
     }
 
     private var entry: (Key, Snapshot)?
+    private var builds: UInt = 0
 
     private struct Owned {
         weak var timeline: AnyObject?
@@ -380,8 +383,10 @@ final class TimelineRowCache {
         let snapshot = Snapshot(
             rows: MessageRowBuilder.buildRows(for: visible, hasReachedStart: key.reachedStart, receiptSource: source,
                                               readerFilter: key.readerFilter, timeHeaders: key.timeHeaders),
-            membershipCount: source.lazy.filter { $0.kind == .membership }.count
+            membershipCount: source.lazy.filter { $0.kind == .membership }.count,
+            revision: builds
         )
+        builds &+= 1
         entry = (key, snapshot)
         return snapshot
     }

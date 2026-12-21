@@ -54,7 +54,6 @@ final class SpaceInsights {
             .prefix(Self.roomsSampled))
         let ids = sample.map(\.id)
         guard ids != loadedFor else { return }
-        loadedFor = ids
         isLoading = true
         defer { isLoading = false }
 
@@ -88,6 +87,7 @@ final class SpaceInsights {
         }
         guard !Task.isCancelled else { return }
         media.sort { $0.message.timestamp > $1.message.timestamp }
+        loadedFor = ids
         withAnimation(.snappy) {
             photos = Array(media.filter { [.image, .video, .sticker].contains($0.message.kind) }.prefix(8))
             files = Array(media.filter { $0.message.kind == .file || $0.message.kind == .audio }.prefix(5))
@@ -181,7 +181,7 @@ struct SpacePhotosCard: View {
                     .padding(.horizontal, 4)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 76, maximum: 120), spacing: 6)], spacing: 6) {
                     ForEach(photos) { item in
-                        Button { selectedRoomId = item.roomId } label: { SpacePhotoTile(message: item.message) }
+                        Button { selectedRoomId = item.roomId } label: { SpacePhotoTile(message: item.message, roomId: item.roomId) }
                             .buttonStyle(.plain)
                     }
                 }
@@ -194,11 +194,16 @@ struct SpacePhotosCard: View {
 
 private struct SpacePhotoTile: View {
     let message: TimelineMessage
+    let roomId: String
     @Environment(\.matrixService) private var matrixService
     @AppStorage(MediaPreviewMode.key) private var previewMode = MediaPreviewMode.standard
     @State private var image: NSImage?
 
-    private var isVisible: Bool { previewMode != .nowhere || message.isOutgoing }
+    private var isVisible: Bool {
+        let isPrivate = matrixService.rooms.first { $0.id == roomId }?.isDirect ?? false
+        return RoomBehaviorStore.shared.overrides(for: roomId).showMediaPreviews
+            ?? (matrixService is DemoMatrixService || previewMode.reveals(isPrivate: isPrivate))
+    }
 
     var body: some View {
         RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)

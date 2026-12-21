@@ -36,6 +36,7 @@ struct SpaceDetailView: View {
     var onOpenPanel: ((InspectorTab) -> Void)?
 
     @State private var path: [SpaceBreadcrumb] = []
+    @State private var navigationGeneration = 0
     @State private var viewModel: (any SpaceHierarchyViewModelProtocol)?
     @State private var hasLoaded = false
     @State private var leaveSpaceItem: LeaveSpaceItem?
@@ -132,7 +133,10 @@ struct SpaceDetailView: View {
             await vm?.load()
             hasLoaded = true
         }
+        .onChange(of: path) { navigationGeneration += 1 }
+        .onChange(of: selectedRoomId) { navigationGeneration += 1 }
         .onChange(of: spaceId) {
+            navigationGeneration += 1
             // Reset path when a different top-level space is selected in the rail
             path = []
             filter = .all
@@ -334,14 +338,14 @@ struct SpaceDetailView: View {
                         .padding(.vertical, 24)
                 }
                 ForEach(shown) { row($0, summary: joined[$0.roomId]) }
-                if let viewModel, !viewModel.isAtEnd {
-                    ProgressView()
-                        .controlSize(.small)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .task(id: all.count) { await viewModel.loadMore() }
-                }
             }
+        }
+        if let viewModel, !viewModel.isAtEnd {
+            ProgressView()
+                .controlSize(.small)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .task(id: viewModel.children.count) { await viewModel.loadMore() }
         }
     }
 
@@ -463,10 +467,15 @@ struct SpaceDetailView: View {
     }
 
     private func joinChild(_ child: SpaceChild, viewModel: any SpaceHierarchyViewModelProtocol) {
+        let generation = navigationGeneration
+        let origin = currentSpaceId
+        let selection = selectedRoomId
         Task {
             do {
                 try await viewModel.joinRoom(roomId: child.roomId)
-                try? await Task.sleep(for: .milliseconds(500))
+                try await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled, generation == navigationGeneration,
+                      origin == currentSpaceId, selection == selectedRoomId else { return }
                 if child.roomType == .space {
                     // Browse into the newly joined sub-space
                     path.append(SpaceBreadcrumb(spaceId: child.roomId, name: child.name))

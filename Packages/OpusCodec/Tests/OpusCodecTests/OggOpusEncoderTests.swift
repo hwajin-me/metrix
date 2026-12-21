@@ -130,4 +130,46 @@ struct OggOpusEncoderTests {
         )
         #expect(size > 0)
     }
+    @Test("Granules drain lookahead and trim the final packet")
+    func granulesPreserveExactDuration() throws {
+        for sampleCount in [480, 960, 48_000] {
+            let source = try makeToneFile(frequency: 440, seconds: Double(sampleCount) / 48_000)
+            let destination = FileManager.default.temporaryDirectory
+                .appendingPathComponent("granules-\(UUID().uuidString).ogg")
+            defer {
+                try? FileManager.default.removeItem(at: source)
+                try? FileManager.default.removeItem(at: destination)
+            }
+            try OggOpusEncoder.encode(source: source, to: destination)
+            let bytes = [UInt8](try Data(contentsOf: destination))
+            let header = try #require(Data(bytes).range(of: Data("OpusHead".utf8)))
+            let preSkipOffset = header.lowerBound + 10
+            let preSkip = Int(bytes[preSkipOffset]) | Int(bytes[preSkipOffset + 1]) << 8
+            var offset = 0
+            var audioPackets = 0
+            var lastGranule = 0
+            while offset < bytes.count {
+                let segmentCount = Int(bytes[offset + 26])
+                let segments = bytes[(offset + 27)..<(offset + 27 + segmentCount)]
+                let granule = (0..<8).reduce(UInt64(0)) {
+                    $0 | UInt64(bytes[offset + 6 + $1]) << ($1 * 8)
+                }
+                if offset > header.lowerBound {
+                    audioPackets += segments.filter { $0 < 255 }.count
+                    // OpusTags is the first packet after OpusHead.
+                    if audioPackets > 1 {
+                        let decodedSamples = (audioPackets - 1) * 960
+                        if bytes[offset + 5] & 4 == 0 {
+                            #expect(granule == UInt64(decodedSamples))
+                        }
+                    }
+                }
+                lastGranule = Int(granule)
+                offset += 27 + segmentCount + segments.reduce(0) { $0 + Int($1) }
+            }
+            #expect(lastGranule == preSkip + sampleCount)
+            #expect((audioPackets - 1) * 960 >= preSkip + sampleCount)
+        }
+    }
+
 }

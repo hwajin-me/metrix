@@ -354,6 +354,7 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
                 let replyBody: String
                 var replyFormattedBody: String?
                 var replyImageURL: String?
+                var replyMediaSourceJSON: String?
                 if case .msgLike(let replyMl) = content,
                    case .message(let replyMsg) = replyMl.kind {
                     replyBody = replyMsg.body
@@ -366,6 +367,7 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
                         replyFormattedBody = nc.formatted?.body
                     case .image(let ic):
                         replyImageURL = ic.source.url()
+                        replyMediaSourceJSON = ic.source.toJson()
                     default:
                         break
                     }
@@ -376,7 +378,7 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
                     eventID: replyEventId, senderID: sender,
                     senderDisplayName: replyDisplayName, body: replyBody,
                     formattedBody: replyFormattedBody,
-                    imageURL: replyImageURL
+                    imageURL: replyImageURL, mediaSourceJSON: replyMediaSourceJSON
                 )
             case .pending:
                 replyDetail = .init(eventID: replyEventId, senderID: "", senderDisplayName: nil, body: "")
@@ -472,7 +474,7 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
         let stableId = item.uniqueId().id
         let eventId = Self.extractEventId(event)
 
-        let message = TimelineMessage(
+        var message = TimelineMessage(
             id: stableId,
             eventID: eventId,
             senderID: event.sender,
@@ -498,6 +500,7 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
             poll: content.poll,
             readByUserIds: readers(of: event)
         )
+        message.hasUnresolvedReply = context.hasUnresolvedReply
         return SingleItemResult(message: message, hasUnresolvedReply: context.hasUnresolvedReply)
     }
 
@@ -535,7 +538,7 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
         for index in items.indices {
             if let changedIndices, !changedIndices.contains(index) {
                 if let itemID = itemIDs[index], let cached = existingMessages[itemID] {
-                    slots[index] = SingleItemResult(message: cached, hasUnresolvedReply: false)
+                    slots[index] = SingleItemResult(message: cached, hasUnresolvedReply: cached.hasUnresolvedReply)
                     continue
                 }
                 cacheMisses += 1
@@ -679,12 +682,8 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
 
     // MARK: - Call Event Deduplication
 
-    /// Removes duplicate consecutive call events from the same sender.
-    ///
-    /// When a user ends a call, the MatrixRTC leave event (`{}` content) appears
-    /// in the timeline as a second "started a call" message from the same sender.
-    /// This filters out those duplicates, keeping only the first occurrence in each
-    /// consecutive run.
+    /// Suppresses consecutive call membership events from the same sender.
+    /// Leave events otherwise appear as another call start.
     nonisolated static func deduplicateCallEvents(_ messages: [TimelineMessage]) -> [TimelineMessage] {
         var result: [TimelineMessage] = []
         for message in messages {
