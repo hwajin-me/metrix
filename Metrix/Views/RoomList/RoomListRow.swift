@@ -114,6 +114,7 @@ struct RoomListRow: View {
             .frame(width: gutter, height: typeSize.isAccessibilitySize ? avatar : 20)
 
             ContactAvatarView(room: room, size: avatar)
+                .overlay(alignment: .bottomLeading) { failedSendBadge }
                 .spaceBadge(spaceMark == .badge ? space : nil, corner: spaceCorner, size: avatar)
                 .padding(.trailing, gap)
 
@@ -182,9 +183,21 @@ struct RoomListRow: View {
     }
     #endif
 
+    @ViewBuilder
+    private var failedSendBadge: some View {
+        if matrixService.roomsWithFailedSends.contains(room.id) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.red)
+                .background(.background, in: Circle())
+                .accessibilityLabel("Message not sent")
+        }
+    }
+
     private var compactBody: some View {
         // With no name beside the picture, its corner is the one place for a Space.
         ContactAvatarView(room: room, size: 60)
+            .overlay(alignment: .bottomLeading) { failedSendBadge }
             .spaceBadge(space, corner: spaceCorner, size: 60)
             .overlay(alignment: statusCorner(hasBadge: space != nil)) {
                 if showBadge {
@@ -205,6 +218,7 @@ struct RoomListRow: View {
     private var fullBody: some View {
         HStack(spacing: 10) {
             ContactAvatarView(room: room, size: listSize.avatarSize - 2)
+                .overlay(alignment: .bottomLeading) { failedSendBadge }
                 .spaceBadge(spaceMark == .badge ? space : nil, corner: spaceCorner, size: listSize.avatarSize - 2)
                 .overlay(alignment: statusCorner(hasBadge: spaceMark == .badge && space != nil)) {
                     muteIndicator

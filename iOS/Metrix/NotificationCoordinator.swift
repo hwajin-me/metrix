@@ -367,16 +367,22 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             await matrixService.restoreSession()
         }
         guard let owner = matrixService.userId(), !owner.isEmpty else { return }
+        var queued = false
         do {
             // From a banner that was there before the lock was turned on.
             guard !UserDefaults.standard.bool(forKey: AppLock.key) else { throw RelayError.notLoggedIn }
             guard case .loggedIn = matrixService.authState else { throw RelayError.notLoggedIn }
-            guard matrixService.canSendReadMarkers else { throw RelayError.notLoggedIn }
-            try await matrixService.sendTextNow(roomId: roomId, text: text)
+            switch await matrixService.sendTextNow(roomId: roomId, text: text) {
+            case .sent: return
+            case .queued: queued = true
+            case .failed(let reason): throw RelayError.messageSendFailed(reason)
+            }
+            throw RelayError.messageSendFailed("Queued")
         } catch {
             let content = UNMutableNotificationContent()
-            content.title = "Reply Not Sent"
-            content.body = "Open the conversation to send it again."
+            guard matrixService.userId() == owner, !Task.isCancelled else { return }
+            content.title = queued ? "Reply will send when online" : "Reply Not Sent"
+            content.body = queued ? "Your reply is in the send queue." : "Open the conversation to send it again."
             content.sound = .default
             content.threadIdentifier = roomId
             content.userInfo = ["roomId": roomId, "userId": owner]

@@ -152,6 +152,9 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// The list of joined rooms, sorted by most recent activity.
     var rooms: [RoomSummary] { get }
 
+    /// Rooms containing local messages that failed to send.
+    var roomsWithFailedSends: Set<String> { get }
+
     /// The list of top-level joined spaces, updated reactively via the SDK's ``SpaceService``.
     ///
     /// Space rooms are containers that organize other rooms and sub-spaces. This list
@@ -954,6 +957,8 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
 }
 
 public extension MatrixServiceProtocol {
+    var roomsWithFailedSends: Set<String> { [] }
+
     /// Services that cannot tell whether a receipt arrived count it as sent.
     func markAsReadSuccessfully(roomId: String, sendPublicReceipt: Bool) async -> Bool {
         await markAsRead(roomId: roomId, sendPublicReceipt: sendPublicReceipt)

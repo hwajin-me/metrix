@@ -95,7 +95,8 @@ struct MessageView: View {
         case .location: parts.append("Location. \(message.body)")
         default: parts.append(message.body)
         }
-        if case .notSentYet = message.sendState { parts.append("Waiting to send") }
+        if case .notSentYet = message.sendState { parts.append("Sending") }
+        if case .sendingFailed = message.sendState { parts.append("Not sent") }
         if message.isEdited { parts.append("Edited") }
         if let reply = message.replyDetail, !reply.body.isEmpty {
             parts.append("In reply to \(reply.senderDisplayName ?? reply.senderID)")

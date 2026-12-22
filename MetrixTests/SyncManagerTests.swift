@@ -22,6 +22,15 @@ import Foundation
 /// Pins the sync state machine: what each phase does with each input, and
 /// how long it waits before trying again.
 struct SyncManagerTests {
+    @Test func retryAfterParsing() {
+        #expect(SyncManager.retryAfter(header: "45") == 45)
+        #expect(SyncManager.retryAfter(header: "900") == 600)
+        #expect(SyncManager.retryAfter(header: "-2") == 0)
+        #expect(SyncManager.retryAfter(header: "invalid") == nil)
+        #expect(SyncManager.retryAfter(header: "2", body: Data(#"{"retry_after_ms":5000}"#.utf8)) == 5)
+        #expect(SyncManager.retryAfter(header: "Thu, 01 Jan 1970 00:01:00 GMT", now: Date(timeIntervalSince1970: 0)) == 60)
+    }
+
     @Test func manySpacesWithOverlappingRooms() {
         var graph: [String: Set<String>] = [:]
         for space in 0..<240 {

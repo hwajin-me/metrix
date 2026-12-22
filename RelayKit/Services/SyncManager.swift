@@ -18,6 +18,7 @@ import AppKit
 import UIKit
 #endif
 import Foundation
+import Network
 import RelayInterface
 /// Manages the Matrix sync service lifecycle using a unified state machine.
 ///
@@ -54,6 +55,75 @@ import RelayInterface
 @Observable
 @MainActor
 final class SyncManager {
+    private var retryNotBefore = Date.distantPast
+
+    var reconnectDelay: TimeInterval { max(0, retryNotBefore.timeIntervalSinceNow) }
+
+    func deferReconnect(seconds: TimeInterval) {
+        retryNotBefore = max(retryNotBefore, Date.now.addingTimeInterval(min(600, max(0, seconds))))
+    }
+
+    nonisolated static func retryAfter(header: String?, body: Data? = nil, now: Date = .now) -> TimeInterval? {
+        var delays: [TimeInterval] = []
+        if let header {
+            if let seconds = Double(header), seconds.isFinite { delays.append(seconds) }
+            else {
+                let formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = TimeZone(secondsFromGMT: 0)
+                formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+                if let date = formatter.date(from: header) { delays.append(date.timeIntervalSince(now)) }
+            }
+        }
+        if let body, let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           let milliseconds = json["retry_after_ms"] as? Double, milliseconds.isFinite {
+            delays.append(milliseconds / 1000)
+        }
+        return delays.max().map { min(600, max(0, $0)) }
+    }
+
+    private var rebuildGeneration: UInt = 0
+    @ObservationIgnored private var rebuildTask: Task<Void, Never>?
+    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var pathDebounce: Task<Void, Never>?
+    private var lastInterface: String?
+
+    private func startPathObservation() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            let kind = path.availableInterfaces.filter { path.usesInterfaceType($0.type) }
+                .map { String(describing: $0.type) }.sorted().joined(separator: ",")
+            let online = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                guard let self, self.pathMonitor != nil, online else { return }
+                let previous = self.lastInterface
+                self.lastInterface = kind
+                guard let previous, previous != kind else { return }
+                self.pathDebounce?.cancel()
+                self.pathDebounce = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    guard let self, self.syncState == .running else { return }
+                    self.inputContinuation?.yield(.sdkState(.error))
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "relay.sync.path"))
+    }
+
+    private func launchRebuild(wake: Bool) {
+        guard rebuildTask == nil else { return }
+        rebuildGeneration &+= 1
+        let generation = rebuildGeneration
+        rebuildTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.rebuildGeneration == generation { self.rebuildTask = nil } }
+            if wake { await self.rebuildAfterWake() }
+            else { await self.rebuildAfterOnline() }
+        }
+    }
+
     // MARK: - Nested Types
 
     /// External events that can affect whether the sync service should be
@@ -358,6 +428,7 @@ final class SyncManager {
         // Start the network monitor so we get a callback when
         // connectivity comes back.
         networkMonitor.start()
+        startPathObservation()
         startEventLoop()
         schedulePendingRestoreRetry()
     }
@@ -370,6 +441,13 @@ final class SyncManager {
     /// Stops the sync service, tears down the event loop, and resets all
     /// state. Called during logout to fully tear down the sync layer.
     func stop() async {
+        rebuildTask?.cancel()
+        rebuildTask = nil
+        pathDebounce?.cancel()
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        lastInterface = nil
+        retryNotBefore = .distantPast
         stops += 1
         eventLoopTask?.cancel()
         eventLoopTask = nil
@@ -646,10 +724,10 @@ final class SyncManager {
             syncState = .offline
 
         case .rebuildAfterWake:
-            await rebuildAfterWake()
+            launchRebuild(wake: true)
 
         case .rebuildAfterOnline:
-            await rebuildAfterOnline()
+            launchRebuild(wake: false)
 
         case .suppressDuringRebuild:
             activityLog.log(
@@ -719,6 +797,9 @@ final class SyncManager {
     /// network becomes unavailable or the SDK reports an error/offline
     /// state.
     private func tearDownSyncForOffline() async {
+        rebuildGeneration &+= 1
+        rebuildTask?.cancel()
+        rebuildTask = nil
         let session = stops
         cancelRetry()
         invalidateObserver()
@@ -744,6 +825,9 @@ final class SyncManager {
     /// `.offline`, so the UI doesn't flash a banner during routine
     /// sleep/wake cycles.
     private func tearDownSyncForSleep() async {
+        rebuildGeneration &+= 1
+        rebuildTask?.cancel()
+        rebuildTask = nil
         cancelRetry()
         invalidateObserver()
         let previous = syncService
@@ -792,6 +876,12 @@ final class SyncManager {
     /// a backoff retry.
     private func rebuildSyncService(client: any ClientProxyProtocol) async {
         guard !suspended, !requiresSignIn else { return }
+        if retryNotBefore > .now {
+            transitionPhase(to: .offline)
+            syncState = .offline
+            scheduleReconnect()
+            return
+        }
         let recovering = syncState == .offline
         cancelRetry()
         guard networkMonitor.isConnected else {
@@ -813,7 +903,7 @@ final class SyncManager {
         // SDK .running means the sync loop started. In offline mode that
         // can precede the first response, even with a stopped server.
         if recovering {
-            let reachable = await Self.responds(at: client.homeserver)
+            let reachable = await Self.responds(at: client.homeserver, rateLimited: { [weak self] in self?.deferReconnect(seconds: $0) })
             guard !Task.isCancelled, session == stops else { return }
             if !reachable || !networkMonitor.isConnected {
                 transitionPhase(to: .offline)
@@ -987,7 +1077,7 @@ final class SyncManager {
         let attempt = min(reconnectAttempt, maxBackoffExponent)
         let upperBound = Self.reconnectWindow(attempt: reconnectAttempt, maxExponent: maxBackoffExponent)
         let slots = Int.random(in: Self.retrySlots(attempt: reconnectAttempt, pending: phase == .pendingRestore))
-        let delay = Double(slots) * baseSlotSeconds
+        let delay = max(Double(slots) * baseSlotSeconds, retryNotBefore.timeIntervalSinceNow)
         reconnectAttempt += 1
         activityLog.log(
             category: .sync, severity: .info, source: "SyncManager",
@@ -1024,7 +1114,7 @@ final class SyncManager {
     // Only check the signed-in homeserver, without cookies, credentials
     // or cached responses. A reverse proxy can block the public endpoint;
     // leave authorization and unsupported routes to the SDK.
-    nonisolated static func responds(at homeserver: String) async -> Bool {
+    nonisolated static func responds(at homeserver: String, rateLimited: (@MainActor @Sendable (TimeInterval) -> Void)? = nil) async -> Bool {
         guard let url = URL(string: homeserver), url.host != nil,
               ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
               url.user == nil, url.password == nil else { return false }
@@ -1043,7 +1133,13 @@ final class SyncManager {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return false }
             }
             do {
-                let (_, response) = try await session.bytes(from: url.appending(path: "_matrix/client/versions"))
+                let (data, response) = try await session.data(from: url.appending(path: "_matrix/client/versions"))
+                if let http = response as? HTTPURLResponse, http.statusCode == 429 {
+                    if let delay = retryAfter(header: http.value(forHTTPHeaderField: "Retry-After"), body: data) {
+                        await rateLimited?(delay)
+                    }
+                    return false
+                }
                 if let http = response as? HTTPURLResponse, acceptsResponse(http.statusCode) { return true }
             } catch is CancellationError {
                 return false

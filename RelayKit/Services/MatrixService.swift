@@ -109,7 +109,12 @@ public final class MatrixService: MatrixServiceProtocol {
         didSet {
             if client !== oldValue { observeClientSending() }
             indexRebuildRequested = false
-            if client !== oldValue { typingRequests.removeAll() }
+            if client !== oldValue {
+                typingRequests.removeAll()
+                pendingReadReceipts.removeAll()
+                receiptRetryTask?.cancel()
+                receiptRetryTask = nil
+            }
             // History is fetched for the account signed in, and only then.
             if client !== oldValue {
                 historyTimelines = []
@@ -124,7 +129,10 @@ public final class MatrixService: MatrixServiceProtocol {
     private var authDelegate: SessionAuthDelegate?
     private var authDelegateHandle: TaskHandle?
 
+    public private(set) var roomsWithFailedSends: Set<String> = []
+
     private func observeClientSending() {
+        roomsWithFailedSends.removeAll()
         authDelegateHandle?.cancel()
         authDelegateHandle = nil
         sendUpdatesTask?.cancel()
@@ -149,7 +157,15 @@ public final class MatrixService: MatrixServiceProtocol {
                 case .newLocalEvent(let id): self.pendingQueueItems.insert(roomId + "/" + id)
                 case .sentEvent(let id, _), .cancelledLocalEvent(let id):
                     self.pendingQueueItems.remove(roomId + "/" + id)
+                    if !self.pendingQueueItems.contains(where: { $0.hasPrefix(roomId + "/") }) {
+                        self.roomsWithFailedSends.remove(roomId)
+                    }
                 case .sendError(let id, let error, let recoverable):
+                    self.roomsWithFailedSends.insert(roomId)
+                    if case .genericApiError(let message) = error,
+                       let delay = SyncManager.retryAfter(header: nil, body: message.data(using: .utf8)) {
+                        self.syncManager.deferReconnect(seconds: delay)
+                    }
                     if case .genericApiError(let message) = error, ErrorReporter.rejectedToken(message) {
                         self.tokenRejected()
                     }
@@ -173,7 +189,7 @@ public final class MatrixService: MatrixServiceProtocol {
                 do { try await Task.sleep(for: .seconds(delay * Double.random(in: 0.8...1.0))) }
                 catch { return }
                 guard let self, let owner, self.client === owner else { return }
-                if self.networkMonitor.isConnected, self.syncState == .running, !self.errorReporter.needsSignIn {
+                if self.networkMonitor.isConnected, self.syncState == .running, !self.errorReporter.needsSignIn, self.syncManager.reconnectDelay == 0 {
                     (try? owner.getRoom(roomId: roomId))?.enableSendQueue(enable: true)
                 }
                 delay = min(60, delay * 2)
@@ -1446,6 +1462,11 @@ public final class MatrixService: MatrixServiceProtocol {
             activityLog: _activityLog,
             encryption: client?.encryption()
         )
+        let owner = client
+        vm.onFailedLocalEcho = { [weak self, weak owner] in
+            guard let self, let owner, self.client === owner else { return }
+            self.roomsWithFailedSends.insert(roomId)
+        }
         timelineViewModels[roomId] = vm
         touchTimelineAccessOrder(roomId)
         evictStaleTimelines()
@@ -1892,6 +1913,28 @@ public final class MatrixService: MatrixServiceProtocol {
         }
     }
 
+    @ObservationIgnored private var pendingReadReceipts: [String: Bool] = [:]
+    @ObservationIgnored private var receiptRetryTask: Task<Void, Never>?
+
+    private func rememberReadReceipt(roomId: String, publicReceipt: Bool) {
+        if pendingReadReceipts.count >= 256, pendingReadReceipts[roomId] == nil { return }
+        pendingReadReceipts[roomId] = publicReceipt
+        guard receiptRetryTask == nil, let owner = client else { return }
+        receiptRetryTask = Task { [weak self, weak owner] in
+            defer { self?.receiptRetryTask = nil }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                guard let self, let owner, self.client === owner else { return }
+                if self.pendingReadReceipts.isEmpty { return }
+                guard self.syncState == .running, self.canSendReadMarkers else { continue }
+                for (roomId, publicReceipt) in self.pendingReadReceipts.prefix(16) {
+                    guard !Task.isCancelled, self.client === owner else { return }
+                    _ = await self.markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: publicReceipt)
+                }
+            }
+        }
+    }
+
     public func markAsRead(roomId: String, sendPublicReceipt: Bool) async {
         await markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: sendPublicReceipt)
     }
@@ -1900,7 +1943,9 @@ public final class MatrixService: MatrixServiceProtocol {
     public func markAsReadSuccessfully(roomId: String, sendPublicReceipt: Bool) async -> Bool {
         // Offline the conversation is only shown: no receipt, and the unread
         // count stays as it is, to be cleared once reading can be recorded.
-        guard canSendReadMarkers, let room = room(id: roomId) else { return false }
+        guard let room = room(id: roomId) else { return false }
+        rememberReadReceipt(roomId: roomId, publicReceipt: sendPublicReceipt)
+        guard canSendReadMarkers else { return false }
         let owner = client
 
         // Reading a room ends a mark as unread (MSC2867), as Element and
@@ -1934,6 +1979,9 @@ public final class MatrixService: MatrixServiceProtocol {
         let receiptType: ReceiptType = sendPublicReceipt ? .read : .readPrivate
         do {
             try await room.markAsRead(receiptType: receiptType)
+            if owner === client, pendingReadReceipts[roomId] == sendPublicReceipt {
+                pendingReadReceipts.removeValue(forKey: roomId)
+            }
             return canSendReadMarkers && owner === client && !Task.isCancelled
         } catch {
             // Do not undo a newer receipt or a fresh notification.
@@ -2051,16 +2099,39 @@ public final class MatrixService: MatrixServiceProtocol {
         _ = try await room.timeline().send(msg: content)
     }
 
-    /// Sends a plain text message and returns once the server has it.
-    ///
-    /// For a reply typed into a notification: the app may be running in the
-    /// background only for as long as the reply takes, so the message
-    /// cannot wait in the send queue. Throws if it did not reach the server.
-    public func sendTextNow(roomId: String, text: String) async throws {
-        guard let room = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
-        let content: [String: Any] = ["msgtype": "m.text", "body": text, "m.mentions": [String: Any]()]
-        let json = try JSONSerialization.data(withJSONObject: content)
-        try await room.sendRaw(eventType: "m.room.message", content: String(decoding: json, as: UTF8.self))
+    public enum QuickReplyResult: Equatable, Sendable {
+        case sent, queued, failed(String)
+    }
+
+    /// Queue once; only claim delivery after observing the local echo as sent.
+    public func sendTextNow(roomId: String, text: String) async -> QuickReplyResult {
+        guard let owner = client,
+              let timeline = makeTimelineViewModel(roomId: roomId) as? TimelineViewModel else {
+            return .failed("Conversation unavailable")
+        }
+        await timeline.loadTimeline()
+        guard client === owner, !Task.isCancelled else { return .failed("Session changed") }
+        let prior = Set(timeline.messages.map(\.id))
+        let started = Date.now
+        guard await timeline.send(text: text, reportsErrors: false) else {
+            return .failed("Could not queue reply")
+        }
+        let deadline = ContinuousClock.now + .seconds(15)
+        while client === owner, !Task.isCancelled, ContinuousClock.now < deadline {
+            let echoes = timeline.messages.filter {
+                !prior.contains($0.id) && $0.body == text && $0.senderID == self.userId() &&
+                abs($0.timestamp.timeIntervalSince(started)) <= 30
+            }
+            if echoes.count == 1, let echo = echoes.first {
+                switch ScheduledMessage.deliveryDecision(state: echo.sendState, serverEvent: echo.eventID.hasPrefix("$")) {
+                case .delivered: return .sent
+                case .failed(let reason): return .failed(reason)
+                case .waiting: break
+                }
+            }
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { break }
+        }
+        return client === owner ? .queued : .failed("Session changed")
     }
 
     /// Sends the call's ring notification (MSC4075) in a room of two, under

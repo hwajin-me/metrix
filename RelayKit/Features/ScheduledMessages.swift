@@ -236,7 +236,7 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
             defer { inFlight.remove(item.id) }
             do {
                 guard service.rooms.contains(where: { $0.id == item.roomId && $0.membership == .joined }),
-                      let timeline = service.makeTimelineViewModel(roomId: item.roomId) else {
+                      let timeline = service.makeTimelineViewModel(roomId: item.roomId) as? TimelineViewModel else {
                     try fail(item.id, reason: "This account is no longer joined to the room or cannot access it.", permanent: true)
                     continue
                 }
@@ -260,7 +260,7 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
                     next[index].failureReason = nil
                     next[index].attempts = (next[index].attempts ?? 0) + 1
                     try save(next)
-                    let accepted = await timeline.send(text: item.text, inReplyTo: item.inReplyTo, mentionedUserIds: item.mentionedUserIds ?? [])
+                    let accepted = await timeline.send(text: item.text, inReplyTo: item.inReplyTo, mentionedUserIds: item.mentionedUserIds ?? [], reportsErrors: false)
                     guard service.authState == .loggedIn(userId: account), !blockedAccounts.contains(account) else { continue }
                     if !accepted {
                         let reason: String

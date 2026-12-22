@@ -6,6 +6,11 @@ import Testing
 /// Pins that what could not be sent comes back to the compose bar.
 @MainActor
 struct FailedSendTests {
+    @Test func previewServiceDefaultsToNoFailedRooms() {
+        let service: any MatrixServiceProtocol = PreviewMatrixService()
+        #expect(service.roomsWithFailedSends.isEmpty)
+    }
+
     private func send(_ compose: ComposeViewModel, accepted: Bool) async {
         let timeline = PreviewTimelineViewModel()
         timeline.acceptsSends = accepted

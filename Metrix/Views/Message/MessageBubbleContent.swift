@@ -38,8 +38,45 @@ struct MessageBubbleContent: View {
     @AppStorage(MessageBubbleStyle.key) private var bubbleStyle = MessageBubbleStyle.standard
     @Environment(\.timelineActions) private var actions
 
+    @State private var pendingIsStale = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        content
+        VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
+            content
+            if message.isOutgoing {
+                if case .sendingFailed = message.sendState {
+                    sendFailedLabel
+                } else if case .notSentYet = message.sendState {
+                    if let progress = message.uploadProgress,
+                       [.image, .sticker, .video, .audio, .file].contains(message.kind) {
+                        ProgressView(value: min(max(progress, 0), 1))
+                            .progressViewStyle(.linear)
+                            .frame(maxWidth: 180)
+                            .accessibilityLabel("Uploading")
+                            .transaction { if reduceMotion { $0.animation = nil } }
+                    }
+                    if pendingIsStale {
+                        HStack(spacing: 8) {
+                            Text("Waiting for connection…")
+                                .foregroundStyle(.secondary)
+                            Button("Cancel") { actions.cancelSend(message.id) }
+                                .buttonStyle(.inlineLink)
+                        }
+                        .font(.caption2)
+                    }
+                }
+            }
+        }
+        .task(id: message.id) {
+            pendingIsStale = false
+            guard message.isOutgoing, case .notSentYet = message.sendState else { return }
+            let delay = max(0, 10 - Date().timeIntervalSince(message.timestamp))
+            do {
+                try await Task.sleep(for: .seconds(delay))
+                pendingIsStale = true
+            } catch { }
+        }
     }
 
     // MARK: - Content Dispatch
@@ -130,9 +167,7 @@ struct MessageBubbleContent: View {
             .modifier(BubbleSurface(fill: style.backgroundColor, outgoing: message.isOutgoing,
                                     glass: bubbleStyle == .glass, endsRun: bubbleEndsRun))
 
-            if case .sendingFailed(let reason) = message.sendState {
-                sendFailedLabel(reason)
-            } else if message.isEdited {
+            if message.isEdited {
                 Text("edited")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
@@ -142,28 +177,26 @@ struct MessageBubbleContent: View {
         }
     }
 
-    /// The failure notice under a message that did not reach the server.
-    ///
-    /// It used to state the error and stop there, leaving the message stranded
-    /// with nothing to do about it. The send queue does retry on its own once
-    /// it can, but a user who has just reconnected should not have to guess
-    /// that, and one who has changed their mind needs a way out.
-    private func sendFailedLabel(_ reason: String) -> some View {
-        VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Image(systemName: "exclamationmark.circle")
-                Text(ErrorReporter.rejectedRefresh(reason) ? "Session expired. Sign in again to send." : reason)
-            }
-            .font(.caption2)
-            .foregroundStyle(.red)
-
+    /// Only explicitly recoverable transient failures promise automatic retry.
+    private var sendFailedLabel: some View {
+        let display = SendStateDisplay.failure(
+            kind: message.sendFailureKind, recoverable: message.isSendFailureRecoverable
+        )
+        return VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
+            Label(display.label, systemImage: "exclamationmark.circle")
+                .foregroundStyle(.red)
             HStack(spacing: 8) {
-                Button("Try Again") { actions.retrySend(message.id) }
-                Button("Discard", role: .destructive) { actions.cancelSend(message.id) }
+                if let retry = display.retryTitle {
+                    Button(retry) { actions.retrySend(message.id) }
+                }
+                Button("Delete", role: .destructive) { actions.cancelSend(message.id) }
+                if display.canCopy {
+                    Button("Copy Text") { actions.contextAction(.copy(message.body)) }
+                }
             }
-            .font(.caption2)
             .buttonStyle(.inlineLink)
         }
+        .font(.caption2)
         .padding(.horizontal, BubbleStyle.horizontalPadding)
     }
 
@@ -174,9 +207,6 @@ struct MessageBubbleContent: View {
             ImageMessageView(message: message)
                 .clipShape(BubbleStyle.shape)
 
-            if case .sendingFailed(let reason) = message.sendState {
-                sendFailedLabel(reason)
-            }
         }
     }
 
@@ -187,9 +217,6 @@ struct MessageBubbleContent: View {
             VideoMessageView(message: message)
                 .clipShape(BubbleStyle.shape)
 
-            if case .sendingFailed(let reason) = message.sendState {
-                sendFailedLabel(reason)
-            }
         }
     }
 
@@ -200,9 +227,6 @@ struct MessageBubbleContent: View {
             AudioMessageView(message: message)
                 .clipShape(BubbleStyle.shape)
 
-            if case .sendingFailed(let reason) = message.sendState {
-                sendFailedLabel(reason)
-            }
         }
     }
 
@@ -213,9 +237,6 @@ struct MessageBubbleContent: View {
             FileMessageView(message: message)
                 .clipShape(BubbleStyle.shape)
 
-            if case .sendingFailed(let reason) = message.sendState {
-                sendFailedLabel(reason)
-            }
         }
     }
 
@@ -235,9 +256,6 @@ struct MessageBubbleContent: View {
             Text(message.body)
                 .font(.system(size: message.body.emojiCount <= 3 ? 72 : 48))
 
-            if case .sendingFailed(let reason) = message.sendState {
-                sendFailedLabel(reason)
-            }
         }
     }
 
@@ -260,9 +278,6 @@ struct MessageBubbleContent: View {
             )
             .modifier(BubbleSurface(fill: BubbleStyle.emote.backgroundColor, outgoing: false, glass: bubbleStyle == .glass))
 
-            if case .sendingFailed(let reason) = message.sendState {
-                sendFailedLabel(reason)
-            }
         }
     }
 
@@ -281,9 +296,6 @@ struct MessageBubbleContent: View {
             .foregroundStyle(specialStyle.foregroundStyle)
             .modifier(BubbleSurface(fill: specialStyle.backgroundColor, outgoing: false, glass: bubbleStyle == .glass))
 
-            if case .sendingFailed(let reason) = message.sendState {
-                sendFailedLabel(reason)
-            }
         }
     }
 
@@ -514,3 +526,25 @@ struct MessageBubbleContent: View {
     .frame(width: 450)
 }
 
+
+/// Pure presentation policy shared by all message kinds.
+struct SendStateDisplay: Equatable {
+    let label: String
+    let retryTitle: String?
+    let canCopy: Bool
+
+    static func failure(kind: TimelineMessage.SendFailureKind?, recoverable: Bool?) -> Self {
+        switch kind {
+        case .transient where recoverable == true:
+            Self(label: "Not sent — will retry automatically", retryTitle: "Try Again Now", canCopy: false)
+        case .forbidden:
+            Self(label: "You can't send messages here", retryTitle: nil, canCopy: true)
+        case .tooLarge:
+            Self(label: "Too large to send", retryTitle: nil, canCopy: false)
+        case .auth:
+            Self(label: "Sign in again to send", retryTitle: nil, canCopy: false)
+        default:
+            Self(label: "Not sent", retryTitle: "Try Again", canCopy: false)
+        }
+    }
+}

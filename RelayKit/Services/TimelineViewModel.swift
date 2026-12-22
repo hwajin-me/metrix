@@ -30,7 +30,14 @@ import os
 @Observable
 // swiftlint:disable:next type_body_length
 final class TimelineViewModel: TimelineViewModelProtocol {
-    private(set) var messages: [TimelineMessage] = []
+    @ObservationIgnored var onFailedLocalEcho: (() -> Void)?
+    private(set) var messages: [TimelineMessage] = [] {
+        didSet {
+            if messages.contains(where: { if case .sendingFailed = $0.sendState { return true }; return false }) {
+                onFailedLocalEcho?()
+            }
+        }
+    }
     private(set) var messagesVersion: UInt = 0
     private(set) var lastChangedMessageIDs: Set<String>?
     @ObservationIgnored private var patchState = TimelineMessageMapper.PatchState()
@@ -411,8 +418,13 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
     @discardableResult
     func send(text: String, inReplyTo eventId: String? = nil, mentionedUserIds: [String] = []) async -> Bool {
+        await send(text: text, inReplyTo: eventId, mentionedUserIds: mentionedUserIds, reportsErrors: true)
+    }
+
+    @discardableResult
+    func send(text: String, inReplyTo eventId: String? = nil, mentionedUserIds: [String] = [], reportsErrors: Bool) async -> Bool {
         guard let sdkTimeline = await timelineForSubmission() else {
-            errorReporter.report(.messageSendFailed(Self.notLoadedReason))
+            if reportsErrors { errorReporter.report(.messageSendFailed(Self.notLoadedReason)) }
             return false
         }
         // The spec recommends always including m.mentions on every event, even
@@ -422,7 +434,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         case .notACommand: break
         case .done: return true
         case .failed(let reason):
-            errorReporter.report(.messageSendFailed(reason))
+            if reportsErrors { errorReporter.report(.messageSendFailed(reason)) }
             return false
         }
         let msg = SlashCommand.content(for: text)
@@ -440,7 +452,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 summary: "Failed to send message in \(roomLabel)",
                 detail: error.localizedDescription, roomId: roomId
             )
-            errorReporter.report(.messageSendFailed(error.localizedDescription))
+            if reportsErrors { errorReporter.report(.messageSendFailed(error.localizedDescription)) }
             return false
         }
     }
