@@ -80,7 +80,7 @@ struct MessageView: View {
 
     private var hasInteractiveContent: Bool {
         !readerPreview.isEmpty || message.poll != nil || message.location != nil || message.threadSummary != nil
-            || message.sendState != nil || !message.reactions.isEmpty
+            || message.bridgeStatus != nil || message.sendState != nil || !message.reactions.isEmpty
     }
 
     private var accessibilityDescription: String {
@@ -174,6 +174,8 @@ struct MessageView: View {
                     }
                     #endif
 
+                    bridgeDeliveryLabel
+
                     if let summary = message.threadSummary, !actions.inThread {
                         ThreadSummaryButton(summary: summary, isOutgoing: message.isOutgoing) {
                             actions.openThread(message.eventID)
@@ -188,6 +190,45 @@ struct MessageView: View {
                 }
                 .padding(.leading, !message.isOutgoing && !actions.isOneToOne ? 34 : 0)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var bridgeDeliveryLabel: some View {
+        if message.isOutgoing, let status = message.bridgeStatus {
+            let network = message.bridgeNetwork ?? "bridge"
+            VStack(alignment: .trailing, spacing: 3) {
+                switch status {
+                case .pending:
+                    // A periodic view makes the delay expire even without another sync.
+                    SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { context in
+                        if message.sendState == .sent,
+                           context.date.timeIntervalSince(message.timestamp) > 10 {
+                            Text("Sent to server")
+                                .accessibilityLabel("Sent to server; awaiting bridge delivery")
+                        }
+                    }
+                case .delivered:
+                    Text("Delivered to \(network)")
+                        .accessibilityLabel("Delivered to \(network)")
+                case .failedRetriable(let reason):
+                    Text("Not delivered to \(network): \(reason)")
+                    if message.kind == .text {
+                        Button("Try Again") { actions.retrySend(message.id) }
+                            .accessibilityLabel("Try sending this text again to \(network)")
+                    }
+                case .failedPermanent(let reason):
+                    Text("Not delivered to \(network): \(reason)")
+                    HStack {
+                        Button("Delete") { actions.contextAction(.delete(message)) }
+                            .accessibilityLabel("Delete undelivered message")
+                        Button("Copy") { actions.contextAction(.copy(message.body)) }
+                            .accessibilityLabel("Copy undelivered message")
+                    }
+                }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
         }
     }
 

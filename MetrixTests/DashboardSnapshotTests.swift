@@ -81,3 +81,80 @@ struct DashboardSnapshotTests {
         #expect(refreshes == stopped)
     }
 }
+
+
+@MainActor
+struct RoomListOrderingTests {
+    private struct Generator {
+        var state: UInt64 = 0x4d4554524958
+        mutating func next(_ limit: Int) -> Int {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Int((state >> 32) % UInt64(limit))
+        }
+    }
+
+    @Test func incrementalMatchesFullSortAcrossSeededUpdates() {
+        var random = Generator()
+        let cache = RoomListOrdering.Cache()
+        var rooms = (0..<1500).map {
+            RoomSummary(id: "room-\($0)", name: "Name \($0 % 17)",
+                        lastMessageTimestamp: $0 % 7 == 0 ? nil : Date(timeIntervalSince1970: Double($0 % 23)))
+        }
+        for step in 0..<240 {
+            // Sparse edits exercise insertion; broad edits exercise the fallback.
+            for _ in 0..<(step % 19 == 0 ? 100 : 3) {
+                let room = rooms[random.next(rooms.count)]
+                room.name = "Name \(random.next(17))"
+                room.lastMessageTimestamp = random.next(5) == 0 ? nil
+                    : Date(timeIntervalSince1970: Double(random.next(23)))
+                room.notificationMode = random.next(4) == 0 ? .mute : nil
+            }
+            if step % 13 == 0 { rooms.swapAt(random.next(rooms.count), random.next(rooms.count)) }
+            if step % 29 == 0 {
+                let index = random.next(rooms.count)
+                // A new object with the same ID must replace the previous reference.
+                rooms[index] = RoomSummary(id: rooms[index].id, name: "Replacement")
+            }
+            if step % 31 == 0 { rooms.removeLast() }
+            if step % 37 == 0 { rooms.append(RoomSummary(id: "added-\(step)", name: "Added")) }
+            let order: RoomSortOrder = (step / 40) % 2 == 0 ? .lastMessage : .name
+            let direction: RoomSortDirection = (step / 20) % 2 == 0 ? .descending : .ascending
+            let expected = RoomListOrdering.ordered(rooms, by: order, direction: direction)
+            let actual = cache.ordered(rooms, by: order, direction: direction)
+            #expect(actual.map(ObjectIdentifier.init) == expected.map(ObjectIdentifier.init))
+            #expect(cache.ordered(rooms, by: order, direction: direction).map(\.id) == expected.map(\.id))
+        }
+    }
+
+    @Test func cachedSectionsPreserveFiltersAndTags() {
+        let cache = RoomListOrdering.Cache()
+        let rooms = (0..<80).map {
+            RoomSummary(id: "room-\($0)", name: "Name \($0 % 5)",
+                        lastMessageTimestamp: Date(timeIntervalSince1970: Double($0)))
+        }
+        for (index, room) in rooms.enumerated() {
+            room.isDirect = index % 2 == 0
+            room.isFavourite = index % 7 == 0
+            room.isLowPriority = index % 3 == 0
+            room.isMarkedUnread = index % 4 == 0
+            room.parentSpaceIds = index % 2 == 0 ? ["space"] : []
+        }
+        for type in [RoomTypeFilter.all, .rooms, .directMessages] {
+            for hidden in [false, true] {
+                for unread in [false, true] {
+                    for space in [nil, "space"] as [String?] {
+                        let baseline = RoomListSections(rooms, hidden: ["room-0", "room-3"], showsHidden: hidden,
+                            space: space, unreadOnly: unread, type: type, archived: false,
+                            order: .lastMessage, direction: .descending)
+                        let cached = RoomListSections(rooms, hidden: ["room-0", "room-3"], showsHidden: hidden,
+                            space: space, unreadOnly: unread, type: type, archived: false,
+                            order: .lastMessage, direction: .descending, ordering: cache)
+                        #expect(baseline.invites.map(\.id) == cached.invites.map(\.id))
+                        #expect(baseline.pinned.map(\.id) == cached.pinned.map(\.id))
+                        #expect(baseline.regular.map(\.id) == cached.regular.map(\.id))
+                    }
+                }
+            }
+        }
+    }
+}

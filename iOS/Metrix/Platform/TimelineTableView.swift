@@ -288,7 +288,20 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             return message.id == previous?.unreadID || message.id == nextPresentation.unreadID
                 || message.eventID == previous?.highlightedEvent || message.eventID == nextPresentation.highlightedEvent
         }
-        let anchor = readingAnchor()
+        // Capture the first visible row against the OLD snapshot, even when
+        // the old content fits the viewport (and is therefore "pinned").
+        // A prepend must not turn an edge position into following the edge.
+        let prependAnchor: Anchor? = {
+            guard let path = tableView.indexPathsForVisibleRows?.min(),
+                  let id = dataSource?.itemIdentifier(for: path),
+                  let oldIndex = rows.index(for: id), let newIndex = next.index(for: id),
+                  newIndex > oldIndex,
+                  next.ids[..<newIndex].contains(where: { rows.index(for: $0) == nil }) else { return nil }
+            return Anchor(id: id, distance: tableView.rectForRow(at: path).minY - tableView.contentOffset.y,
+                          preservesOverscroll: true)
+        }()
+        let anchor = prependAnchor ?? readingAnchor()
+        if prependAnchor != nil { followsLatest = false }
         // Heights measured before stay as estimates: a changed row is
         // measured again when shown, from about the right height, so rows
         // above the reading position do not move it by tens of points.
@@ -317,7 +330,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     private func prependWhileScrolling(_ incoming: [MessageRow], typingIndicatorShown: Bool,
                                        presentation nextPresentation: Presentation) -> Bool {
         // Only a moving list: a menu or a held finger keeps its rows still.
-        guard !menuPresented, tableView.isDragging || tableView.isDecelerating,
+        guard !menuPresented, !tableView.isTracking, tableView.isDragging || tableView.isDecelerating,
               nextPresentation == presentation, typingIndicatorShown == self.typingIndicatorShown,
               let dataSource, let firstOld = rows.ids.first, let lastOld = rows.ids.last,
               let paths = tableView.indexPathsForVisibleRows, let top = paths.min(),
@@ -349,11 +362,12 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             // Rows on screen that changed, as the one the older page now
             // joins, take their new heights before the offset is set.
             tableView.layoutIfNeeded()
+            if !tableView.isTracking, let path = dataSource.indexPath(for: anchorID) {
+                let shift = tableView.rectForRow(at: path).minY - before
+                // UIKit may already have moved the offset during the apply.
+                if tableView.contentOffset.y != offset + shift { tableView.contentOffset.y = offset + shift }
+            }
         }
-        guard let path = dataSource.indexPath(for: anchorID) else { return true }
-        let shift = tableView.rectForRow(at: path).minY - before
-        // From the offset before the change: UIKit may already have moved it.
-        if abs(offset + shift - tableView.contentOffset.y) > 0.5 { tableView.contentOffset.y = offset + shift }
         return true
     }
 
@@ -382,6 +396,8 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     private struct Anchor {
         let id: String
         let distance: CGFloat
+        // Keep the captured bounce distance as well as an edge-aligned row.
+        var preservesOverscroll = false
     }
 
     private func readingAnchor() -> Anchor? {
@@ -409,12 +425,13 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         UIView.performWithoutAnimation {
             restoringAnchor = true
             dataSource.apply(snapshot, animatingDifferences: false)
-            restoringAnchor = false
             if anchor != nil {
                 tableView.layoutIfNeeded()
+                restoringAnchor = false
                 restoreReadingPosition()
-            } else if pinned {
-                scrollToBottom(animated: false)
+            } else {
+                restoringAnchor = false
+                if pinned { scrollToBottom(animated: false) }
             }
         }
     }
@@ -441,8 +458,8 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         let target = tableView.rectForRow(at: path).minY - anchor.distance
         let lower = -tableView.contentInset.top
         let upper = max(lower, tableView.contentSize.height - tableView.bounds.height + tableView.contentInset.bottom)
-        let y = min(upper, max(lower, target))
-        if abs(tableView.contentOffset.y - y) > 0.5 { tableView.contentOffset.y = y }
+        let y = anchor.preservesOverscroll ? target : min(upper, max(lower, target))
+        if tableView.contentOffset.y != y { tableView.contentOffset.y = y }
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {

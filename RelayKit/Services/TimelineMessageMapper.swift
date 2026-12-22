@@ -561,6 +561,7 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
     /// This is the preferred entry point for surgical (per-item) mapping.
     nonisolated func mapItem(_ item: TimelineItem) -> SingleItemResult? {
         guard let event = item.asEvent() else { return nil }
+        guard event.eventTypeRaw != BridgeDeliveryStatus.eventType else { return nil }
         guard let content = Self.extractContent(from: event) else { return nil }
 
         let context = extractReactionsAndContext(from: event, body: content.body)

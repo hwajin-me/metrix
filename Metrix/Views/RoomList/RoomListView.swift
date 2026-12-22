@@ -46,6 +46,7 @@ struct RoomListView: View {
     @State private var showLeaveConfirmation = false
     @State private var verificationItem: VerificationItem?
     @State private var pace = ReorderPace()
+    @State private var ordering = RoomListOrdering.Cache()
     /// How many rows of the main section are made; more as the list is scrolled.
     @State private var rowLimit = RoomListSections.windowStep
     @State private var feed = RoomFeed<RoomListQuery, RoomListSnapshot>(isSame: RoomListSnapshot.sameOrder)
@@ -58,7 +59,7 @@ struct RoomListView: View {
         let isLarge = matrixService.rooms.count > RoomFeedPace.largeList
         // A large list keeps its last snapshot until the paced one for a new
         // query arrives, rather than reading every room here or flashing empty.
-        let snapshot = feed.value(for: query) ?? feed.value ?? query.snapshot(of: matrixService)
+        let snapshot = feed.value(for: query) ?? feed.value ?? query.snapshot(of: matrixService, ordering: ordering)
         let sections = snapshot.sections
         let invites = sections.invites
         let pinned = arrangePinned(sections.pinned)
@@ -137,7 +138,7 @@ struct RoomListView: View {
         .task(id: RoomFeedKey(service: ObjectIdentifier(matrixService), query: query, isLarge: isLarge)) {
             let service = matrixService
             feed.interval = isLarge ? RoomFeedPace.interval(rooms: service.rooms.count) : .zero
-            feed.follow(query) { query.snapshot(of: service) }
+            feed.follow(query) { query.snapshot(of: service, ordering: ordering) }
         }
         .onChange(of: appActions.roomStep) { oldValue, newValue in
             let order = RoomListSections.navigationOrder(pinned: pinned, shown: unpinned, folded: folded,
@@ -778,12 +779,12 @@ struct RoomListQuery: Equatable {
     /// The spaces shown together, when ``space`` is their selection.
     var combined: Set<String> = []
 
-    func snapshot(of service: any MatrixServiceProtocol) -> RoomListSnapshot {
+    func snapshot(of service: any MatrixServiceProtocol, ordering: RoomListOrdering.Cache? = nil) -> RoomListSnapshot {
         let isCombined = space == CombinedSpaces.selectionID
         let sections = RoomListSections(service.rooms, hidden: hidden, showsHidden: showsHidden,
                                         space: isCombined ? nil : space, within: isCombined ? combined : nil,
                                         unreadOnly: unreadOnly, type: type, archived: archived,
-                                        order: order, direction: direction)
+                                        order: order, direction: direction, ordering: ordering)
         // Combined, one person's conversations are one row: the others open with it.
         let (unpinned, folded) = isCombined
             ? (CombinedSpaces.group(sections.regular, ownServer: ownServer).shown, [:])
@@ -800,11 +801,16 @@ struct RoomListSnapshot {
 
     /// The same rooms in the same places. Rows show their rooms' own changes.
     static func sameOrder(_ old: RoomListSnapshot, _ new: RoomListSnapshot) -> Bool {
-        func ids(_ rooms: [RoomSummary]) -> [ObjectIdentifier] { rooms.map(ObjectIdentifier.init) }
-        return ids(old.sections.invites) == ids(new.sections.invites)
-            && ids(old.sections.pinned) == ids(new.sections.pinned)
-            && ids(old.unpinned) == ids(new.unpinned)
-            && old.folded.mapValues(ids) == new.folded.mapValues(ids)
+        func same(_ lhs: [RoomSummary], _ rhs: [RoomSummary]) -> Bool {
+            lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { $0 === $1 }
+        }
+        return same(old.sections.invites, new.sections.invites)
+            && same(old.sections.pinned, new.sections.pinned)
+            && same(old.unpinned, new.unpinned)
+            && old.folded.count == new.folded.count
+            && old.folded.allSatisfy { id, rooms in
+                new.folded[id].map { same(rooms, $0) } ?? false
+            }
     }
 }
 
@@ -949,7 +955,8 @@ struct RoomListSections {
     private(set) var regular: [RoomSummary] = []
 
     init(_ rooms: [RoomSummary], hidden: Set<String>, showsHidden: Bool, space: String?, within: Set<String>? = nil, unreadOnly: Bool,
-         type: RoomTypeFilter, archived: Bool, order: RoomSortOrder, direction: RoomSortDirection) {
+         type: RoomTypeFilter, archived: Bool, order: RoomSortOrder, direction: RoomSortDirection,
+         ordering: RoomListOrdering.Cache? = nil) {
         var joined: [RoomSummary] = []
         joined.reserveCapacity(rooms.count)
         for room in rooms {
@@ -971,7 +978,9 @@ struct RoomListSections {
         }
         var low: [RoomSummary] = []
         regular.reserveCapacity(joined.count)
-        for room in RoomListOrdering.ordered(joined, by: order, direction: direction) {
+        let sorted = ordering?.ordered(joined, by: order, direction: direction)
+            ?? RoomListOrdering.ordered(joined, by: order, direction: direction)
+        for room in sorted {
             if room.isFavourite { pinned.append(room) }
             else if room.isLowPriority { low.append(room) }
             else { regular.append(room) }
@@ -1028,6 +1037,83 @@ struct RoomListSections {
 }
 
 enum RoomListOrdering {
+    /// A value key keeps observation and string comparisons out of date sorting.
+    /// SDK position is the final tie breaker, including undated rooms.
+    private struct Key: Equatable {
+        let identity: ObjectIdentifier
+        let position: Int
+        let bucket: Int
+        let timestamp: Date?
+        let name: String?
+
+        init(_ room: RoomSummary, position: Int, order: RoomSortOrder) {
+            identity = ObjectIdentifier(room)
+            self.position = position
+            let value = room.listOrder
+            bucket = value.muted ? 2 : (order == .lastMessage && value.timestamp != nil ? 0 : 1)
+            timestamp = bucket == 0 ? value.timestamp : nil
+            name = bucket == 2 || order == .name ? room.name : nil
+        }
+
+        func precedes(_ other: Key, ascending: Bool) -> Bool {
+            if bucket != other.bucket { return bucket < other.bucket }
+            if let timestamp, let rhs = other.timestamp, timestamp != rhs {
+                return ascending ? timestamp < rhs : timestamp > rhs
+            }
+            if let name, let rhs = other.name {
+                let comparison = name.localizedCaseInsensitiveCompare(rhs)
+                if comparison != .orderedSame {
+                    return comparison == (ascending ? .orderedAscending : .orderedDescending)
+                }
+            }
+            return position < other.position
+        }
+    }
+
+    /// Owned by the view, rather than global: accounts and queries cannot share state.
+    /// Membership/SDK-order changes and broad updates use a full value-key sort.
+    final class Cache {
+        private var keys: [Key] = []
+        private var indices: [Int] = []
+        private var previousOrder: RoomSortOrder?
+        private var previousDirection: RoomSortDirection?
+
+        func ordered(_ rooms: [RoomSummary], by order: RoomSortOrder,
+                     direction: RoomSortDirection) -> [RoomSummary] {
+            let next = rooms.enumerated().map { Key($0.element, position: $0.offset, order: order) }
+            let compatible = previousOrder == order && previousDirection == direction
+                && keys.count == next.count
+                && zip(keys, next).allSatisfy { $0.identity == $1.identity }
+            let changed = compatible ? next.indices.filter { next[$0] != keys[$0] } : []
+            let ascending = direction == .ascending
+            if compatible && changed.count <= max(8, rooms.count / 32) {
+                if !changed.isEmpty {
+                    let moved = Set(changed)
+                    indices.removeAll { moved.contains($0) }
+                    for index in changed {
+                        var lower = 0
+                        var upper = indices.count
+                        while lower < upper {
+                            let middle = (lower + upper) / 2
+                            if next[indices[middle]].precedes(next[index], ascending: ascending) {
+                                lower = middle + 1
+                            } else {
+                                upper = middle
+                            }
+                        }
+                        indices.insert(index, at: lower)
+                    }
+                }
+            } else {
+                indices = next.indices.sorted { next[$0].precedes(next[$1], ascending: ascending) }
+            }
+            keys = next
+            previousOrder = order
+            previousDirection = direction
+            return indices.map { rooms[$0] }
+        }
+    }
+
     static func ordered(_ rooms: [RoomSummary], by order: RoomSortOrder, direction: RoomSortDirection) -> [RoomSummary] {
         guard rooms.count > 1 else { return rooms }
         let ascending = direction == .ascending

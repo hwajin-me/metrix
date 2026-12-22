@@ -68,6 +68,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// The SDK timeline, exposed for use by ``MatrixService/pinnedMessages(roomId:)``.
     private(set) var sdkTimeline: Timeline?
     private var timelineItems: [TimelineItem] = []
+    private var bridgeDelivery = BridgeDeliveryStatus()
     /// Pre-extracted event/transaction IDs for each item in ``timelineItems``,
     /// maintained in parallel during ``applyDiffs``. Used to avoid FFI calls
     /// during incremental cache lookups in the mapper.  `nil` entries
@@ -547,6 +548,11 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// the user knows something changed — the network came back — and would
     /// rather not wait for the queue to notice.
     func retrySend(messageId: String) async {
+        if let message = messages.first(where: { $0.id == messageId || $0.eventID == messageId }),
+           case .failedRetriable = message.bridgeStatus, message.kind == .text {
+            _ = await send(text: message.body)
+            return
+        }
         guard let handle = sendHandle(for: messageId) else {
             activityLog?.log(
                 category: .timeline, severity: .warning, source: "TimelineViewModel",
@@ -981,6 +987,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
         // Clear raw SDK items but keep the mapped messages for instant display.
         timelineItems = []
+        bridgeDelivery = BridgeDeliveryStatus()
         timelineItemIDs = []
         patchState = .init()
         pendingPatches = []
@@ -1097,6 +1104,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         setupGeneration &+= 1
         // Retain the latest fully-read intent until a replacement timeline can send it.
         timelineItems = []
+        bridgeDelivery = BridgeDeliveryStatus()
         timelineItemIDs = []
         patchState = .init()
         pendingPatches = []
@@ -1920,6 +1928,21 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         pendingPatches.removeFirst(patches.count)
         pendingChangedIndices = IndexSet()
         // Back on MainActor — apply the result.
+        for patch in patches {
+            let items: [TimelineItem]
+            switch patch {
+            case .append(let values), .reset(let values): items = values
+            case .insert(_, let item), .set(_, let item): items = [item]
+            case .remove: items = []
+            }
+            for item in items {
+                guard let event = item.asEvent(),
+                      event.eventTypeRaw == BridgeDeliveryStatus.eventType || event.eventTypeRaw == "m.room.message",
+                      let json = event.lazyProvider.debugInfo().originalJson,
+                      let update = BridgeDeliveryStatus.parse(json) else { continue }
+                bridgeDelivery.ingest(update)
+            }
+        }
         applyMappingResult(mapping)
         PerformanceSignposts.timeline.endInterval(
             PerformanceSignposts.TimelineName.rebuildMessages,
@@ -1930,6 +1953,22 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
     /// Applies a mapping result to the view model's published state.
     private func applyMappingResult(_ mapping: TimelineMessageMapper.MappingResult) {
+        var mapping = mapping
+        // .all includes custom MsgLikeKind.other events. The original JSON is
+        // consumed from changed SDK items before hiding the acknowledgement row.
+        let decorated = mapping.messages.map { original in
+            var message = original
+            if message.isOutgoing, let update = bridgeDelivery.latest[message.eventID] {
+                message.bridgeStatus = update.status
+                message.bridgeNetwork = update.network
+            }
+            return message
+        }
+        mapping = TimelineMessageMapper.MappingResult(
+            messages: decorated, unresolvedReplyEventIds: mapping.unresolvedReplyEventIds,
+            cache: Dictionary(uniqueKeysWithValues: decorated.map { ($0.id, $0) }),
+            changed: decorated != messages, changedIDs: nil)
+
         let applyState = PerformanceSignposts.timeline.beginInterval(
             PerformanceSignposts.TimelineName.applyMappingResult,
             "\(mapping.messages.count) messages"

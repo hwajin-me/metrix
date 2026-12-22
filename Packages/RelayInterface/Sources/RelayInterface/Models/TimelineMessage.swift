@@ -19,6 +19,13 @@ import Foundation
 /// ``TimelineMessage`` is the primary model used by the UI to render chat bubbles. It
 /// supports text, emote, media, and special event types, and carries associated metadata
 /// such as reactions, reply context, and highlight state.
+public enum BridgeStatus: Sendable, Equatable {
+    case pending
+    case delivered
+    case failedRetriable(String)
+    case failedPermanent(String)
+}
+
 public struct TimelineMessage: Identifiable, Sendable, Equatable {
     /// Why a send failed, as far as the app can tell.
     public enum SendFailureKind: String, Sendable, Equatable { case transient, forbidden, tooLarge, auth, unknown }
@@ -360,6 +367,9 @@ public struct TimelineMessage: Identifiable, Sendable, Equatable {
 
     /// Members whose read marker rests on this message, other than the
     /// user. A receipt moves forward, so these name who has read this far.
+    public var bridgeStatus: BridgeStatus? = nil
+    public var bridgeNetwork: String? = nil
+
     public var readByUserIds: [String]
 
     /// A shared place. Metrix shows it as text and an Open in Maps button:
