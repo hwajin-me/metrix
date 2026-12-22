@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import RelayKit
 import RelayInterface
 import SwiftUI
 
@@ -28,9 +29,26 @@ struct SettingsBehaviorTab: View {
     @AppStorage("behavior.showMembershipEvents") private var showMembershipEvents = true
     @AppStorage("behavior.showStateEvents") private var showStateEvents = true
 
+    @AppStorage(ComposeSendKey.key) private var sendKey = ComposeSendKey.return
+    @AppStorage(ComposeSettings.returnKeySends) private var returnKeySends = false
+
     var body: some View {
         Form {
             CombinedSpacesSettingsSection()
+
+            Section {
+                #if os(macOS)
+                Picker("Send Message With", selection: $sendKey) {
+                    ForEach(ComposeSendKey.allCases, id: \.self) { key in
+                        Text(key.rawValue).tag(key)
+                    }
+                }
+                #elseif os(iOS)
+                Toggle("Return Key Sends", isOn: $returnKeySends)
+                #endif
+            } header: {
+                Text("Composing")
+            }
 
             Section("Privacy") {
                 Toggle("Send Read Receipts", isOn: $sendReadReceipts)

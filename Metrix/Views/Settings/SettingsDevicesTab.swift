@@ -11,6 +11,7 @@ import SwiftUI
 struct SettingsDevicesTab: View {
     var body: some View {
         Form {
+            SyncStatusSection()
             MyDevicesSection()
             NearbyDevicesSection()
             SettingsSyncSection()

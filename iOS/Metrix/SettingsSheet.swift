@@ -37,6 +37,7 @@ struct SettingsSheet: View {
                         .tint(.accentColor)
                 }
                 Section {
+                    link("Keyboard Shortcuts", "keyboard", .gray) { SettingsShortcutsTab() }
                     link("Notifications", "bell.badge.fill", .red) { SettingsNotificationsTab() }
                     link("Appearance", "paintbrush.fill", .blue) { SettingsAppearanceTab() }
                     link("Behavior", "gearshape.fill", .gray) { SettingsBehaviorTab() }

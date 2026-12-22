@@ -179,7 +179,75 @@ extension NSAttributedString {
     /// and resolves all `InlinePresentationIntent` attributes into AppKit
     /// font traits and decorations, producing an `NSAttributedString` ready
     /// for rendering.
-    private static func resolveMarkdown(_ raw: String) -> NSAttributedString {
+    private static func resolveMarkdown(_ raw: String, depth: Int = 0) -> NSAttributedString {
+        guard depth < 20 else { return NSAttributedString(string: raw) }
+        let math = MathText.matches(in: raw)
+        if !math.isEmpty {
+            let output = NSMutableAttributedString(string: "")
+            let input = raw as NSString
+            var cursor = 0
+            for match in math {
+                output.append(resolveMarkdown(input.substring(with: NSRange(location: cursor, length: match.range.location - cursor)), depth: depth + 1))
+                let display = match.range(at: 1).location != NSNotFound
+                let sourceRange = match.range(at: display ? 1 : 2)
+                if display { output.append(NSAttributedString(string: "\n")) }
+                output.append(MathText.render(input.substring(with: sourceRange), display: display))
+                if display { output.append(NSAttributedString(string: "\n")) }
+                cursor = NSMaxRange(match.range)
+            }
+            output.append(resolveMarkdown(input.substring(from: cursor), depth: depth + 1))
+            return output
+        }
+        // Preserve line structure while applying block Markdown styles locally.
+        if raw.contains("\n") || raw.hasPrefix("#") || raw.hasPrefix("> ") || raw.hasPrefix("- ") || raw.hasPrefix("* ") {
+            let output = NSMutableAttributedString(string: "")
+            var fenced = false
+            for (number, line) in raw.components(separatedBy: "\n").enumerated() {
+                if number > 0 { output.append(NSAttributedString(string: "\n")) }
+                if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { fenced.toggle(); continue }
+                let text = NSMutableAttributedString(string: line)
+                let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+                let indent = line.count - trimmed.count
+                var content = String(trimmed)
+                var heading = 0
+                while heading < 6 && content.hasPrefix("#") { heading += 1; content.removeFirst() }
+                let paragraph = NSMutableParagraphStyle()
+                var prefix = ""
+                if heading > 0 && content.hasPrefix(" ") {
+                    content.removeFirst()
+                } else {
+                    heading = 0; content = String(trimmed)
+                    if content.hasPrefix("> ") { prefix = "│ "; content = String(content.dropFirst(2)); paragraph.headIndent = 12 }
+                    else if content.hasPrefix("- ") || content.hasPrefix("* ") || content.hasPrefix("+ ") {
+                        prefix = "• "; content = String(content.dropFirst(2)); paragraph.headIndent = CGFloat(indent * 6 + 18)
+                    } else if let range = content.range(of: #"^\d+\. "#, options: .regularExpression) {
+                        prefix = String(content[range]); content.removeSubrange(range); paragraph.headIndent = CGFloat(indent * 6 + 24)
+                    }
+                    if content.hasPrefix("[ ] ") { prefix = "☐ "; content = String(content.dropFirst(4)) }
+                    else if content.hasPrefix("[x] ") || content.hasPrefix("[X] ") { prefix = "☑ "; content = String(content.dropFirst(4)) }
+                }
+                if fenced {
+                    text.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: MessageTextScale.baseFontSize, weight: .regular), .backgroundColor: NSColor.gray.withAlphaComponent(0.12)], range: NSRange(location: 0, length: text.length))
+                } else if heading > 0 || !prefix.isEmpty {
+                    text.setAttributedString(NSAttributedString(string: prefix))
+                    text.append(resolveMarkdown(content, depth: depth + 1))
+                    let range = NSRange(location: 0, length: text.length)
+                    paragraph.firstLineHeadIndent = CGFloat(indent * 6)
+                    text.addAttribute(.paragraphStyle, value: paragraph, range: range)
+                    if heading > 0 { text.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: MessageTextScale.baseFontSize * (1.7 - Double(heading) * 0.1)), range: range) }
+                    if prefix == "│ " { text.addAttribute(.foregroundColor, value: PlatformColor.label.withAlphaComponent(0.65), range: range) }
+                } else {
+                    // Single unmarked lines take the inline parser below.
+                    text.setAttributedString(resolveMarkdownLine(line))
+                }
+                output.append(text)
+            }
+            return output
+        }
+        return resolveMarkdownLine(raw)
+    }
+
+    private static func resolveMarkdownLine(_ raw: String) -> NSAttributedString {
         // 1. Parse inline Markdown into an AttributedString.
         var source: AttributedString
         if MatrixMessageLimits.markdownMarkers(in: raw) <= MatrixMessageLimits.maximumMarkdownMarkers,
@@ -294,8 +362,8 @@ private struct MatrixHTMLParser {
 
     /// Tags we actively render. Everything else is stripped (text preserved).
     private static let allowedTags: Set<String> = [
-        "b", "strong", "i", "em", "u", "s", "del", "code", "a", "span",
-        "sub", "sup", "br", "font",
+        "b", "strong", "i", "em", "u", "s", "del", "strike", "code", "a", "span",
+        "sub", "sup", "br", "font", "details", "summary", "input",
         "p", "div", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6",
         "hr", "ul", "ol", "li",
         "table", "thead", "tbody", "tr", "th", "td", "caption"
@@ -309,7 +377,7 @@ private struct MatrixHTMLParser {
     ]
 
     /// Void (self-closing) tags that have no closing counterpart.
-    private static let voidTags: Set<String> = ["br", "hr"]
+    private static let voidTags: Set<String> = ["br", "hr", "input", "img", "area", "base", "col", "embed", "link", "meta", "param", "source", "track", "wbr"]
 
     /// Tags whose content (including text children) should be suppressed entirely.
     private static let opaqueContentTags: Set<String> = [
@@ -356,6 +424,7 @@ private struct MatrixHTMLParser {
         var suppressNextBlockBreak = false
         /// Nesting depth inside tags whose content should be suppressed (e.g. `<script>`).
         var opaqueDepth = 0
+        var mathDepth = 0
         /// Whether the first `<td>`/`<th>` in the current `<tr>` has been emitted.
         var isFirstCellInRow = true
 
@@ -371,7 +440,7 @@ private struct MatrixHTMLParser {
             switch token {
             case .text(let text):
                 // Suppress text inside opaque-content tags like <script>.
-                guard opaqueDepth == 0 else { continue }
+                guard opaqueDepth == 0, mathDepth == 0 else { continue }
 
                 let current = styleStack.last!
                 let processed: String
@@ -404,6 +473,17 @@ private struct MatrixHTMLParser {
                 }
                 guard opaqueDepth == 0 else { continue }
 
+                if mathDepth > 0 {
+                    if !Self.voidTags.contains(tag) { mathDepth += 1 }
+                    continue
+                }
+                if (tag == "span" || tag == "div"), let latex = attributes["data-mx-maths"] {
+                    if tag == "div" { ensureBlockBreak(in: result) }
+                    result.append(MathText.render(latex, display: tag == "div"))
+                    if tag == "div" { ensureBlockBreak(in: result) }
+                    mathDepth = 1
+                    continue
+                }
                 guard Self.allowedTags.contains(tag) else { continue }
 
                 // Pre-element block break.
@@ -419,13 +499,19 @@ private struct MatrixHTMLParser {
                 var style = styleStack.last!
 
                 switch tag {
+                case "input":
+                    if attributes["type"]?.lowercased() == "checkbox" {
+                        result.append(NSAttributedString(string: attributes["checked"] == nil ? "☐ " : "☑ ", attributes: buildAttributes(from: style)))
+                    }
+                case "details", "summary":
+                    ensureNewline(in: result)
                 case "b", "strong":
                     style.bold = true
                 case "i", "em":
                     style.italic = true
                 case "u":
                     style.underline = true
-                case "s", "del":
+                case "s", "del", "strike":
                     style.strikethrough = true
                 case "code":
                     style.isCode = true
@@ -545,6 +631,7 @@ private struct MatrixHTMLParser {
 
                 // MARK: Table elements (tab-delimited fallback rendering)
                 case "table", "thead", "tbody":
+                    style.isCode = true
                     if tag == "table" {
                         isFirstCellInRow = true
                     }
@@ -577,6 +664,10 @@ private struct MatrixHTMLParser {
 
             case .closeTag(let name):
                 let tag = name.lowercased()
+                if mathDepth > 0 {
+                    if !Self.voidTags.contains(tag) { mathDepth -= 1 }
+                    continue
+                }
 
                 // Track leaving opaque-content tags.
                 if Self.opaqueContentTags.contains(tag) {

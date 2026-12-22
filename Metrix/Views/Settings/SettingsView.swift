@@ -116,6 +116,7 @@ struct SettingsView: View {
         case .appearance: SettingsAppearanceTab()
         case .behavior: SettingsBehaviorTab()
         case .devices: SettingsDevicesTab()
+        case .shortcuts: SettingsShortcutsTab()
         case .contacts: SettingsContactsTab()
         case .notifications: SettingsNotificationsTab()
         case .sessions: SettingsSessionsTab()
@@ -161,6 +162,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     case appearance = "Appearance"
     case behavior = "Behavior"
     case devices = "Devices & Sync"
+    case shortcuts = "Keyboard Shortcuts"
     case contacts = "Contacts"
     case notifications = "Notifications"
     case sessions = "Sessions"
@@ -176,6 +178,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         case .account: ["Display Name", "Photo", "User ID", "Homeserver", "Search Index", "Password", "Cache", "Log Out", "Delete Account"]
         case .appearance: ["Dark", "Light", "Liquid Glass", "Profile Pictures", "Avatar", "Space Icon", "List Size", "Message Font", "Text Size", "Bubbles", "Background"]
         case .behavior: ["Combined Spaces", "Read Receipts", "Typing", "Link Previews", "GIF", "Media", "Timeline", "Ignored Users"]
+        case .shortcuts: ["Keyboard", "Commands", "Send", "Return"]
         case .devices: ["My Devices", "iCloud", "Nearby", "Peer", "P2P", "Messages in iCloud", "Approve", "Background"]
         case .contacts: ["Address Book"]
         case .notifications: ["Mentions", "Keywords", "Calls", "Invitations", "Preview", "Reminder", "Banner", "In-App", "Sound", "Test Notification", "Push"]
@@ -192,6 +195,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         case .appearance: "paintbrush"
         case .behavior: "gearshape"
         case .devices: "laptopcomputer.and.iphone"
+        case .shortcuts: "keyboard"
         case .contacts: "person.crop.circle.badge.checkmark"
         case .notifications: "bell.fill"
         case .sessions: "desktopcomputer"

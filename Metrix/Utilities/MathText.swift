@@ -1,0 +1,103 @@
+import Foundation
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+extension NSAttributedString.Key {
+    static let matrixMathSource = NSAttributedString.Key("matrixMathSource")
+    static let matrixMathAccessibility = NSAttributedString.Key("matrixMathAccessibility")
+}
+
+/// Small, local-only LaTeX presentation fallback. Never evaluates TeX commands.
+enum MathText {
+    static let maximumBytes = 4096
+    static let maximumDepth = 16
+    private static let commands: [String: String] = [
+        "alpha":"α", "beta":"β", "gamma":"γ", "delta":"δ", "epsilon":"ε", "zeta":"ζ", "eta":"η", "theta":"θ", "iota":"ι", "kappa":"κ", "lambda":"λ", "mu":"μ", "nu":"ν", "xi":"ξ", "pi":"π", "rho":"ρ", "sigma":"σ", "tau":"τ", "upsilon":"υ", "phi":"φ", "chi":"χ", "psi":"ψ", "omega":"ω",
+        "Gamma":"Γ", "Delta":"Δ", "Theta":"Θ", "Lambda":"Λ", "Xi":"Ξ", "Pi":"Π", "Sigma":"Σ", "Phi":"Φ", "Psi":"Ψ", "Omega":"Ω",
+        "pm":"±", "mp":"∓", "times":"×", "cdot":"⋅", "div":"÷", "leq":"≤", "le":"≤", "geq":"≥", "ge":"≥", "neq":"≠", "approx":"≈", "equiv":"≡", "infty":"∞", "sum":"∑", "prod":"∏", "int":"∫", "partial":"∂", "nabla":"∇", "rightarrow":"→", "leftarrow":"←", "Rightarrow":"⇒", "Leftarrow":"⇐", "leftrightarrow":"↔", "Leftrightarrow":"⇔", "in":"∈", "notin":"∉", "subset":"⊂", "subseteq":"⊆", "cup":"∪", "cap":"∩", "forall":"∀", "exists":"∃", "emptyset":"∅", "ldots":"…", "dots":"…"
+    ]
+
+    static func render(_ source: String, display: Bool = false) -> NSAttributedString {
+        guard source.utf8.prefix(maximumBytes + 1).count <= maximumBytes else {
+            return NSAttributedString(string: String(source.prefix(maximumBytes)) + "…")
+        }
+        var parser = Parser(chars: Array(source))
+        let result = parser.parse(depth: 0)
+        let range = NSRange(location: 0, length: result.length)
+        let paragraph = NSMutableParagraphStyle()
+        if display { paragraph.alignment = .center; paragraph.paragraphSpacing = 8 }
+        result.addAttributes([.matrixMathSource: source, .matrixMathAccessibility: "Math: " + source,
+                              .paragraphStyle: paragraph], range: range)
+        return result
+    }
+
+    private struct Parser {
+        let chars: [Character]
+        var index = 0
+        func font(_ size: CGFloat = 14) -> NSFont { NSFont.systemFont(ofSize: size).adding(.italic) }
+        mutating func group(depth: Int) -> NSMutableAttributedString {
+            if index < chars.count, chars[index] == "{" {
+                index += 1
+                return parse(depth: depth + 1, grouped: true)
+            }
+            guard index < chars.count else { return NSMutableAttributedString(string: "") }
+            let c = chars[index]; index += 1
+            return NSMutableAttributedString(string: String(c))
+        }
+        mutating func parse(depth: Int, grouped: Bool = false) -> NSMutableAttributedString {
+            let out = NSMutableAttributedString(string: "")
+            guard depth <= MathText.maximumDepth else {
+                // Preserve the remaining source; do not descend any further.
+                out.append(NSAttributedString(string: String(chars[index...])))
+                index = chars.count
+                return out
+            }
+            func append(_ text: String) { out.append(NSAttributedString(string: text, attributes: [.font: font()])) }
+            while index < chars.count {
+                let c = chars[index]; index += 1
+                if c == "}", grouped { break }
+                if c == "{" { out.append(parse(depth: depth + 1, grouped: true)); continue }
+                if c == "^" || c == "_" {
+                    let value = group(depth: depth).string
+                    let plain = Array("0123456789+-=()in")
+                    let mapped = Array(c == "^" ? "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁱⁿ" : "₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ᵢₙ")
+                    if value.allSatisfy({ plain.contains($0) }) {
+                        append(String(value.map { mapped[plain.firstIndex(of: $0)!] }))
+                    } else {
+                        out.append(NSAttributedString(string: value, attributes: [.font: font(10), .baselineOffset: c == "^" ? 5.0 : -3.0]))
+                    }
+                    continue
+                }
+                guard c == "\\" else { append(String(c)); continue }
+                let start = index
+                while index < chars.count, chars[index].isASCII, chars[index].isLetter { index += 1 }
+                let command = String(chars[start..<index])
+                if command.isEmpty {
+                    if index < chars.count {
+                        let escaped = chars[index]; index += 1
+                        append([",", ";", " ", ":", "!"].contains(escaped) ? " " : String(escaped))
+                    } else { append("\\") }
+                } else if command == "left" || command == "right" { continue
+                } else if command == "text" { append(group(depth: depth).string)
+                } else if command == "sqrt" { append("√(" + group(depth: depth).string + ")")
+                } else if command == "frac" {
+                    let a = group(depth: depth).string, b = group(depth: depth).string
+                    append(a.count == 1 && b.count == 1 ? a + "⁄" + b : "(" + a + ")/(" + b + ")")
+                } else if command == "mathbb" {
+                    let value = group(depth: depth).string
+                    append(["R":"ℝ", "N":"ℕ", "Z":"ℤ", "Q":"ℚ", "C":"ℂ", "P":"ℙ", "H":"ℍ"][value] ?? value)
+                } else { append(MathText.commands[command] ?? "\\" + command) }
+            }
+            return out
+        }
+    }
+
+    /// Conservative delimiters: reject currency, escaped dollars and multiline inline math.
+    static func matches(in text: String) -> [NSTextCheckingResult] {
+        guard let regex = try? NSRegularExpression(pattern: #"(?<![\\$])\$\$([^$]{1,4096})\$\$(?!\d)|(?<![\\$])\$(?![\s\d$])([^$\n]{0,4095}[^\s$])\$(?![\d$])"#) else { return [] }
+        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+    }
+}

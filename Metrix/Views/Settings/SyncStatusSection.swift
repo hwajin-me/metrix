@@ -22,6 +22,8 @@ import SwiftUI
 struct SyncStatusSection: View {
     @Environment(\.matrixService) private var matrixService
 
+    @State private var refreshing = false
+
     var body: some View {
         Section {
             LabeledContent("Connection") {
@@ -32,6 +34,15 @@ struct SyncStatusSection: View {
                     Image(systemName: connection.symbol).foregroundStyle(connection.tint)
                 }
             }
+            LabeledContent("Last Synced", value: "Unavailable")
+            Button(refreshing ? "Syncing…" : "Sync Now") {
+                refreshing = true
+                Task {
+                    await matrixService.refreshNow()
+                    refreshing = false
+                }
+            }
+            .disabled(refreshing)
             if let server = matrixService.homeserverAddress() {
                 LabeledContent("Server", value: server)
             }
@@ -53,7 +64,7 @@ struct SyncStatusSection: View {
 
     private var connection: (title: LocalizedStringKey, symbol: String, tint: Color) {
         switch matrixService.syncState {
-        case .running: ("Connected", "checkmark.circle.fill", .green)
+        case .running: ("Live", "checkmark.circle.fill", .green)
         case .syncing, .idle: ("Connecting", "arrow.triangle.2.circlepath", .orange)
         case .offline: ("Offline", "wifi.slash", .secondary)
         case .error: ("Server Unreachable", "exclamationmark.triangle.fill", .red)

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #if os(macOS)
+import RelayKit
 import AppKit
 #else
 import UIKit
@@ -32,6 +33,7 @@ import SwiftUI
 /// Height is reported via the `onHeightChange` callback after every text
 /// edit. The parent view should use `.frame(height:)` to size this view.
 struct ComposeTextView: NSViewRepresentable {
+    @AppStorage(ComposeSendKey.key) private var sendKey = ComposeSendKey.return
     @Binding var text: String
     @Binding var mentionQuery: String?
     /// Set by the representable on creation; the owner can call this closure
@@ -94,6 +96,7 @@ struct ComposeTextView: NSViewRepresentable {
         // than a signal.
         textView.focusRingType = .none
         textView.placeholderString = "Message"
+        textView.toolTip = sendKey.help
         textView.delegate = context.coordinator
         textView.keyDelegate = context.coordinator
         textView.onWidthHeightChange = { [weak coordinator = context.coordinator] height in
@@ -152,6 +155,8 @@ struct ComposeTextView: NSViewRepresentable {
 
     func updateNSView(_ scrollView: ComposeScrollView, context: Context) {
         context.coordinator.parent = self
+
+        context.coordinator.textView?.toolTip = sendKey.help
 
         // Always re-establish the mention insertion handler so it
         // points at the current coordinator. The handler can become
@@ -403,23 +408,18 @@ struct ComposeTextView: NSViewRepresentable {
         func composeTextView(_ textView: ComposeInputTextView, shouldHandleKeyDown event: NSEvent) -> Bool {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
-            // Return key handling
-            if event.keyCode == 36 { // Return
-                if flags.contains(.shift) {
-                    // Shift+Return → insert newline
+            if event.keyCode == 36 || event.keyCode == 76 {
+                guard !textView.hasMarkedText() else { return false }
+                let setting = ComposeSendKey(rawValue: UserDefaults.standard.string(forKey: ComposeSendKey.key) ?? "") ?? .return
+                let decision = ComposeKeyDecision.decide(
+                    key: "\r", shift: flags.contains(.shift), option: flags.contains(.option),
+                    command: flags.contains(.command), setting: setting,
+                    hasMarkedText: false, mentionOpen: parent.mentionQuery != nil)
+                if decision == .newline {
                     textView.insertNewlineIgnoringFieldEditor(nil)
-                    return true
+                } else if parent.mentionQuery == nil || parent.onMentionConfirm?() != true {
+                    parent.onSubmit()
                 }
-                if parent.mentionQuery != nil {
-                    // Return with mention popup → confirm selection.
-                    // If there are no suggestions the confirm is a no-op;
-                    // fall through to send instead of swallowing the key.
-                    if parent.onMentionConfirm?() == true {
-                        return true
-                    }
-                }
-                // Plain Return (or no suggestions) → send
-                parent.onSubmit()
                 return true
             }
 

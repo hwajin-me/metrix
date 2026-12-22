@@ -14,6 +14,7 @@
 
 import RelayInterface
 import SwiftUI
+import RelayKit
 import UIKit
 
 // MARK: - ComposeTextView (UIViewRepresentable)
@@ -27,6 +28,7 @@ import UIKit
 /// sends, as in Messages. A hardware keyboard sends on Return and breaks the
 /// line on Shift-Return, as on the Mac.
 struct ComposeTextView: UIViewRepresentable {
+    @AppStorage(ComposeSettings.returnKeySends) private var returnKeySends = false
     @Binding var text: String
     @Binding var mentionQuery: String?
     @Binding var insertMentionHandler: ((_ userId: String, _ displayName: String) -> Void)?
@@ -67,6 +69,7 @@ struct ComposeTextView: UIViewRepresentable {
             errorReporter.report(.fileCopyFailed(filename: "Clipboard", reason: "Could not import the pasted attachment."))
         }
         textView.placeholder = "Message"
+        textView.returnKeyType = returnKeySends ? .send : .default
         textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         context.coordinator.textView = textView
@@ -97,6 +100,11 @@ struct ComposeTextView: UIViewRepresentable {
             coordinator?.textView?.becomeFirstResponder()
         }
 
+        let returnType: UIReturnKeyType = returnKeySends ? .send : .default
+        if textView.returnKeyType != returnType {
+            textView.returnKeyType = returnType
+            textView.reloadInputViews()
+        }
         // Timeline diffs must not rebuild the attributed draft or interrupt
         // marked Korean/Japanese text. A coalesced send still clears the field.
         if coordinator.displayedText != text, textView.markedTextRange == nil || text.isEmpty {
@@ -193,6 +201,11 @@ struct ComposeTextView: UIViewRepresentable {
         /// A pill is deleted whole: an edit that touches part of one removes all of it.
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             if textView.markedTextRange != nil { return true }
+            if text == "\n", UserDefaults.standard.bool(forKey: ComposeSettings.returnKeySends),
+               let input = textView as? ComposeInputTextView, !input.insertingHardwareNewline {
+                composeTextViewDidPressReturn(input)
+                return false
+            }
             let storage = textView.textStorage
             var partialPill: NSRange?
             storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, pillRange, stop in
@@ -213,6 +226,7 @@ struct ComposeTextView: UIViewRepresentable {
         // MARK: Hardware keys
 
         func composeTextViewDidPressReturn(_ textView: ComposeInputTextView) {
+            guard textView.markedTextRange == nil else { return }
             if parent.mentionQuery != nil, parent.onMentionConfirm?() == true { return }
             parent.onSubmit()
         }
@@ -336,6 +350,7 @@ protocol ComposeInputKeyDelegate: AnyObject {
 /// The text view behind the iOS compose field: placeholder, hardware-key
 /// commands, image paste, and a height that grows to six lines.
 final class ComposeInputTextView: UITextView {
+    var insertingHardwareNewline = false
     weak var keyDelegate: ComposeInputKeyDelegate?
     var receivePaste: (([URL]) -> Void)?
     var pasteFailed: () -> Void = {}
@@ -409,8 +424,11 @@ final class ComposeInputTextView: UITextView {
     // MARK: Hardware keys
 
     override var keyCommands: [UIKeyCommand]? {
+        guard markedTextRange == nil else { return super.keyCommands }
         var commands = [
             UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(returnPressed)),
+            UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(returnPressed)),
+            UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(newlinePressed)),
             UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(escapePressed)),
         ]
         if keyDelegate?.isShowingMentions == true {
@@ -420,6 +438,13 @@ final class ComposeInputTextView: UITextView {
         }
         for command in commands { command.wantsPriorityOverSystemBehavior = true }
         return commands
+    }
+
+    @objc private func newlinePressed() {
+        guard markedTextRange == nil else { return }
+        insertingHardwareNewline = true
+        defer { insertingHardwareNewline = false }
+        insertText("\n")
     }
 
     @objc private func returnPressed() {
