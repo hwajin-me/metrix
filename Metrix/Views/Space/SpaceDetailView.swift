@@ -48,6 +48,12 @@ struct SpaceDetailView: View {
     @State private var feed = RoomFeed<SpaceFeedQuery, SpaceDigest>()
     @State private var insights = SpaceInsights(spaceId: "")
 
+    #if os(iOS)
+    private static let margin: CGFloat = 16
+    #else
+    private static let margin: CGFloat = 24
+    #endif
+
     private enum RoomFilter: Hashable { case all, unread, joinable }
 
     /// The space ID currently being displayed (last in path, or root).
@@ -103,7 +109,7 @@ struct SpaceDetailView: View {
                     roomList(children.filter { $0.roomType != .space }, joined: rooms)
                 }
             }
-            .padding(24)
+            .padding(Self.margin)
             .frame(maxWidth: 820, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
@@ -230,43 +236,50 @@ struct SpaceDetailView: View {
 
     @ScaledMetric(relativeTo: .body) private var actionLabelHeight: CGFloat = 20
 
+    /// On a narrow screen the icons go first, then the words, and no word is
+    /// broken in two.
     private func actions(_ viewModel: any SpaceHierarchyViewModelProtocol) -> some View {
-        // One glass, so the buttons blend as they come near.
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                if viewModel.isJoined {
-                    Button("Invite", systemImage: "person.badge.plus") { showInviteSheet = true }
-                    if viewModel.canManageChildren {
-                        Menu("Add", systemImage: "plus") { addActions }
-                            .menuIndicator(.hidden)
-                    }
-                    if path.isEmpty {
-                        if let onOpenPanel {
-                            Button("Settings", systemImage: "gearshape") { onOpenPanel(.general) }
-                        }
-                        Menu {
-                            Button("Leave Space\u{2026}", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                                leaveCurrentSpace()
-                            }
-                        } label: {
-                            // As tall as the text buttons beside it: a menu takes
-                            // the height of its glyph unless its label is as tall.
-                            Image(systemName: "ellipsis")
-                                .frame(minHeight: actionLabelHeight)
-                                .accessibilityLabel("More")
-                        }
-                        .menuIndicator(.hidden)
-                    }
-                } else {
-                    Button("Join", systemImage: "plus", action: joinCurrentSpace)
-                        .buttonStyle(.glassProminent)
-                }
-            }
-            .menuStyle(.button)
-            .buttonStyle(.glass)
-            .buttonBorderShape(.capsule)
-            .controlSize(.large)
+        ViewThatFits(in: .horizontal) {
+            actionRow(viewModel).labelStyle(.titleAndIcon)
+            actionRow(viewModel).labelStyle(.titleOnly)
+            actionRow(viewModel).labelStyle(.iconOnly)
         }
+    }
+
+    private func actionRow(_ viewModel: any SpaceHierarchyViewModelProtocol) -> some View {
+        HStack(spacing: 10) {
+            if viewModel.isJoined {
+                Button("Invite", systemImage: "person.badge.plus") { showInviteSheet = true }
+                if viewModel.canManageChildren {
+                    Menu("Add", systemImage: "plus") { addActions }
+                        .menuIndicator(.hidden)
+                }
+                if path.isEmpty {
+                    if let onOpenPanel {
+                        Button("Settings", systemImage: "gearshape") { onOpenPanel(.general) }
+                    }
+                    Menu {
+                        Button("Leave Space\u{2026}", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                            leaveCurrentSpace()
+                        }
+                    } label: {
+                        // As tall as the text buttons beside it: a menu takes
+                        // the height of its glyph unless its label is as tall.
+                        Image(systemName: "ellipsis")
+                            .frame(minHeight: actionLabelHeight)
+                            .accessibilityLabel("More")
+                    }
+                    .menuIndicator(.hidden)
+                }
+            } else {
+                Button("Join", systemImage: "plus", action: joinCurrentSpace)
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+        .menuStyle(.button)
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.large)
     }
 
     @ViewBuilder
@@ -285,7 +298,7 @@ struct SpaceDetailView: View {
         } actions: {
             if viewModel?.canManageChildren == true {
                 Button("Add Room\u{2026}", systemImage: "plus") { showAddRoomSheet = true }
-                    .buttonStyle(.glass)
+                    .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
             }
         }

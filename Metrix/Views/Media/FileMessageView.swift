@@ -105,9 +105,10 @@ struct FileMessageView: View {
                 downloadButton
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(minWidth: 200, maxWidth: 300)
+        .padding(.horizontal, BubbleStyle.horizontalPadding)
+        // A little more than around a line of text.
+        .padding(.vertical, BubbleStyle.verticalPadding + 3)
+        .frame(minWidth: 130, maxWidth: 300)
         .background(style.backgroundColor)
         .foregroundStyle(style.usesWhiteText ? .white : .primary)
         .contentShape(.rect)

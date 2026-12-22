@@ -29,6 +29,8 @@ import UIKit
 /// line on Shift-Return, as on the Mac.
 struct ComposeTextView: UIViewRepresentable {
     @AppStorage(ComposeSettings.returnKeySends) private var returnKeySends = false
+    @AppStorage(MessageTextScale.userDefaultsKey) private var liveTextScale = 1.0
+    @AppStorage(MessageFontStyle.key) private var liveMessageFont = ""
     @Binding var text: String
     @Binding var mentionQuery: String?
     @Binding var insertMentionHandler: ((_ userId: String, _ displayName: String) -> Void)?
@@ -90,6 +92,7 @@ struct ComposeTextView: UIViewRepresentable {
     func updateUIView(_ textView: ComposeInputTextView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
+        coordinator.follow(textStyle: "\(liveTextScale) \(liveMessageFont)")
         textView.receivePaste = receivePaste
         self.insertMentionHandler = { [weak coordinator] userId, displayName in
             coordinator?.insertMention(userId: userId, displayName: displayName)
@@ -125,6 +128,22 @@ struct ComposeTextView: UIViewRepresentable {
         weak var textView: ComposeInputTextView?
         var displayedText = ""
         private var lastReportedHeight: CGFloat = 0
+        /// The font and size the text is set in, by name: the text's own font
+        /// is the one its script fell back to.
+        private var textStyle: String?
+
+        /// Sets the text again once the font or its size was changed in
+        /// Settings. Not while a syllable is being put together.
+        func follow(textStyle new: String) {
+            guard new != textStyle, let textView, textView.markedTextRange == nil else { return }
+            defer { textStyle = new }
+            guard textStyle != nil else { return }
+            let font = Self.composeFontForText(textView.text)
+            textView.typingAttributes = [.font: font, .foregroundColor: UIColor.label]
+            if textView.text.isEmpty { textView.font = font } else { applyFont(font, to: textView.textStorage) }
+            textView.updatePlaceholder()
+            reportHeight()
+        }
 
         init(parent: ComposeTextView) {
             self.parent = parent
@@ -237,6 +256,7 @@ struct ComposeTextView: UIViewRepresentable {
         }
 
         func composeTextViewDidPressEscape(_ textView: ComposeInputTextView) {
+            if SendMenuPresenter.hideCurrent() { return }
             if parent.mentionQuery != nil {
                 parent.mentionQuery = nil
             } else {

@@ -25,11 +25,17 @@ struct RoomListColumn: View {
     @Binding var selectedRoomId: String?
     @Binding var selectedSpaceId: String?
     @Binding var searchJump: SearchJump?
+    @Binding var isSearching: Bool
 
     @State private var searchModel = SearchViewModel()
-    @State private var isSearching = false
     @State private var messageSearchService: (any MessageSearchServiceProtocol)?
     @State private var messageSearchTask: Task<Void, Never>?
+
+    /// Once it led somewhere, or was sent off: not every letter typed.
+    private func rememberSearch() {
+        guard appActions.demo == nil else { return }
+        RecentSearches.shared.add(searchModel.searchText)
+    }
 
     var body: some View {
         ZStack {
@@ -42,12 +48,15 @@ struct RoomListColumn: View {
                     onRetry: { triggerMessageSearch(immediate: true) },
                     onLoadMoreMessages: loadMoreMessageResults,
                     onMessageSelected: { roomId, eventId in
+                        rememberSearch()
                         searchJump = SearchJump(roomID: roomId, eventID: eventId)
                         selectedRoomId = roomId
                         isSearching = false
                         searchModel.dismiss()
                     }
                 )
+            } else if isSearching, searchModel.searchText.isEmpty, !RecentSearches.shared.terms.isEmpty {
+                RecentSearchesList { searchModel.searchText = $0 }
             } else {
                 RoomListView(selectedRoomId: $selectedRoomId, selectedSpaceId: $selectedSpaceId)
             }
@@ -55,7 +64,10 @@ struct RoomListColumn: View {
         .listStyle(.plain)
         .demoBanner(appActions.demo != nil)
         .searchable(text: $searchModel.searchText, isPresented: $isSearching, prompt: "Search")
-        .onSubmit(of: .search) { triggerMessageSearch(immediate: true) }
+        .onSubmit(of: .search) { rememberSearch(); triggerMessageSearch(immediate: true) }
+        .onChange(of: selectedRoomId) { _, chosen in
+            if chosen != nil { rememberSearch() }
+        }
         .onChange(of: searchModel.messageQuery) {
             if searchModel.messageQuery != nil {
                 triggerMessageSearch()

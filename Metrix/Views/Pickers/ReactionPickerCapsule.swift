@@ -49,7 +49,7 @@ struct ReactionPickerCapsule: View {
                 Image(systemName: "face.smiling")
                     .font(.title3)
                     .foregroundStyle(.secondary)
-                    .frame(width: 32, height: 32)
+                    .frame(width: reactionTarget, height: reactionTarget)
                     .contentShape(.circle)
             }
             .buttonStyle(.plain)
@@ -121,6 +121,13 @@ private struct EmojiCaptureField: NSViewRepresentable {
 }
 #endif
 
+/// The room each emoji takes: a finger's on iOS, a pointer's on the Mac.
+#if os(iOS)
+private let reactionTarget: CGFloat = 44
+#else
+private let reactionTarget: CGFloat = 32
+#endif
+
 private struct EmojiCell: View {
     let emoji: String
     let action: () -> Void
@@ -130,7 +137,7 @@ private struct EmojiCell: View {
         Button(action: action) {
             Text(emoji)
                 .font(.title2)
-                .frame(width: 32, height: 32)
+                .frame(width: reactionTarget, height: reactionTarget)
                 .background(
                     Circle()
                         .fill(isHovering ? Color.primary.opacity(0.1) : Color.clear)

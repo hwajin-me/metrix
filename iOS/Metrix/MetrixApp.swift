@@ -201,6 +201,7 @@ struct MetrixApp: App {
                         composeDraftStore.removeAll()
                         RoomBehaviorStore.shared.removeAll()
                         AlertStore.shared.forgetAccount()
+                        RecentSearches.shared.removeAll()
                         notifications.clearForSignOut()
                     }
                 }

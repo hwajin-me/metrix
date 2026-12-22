@@ -297,7 +297,7 @@ struct SearchResultsList: View {
             header("Messages", count: messages.count, showsAll: $showAllMessages)
         } footer: {
             if searchModel.failure == nil && EastAsianSearch.usesInitials(searchModel.searchText) {
-                Text("초성으로는 최근 열어 본 대화에 불러온 메시지를 검색합니다.")
+                Text("Initial consonants search the messages loaded in conversations you opened recently.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

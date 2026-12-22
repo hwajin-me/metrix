@@ -744,7 +744,7 @@ struct CallView: View {
                     .padding(.horizontal, 32)
             }
             Button("Dismiss") { onDismiss() }
-                .buttonStyle(.glass)
+                .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
                 .padding(.top, 4)
@@ -793,7 +793,7 @@ struct CallView: View {
 
                 HStack(spacing: 16) {
                     Button("Cancel") { onDismiss() }
-                        .buttonStyle(.glass)
+                        .buttonStyle(.bordered)
 
                     Button("Join") {
                         guard !serverURL.isEmpty, !accessToken.isEmpty else { return }
@@ -803,7 +803,7 @@ struct CallView: View {
                             isJoining = false
                         }
                     }
-                    .buttonStyle(.glassProminent)
+                    .buttonStyle(.borderedProminent)
                     .disabled(serverURL.isEmpty || accessToken.isEmpty || isJoining)
                 }
             }

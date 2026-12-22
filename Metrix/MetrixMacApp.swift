@@ -240,6 +240,7 @@ struct MetrixMacApp: App {
                         // IDs are the previous account's too.
                         RoomBehaviorStore.shared.removeAll()
                         AlertStore.shared.forgetAccount()
+                        RecentSearches.shared.removeAll()
                     }
                 }
                 .onChange(of: notificationPreview, initial: true) {

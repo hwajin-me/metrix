@@ -47,16 +47,14 @@ struct SpaceInvitePreview: View {
             }
             .frame(maxWidth: 440)
 
-            GlassEffectContainer(spacing: 12) {
-                HStack(spacing: 12) {
-                    Button("Decline", role: .destructive, action: onDecline)
-                        .buttonStyle(.glass)
-                    Button("Accept", action: onAccept)
-                        .buttonStyle(.glassProminent)
-                }
-                .buttonBorderShape(.capsule)
-                .controlSize(.extraLarge)
+            HStack(spacing: 12) {
+                Button("Decline", role: .destructive, action: onDecline)
+                    .buttonStyle(.bordered)
+                Button("Accept", action: onAccept)
+                    .buttonStyle(.borderedProminent)
             }
+            .buttonBorderShape(.capsule)
+            .controlSize(.extraLarge)
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

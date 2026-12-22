@@ -1,19 +1,16 @@
 // ProfilePictureSection.swift
 //
-// How pictures look in lists: for whoever has none, and with their Space.
+// How pictures look for whoever has none.
 
-import RelayInterface
 import SwiftUI
 
 struct ProfilePictureSection: View {
     @AppStorage(AvatarStyle.key) private var style = AvatarStyle.standard
     @AppStorage(AvatarContent.key) private var content = AvatarContent.standard
-    @AppStorage(SpaceMark.key) private var mark = SpaceMark.standard
-    @AppStorage(SpaceMarkCorner.key) private var corner = SpaceMarkCorner.standard
 
     var body: some View {
         Section {
-            HStack(spacing: 0) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120))], spacing: 12) {
                 ForEach(AvatarStyle.allCases) { option in
                     Button { style = option } label: { swatch(option) }
                         .buttonStyle(.plain)
@@ -22,6 +19,7 @@ struct ProfilePictureSection: View {
                 }
             }
             .padding(.vertical, 4)
+            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
             Picker("Show", selection: $content) {
                 ForEach(AvatarContent.allCases) { Text($0.title).tag($0) }
             }
@@ -29,23 +27,6 @@ struct ProfilePictureSection: View {
             Text("Default Profile Picture")
         } footer: {
             Text("For people, rooms and Spaces without a picture of their own.")
-        }
-
-        Section {
-            RoomListRow(room: Self.room, space: mark == .off ? nil : Self.space)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            SpaceMarkPicker()
-            SpaceBadgePicker()
-            if mark == .badge {
-                Picker("Corner", selection: $corner) {
-                    ForEach(SpaceMarkCorner.allCases) { Text($0.title).tag($0) }
-                }
-            }
-        } header: {
-            Text("Spaces in the Conversation List")
-        } footer: {
-            Text("Shown while the list has the conversations of every Space.")
         }
     }
 
@@ -79,10 +60,4 @@ struct ProfilePictureSection: View {
         .frame(maxWidth: .infinity)
         .contentShape(.rect)
     }
-
-    private static let space = RoomSummary(id: "!preview-space", name: "Design Team", isSpace: true)
-    private static let room = RoomSummary(
-        id: "!preview-room", name: "Weekly Plan", lastAuthor: "Zoe", lastMessage: AttributedString("See you at ten."),
-        lastMessageTimestamp: .now, parentSpaceIds: ["!preview-space"]
-    )
 }

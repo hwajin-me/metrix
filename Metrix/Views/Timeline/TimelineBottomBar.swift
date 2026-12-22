@@ -53,51 +53,30 @@ struct TimelineBottomBar: View {
 
     #if os(iOS)
     @State private var showScheduled = false
-    private var scheduledPill: some View {
-        let items = ScheduledMessages.shared.items.filter { item in
-            guard case let .loggedIn(userId: account) = matrixService.authState else { return false }
-            return item.accountUserId == account
-        }.sorted { $0.sendAt < $1.sendAt }
-        return Group {
-            if !items.isEmpty {
-                Button { showScheduled = true } label: {
-                    Label("Scheduled on this device · \(items.count)", systemImage: "clock").font(.caption).padding(8)
-                }
-                .sheet(isPresented: $showScheduled) {
-                    NavigationStack { List {
-                    ForEach(items) { item in
-                        Menu {
-                            Text(String(item.text.prefix(60)))
-                            if item.queuedAt != nil || item.deliveryUncertain == true { Text("It may have been sent. Check the conversation.") }
-                            else if let reason = item.failureReason { Text(reason) }
-                            else if (item.attempts ?? 0) >= 5 { Text(item.failureReason ?? "Delivery failed") }
-                            Button(item.queuedAt != nil || item.deliveryUncertain == true ? "Send Again" : (item.attempts ?? 0) >= 5 ? "Retry" : "Send Now") {
-                                guard let service = matrixService as? MatrixService else { return }
-                                Task {
-                                    do {
-                                        try ScheduledMessages.shared.prepareSendAgain(item.id)
-                                        await ScheduledMessages.shared.sendDue(service: service, only: item.id)
-                                    } catch { scheduleError = error.localizedDescription }
-                                }
-                            }
-                            .disabled(item.nonRetryable == true)
-                            Button("Delete", role: .destructive) {
-                                do { try ScheduledMessages.shared.cancel(item.id) } catch { scheduleError = error.localizedDescription }
-                            }
-                        } label: { Text(item.sendAt.formatted(date: .abbreviated, time: .shortened)) }
-                    }
-                    }.navigationTitle("Scheduled on this device")
-                        .toolbar { Button("Done") { showScheduled = false } }
-                    }
-                }
-                .glassEffect(in: .capsule)
-                .accessibilityHint("Manage scheduled messages for this account")
-            }
-        }.alert("Scheduled Messages", isPresented: Binding(get: { scheduleError != nil }, set: { if !$0 { scheduleError = nil } })) {
-            Button("OK") { scheduleError = nil }
-        } message: { Text(scheduleError ?? "") }
+    private var account: String? {
+        guard case let .loggedIn(userId: account) = matrixService.authState else { return nil }
+        return account
     }
-    @State private var scheduleError: String?
+
+    private var scheduledPill: some View {
+        let count = ScheduledMessages.shared.items.count { $0.accountUserId == account }
+        // The sheet is on what stays, so that it outlives its last message.
+        return VStack(spacing: 0) {
+            if count > 0 {
+                Button { showScheduled = true } label: {
+                    Label("\(count) Scheduled", systemImage: "clock").font(.footnote.weight(.medium))
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.capsule)
+                .padding(.vertical, 4)
+                .accessibilityHint("Shows the messages waiting on this device")
+                .accessibilityIdentifier("scheduled.open")
+            }
+        }
+        .sheet(isPresented: $showScheduled) {
+            if let account { ScheduledMessagesList(account: account) }
+        }
+    }
     #endif
 
     // MARK: - Compose Bar

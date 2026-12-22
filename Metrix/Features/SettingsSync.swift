@@ -53,14 +53,14 @@ final class SettingsSync {
     /// Settings of the person, the same for every account.
     static let general = [
         "roomSortOrder", "roomSortDirection", "roomTypeFilter", "showArchivedRooms", PinnedStyle.storageKey,
-        EncryptionWarnings.storageKey, VerificationReminder.storageKey, "appearance.mode", InterfaceStyle.key, InterfaceStyle.tintKey, ListSize.key, MessageBubbleStyle.key,
+        EncryptionWarnings.storageKey, VerificationReminder.storageKey, "appearance.mode", InterfaceStyle.key, InterfaceStyle.tintKey, MessageBubbleStyle.key,
         AvatarStyle.key, AvatarContent.key, SpaceMark.key, SpaceMarkCorner.key,
-        BubbleSize.key, BubbleSpacing.key, SenderPictureSize.key, SenderPictureGap.key, SenderSpacing.key, ConversationGround.Depth.key,
+        ConversationGround.Depth.key,
         ConversationGround.FieldDepth.key, ConversationGround.BarShadow.key, "behavior.alwaysLoadNewest",
         "behavior.animateGIFs", "behavior.showMembershipEvents", "behavior.showStateEvents", LinkPreviewSetting.key, ContactGrouping.key, SpaceBadge.key,
         "safety.mediaPreviewMode", "timeline.timeHeaders", "safety.sendReadReceipts", "safety.sendTypingNotifications", NotificationPreview.key,
         InAppNotificationStyle.key, InAppNotificationStyle.soundKey, InAppNotificationStyle.hapticKey, InAppBannerSize.key, InAppBannerDuration.key
-    ]
+    ] + LayoutValue.allCases.map(\.key) + LayoutFlag.allCases.map(\.key)
     /// Settings keyed by room IDs, which belong to one account.
     static let perAccount = [PinnedOrder.storageKey, RoomBehaviorStore.storageKey, AlertChoices.key]
 

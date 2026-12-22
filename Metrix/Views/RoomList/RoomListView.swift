@@ -262,6 +262,7 @@ struct RoomListView: View {
             Section {
                 ForEach(pinned) { room in
                     RoomListRow(room: room, space: spaces.space(of: room))
+                        .listRowSeparator(AppearanceLayout.shared[.listSeparators] ? .visible : .hidden)
                         .phoneRowInsets()
                         .tag(room.id)
                         .swipeActions(edge: .trailing) {
@@ -401,7 +402,7 @@ struct RoomListView: View {
 
             Section {
                 PinnedStylePicker()
-                ListSizePicker().pickerStyle(.menu)
+                ListLayoutPresets().pickerStyle(.menu)
                 SpaceMarkPicker().pickerStyle(.menu)
             }
 
@@ -715,6 +716,7 @@ private struct RoomListItem<Items: View>: View {
 
     var body: some View {
         RoomListRow(room: room, foldedCount: foldedCount, onToggleFolded: onToggleFolded, space: space)
+            .listRowSeparator(AppearanceLayout.shared[.listSeparators] ? .visible : .hidden)
             .padding(.leading, isChild ? 16 : 0)
             .roomActionsPreview(room, items: menu)
     }

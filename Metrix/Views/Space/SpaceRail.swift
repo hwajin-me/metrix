@@ -59,6 +59,9 @@ struct SpaceRail: View {
         return subSpaces(of: spaceId).contains(where: { $0.id == selectedSpaceId })
     }
 
+    @Environment(\.appearsActive) private var appearsActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         // From the index, not from every room: the rail follows one value.
         let snapshot = SpaceUnreadIndex.shared.snapshot
@@ -81,10 +84,7 @@ struct SpaceRail: View {
                         if !children.isEmpty {
                             ForEach(children) { child in
                                 subSpaceButton(child, unread: unread[child.id])
-                                    .transition(.asymmetric(
-                                        insertion: .scale(scale: 0.5).combined(with: .opacity),
-                                        removal: .scale(scale: 0.5).combined(with: .opacity)
-                                    ))
+                                    .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
                             }
                         }
                     }
@@ -116,6 +116,8 @@ struct SpaceRail: View {
             .animation(.easeInOut(duration: 0.25), value: selectedSpaceId)
         }
         .scrollIndicators(.hidden)
+        // As the sidebar's own icons do in a window behind another.
+        .opacity(appearsActive ? 1 : 0.6)
         .frame(width: Self.width)
         .accessibilityLabel("Spaces")
         .task(id: ObjectIdentifier(matrixService)) { await SpaceUnreadIndex.shared.follow(matrixService) }

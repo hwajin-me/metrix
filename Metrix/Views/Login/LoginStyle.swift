@@ -64,14 +64,14 @@ extension View {
 
     /// The one button of a sign-in page that moves on.
     func loginPrimaryButton() -> some View {
-        buttonStyle(.glassProminent)
+        buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
             .controlSize(.large)
     }
 
     /// Any other button of a sign-in page.
     func loginSecondaryButton() -> some View {
-        buttonStyle(.glass)
+        buttonStyle(.bordered)
             .buttonBorderShape(.capsule)
             .controlSize(.large)
     }

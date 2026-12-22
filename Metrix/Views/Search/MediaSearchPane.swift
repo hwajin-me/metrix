@@ -224,7 +224,7 @@ private struct RoomMediaResults: View {
                 ProgressView().frame(maxWidth: .infinity)
             } else if results.isEmpty {
                 if !scan || scanned == images.count {
-                    ContentUnavailableView("No matching media", systemImage: "photo.badge.magnifyingglass")
+                    ContentUnavailableView.search(text: text)
                 }
             } else {
                 Section("Media · \(results.count)") {

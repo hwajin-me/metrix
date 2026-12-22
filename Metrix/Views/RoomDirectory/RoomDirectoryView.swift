@@ -44,7 +44,7 @@ struct RoomDirectoryView: View {
         page
             .navigationTitle("Public Rooms")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $query, prompt: "Name or alias")
+            .searchable(text: $query, prompt: "Search Public Rooms")
             .onSubmit(of: .search) { performSearch() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -79,13 +79,15 @@ struct RoomDirectoryView: View {
             if viewModel.rooms.isEmpty && viewModel.isSearching {
                 ProgressView("Searching public rooms\u{2026}")
             } else if viewModel.rooms.isEmpty && !viewModel.isSearching {
-                ContentUnavailableView(
-                    "No Public Rooms Found",
-                    systemImage: "magnifyingglass",
-                    description: Text(query.isEmpty
-                                      ? "No public rooms are available on this server."
-                                      : "No public rooms match \"\(query)\". Try a different search.")
-                )
+                if query.isEmpty {
+                    ContentUnavailableView(
+                        "No Public Rooms Found",
+                        systemImage: "building.2",
+                        description: Text("No public rooms are available on this server.")
+                    )
+                } else {
+                    ContentUnavailableView.search(text: query)
+                }
             } else {
                 roomList(viewModel)
             }

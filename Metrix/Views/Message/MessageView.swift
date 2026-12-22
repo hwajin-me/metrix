@@ -56,16 +56,21 @@ struct MessageView: View {
     @Environment(\.timelineActions) private var actions
     @Environment(\.swipeOffset) private var swipeOffset
     @Environment(\.swipeIsLocked) private var swipeIsLocked
-    @AppStorage(BubbleSpacing.key) private var spacing = BubbleSpacing.regular
-    @AppStorage(SenderPictureSize.key) private var pictureSize = SenderPictureSize.regular
-    @AppStorage(SenderPictureGap.key) private var pictureGap = SenderPictureGap.regular
     @State private var bubbleFrame: CGRect = .zero
     #if os(iOS)
     @Environment(\.timelineMenuIsTheTables) private var tableMenu
     #endif
 
+    private var layout: AppearanceLayout { .shared }
+
     var body: some View {
         bubbleContent
+            // Above the name and the quote too, which belong to the bubble.
+            #if os(macOS)
+            .padding(.top, layout[.messageGap] - TimelineMetrics.messageSpacing)
+            #else
+            .padding(.top, layout[.messageGap])
+            #endif
             .offset(x: swipeOffset)
             .frame(maxWidth: .infinity, alignment: message.isOutgoing ? .trailing : .leading)
             // One element per message for VoiceOver: who, what, when. Content
@@ -133,18 +138,18 @@ struct MessageView: View {
     /// right during a swipe-to-reply gesture.
     private var bubbleContent: some View {
         VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 2) {
-            HStack(alignment: .bottom, spacing: pictureGap.points) {
-                if !message.isOutgoing, !actions.isOneToOne, pictureSize != .hidden {
+            HStack(alignment: .bottom, spacing: layout[.pictureGap]) {
+                if !message.isOutgoing, !actions.isOneToOne, layout[.picture] > 0 {
                     if isLastInGroup {
                         AvatarView(
                             name: message.displayName,
                             mxcURL: message.senderAvatarURL,
-                            size: pictureSize.points,
+                            size: layout[.picture],
                             colorID: message.senderID
                         )
                         // Up to the screen's edge and the bubble, and tall
                         // enough for a finger, whatever the picture's size.
-                        .contentShape(SenderPictureTarget(gap: pictureGap.points))
+                        .contentShape(SenderPictureTarget(gap: layout[.pictureGap]))
                         .onTapGesture {
                             #if os(iOS)
                             // The touch that stops the list opens nothing.
@@ -154,23 +159,23 @@ struct MessageView: View {
                         }
                     } else {
                         Spacer()
-                            .frame(width: pictureSize.points)
+                            .frame(width: layout[.picture])
                     }
                 }
 
-                VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 1) {
+                BubbleWidth(share: layout[.width]) { VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 1) {
                     if showSenderName && !message.isOutgoing && !actions.isOneToOne {
                         Text(MatrixName.short(message.displayName))
                             .scaledChromeFont(.caption1, weight: .medium)
                             .foregroundStyle(.secondary)
                             .padding(.leading, BubbleStyle.horizontalPadding)
-                            .padding(.bottom, 2)
+                            .padding(.bottom, 4)
                     }
 
                     if !replyIsAdjacentSameSide, let reply = message.replyDetail {
                         ReplyPreviewBubble(reply: reply)
                             .padding(.horizontal, 4)
-                            .padding(.top, 4)
+                            .padding(.vertical, 4)
                     }
 
                     #if os(iOS)
@@ -208,14 +213,13 @@ struct MessageView: View {
                             actions.openThread(message.eventID)
                         }
                     }
-                }
-                .frame(maxWidth: 500, alignment: message.isOutgoing ? .trailing : .leading)
+                } }
             }
             if !readerPreview.isEmpty {
                 SeenByLabel(userIds: readerPreview, profiles: actions.readerProfiles) {
                     actions.showReaders(message)
                 }
-                .padding(.leading, !message.isOutgoing && !actions.isOneToOne ? 34 : 0)
+                .padding(.leading, !message.isOutgoing && !actions.isOneToOne ? layout.pictureInset : 0)
             }
         }
     }
@@ -289,11 +293,6 @@ struct MessageView: View {
                     .offset(x: -swipeOffset)
             }
         }
-        #if os(macOS)
-        .padding(.top, spacing.gap - BubbleSpacing.regular.gap)
-        #else
-        .padding(.top, spacing.gap)
-        #endif
         .onGeometryChange(for: CGRect.self) { proxy in
             #if os(iOS)
             // The table resolves its menu anchor on demand. Publishing every

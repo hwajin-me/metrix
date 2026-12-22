@@ -27,16 +27,16 @@ struct BubbleStyle {
     let foregroundStyle: AnyShapeStyle
 
     /// The corner radius for the bubble shape.
-    static let cornerRadius: CGFloat = 17
+    static var cornerRadius: CGFloat { AppearanceLayout.shared[.radius] }
 
     /// Horizontal padding inside the bubble.
-    static let horizontalPadding: CGFloat = 12
+    static var horizontalPadding: CGFloat { AppearanceLayout.shared[.horizontal] }
 
     /// Vertical padding inside the bubble.
-    static let verticalPadding: CGFloat = 7
+    static var verticalPadding: CGFloat { AppearanceLayout.shared[.vertical] }
 
     /// The continuous rounded rectangle used to clip all bubble content.
-    static let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: cornerRadius, style: .continuous) }
 
     /// Whether a filled background is drawn at all.
     ///

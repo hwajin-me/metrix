@@ -2,15 +2,16 @@
 
 import SwiftUI
 
-/// What lies on a picture or a video: round glass controls, and a caption that
-/// stays readable over any of them.
+/// What lies on a picture or a video: round controls, and a caption that stays
+/// readable over any of them. Flat, as they scroll with the messages: glass
+/// is for what floats over those.
 struct MediaPlayBadge: View {
     var body: some View {
         Image(systemName: "play.fill")
             .font(.title2)
             .foregroundStyle(.white)
             .frame(width: 52, height: 52)
-            .glassEffect(.clear.tint(.black.opacity(0.35)), in: .circle)
+            .background(.black.opacity(0.65), in: .circle)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -25,8 +26,12 @@ struct MediaSaveButton: View {
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
-                .glassEffect(.clear.tint(.black.opacity(0.35)).interactive(), in: .circle)
+                .background(.black.opacity(0.65), in: .circle)
+                #if os(iOS)
+                .contentShape(.rect.inset(by: -7))
+                #else
                 .contentShape(.circle)
+                #endif
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Save…")
@@ -41,6 +46,6 @@ extension View {
             .foregroundStyle(.white)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .glassEffect(.clear.tint(.black.opacity(0.35)), in: .capsule)
+            .background(.black.opacity(0.65), in: .capsule)
     }
 }

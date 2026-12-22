@@ -82,7 +82,7 @@ struct KeychainUnavailableView: View {
                     Text("Try Again")
                 }
             }
-            .buttonStyle(.glassProminent)
+            .buttonStyle(.borderedProminent)
             .controlSize(.extraLarge)
             .disabled(isRetrying)
 

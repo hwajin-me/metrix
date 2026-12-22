@@ -30,16 +30,14 @@ struct HomeDashboardView: View {
                     DashboardTile(title: "Conversations", value: digest.joinedCount, symbol: "person.2.fill", color: .green)
                 }
 
-                GlassEffectContainer(spacing: 12) {
-                    HStack(spacing: 12) {
-                        Button("New Message", systemImage: "square.and.pencil") { appActions.showNewMessage = true }
-                        Button("Join Room", systemImage: "plus.bubble") { appActions.showJoinRoom = true }
-                        Button("Explore", systemImage: "safari") { appActions.showRoomDirectory = true }
-                    }
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.large)
+                HStack(spacing: 12) {
+                    Button("New Message", systemImage: "square.and.pencil") { appActions.showNewMessage = true }
+                    Button("Join Room", systemImage: "plus.bubble") { appActions.showJoinRoom = true }
+                    Button("Explore", systemImage: "safari") { appActions.showRoomDirectory = true }
                 }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
 
                 if !digest.invites.isEmpty {
                     DashboardSection(title: "Invitations", rooms: digest.invites, selectedRoomId: $selectedRoomId)

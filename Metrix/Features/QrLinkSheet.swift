@@ -98,7 +98,7 @@ struct QrLinkSheet: View {
                 .frame(minHeight: 260)
                 .clipShape(.rect(cornerRadius: Radius.large, style: .continuous))
             Button("Back to QR Options") { isScanning = false }
-                .buttonStyle(.glass)
+                .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
         } else if let step {
             progress(step)

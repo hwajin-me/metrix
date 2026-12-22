@@ -148,18 +148,16 @@ private struct WelcomeActions: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            GlassEffectContainer(spacing: 12) {
-                VStack(spacing: 12) {
-                    Button { step = .pickServer } label: {
-                        Text("Get Started").frame(maxWidth: .infinity)
-                    }
-                    .loginPrimaryButton()
-
-                    Button { step = .signIn } label: {
-                        Text("I Already Have an Account").frame(maxWidth: .infinity)
-                    }
-                    .loginSecondaryButton()
+            VStack(spacing: 12) {
+                Button { step = .pickServer } label: {
+                    Text("Get Started").frame(maxWidth: .infinity)
                 }
+                .loginPrimaryButton()
+
+                Button { step = .signIn } label: {
+                    Text("I Already Have an Account").frame(maxWidth: .infinity)
+                }
+                .loginSecondaryButton()
             }
             .frame(maxWidth: 320)
 

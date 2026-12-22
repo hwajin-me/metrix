@@ -41,6 +41,8 @@ struct MentionSuggestionView: View {
 
     @State private var scrollPosition = ScrollPosition()
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         let matches = compose.filteredMentionMembers
         if !matches.isEmpty {
@@ -77,7 +79,7 @@ struct MentionSuggestionView: View {
                 }
             }
             .glassEffect(.regular, in: .rect(cornerRadius: Radius.extraLarge, style: .continuous))
-            .transition(.opacity.combined(with: .move(edge: .bottom)))
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
         }
     }
 }

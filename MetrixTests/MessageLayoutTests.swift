@@ -6,10 +6,10 @@ import Testing
 struct MessageLayoutTests {
     @Test("Every picture size leaves a target a finger can hit")
     func target() {
-        for size in SenderPictureSize.allCases where size != .hidden {
-            let rect = CGRect(x: 16, y: 100, width: size.points, height: size.points)
+        for size: CGFloat in [1, 24, 32, 40, 48, 56] {
+            let rect = CGRect(x: 16, y: 100, width: size, height: size)
             let bounds = SenderPictureTarget(gap: 7).path(in: rect).boundingRect
-            #expect(bounds.width >= 40 && bounds.height >= 48)
+            #expect(bounds.width >= size + 16 && bounds.height >= 48)
             #expect(bounds.minX == 0)
             // Down to the picture's foot and never over the bubble.
             #expect(bounds.maxY == rect.maxY)

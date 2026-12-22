@@ -61,4 +61,28 @@ nonisolated enum WaveformExtractor {
             UInt16((peak / ceiling * Float(maximumAmplitude)).rounded())
         }
     }
+
+    /// The same for a file, read a piece at a time off the calling actor.
+    @concurrent
+    static func extract(from url: URL, buckets: Int) async -> [UInt16]? {
+        guard buckets > 0, let file = try? AVAudioFile(forReading: url), file.length > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 16_384)
+        else { return nil }
+        let total = Int(file.length)
+        var peaks = [Float](repeating: 0, count: buckets)
+        var start = 0
+        while start < total, !Task.isCancelled {
+            guard (try? file.read(into: buffer)) != nil, buffer.frameLength > 0,
+                  let samples = buffer.floatChannelData else { break }
+            for channel in 0..<Int(buffer.format.channelCount) {
+                for frame in 0..<Int(buffer.frameLength) {
+                    let bucket = min((start + frame) * buckets / total, buckets - 1)
+                    peaks[bucket] = max(peaks[bucket], abs(samples[channel][frame]))
+                }
+            }
+            start += Int(buffer.frameLength)
+        }
+        guard let ceiling = peaks.max(), ceiling > 0 else { return nil }
+        return peaks.map { UInt16(($0 / ceiling * Float(maximumAmplitude)).rounded()) }
+    }
 }

@@ -1,62 +1,28 @@
-// Copyright 2026 Link Dupont
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//     http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
-
 import SwiftUI
 
-/// How much room a conversation takes in the list.
-enum ListSize: String, CaseIterable, Identifiable {
-    case small, medium, large
-
-    static let key = "appearance.listSize"
-    static let standard = ListSize.medium
-
+/// The menu applies numbers; changing one slider leaves the preset unchecked.
+enum ListLayoutPreset: String, CaseIterable, Identifiable {
+    case small = "Small", medium = "Medium", large = "Large"
     var id: String { rawValue }
-
-    var title: LocalizedStringKey {
+    var values: [LayoutValue: Double] {
         switch self {
-        case .small: "Small"
-        case .medium: "Medium"
-        case .large: "Large"
+        case .small: [.listPicture: 36, .listPadding: 4, .previewLines: 1]
+        case .medium: [.listPicture: 50, .listPadding: 6, .previewLines: LayoutValue.previewLines.standard]
+        case .large: [.listPicture: 60, .listPadding: 10, .previewLines: LayoutValue.previewLines.standard]
         }
     }
-
-    var avatarSize: CGFloat {
-        switch self {
-        case .small: 36
-        case .medium: 50
-        case .large: 60
-        }
-    }
-
-    /// Lines of the last message.
-    var previewLines: Int { self == .small ? 1 : 2 }
-
-    var rowPadding: CGFloat {
-        switch self {
-        case .small: 1
-        case .medium: 4
-        case .large: 8
-        }
-    }
+    @MainActor func matches(_ layout: AppearanceLayout) -> Bool { values.allSatisfy { layout[$0.key] == CGFloat($0.value) } }
 }
-
-struct ListSizePicker: View {
-    @AppStorage(ListSize.key) private var size = ListSize.standard
+/// All of a row's sizes at once. Nothing is chosen once a slider was moved.
+struct ListLayoutPresets: View {
+    private var current: ListLayoutPreset? { ListLayoutPreset.allCases.first { $0.matches(.shared) } }
 
     var body: some View {
-        Picker("List Size", systemImage: "textformat.size", selection: $size) {
-            ForEach(ListSize.allCases) { Text($0.title).tag($0) }
+        Picker("List Size", selection: Binding { current } set: { preset in
+            for (setting, value) in preset?.values ?? [:] { AppearanceLayout.shared.set(value, for: setting) }
+        }) {
+            ForEach(ListLayoutPreset.allCases) { Text(LocalizedStringKey($0.rawValue)).tag(Optional($0)) }
+            if current == nil { Text("Custom").tag(ListLayoutPreset?.none) }
         }
     }
 }

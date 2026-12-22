@@ -30,7 +30,6 @@ struct RoomListRow: View {
     @AppStorage(SpaceMarkCorner.key) private var spaceCorner = SpaceMarkCorner.standard
     @Environment(\.hasSpaceRail) private var hasSpaceRail
     @Environment(\.matrixService) private var matrixService
-    @AppStorage(ListSize.key) private var listSize = ListSize.standard
     /// The picture grows with the text beside it.
     @ScaledMetric(relativeTo: .headline) private var textScale: CGFloat = 1
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -75,6 +74,8 @@ struct RoomListRow: View {
         return .accentColor
     }
 
+    private var layout: AppearanceLayout { .shared }
+
     var body: some View {
         #if os(iOS)
         phoneBody
@@ -96,7 +97,7 @@ struct RoomListRow: View {
     /// The row of Messages: the unread dot, the picture, the name and time,
     /// and two lines of the last message.
     private var phoneBody: some View {
-        let avatar = (listSize.avatarSize * min(max(textScale, 0.95), 1.25)).rounded()
+        let avatar = (layout[.listPicture] * min(max(textScale, 0.95), 1.25)).rounded()
         let gutter: CGFloat = 22
         let gap: CGFloat = 12
         return HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 0) {
@@ -126,8 +127,9 @@ struct RoomListRow: View {
                         .font(.headline)
                         .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     foldedButton
+                    if layout[.previewLines] == 0 { mutedMark }
                     Spacer(minLength: 8)
-                    if !typeSize.isAccessibilitySize, let time = room.lastMessageTimestamp {
+                    if layout[.listTime], !typeSize.isAccessibilitySize, let time = room.lastMessageTimestamp {
                         Text(Self.formatTimestamp(time))
                             .font(.subheadline.monospacedDigit())
                             .foregroundStyle(.secondary)
@@ -139,33 +141,38 @@ struct RoomListRow: View {
                         .foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
                 }
-                if typeSize.isAccessibilitySize, let time = room.lastMessageTimestamp {
+                if layout[.listTime], typeSize.isAccessibilitySize, let time = room.lastMessageTimestamp {
                     Text(Self.formatTimestamp(time))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
-                HStack(alignment: .top, spacing: 8) {
+                if layout[.previewLines] > 0 { HStack(alignment: .top, spacing: 8) {
                     Text(phonePreview)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         // The room both lines take, so the row does not grow
                         // when the message arrives.
-                        .lineLimit(listSize.previewLines, reservesSpace: true)
+                        .lineLimit(Int(layout[.previewLines]), reservesSpace: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if room.isMuted {
-                        Image(systemName: "bell.slash.fill")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .accessibilityLabel("Muted")
-                    }
-                }
+                    mutedMark
+                } }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .alignmentGuide(.listRowSeparatorLeading) { _ in gutter + avatar + gap }
         .contentShape(Rectangle())
-        .padding(.vertical, max(4, listSize.rowPadding + 2))
+        .padding(.vertical, layout[.listPadding])
         .frame(minHeight: 48)
         .opacity(room.successorRoomId != nil ? 0.5 : 1)
+    }
+
+    @ViewBuilder
+    private var mutedMark: some View {
+        if room.isMuted {
+            Image(systemName: "bell.slash.fill")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .accessibilityLabel("Muted")
+        }
     }
 
     /// The last message, after its sender's name in a group.
@@ -217,9 +224,9 @@ struct RoomListRow: View {
 
     private var fullBody: some View {
         HStack(spacing: 10) {
-            ContactAvatarView(room: room, size: listSize.avatarSize - 2)
+            ContactAvatarView(room: room, size: layout[.listPicture] - 2)
                 .overlay(alignment: .bottomLeading) { failedSendBadge }
-                .spaceBadge(spaceMark == .badge ? space : nil, corner: spaceCorner, size: listSize.avatarSize - 2)
+                .spaceBadge(spaceMark == .badge ? space : nil, corner: spaceCorner, size: layout[.listPicture] - 2)
                 .overlay(alignment: statusCorner(hasBadge: spaceMark == .badge && space != nil)) {
                     muteIndicator
                 }
@@ -238,7 +245,7 @@ struct RoomListRow: View {
                     Spacer()
 
                     // swiftlint:disable:next identifier_name
-                    if let ts = room.lastMessageTimestamp {
+                    if layout[.listTime], let ts = room.lastMessageTimestamp {
                         Text(Self.formatTimestamp(ts))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -246,12 +253,14 @@ struct RoomListRow: View {
                 }
 
                 HStack {
-                    if let msg = room.lastMessage {
+                    if layout[.previewLines] == 0 {
+                        EmptyView()
+                    } else if let msg = room.lastMessage {
                         let author = RoomListRow.formatAuthor(room.lastAuthor)
                         Text(author + msg.visualizeLinksOnly())
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(Int(layout[.previewLines]))
                             .truncationMode(.tail)
                     } else {
                         #if os(iOS)
@@ -271,7 +280,7 @@ struct RoomListRow: View {
             .padding(4)
             .transition(.opacity)
         }
-        .padding(.vertical, max(4, listSize.rowPadding + 2))
+        .padding(.vertical, layout[.listPadding])
         .frame(minHeight: 48)
         .opacity(room.successorRoomId != nil ? 0.5 : 1)
     }

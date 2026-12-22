@@ -28,140 +28,198 @@ struct SettingsAppearanceTab: View {
     @AppStorage(ConversationGround.BarShadow.key)
     private var barShadow = ConversationGround.BarShadow.standard
 
-    @AppStorage(MessageFontStyle.key) private var messageFont = MessageFontStyle.system
-    @AppStorage(MessageTextScale.userDefaultsKey) private var textScale = Double(MessageTextScale.defaultScale)
-
     var body: some View {
         Form {
+            theme
+            #if os(iOS)
             Section {
-                HStack(spacing: 12) {
-                    Spacer()
-                    ForEach(AppAppearance.allCases) { mode in
-                        AppearanceOption(
-                            mode: mode,
-                            isSelected: appearanceMode == mode
-                        ) {
-                            appearanceMode = mode
-                        }
-                    }
-                    Spacer()
+                AppearanceLink("App Icon", symbol: "app.fill", id: "icon") {
+                    Section { AppIconPicker() }
                 }
-                .padding(.vertical, 4)
-                #if os(macOS)
-                Picker("Windows", selection: $interfaceStyle) {
-                    ForEach(InterfaceStyle.allCases) { Text($0.label).tag($0) }
+                AppearanceLink("Profile Pictures", symbol: "person.crop.circle.fill", id: "pictures") {
+                    ProfilePictureSection()
                 }
-                .pickerStyle(.segmented)
-                if interfaceStyle == .glass {
-                    Slider(value: $glassTint, in: InterfaceStyle.tintRange) {
-                        Text("Glass")
-                    } minimumValueLabel: {
-                        Text("Clear")
-                    } maximumValueLabel: {
-                        Text("Tinted")
-                    }
-                }
-                #endif
-            } header: {
-                Text("Appearance")
-            } footer: {
-                #if os(macOS)
-                if interfaceStyle == .glass {
-                    Text("Every window shows what is behind it. Reduce Transparency in System Settings turns this off.")
-                }
-                #endif
             }
-
+            Section {
+                AppearanceLink("Conversation List", symbol: "list.bullet", id: "list") {
+                    ListLayoutPreview()
+                } content: {
+                    ListLayoutSections()
+                }
+                AppearanceLink("Messages", symbol: "bubble.left.and.bubble.right.fill", id: "messages") {
+                    MessageLayoutPreview()
+                } content: {
+                    MessageLayoutSections()
+                }
+                AppearanceLink("Background", symbol: "circle.lefthalf.filled", id: "background") {
+                    groundPreview
+                } content: {
+                    Section { groundSliders }
+                }
+            } footer: {
+                Text("Sizes, spacing, corners and what each part shows.")
+            }
+            #else
             Section {
                 AppIconPicker()
             } header: {
                 Text("App Icon")
             } footer: {
-                #if os(macOS)
                 Text("Shown in the Dock while Metrix is open.")
-                #endif
             }
-
             ProfilePictureSection()
-
-            Section {
-                ListSizePicker()
-                Picker("Message Font", selection: $messageFont) {
-                    ForEach(MessageFontStyle.allCases, id: \.self) { style in
-                        Text(LocalizedStringKey(style.rawValue)).font(.system(.body, design: style.design)).tag(style)
-                    }
-                }
-                .onChange(of: messageFont) {
-                    MessageBubbleContent.invalidateParseCaches()
-                    NotificationCenter.default.post(name: MessageTextScale.didChangeNotification, object: nil)
-                }
-                Text("Aa · 안녕하세요 · こんにちは")
-                    .font(.system(size: MessageTextScale.baseFontSize, design: messageFont.design))
-                    .fixedSize(horizontal: false, vertical: true)
-                Stepper {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Message Text")
-                        Text(Double(textScale), format: .percent.precision(.fractionLength(0)))
-                            .monospacedDigit().font(.callout).foregroundStyle(.secondary)
-                    }
-                } onIncrement: {
-                    MessageTextScale.increase()
-                } onDecrement: {
-                    MessageTextScale.decrease()
-                }
-            } header: {
-                Text("Size")
-            } footer: {
-                Text("List Size sets the pictures and the preview in the conversation list.")
-            }
-
-            BubbleAppearanceControls()
-
-            Section {
+            Section("Conversation List") { ListLayoutPreview() }
+            ListLayoutSections()
+            Section("Messages") { MessageLayoutPreview() }
+            MessageLayoutSections()
+            Section("Conversation Background") {
                 VStack(alignment: .leading, spacing: 12) {
-                    // One preview for both sliders: the point of the pair is
-                    // how the field reads against the page, which no amount of
-                    // separate swatches would show.
-                    ConversationGroundPreview(
-                        depth: groundDepth,
-                        fieldDepth: fieldDepth,
-                        barShadow: barShadow
-                    )
-
-                    shadeSlider(
-                        title: "Background",
-                        value: $groundDepth,
-                        range: ConversationGround.Depth.range,
-                        standard: ConversationGround.Depth.standard,
-                        accessibilityLabel: "Conversation background shade"
-                    )
-
-                    shadeSlider(
-                        title: "Message field",
-                        value: $fieldDepth,
-                        range: ConversationGround.FieldDepth.range,
-                        standard: ConversationGround.FieldDepth.standard,
-                        accessibilityLabel: "Message field shade"
-                    )
-
-                    shadeSlider(
-                        title: "Lower bar shadow",
-                        value: $barShadow,
-                        range: ConversationGround.BarShadow.range,
-                        standard: ConversationGround.BarShadow.standard,
-                        accessibilityLabel: "Lower bar shadow opacity",
-                        lowLabel: "None",
-                        highLabel: "Strong"
-                    )
+                    groundPreview
+                    groundSliders
                 }
                 .padding(.vertical, 4)
-            } header: {
-                Text("Conversation Background")
             }
+            #endif
         }
         .formStyle(.grouped)
     }
+
+    private var theme: some View {
+        Section {
+            HStack(spacing: 12) {
+                Spacer()
+                ForEach(AppAppearance.allCases) { mode in
+                    AppearanceOption(
+                        mode: mode,
+                        isSelected: appearanceMode == mode
+                    ) {
+                        appearanceMode = mode
+                    }
+                }
+                Spacer()
+            }
+            .padding(.vertical, 4)
+            #if os(macOS)
+            Picker("Windows", selection: $interfaceStyle) {
+                ForEach(InterfaceStyle.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            if interfaceStyle == .glass {
+                Slider(value: $glassTint, in: InterfaceStyle.tintRange) {
+                    Text("Glass")
+                } minimumValueLabel: {
+                    Text("Clear")
+                } maximumValueLabel: {
+                    Text("Tinted")
+                }
+            }
+            #endif
+        } footer: {
+            #if os(macOS)
+            if interfaceStyle == .glass {
+                Text("Every window shows what is behind it. Reduce Transparency in System Settings turns this off.")
+            }
+            #endif
+        }
+    }
+
+    /// One preview for the sliders: the point of them is how the field reads
+    /// against the page, which no amount of separate swatches would show.
+    private var groundPreview: some View {
+        ConversationGroundPreview(depth: groundDepth, fieldDepth: fieldDepth, barShadow: barShadow)
+    }
+
+    @ViewBuilder
+    private var groundSliders: some View {
+        shadeSlider(
+            title: "Background",
+            value: $groundDepth,
+            range: ConversationGround.Depth.range,
+            standard: ConversationGround.Depth.standard,
+            accessibilityLabel: "Conversation background shade"
+        )
+        shadeSlider(
+            title: "Message field",
+            value: $fieldDepth,
+            range: ConversationGround.FieldDepth.range,
+            standard: ConversationGround.FieldDepth.standard,
+            accessibilityLabel: "Message field shade"
+        )
+        shadeSlider(
+            title: "Lower bar shadow",
+            value: $barShadow,
+            range: ConversationGround.BarShadow.range,
+            standard: ConversationGround.BarShadow.standard,
+            accessibilityLabel: "Lower bar shadow opacity",
+            lowLabel: "None",
+            highLabel: "Strong"
+        )
+    }
 }
+
+#if os(iOS)
+/// A row that opens a page of its own, its preview kept in sight above the
+/// controls.
+private struct AppearanceLink<Preview: View, Content: View>: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    let id: String
+    let preview: Preview
+    let content: Content
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(_ title: LocalizedStringKey, symbol: String, id: String,
+         @ViewBuilder preview: () -> Preview, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.symbol = symbol
+        self.id = id
+        self.preview = preview()
+        self.content = content()
+    }
+
+    var body: some View {
+        NavigationLink {
+            page
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+        } label: {
+            Label(title, systemImage: symbol)
+        }
+        .accessibilityIdentifier("appearance." + id)
+    }
+
+    /// Without a preview no bar either: an empty one takes the whole page.
+    @ViewBuilder
+    private var page: some View {
+        if Preview.self == EmptyView.self {
+            Form { content }.formStyle(.grouped)
+        } else if typeSize.isAccessibilitySize {
+            // Text this large needs the page: the preview scrolls with it.
+            Form {
+                Section { preview.listRowInsets(EdgeInsets()) }
+                content
+            }
+            .formStyle(.grouped)
+        } else {
+            Form { content }.formStyle(.grouped)
+                .safeAreaBar(edge: .top, spacing: 0) {
+                    // Never so tall that the sliders are out of reach.
+                    preview
+                        .frame(maxHeight: 270, alignment: .top)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .clipShape(.rect(cornerRadius: 20))
+                        .padding(.horizontal, 16).padding(.bottom, 8)
+                }
+        }
+    }
+}
+
+extension AppearanceLink where Preview == EmptyView {
+    init(_ title: LocalizedStringKey, symbol: String, id: String, @ViewBuilder content: () -> Content) {
+        self.init(title, symbol: symbol, id: id, preview: { EmptyView() }, content: content)
+    }
+}
+#endif
 
 // MARK: - Appearance Option
 
@@ -171,14 +229,23 @@ private struct AppearanceOption: View {
     let isSelected: Bool
     let action: () -> Void
 
+    #if os(iOS)
+    private static let corner: CGFloat = 13
+    #else
+    private static let corner: CGFloat = 5
+    #endif
+
     var body: some View {
         Button(action: action) {
             VStack(spacing: 4) {
                 AppearanceThumbnail(mode: mode)
-                    .clipShape(.rect(cornerRadius: 5))
-                    .padding(2)
+                    .clipShape(.rect(cornerRadius: Self.corner))
                     .overlay {
-                        RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
+                        RoundedRectangle(cornerRadius: Self.corner, style: .continuous).strokeBorder(.separator, lineWidth: 0.5)
+                    }
+                    .padding(4)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Self.corner + 4, style: .continuous)
                             .strokeBorder(
                                 isSelected ? Color.accentColor : .clear,
                                 lineWidth: 3
@@ -191,6 +258,8 @@ private struct AppearanceOption: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text(mode.label))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -204,8 +273,13 @@ private struct AppearanceOption: View {
 private struct AppearanceThumbnail: View {
     let mode: AppAppearance
 
+    #if os(iOS)
+    private static let thumbnailWidth: CGFloat = 62
+    private static let thumbnailHeight: CGFloat = 112
+    #else
     private static let thumbnailWidth: CGFloat = 90
     private static let thumbnailHeight: CGFloat = 64
+    #endif
 
     var body: some View {
         switch mode {
@@ -262,6 +336,9 @@ private struct AppearanceThumbnail: View {
                 endPoint: .bottomTrailing
               )
 
+        #if os(iOS)
+        return miniConversation(isDark: isDark)
+        #else
         return ZStack {
             wallpaper
 
@@ -273,7 +350,27 @@ private struct AppearanceThumbnail: View {
                 .scaleEffect(0.85)
                 .offset(x: 6, y: 4)
         }
+        #endif
     }
+
+    #if os(iOS)
+    /// A conversation on a small phone.
+    private func miniConversation(isDark: Bool) -> some View {
+        let received = isDark ? Color(white: 0.22) : Color(white: 0.88)
+        return VStack(spacing: 5) {
+            Circle().fill(received).frame(width: 14, height: 14)
+            Capsule().fill(received).frame(width: 26, height: 5)
+            Spacer(minLength: 0)
+            Capsule().fill(received).frame(width: 32, height: 10).frame(maxWidth: .infinity, alignment: .leading)
+            Capsule().fill(Color.accentColor).frame(width: 36, height: 10).frame(maxWidth: .infinity, alignment: .trailing)
+            Capsule().fill(received).frame(width: 24, height: 10).frame(maxWidth: .infinity, alignment: .leading)
+            Capsule().strokeBorder(received, lineWidth: 1).frame(height: 10).padding(.top, 3)
+        }
+        .padding(7)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(isDark ? Color.black : .white)
+    }
+    #endif
 
     /// A tiny window with a title bar containing traffic-light circles.
     private func miniWindow(isDark: Bool) -> some View {
@@ -358,7 +455,7 @@ extension SettingsAppearanceTab {
     ) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text(title)
+                Text(title).font(.body).foregroundStyle(.primary)
                 Spacer()
                 if value.wrappedValue != standard {
                     Button("Reset") { value.wrappedValue = standard }
@@ -374,8 +471,8 @@ extension SettingsAppearanceTab {
                     .accessibilityLabel(accessibilityLabel)
                 Text(highLabel)
             }
-            .font(.caption2)
-            .foregroundStyle(.tertiary)
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
     }
 }
@@ -396,10 +493,10 @@ private struct ConversationGroundPreview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            MiniIncomingBubble(text: "Bonjour", color: Color(PlatformColor.quaternaryLabel), whiteText: false)
+            MiniIncomingBubble(text: "Hello", color: Color(PlatformColor.quaternaryLabel), whiteText: false)
             HStack {
                 Spacer()
-                MiniOutgoingBubble(text: "Salut")
+                MiniOutgoingBubble(text: "Hi there")
             }
 
             // Stands in for the compose bar: the same translucent material over
@@ -412,10 +509,12 @@ private struct ConversationGroundPreview: View {
                             .clipShape(RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
                     }
                 }
+                #if os(macOS)
                 .overlay(
                     RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
                         .strokeBorder(.separator, lineWidth: 1)
                 )
+                #endif
                 .shadow(
                     color: .black.opacity(barShadow),
                     radius: ConversationGround.BarShadow.radius / 2,

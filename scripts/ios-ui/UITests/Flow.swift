@@ -68,7 +68,14 @@ extension Flow {
         XCTAssertTrue(app.buttons["Voice Message"].exists)
         XCTAssertTrue(app.buttons["Text Input"].exists)
         XCTAssertEqual(input.value as? String, "Menu check")
+        // The menu is over the keyboard, which stays, and goes at a tap beside it.
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
         capture("sendMenu")
+        app.buttons["sendMenu.backdrop"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        XCTAssertTrue(later.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, "Menu check")
+        send.press(forDuration: 0.8)
+        XCTAssertTrue(later.waitForExistence(timeout: 5))
         hit(app.buttons["Text Input"], "textInput")
         Thread.sleep(forTimeInterval: 1)
         capture("textInputSheet")
@@ -168,6 +175,49 @@ extension Flow {
         app.swipeDown()
         capture("chatScrolled")
     }
+    func testScheduledMessages() {
+        start(["-metrix-ui-fixture", "-metrix-stream-fixture"])
+        hit(element("서울 디자인 회의"), "openStream")
+        let input = app.textViews.firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        hit(input, "draft")
+        input.typeText("Later check")
+        app.buttons["Send"].press(forDuration: 0.8)
+        hit(app.buttons["Send Later"], "later")
+        hit(app.buttons["Schedule"], "schedule")
+        let waiting = app.buttons["scheduled.open"]
+        XCTAssertTrue(waiting.waitForExistence(timeout: 5))
+        capture("scheduledPill")
+        hit(waiting, "openScheduled")
+        let item = app.buttons["scheduled.item"].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 5))
+        capture("scheduledList")
+        while item.exists {
+            item.swipeLeft()
+            hit(app.buttons["Delete"].firstMatch, "delete")
+            Thread.sleep(forTimeInterval: 1)
+        }
+        XCTAssertTrue(element("No Scheduled Messages").waitForExistence(timeout: 5))
+        hit(app.buttons["Done"], "done")
+        XCTAssertTrue(waiting.waitForNonExistence(timeout: 5))
+    }
+
+    func testRecentSearches() {
+        fixture()
+        let search = app.searchFields.firstMatch
+        hit(search,"search")
+        search.typeText("Matrix\n")
+        hit(app.buttons["Clear text"].firstMatch,"clear text")
+        let recent = app.buttons["Matrix"]
+        XCTAssertTrue(recent.waitForExistence(timeout: 5))
+        capture("recentSearches")
+        recent.tap()
+        XCTAssertTrue(element("Matrix HQ").waitForExistence(timeout: 5))
+        hit(app.buttons["Clear text"].firstMatch,"clear text")
+        hit(app.buttons["search.clearRecents"],"clear all")
+        XCTAssertFalse(recent.waitForExistence(timeout: 1))
+    }
+
     func testSearch() {
         fixture()
         let search = app.searchFields.firstMatch
@@ -325,6 +375,11 @@ extension Flow {
         capture("expandedSpaces")
         hit(element("Engineering"), "engineering")
         XCTAssertTrue(app.navigationBars["Engineering"].waitForExistence(timeout: 8))
+        hit(app.buttons["space.dashboard"], "dashboard")
+        XCTAssertTrue(app.buttons["dashboard.close"].waitForExistence(timeout: 8))
+        Thread.sleep(forTimeInterval: 1.5)
+        capture("spaceDashboard")
+        hit(app.buttons["dashboard.close"], "closeDashboard")
         hit(app.buttons["spaces.open"], "reopenSelected")
         hit(element("All Messages"), "all")
         XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 8))
@@ -337,19 +392,22 @@ extension Flow {
         hit(app.buttons["Settings"], "settings")
         hit(element("Appearance"), "appearance")
         XCTAssertTrue(app.navigationBars["Appearance"].waitForExistence(timeout: 8))
-        // Past the app icons to the bubbles.
-        app.swipeUp()
-        app.swipeUp()
         capture("appearance")
-        func pick(_ key: String, _ choice: String) {
-            let control = app.descendants(matching: .any).matching(identifier: "bubbles." + key).firstMatch
-            hit(control, key)
-            hit(app.buttons[choice], choice)
+        for (page, title) in [("icon", "appIconPage"), ("pictures", "picturesPage"), ("list", "listPage"),
+                              ("background", "backgroundPage")] {
+            hit(app.descendants(matching: .any)["appearance." + page].firstMatch, page)
+            Thread.sleep(forTimeInterval: 0.8)
+            capture(title)
+            app.navigationBars.buttons.firstMatch.tap()
         }
-        pick("style", "Glass")
-        pick("size", "Large")
-        pick("spacing", "Tight")
-        capture("glass")
+        hit(app.descendants(matching: .any)["appearance.messages"].firstMatch, "messages")
+        Thread.sleep(forTimeInterval: 0.8)
+        capture("messagesPage")
+        // The largest of everything on screen, seen in the preview and the room.
+        for slider in app.sliders.allElementsBoundByIndex.prefix(4) where slider.isHittable {
+            slider.adjust(toNormalizedSliderPosition: 1)
+        }
+        capture("messagesLargest")
         app.terminate()
         fixture()
         hit(element("서울 디자인 회의"),"room")
@@ -425,6 +483,39 @@ extension Flow {
         hit(app.buttons["spaces.close"], "close")
     }
 
+    /// Every place a thumb starts from: the grabber, a flick, beside it, and
+    /// the search field under it. Again after each close.
+    func testSwipeUpFromTheBottomBar() {
+        continueAfterFailure = true
+        fixture()
+        let grabber = app.descendants(matching: .any)["spaces.swipe"]
+        XCTAssertTrue(grabber.waitForExistence(timeout: 8))
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        let spots: [(String, XCUICoordinate)] = [
+            ("grabber", grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))),
+            ("search", field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))),
+            ("searchLeft", field.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.8))),
+        ]
+        for (name, from) in spots {
+            for (kind, velocity) in [("slow", XCUIGestureVelocity.slow), ("flick", .fast)] {
+                from.press(forDuration: 0, thenDragTo: from.withOffset(CGVector(dx: 6, dy: -150)),
+                           withVelocity: velocity, thenHoldForDuration: 0)
+                let opened = app.buttons["spaces.close"].waitForExistence(timeout: 5)
+                XCTAssertTrue(opened, "\(name) \(kind)")
+                if opened {
+                    app.buttons["spaces.close"].tap()
+                    XCTAssertTrue(app.buttons["spaces.close"].waitForNonExistence(timeout: 5))
+                }
+            }
+        }
+        // A tap on the field still searches, and typing puts the grabber away.
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(grabber.waitForNonExistence(timeout: 5))
+        capture("searchTyping")
+    }
+
     func testRoomPreviewCard() {
         fixture()
         let room = element("서울 디자인 회의")
@@ -469,8 +560,11 @@ extension Flow {
         hit(element("Account and Spaces"), "account")
         hit(app.buttons["Settings"], "settings")
         hit(element("Appearance"), "appearance")
+        hit(app.descendants(matching: .any)["appearance.icon"].firstMatch, "icons")
         XCTAssertTrue(element("Ocean").waitForExistence(timeout: 8))
         capture("appIcons")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Appearance"].waitForExistence(timeout: 5))
         app.navigationBars.buttons.firstMatch.tap()
         hit(element("Notifications"), "notifications")
         capture("notificationSettings")

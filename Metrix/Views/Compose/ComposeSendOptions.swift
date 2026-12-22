@@ -7,11 +7,9 @@ struct ComposeSendOptions: View {
     var onSend: () -> Void
     var onVoice: () -> Void
     var onSchedule: ((Date) throws -> Void)?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @FocusState private var editorFocused: Bool
-    @State private var pending: String?
-    @State private var menu = false
-    @State private var appeared = false
+    @State private var menu = SendMenuPresenter()
     @State private var editor = false
     @State private var schedule = false
     @State private var date = Date.now.addingTimeInterval(3600)
@@ -21,17 +19,16 @@ struct ComposeSendOptions: View {
     }
     var body: some View {
         Button {
-            if !menu && compose.hasContent { onSend() }
-        } label: { Image(systemName: "arrow.up")
-            .font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
-            .frame(width: 36, height: 30)
-            .background(compose.hasContent ? Color.accentColor : Color.secondary.opacity(0.45), in: .capsule)
+            if !menu.isShown && compose.hasContent { onSend() }
+        } label: { SendButtonLabel(isReady: compose.hasContent)
             .frame(width: 48, height: 44).contentShape(Rectangle())
         }.buttonStyle(.plain)
             .simultaneousGesture(LongPressGesture(minimumDuration: 0.35).onEnded { _ in
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                menu = true
+                showMenu()
             })
+            .background { SendMenuSource(presenter: menu) }
+            .onDisappear { menu.hide() }
             .accessibilityElement().accessibilityAddTraits(.isButton)
             .accessibilityLabel("Send").accessibilityHint(compose.hasContent ? "Touch and hold for more options" : "Nothing to send yet. Touch and hold for more options")
             .accessibilityAction { if compose.hasContent { onSend() } }
@@ -40,9 +37,20 @@ struct ComposeSendOptions: View {
                 if compose.mentions.isEmpty { Button("Text Input") { editor = true } }
                 if canSchedule { Button("Send Later") { schedule = true } }
             }
-            .popover(isPresented: $menu, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) { optionsMenu }
             .sheet(isPresented: $editor) { editorSheet }
             .sheet(isPresented: $schedule) { scheduleSheet }
+    }
+    private func showMenu() {
+        menu.show(
+            tint: .accentColor, typeSize: typeSize, canEdit: compose.mentions.isEmpty,
+            canSchedule: canSchedule, isReady: compose.hasContent
+        ) { choice in
+            switch choice {
+            case .voice: onVoice()
+            case .editor: editor = true
+            case .schedule: schedule = true
+            }
+        }
     }
     private var scheduleSheet: some View {
 
@@ -83,51 +91,8 @@ struct ComposeSendOptions: View {
                 }
 
     }
-    private var optionsMenu: some View {
-
-                ScrollView {
-                    VStack(spacing: 0) {
-                        row("Voice Message", icon: "waveform", color: .red) { pending = "voice"; menu = false }
-                        row("Text Input", icon: "text.alignleft", color: .blue) { pending = "editor"; menu = false }
-                            .disabled(!compose.mentions.isEmpty)
-                        if !compose.mentions.isEmpty {
-                            Text("Text Input unavailable with mentions").font(.caption).foregroundStyle(.secondary)
-                        }
-                        row("Send Later", icon: "clock", color: .orange) { pending = "schedule"; menu = false }
-                            .disabled(!canSchedule)
-                    }.padding(.horizontal, 14).padding(.vertical, 8)
-                }
-                .frame(minWidth: 230, idealWidth: 290, maxWidth: 320).frame(maxHeight: 320).fixedSize(horizontal: false, vertical: true)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
-                .scaleEffect(reduceMotion || appeared ? 1 : 0.85, anchor: .bottomTrailing)
-                .opacity(reduceMotion || appeared ? 1 : 0)
-                .onAppear { if reduceMotion { appeared = true } else { withAnimation(.spring(duration: 0.25)) { appeared = true } } }
-                .onDisappear {
-                    appeared = false
-                    let action = pending; pending = nil
-                    Task { @MainActor in
-                        await Task.yield()
-                        if action == "editor" { editor = true }
-                        if action == "schedule" { schedule = true }
-                        if action == "voice" { onVoice() }
-                    }
-                }
-                .presentationCompactAdaptation(.popover).presentationBackground(.clear)
-                .simultaneousGesture(DragGesture().onEnded { if $0.translation.height > 35 { menu = false } })
-
-    }
     private func preset(hour: Int) {
         date = Calendar.current.nextDate(after: .now.addingTimeInterval(60), matching: DateComponents(hour: hour, minute: 0), matchingPolicy: .nextTime)!
-    }
-    private func row(_ label: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: icon).font(.system(size: 14)).foregroundStyle(.white)
-                    .frame(width: 28, height: 28).background(color, in: .circle)
-                Text(label).font(.body).foregroundStyle(.primary)
-                Spacer(minLength: 0)
-            }.frame(minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(label)
     }
 }
 #endif

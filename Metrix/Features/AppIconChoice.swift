@@ -148,7 +148,7 @@ struct AppIconPreview: View {
     }
 }
 
-/// The icons to choose from, in two rows: colours, then the simpler set.
+/// The icons to choose from: colours, then the simpler set.
 struct AppIconPicker: View {
     @State private var selection = AppIconChoice.current
     @State private var failure: String?
@@ -158,8 +158,7 @@ struct AppIconPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            row(AppIconChoice.colorful)
-            row(AppIconChoice.simple)
+            row(AppIconChoice.colorful + AppIconChoice.simple)
             if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote)

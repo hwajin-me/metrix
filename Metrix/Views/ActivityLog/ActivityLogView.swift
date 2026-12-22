@@ -32,6 +32,7 @@ struct ActivityLogView: View {
 
     @State private var selectedEventIds: Set<UUID> = []
     @State private var showingInspector = false
+    @State private var confirmingClear = false
     @State private var searchText = ""
     @State private var selectedCategories: Set<ActivityEvent.Category> = Set(ActivityEvent.Category.allCases)
     @State private var minimumSeverity: ActivityEvent.Severity = .debug
@@ -254,17 +255,26 @@ struct ActivityLogView: View {
         ToolbarSpacer(.fixed)
 
         ToolbarItemGroup {
-            Button("Clear", systemImage: "trash", role: .destructive) {
-                activityLog.clear()
-                selectedEventIds = []
-            }
-            .disabled(activityLog.events.isEmpty)
-            .help("Clear all events")
-
             Button("Export", systemImage: "square.and.arrow.up", action: exportEvents)
                 .disabled(filteredEvents.isEmpty)
                 .help("Export filtered events as JSON")
                 .keyboardShortcut("s", modifiers: .command)
+        }
+
+        ToolbarSpacer(.fixed)
+
+        ToolbarItem {
+            Button("Clear", systemImage: "trash", role: .destructive) { confirmingClear = true }
+                .disabled(activityLog.events.isEmpty)
+                .help("Clear all events")
+                .confirmationDialog("Clear all events?", isPresented: $confirmingClear) {
+                    Button("Clear", role: .destructive) {
+                        activityLog.clear()
+                        selectedEventIds = []
+                    }
+                } message: {
+                    Text("This can\u{2019}t be undone.")
+                }
         }
 
         ToolbarSpacer(.fixed)

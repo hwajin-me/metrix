@@ -535,6 +535,7 @@ final class TimelineTableViewController: NSViewController {
             name: MessageTextScale.didChangeNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(self, selector: #selector(messageTextScaleDidChange), name: AppearanceLayout.didChange, object: nil)
 
         // Re-measure after the app has been away. See ``interruptionDidEnd()``.
         NotificationCenter.default.addObserver(

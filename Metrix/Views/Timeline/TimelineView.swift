@@ -930,12 +930,11 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 }
             } label: {
                 Image(systemName: viewModel.timelineFocus != .live ? "arrow.uturn.down" : "arrow.down")
-                    .font(.title)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Circle())
-                    .glassEffect(in: .circle)
+                    .font(.body.weight(.semibold))
+                    .frame(width: 28, height: 28)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
             .accessibilityLabel(viewModel.timelineFocus != .live ? "Return to Latest Messages" : "Scroll to Latest Messages")
             .padding(.bottom, max(56, composeBarHeight + 16))
             .padding(.trailing, 16)

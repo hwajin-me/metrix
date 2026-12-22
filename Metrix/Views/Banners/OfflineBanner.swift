@@ -87,6 +87,8 @@ struct OfflineBanner: View {
         }
     }
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         if matrixService.syncState == .offline {
             Group {
@@ -108,7 +110,7 @@ struct OfflineBanner: View {
                 bannerWidth = newValue
             }
             .animation(.default, value: isCompact)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
     }
 

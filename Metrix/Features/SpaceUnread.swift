@@ -142,9 +142,9 @@ enum SpaceBadge: String, CaseIterable, Identifiable {
 
     var title: LocalizedStringKey {
         switch self {
-        case .both: "Mentions and Unread Messages"
-        case .messages: "Unread Messages"
-        case .mentions: "Mentions Only"
+        case .both: "All"
+        case .messages: "Messages"
+        case .mentions: "Mentions"
         case .dot: "Dot"
         case .off: "None"
         }
@@ -172,7 +172,7 @@ struct SpaceBadgePicker: View {
     @AppStorage(SpaceBadge.key) private var badge = SpaceBadge.standard
 
     var body: some View {
-        Picker("Unread in Spaces", systemImage: "app.badge", selection: $badge) {
+        Picker("Unread in Spaces", selection: $badge) {
             ForEach(SpaceBadge.allCases) { Text($0.title).tag($0) }
         }
     }

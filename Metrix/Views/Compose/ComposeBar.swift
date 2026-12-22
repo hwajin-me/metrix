@@ -72,7 +72,9 @@ struct ComposeBar: View {
                     recordingStrip
                 } else {
                     #if os(iOS)
+                    // Level with the field, which is 4 points taller.
                     ComposeAttachButton(compose: compose)
+                        .padding(.bottom, 2)
                     composeContent
                     #else
                     composeContent
@@ -452,6 +454,11 @@ private struct ComposeBarContent<Accessory: View>: View {
                 .onMediaPaste(onAttach)
                 #endif
                 .frame(height: textViewHeight)
+                #if os(iOS)
+                // One line is a little lower than the button beside it, and
+                // stands level with it.
+                .padding(.bottom, max(0, (44 - textViewHeight) / 2))
+                #endif
                 // Starting a reply or an edit means typing next.
                 .onChange(of: compose.replyingTo?.eventID) { _, eventID in
                     if eventID != nil { compose.focusHandler?() }

@@ -75,7 +75,7 @@ struct RoomPreviewView: View {
                 onClose()
             }
             .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
+            .buttonStyle(.bordered)
             .buttonBorderShape(.circle)
             .controlSize(.large)
 
@@ -133,7 +133,7 @@ struct RoomPreviewView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .glassEffect(.regular, in: .rect(cornerRadius: Radius.extraLarge, style: .continuous))
+        .background(.background.secondary, in: .rect(cornerRadius: Radius.extraLarge, style: .continuous))
         .frame(maxWidth: 560)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -224,20 +224,18 @@ struct RoomPreviewView: View {
     // MARK: - Join Bar
 
     private var joinBar: some View {
-        GlassEffectContainer(spacing: 12) {
-            HStack(spacing: 12) {
-                if let onDecline {
-                    Button("Decline", role: .destructive, action: onDecline)
-                        .buttonStyle(.glass)
-                }
-                Button(action: onJoin) {
-                    Text(inviterName != nil ? "Accept" : "Join").frame(minWidth: 80)
-                }
-                .buttonStyle(.glassProminent)
+        HStack(spacing: 12) {
+            if let onDecline {
+                Button("Decline", role: .destructive, action: onDecline)
+                    .buttonStyle(.bordered)
             }
-            .buttonBorderShape(.capsule)
-            .controlSize(.extraLarge)
+            Button(action: onJoin) {
+                Text(inviterName != nil ? "Accept" : "Join").frame(minWidth: 80)
+            }
+            .buttonStyle(.borderedProminent)
         }
+        .buttonBorderShape(.capsule)
+        .controlSize(.extraLarge)
         .padding(.horizontal, 16)
         .padding(.vertical, 16)
     }

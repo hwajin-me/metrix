@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import RelayInterface
+import RelayKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -61,9 +62,9 @@ struct AudioMessageView: View {
                 downloadButton
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(minWidth: 200, maxWidth: 300)
+        .padding(.horizontal, BubbleStyle.horizontalPadding)
+        .padding(.vertical, BubbleStyle.verticalPadding + 3)
+        .frame(minWidth: 130, idealWidth: 220, maxWidth: 300)
         .background(style.backgroundColor)
         .foregroundStyle(style.usesWhiteText ? .white : .primary)
         .onTapGesture(count: 2) {
@@ -84,13 +85,12 @@ struct AudioMessageView: View {
     private var voiceBody: some View {
         VStack(alignment: .leading, spacing: 5) {
             WaveformView(
-                amplitudes: waveform ?? [],
+                amplitudes: waveform ?? Self.flatWaveform,
                 progress: playback.progress(messageID),
                 usesWhiteText: style.usesWhiteText,
                 onSeek: { playback.seek($0, for: messageID) }
             )
             .frame(height: 26)
-            .opacity(waveform == nil ? 0 : 1)
 
             Text(displayedTime)
                 .font(.caption)
@@ -134,6 +134,10 @@ struct AudioMessageView: View {
         }
         return "\(playback.currentTime(messageID).formattedDuration) · \(playback.duration(messageID).formattedDuration)"
     }
+
+    /// Until the recording is played, where its sender measured nothing: a
+    /// line to seek along rather than an empty bubble.
+    private static let flatWaveform = [UInt16](repeating: WaveformExtractor.maximumAmplitude / 8, count: barCount)
 
     /// A scrolling row must not download and decode an entire voice recording.
     /// When the sender omitted samples, reuse the playback buffer on first play.
@@ -218,6 +222,9 @@ struct AudioMessageView: View {
         guard playback.isCurrentPlayRequest(requestID), !Task.isCancelled else { return }
         if playback.load(file, for: messageID) {
             playback.togglePlayback(for: messageID)
+            if mediaInfo.isVoiceMessage, waveform == nil {
+                waveform = await WaveformExtractor.extract(from: file.url, buckets: Self.barCount)
+            }
         } else {
             errorReporter.report(
                 .mediaPreviewFailed(filename: mediaInfo.filename, reason: "The audio could not be decoded.")

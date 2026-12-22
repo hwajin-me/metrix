@@ -43,6 +43,10 @@ struct MainView: View {
     @State private var selectedSpaceId: String?
     @State private var focusedMessageId: String?
     @State private var searchJump: SearchJump?
+    @State private var isSearching = false
+    @State private var shownDashboard: RoomSummary?
+    /// The Space whose settings follow its dashboard.
+    @State private var dashboardSettings: RoomSummary?
     @State private var compactColumn: NavigationSplitViewColumn = .sidebar
     @State private var openThread: ThreadSelection?
     @State private var roomInfo: RoomInfoSelection?
@@ -85,7 +89,8 @@ struct MainView: View {
             RoomListColumn(
                 selectedRoomId: $selectedRoomId,
                 selectedSpaceId: $selectedSpaceId,
-                searchJump: $searchJump
+                searchJump: $searchJump,
+                isSearching: $isSearching
             )
                 .navigationTitle(spaceTitle)
                 .navigationBarTitleDisplayMode(.inline)
@@ -93,7 +98,8 @@ struct MainView: View {
                 // Swiped up from above the bottom bar, the Spaces, as the
                 // avatar at the top opens them: within the thumb's reach.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if sizeClass == .compact {
+                    // Not while searching: what is swiped there is the results.
+                    if sizeClass == .compact, !isSearching {
                         SpacesSwipeZone(namespace: transition) {
                             spacesFromGrabber = true
                             showingSpaces = true
@@ -117,6 +123,9 @@ struct MainView: View {
                 }
                 await service.cancelUploads()
             }
+        }
+        .sheet(item: $shownDashboard, onDismiss: openDashboardSettings) { space in
+            SpaceDashboardSheet(space: space, selectedRoomId: $selectedRoomId) { dashboardSettings = space }
         }
         .sheet(isPresented: $uploads.isShown) {
             UploadsSheet(service: matrixService as? MatrixService)
@@ -252,6 +261,14 @@ struct MainView: View {
                 .accessibilityLabel("Account and Spaces")
                 .accessibilityIdentifier("spaces.open")
         }
+        // A picture stands on its own in a bar, without glass around it.
+        .sharedBackgroundVisibility(.hidden)
+        if let dashboardSpace {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Space Dashboard", systemImage: "square.grid.2x2") { shownDashboard = dashboardSpace }
+                    .accessibilityIdentifier("space.dashboard")
+            }
+        }
         if sizeClass == .compact {
             // Search and the new message within the thumb's reach, as in
             // Messages.
@@ -261,6 +278,17 @@ struct MainView: View {
         } else {
             ToolbarItem(placement: .topBarTrailing) { composeButton }
         }
+    }
+
+    private func openDashboardSettings() {
+        guard let space = dashboardSettings else { return }
+        dashboardSettings = nil
+        openSettings(of: space)
+    }
+
+    /// The Space the list shows, which has a dashboard of its own.
+    private var dashboardSpace: RoomSummary? {
+        matrixService.spaces.first { $0.id == selectedSpaceId }
     }
 
     /// A tap writes to someone; holding it offers what else can be started.
@@ -443,13 +471,14 @@ struct MainView: View {
 
     /// - Returns: Whether any was open.
     private func closeSheets() -> Bool {
-        let wasOpen = showingSpaces || showingSettings || roomInfo != nil || openThread != nil || previewingLinkedRoom != nil || linkedUserId != nil
+        let wasOpen = showingSpaces || showingSettings || shownDashboard != nil || roomInfo != nil || openThread != nil || previewingLinkedRoom != nil || linkedUserId != nil
             || leaveSpaceItem != nil || spaceSettingsItem != nil || spaceInviteItem != nil
             || appActions.showNewMessage || appActions.showCreateRoom || appActions.showCreateSpace
             || appActions.showJoinRoom || appActions.showRoomDirectory
         spaceAction = nil
         showingSpaces = false
         showingSettings = false
+        shownDashboard = nil
         roomInfo = nil
         openThread = nil
         linkedUserId = nil
@@ -653,15 +682,13 @@ private struct SpacePickerSheet: View {
             // Rows as tall as their content, as in Settings: not the roomy default.
             .environment(\.defaultMinListRowHeight, 36)
             .contentMargins(.top, 8, for: .scrollContent)
-            .safeAreaBar(edge: .bottom, spacing: 0) {
-                Button { perform(.settings) } label: {
-                    Label("Settings", systemImage: "gearshape")
-                        .font(.headline).frame(maxWidth: .infinity, minHeight: 36)
-                }
-                .buttonStyle(.glass)
-                .padding(.horizontal, 16).padding(.vertical, 8)
-            }
             .toolbar {
+                // In the bar, not floating over the list, whose last rows it
+                // covered at half height.
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Settings", systemImage: "gearshape") { perform(.settings) }
+                        .accessibilityIdentifier("spaces.settings")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Close", systemImage: "xmark") { dismiss() }
                         .accessibilityIdentifier("spaces.close")
@@ -732,6 +759,38 @@ private struct SpacePickerSheet: View {
     private static let rowInsets = EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 20)
 }
 
+/// A Space's dashboard: its recent messages, people, photos, files and rooms.
+private struct SpaceDashboardSheet: View {
+    let space: RoomSummary
+    @Binding var selectedRoomId: String?
+    /// Its settings and members, once this sheet is gone.
+    let onSettings: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            // A conversation picked here opens in the app beneath.
+            SpaceDetailView(spaceId: space.id, spaceSummary: space, selectedRoomId: Binding {
+                selectedRoomId
+            } set: { roomId in
+                selectedRoomId = roomId
+                if roomId != nil { dismiss() }
+            }, onOpenPanel: { _ in
+                onSettings()
+                dismiss()
+            })
+            .navigationTitle(space.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                        .accessibilityIdentifier("dashboard.close")
+                }
+            }
+        }
+    }
+}
+
 private struct RisesFromGrabber: ViewModifier {
     let isOn: Bool
     let namespace: Namespace.ID
@@ -746,16 +805,15 @@ private struct RisesFromGrabber: ViewModifier {
 }
 
 /// A grabber above the search field: swiped up, or tapped, it opens the Spaces.
+/// The swipe may start on the search field too, where the thumb is.
 ///
 /// It follows the finger, growing into a glass pill that says what it opens,
 /// and the Spaces rise out of that pill.
 private struct SpacesSwipeZone: View {
     let namespace: Namespace.ID
     let open: () -> Void
-    /// How far up the finger is. Back at rest by itself when the system takes
-    /// the drag away, as for a call or the swipe home.
-    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.38, dampingFraction: 0.72)))
-    private var lift: CGFloat = 0
+    /// How far up the finger is.
+    @State private var lift: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let sourceID = "spaces"
@@ -778,20 +836,19 @@ private struct SpacesSwipeZone: View {
             .matchedTransitionSource(id: Self.sourceID, in: namespace)
             // Slower the further it goes, as anything pulled past its end.
             .offset(y: -30 * (1 - exp(-lift / 60)))
-            .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.8), value: lift)
             // At the foot of its room, so it sits by the search field. Not the
             // whole bar's width, so a row scrolling past beside it is not
             // taken for it, nor over the last row, which keeps its taps.
             .frame(width: 180, height: 30, alignment: .bottom)
             .contentShape(.rect)
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 6)
-                    .updating($lift) { value, lift, _ in lift = max(0, -value.translation.height) }
-                    .onEnded { value in
-                        let up = -value.translation.height
-                        if up > Self.threshold || (up > 12 && -value.predictedEndTranslation.height > 80) { open() }
-                    }
-            )
+            .background {
+                BottomSwipe { up in
+                    withAnimation(.interactiveSpring(response: 0.22, dampingFraction: 0.8)) { lift = up }
+                } ended: { up, speed in
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.38, dampingFraction: 0.72)) { lift = 0 }
+                    if up > Self.threshold || (up > 12 && speed > 300) { open() }
+                }
+            }
             .onTapGesture(perform: open)
             .sensoryFeedback(.impact(weight: .light), trigger: progress == 1) { _, reached in reached }
             .accessibilityElement()
@@ -801,8 +858,6 @@ private struct SpacesSwipeZone: View {
             .accessibilityIdentifier("spaces.swipe")
     }
 }
-
-
 
 private struct UploadsSheet: View {
     let service: MatrixService?

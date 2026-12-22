@@ -32,14 +32,19 @@ private struct ConversationHeader: ViewModifier {
     @ScaledMetric(relativeTo: .footnote) private var initialHeight: CGFloat = 32
     /// The picture reaches below the bar, as in Messages, and the name sits
     /// just under it on a capsule of glass that touches it.
-    private static let avatarSize: CGFloat = 46
+    private var avatarSize: CGFloat { AppearanceLayout.shared[.headerPicture] }
     private static let avatarDrop: CGFloat = 5
+    /// What a picture larger than the usual one takes below it.
+    private var extraDrop: CGFloat {
+        guard AppearanceLayout.shared[LayoutFlag.headerPicture] else { return 0 }
+        return max(0, (avatarSize - LayoutValue.headerPicture.standard) / 2)
+    }
     @State private var measuredHeight: CGFloat?
     private var nameHeight: CGFloat { measuredHeight ?? initialHeight }
 
     func body(content: Content) -> some View {
         content
-            .environment(\.timelineTopInset, nameHeight)
+            .environment(\.timelineTopInset, nameHeight + extraDrop)
             // Messages blur away under the bar and the name, as in Messages,
             // instead of ending at an edge.
             .overlay(alignment: .top) {
@@ -51,7 +56,7 @@ private struct ConversationHeader: ViewModifier {
                     // In this order it reaches up under the bar and the
                     // status bar too.
                     .ignoresSafeArea(edges: .top)
-                    .frame(height: nameHeight + Self.avatarDrop)
+                    .frame(height: nameHeight + Self.avatarDrop + extraDrop)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -77,21 +82,25 @@ private struct ConversationHeader: ViewModifier {
                 .frame(maxWidth: 280)
                 .accessibilityHint("Shows the conversation\u{2019}s info")
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredHeight = $0 }
-                .offset(y: Self.avatarDrop - 3)
+                .offset(y: Self.avatarDrop - 3 + extraDrop)
             }
             .toolbarBackground(.hidden, for: .navigationBar)
             .navigationTitle(room.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Button(action: onAvatar) {
+                    if AppearanceLayout.shared[.headerPicture] { Button(action: onAvatar) {
                         // Solid behind: messages pass under it.
-                        ContactAvatarView(room: room, size: Self.avatarSize)
+                        ContactAvatarView(room: room, size: avatarSize)
                             .background(Color(uiColor: .systemBackground), in: .circle)
                     }
                         .buttonStyle(.plain)
                         .offset(y: Self.avatarDrop)
                         .accessibilityLabel(room.isOneToOne ? "Show profile" : "Conversation info")
+                    } else {
+                        // Not the title, which the name under the bar already is.
+                        Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
+                    }
                 }
             }
     }

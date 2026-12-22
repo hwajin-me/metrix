@@ -147,6 +147,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     override func loadView() {
         NotificationCenter.default.addObserver(self, selector: #selector(messageFontChanged),
                                                name: MessageTextScale.didChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(messageFontChanged), name: AppearanceLayout.didChange, object: nil)
         tableView.afterLayout = { [weak self] in self?.restoreReadingPosition() }
 
         tableView.separatorStyle = .none

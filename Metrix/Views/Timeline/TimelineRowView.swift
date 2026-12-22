@@ -99,7 +99,6 @@ struct TimelineRowView: View, Equatable {
             && lhs.showURLPreviews == rhs.showURLPreviews
     }
 
-    @AppStorage(SenderSpacing.key) private var senderSpacing = SenderSpacing.regular
     private var message: TimelineMessage { row.message }
     private var showsHighlight: Bool {
         guard let injectedActions else { return isHighlighted }
@@ -115,11 +114,13 @@ struct TimelineRowView: View, Equatable {
     /// Whether this row should animate in.
     private var shouldAnimate: Bool { isNewlyAppended && !didAppear }
 
+    private var layout: AppearanceLayout { .shared }
+
     var body: some View {
         VStack(spacing: 0) {
             rowContent
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, layout[.margin])
         .environment(\.timelineActions, injectedActions ?? environmentActions)
         .environment(\.mentionNames, actions.readerProfiles.mentionNames)
         // Asked when a picture is opened: the first rows are drawn before the
@@ -154,7 +155,7 @@ struct TimelineRowView: View, Equatable {
         }
 
         if info.showGroupSpacer {
-            Spacer().frame(height: senderSpacing.points)
+            Spacer().frame(height: layout[.senderGap])
         }
 
         if let collapsedEvents = row.collapsedSystemEvents {
@@ -206,7 +207,7 @@ struct TimelineRowView: View, Equatable {
                     // different-URL message gets fresh state instead of bleeding
                     // the previous URL's cached aspect ratio.
                     .id(url)
-                    .padding(.leading, message.isOutgoing || actions.isOneToOne ? 0 : 34)
+                    .padding(.leading, message.isOutgoing || actions.isOneToOne ? 0 : layout.pictureInset)
                     .frame(maxWidth: .infinity, alignment: message.isOutgoing ? .trailing : .leading)
             }
         }

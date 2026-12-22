@@ -192,9 +192,20 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 .navigationSplitViewColumnWidth(min: 440, ideal: 540)
                 .frame(minHeight: 340)
         }
-        .searchable(text: $searchModel.searchText, placement: .sidebar, prompt: "Search\u{2026}")
+        .searchable(text: $searchModel.searchText, placement: .sidebar, prompt: "Search")
         .searchFocused($isSearchFocused)
+        .searchSuggestions {
+            if searchModel.searchText.isEmpty, !RecentSearches.shared.terms.isEmpty {
+                Section("Recent Searches") {
+                    ForEach(RecentSearches.shared.terms, id: \.self) { term in
+                        Text(term).searchCompletion(term)
+                    }
+                    Button("Clear All") { RecentSearches.shared.removeAll() }
+                }
+            }
+        }
         .onSubmit(of: .search) {
+            rememberSearch()
             triggerMessageSearch(immediate: true)
         }
         .navigationTitle("")
@@ -400,6 +411,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                     searchModel: searchModel,
                     selectedRoomId: Binding(get: { selectedRoomId }, set: { id in
                         guard let id else { return }
+                        rememberSearch()
                         searchModel.previousSelectedRoomId = nil
                         selectedRoomId = id
                         searchModel.dismiss()
@@ -408,6 +420,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                     onRetry: { triggerMessageSearch(immediate: true) },
                     onLoadMoreMessages: loadMoreMessageResults,
                     onMessageSelected: { roomId, eventId in
+                        rememberSearch()
                         // Going to the result, not back to where the search began.
                         searchModel.previousSelectedRoomId = nil
                         searchModel.dismiss()
@@ -619,6 +632,12 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 inspectorButton
             }
         }
+    }
+
+    /// Once it led somewhere, or was sent off: not every letter typed.
+    private func rememberSearch() {
+        guard appActions.demo == nil else { return }
+        RecentSearches.shared.add(searchModel.searchText)
     }
 
     private var selectedSpace: RoomSummary? {

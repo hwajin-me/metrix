@@ -123,7 +123,8 @@ struct SettingsAccountTab: View {
                                 else { Image(systemName: "pencil").font(.body.weight(.medium)) }
                             }
                             .frame(width: 34, height: 34)
-                            .glassEffect(.regular.interactive(), in: .circle)
+                            .foregroundStyle(.white)
+                            .background(Color.accentColor, in: .circle)
                             .frame(width: 44, height: 44).contentShape(.circle)
                         }
                         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)

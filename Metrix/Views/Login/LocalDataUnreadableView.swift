@@ -94,7 +94,7 @@ struct LocalDataUnreadableView: View {
                         Text("Clear Local Data and Sign In Again")
                     }
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
                 .controlSize(.extraLarge)
                 .disabled(isResetting)
                 .alert("Clear local data?", isPresented: $confirmReset) {

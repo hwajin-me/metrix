@@ -166,8 +166,8 @@ struct SpaceMarkPicker: View {
     @AppStorage(SpaceMark.key) private var mark = SpaceMark.standard
 
     var body: some View {
-        Picker("Show Space", systemImage: "square.grid.2x2", selection: $mark) {
-            ForEach(SpaceMark.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
+        Picker("Show Space", selection: $mark) {
+            ForEach(SpaceMark.allCases) { Text($0.title).tag($0) }
         }
     }
 }
