@@ -42,7 +42,13 @@ extension MessageTextView {
         source.enumerateAttribute(.mentionUserID, in: NSRange(location: 0, length: source.length)) { value, range, _ in
             if let userID = value as? String { mentions.append((range, "Mention, " + ((source.attribute(.mentionDisplayName, at: range.location, effectiveRange: nil) as? String) ?? userID).trimmingCharacters(in: CharacterSet(charactersIn: "@")))) }
         }
-        for (range, userID) in mentions.reversed() {
+        source.enumerateAttribute(.matrixMathAccessibility, in: NSRange(location: 0, length: source.length)) { value, range, _ in
+            if let label = value as? String {
+                mentions.removeAll { NSIntersectionRange($0.0, range).length > 0 }
+                mentions.append((range, label))
+            }
+        }
+        for (range, userID) in mentions.sorted(by: { $0.0.location > $1.0.location }) {
             text.replaceCharacters(in: range, with: userID)
         }
         return text.string
@@ -188,7 +194,7 @@ extension MessageTextView {
                     let matchedText = String(plainText[matchRange])
                     var containsProtectedContent = false
                     result.enumerateAttributes(in: nsRange) { attributes, _, stop in
-                        if attributes[.link] != nil || attributes[.attachment] != nil {
+                        if attributes[.link] != nil || attributes[.attachment] != nil || attributes[.matrixMathSource] != nil {
                             containsProtectedContent = true
                             stop.pointee = true
                         }

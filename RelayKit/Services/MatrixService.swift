@@ -535,6 +535,9 @@ public final class MatrixService: MatrixServiceProtocol {
     @ObservationIgnored public var willSignOut: (@MainActor () async -> Void)?
 
     private func signingOut(_ work: @escaping @MainActor () async -> Void) async {
+        if case let .loggedIn(userId: account) = authState {
+            ScheduledMessages.shared.removeAccount(account)
+        }
         sessionGeneration = UUID()
         cancelTokenCheck()
         // Queued, not dropped: a reset asked for during a sign-out still resets.

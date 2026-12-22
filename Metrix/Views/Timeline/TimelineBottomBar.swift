@@ -52,28 +52,40 @@ struct TimelineBottomBar: View {
     }
 
     #if os(iOS)
+    @State private var showScheduled = false
     private var scheduledPill: some View {
         let items = ScheduledMessages.shared.items.filter { item in
             guard case let .loggedIn(userId: account) = matrixService.authState else { return false }
-            return item.roomId == roomId && item.accountUserId == account
-        }
+            return item.accountUserId == account
+        }.sorted { $0.sendAt < $1.sendAt }
         return Group {
             if !items.isEmpty {
-                Menu {
+                Button { showScheduled = true } label: {
+                    Label("Scheduled on this device · \(items.count)", systemImage: "clock").font(.caption).padding(8)
+                }
+                .sheet(isPresented: $showScheduled) {
+                    NavigationStack { List {
                     ForEach(items) { item in
                         Menu {
-                            Text(item.text)
-                            Button("Send Now") {
+                            Text(String(item.text.prefix(60)))
+                            if item.deliveryUncertain == true { Text("Delivery uncertain. Check the room before scheduling again.") }
+                            else if (item.attempts ?? 0) >= 5 { Text("Delivery failed") }
+                            Button((item.attempts ?? 0) >= 5 ? "Retry" : "Send Now") {
                                 guard let service = matrixService as? MatrixService else { return }
                                 Task { await ScheduledMessages.shared.sendDue(service: service, only: item.id) }
                             }
+                            .disabled(item.deliveryUncertain == true)
                             Button("Cancel", role: .destructive) {
                                 do { try ScheduledMessages.shared.cancel(item.id) } catch { scheduleError = error.localizedDescription }
                             }
                         } label: { Text(item.sendAt.formatted(date: .abbreviated, time: .shortened)) }
                     }
-                } label: { Label("Scheduled · \(items.count)", systemImage: "clock").font(.caption).padding(8) }
+                    }.navigationTitle("Scheduled on this device")
+                        .toolbar { Button("Done") { showScheduled = false } }
+                    }
+                }
                 .glassEffect(in: .capsule)
+                .accessibilityHint("Manage scheduled messages for this account")
             }
         }.alert("Scheduled Messages", isPresented: Binding(get: { scheduleError != nil }, set: { if !$0 { scheduleError = nil } })) {
             Button("OK") { scheduleError = nil }
@@ -102,11 +114,12 @@ struct TimelineBottomBar: View {
                         onSendWillScroll()
                     }
                 },
-                onSchedule: { date in
+                onSchedule: isThread ? nil : { date in
                     guard case let .loggedIn(userId: account) = matrixService.authState else { throw CocoaError(.userCancelled) }
                     let item = ScheduledMessage(accountUserId: account, roomId: roomId,
                         text: compose.markdownWithMentions().trimmingCharacters(in: .whitespacesAndNewlines),
-                        inReplyTo: compose.replyingTo?.eventID, sendAt: date)
+                        inReplyTo: compose.replyingTo?.eventID, sendAt: date,
+                        mentionedUserIds: Array(Set(compose.mentions.map(\.userId))))
                     try ScheduledMessages.shared.add(item)
                     compose.text = ""
                     compose.mentions = []

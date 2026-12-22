@@ -53,6 +53,7 @@ final class BackgroundFetch {
     /// The continued task iOS is running now, once it has started it.
     @ObservationIgnored private var running: String?
     @ObservationIgnored private var work: Task<Void, Never>?
+    @ObservationIgnored private var backgroundWork: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var continuedTask: BGContinuedProcessingTask?
     @ObservationIgnored private var continuedCompletion: Completion?
     @ObservationIgnored private var activity: Activity<FetchActivityAttributes>?
@@ -105,7 +106,7 @@ final class BackgroundFetch {
     func schedule() {
         guard isOn, isRegistered else { return }
         let refresh = BGAppRefreshTaskRequest(identifier: Self.refreshIdentifier)
-        refresh.earliestBeginDate = Date(timeIntervalSinceNow: Self.refreshInterval)
+        refresh.earliestBeginDate = max(.now, min(ScheduledMessages.shared.nextDue ?? .distantFuture, Date(timeIntervalSinceNow: Self.refreshInterval)))
         submit(refresh)
         // Older messages, while the iPhone is idle and online, if any are left.
         if let service, service.historyFetcher.progress.roomsRemaining > 0 || service.historyFetcher.progress.rooms == 0 {
@@ -138,11 +139,17 @@ final class BackgroundFetch {
         // The next one, whatever this one brings.
         schedule()
         guard isOn, let service else { return task.setTaskCompleted(success: false) }
+        let id = UUID()
         let deadline = ContinuousClock.now + duration
         let work = Task { @MainActor in
-            await ScheduledMessages.shared.sendDue(service: service)
-            await service.fetchInBackground(until: deadline, history: history)
+            await service.withStores {
+                // Restore and settle the room list before looking up delivery targets.
+                await service.fetchInBackground(until: min(deadline, .now + .seconds(20)), history: false)
+                await ScheduledMessages.shared.sendDue(service: service)
+                if history { await service.fetchInBackground(until: deadline, history: true) }
+            }
         }
+        backgroundWork[id] = work
         let done = Completion(task)
         // iOS wants it completed when time is up, not once the work notices.
         task.expirationHandler = {
@@ -151,6 +158,7 @@ final class BackgroundFetch {
         }
         Task { @MainActor in
             await work.value
+            self.backgroundWork[id] = nil
             self.noteRun()
             done.finish(success: !work.isCancelled)
         }
@@ -177,8 +185,11 @@ final class BackgroundFetch {
 
     /// Cancel account-owned work and wait for its activity and BG completion.
     func cancelForAccountChange() async {
+        let active = Array(backgroundWork.values)
+        active.forEach { $0.cancel() }
         work?.cancel()
         await work?.value
+        for task in active { await task.value }
     }
 
     /// Starts fetching every room's history, going on when the person leaves

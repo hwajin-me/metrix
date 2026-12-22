@@ -181,6 +181,24 @@ extension NSAttributedString {
     /// for rendering.
     private static func resolveMarkdown(_ raw: String, depth: Int = 0) -> NSAttributedString {
         guard depth < 20 else { return NSAttributedString(string: raw) }
+        // Extract code before scanning math so delimiter splitting cannot lose fence context.
+        if let code = raw.range(of: #"(?ms)^[ \t]*```[^\n]*\n.*?(?:^[ \t]*```[^\n]*$|\z)|(`+)[^`\n]*?\1"#, options: .regularExpression) {
+            let output = NSMutableAttributedString(string: "")
+            output.append(resolveMarkdown(String(raw[..<code.lowerBound]), depth: depth + 1))
+            var literal = String(raw[code])
+            if literal.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                var lines = literal.components(separatedBy: "\n")
+                lines.removeFirst()
+                if lines.last?.trimmingCharacters(in: .whitespaces).hasPrefix("```") == true { lines.removeLast() }
+                literal = lines.joined(separator: "\n")
+            } else {
+                let count = literal.prefix(while: { $0 == "`" }).count
+                literal = String(literal.dropFirst(count).dropLast(count))
+            }
+            output.append(NSAttributedString(string: literal, attributes: [.font: NSFont.monospacedSystemFont(ofSize: MessageTextScale.baseFontSize, weight: .regular)]))
+            output.append(resolveMarkdown(String(raw[code.upperBound...]), depth: depth + 1))
+            return output
+        }
         let math = MathText.matches(in: raw)
         if !math.isEmpty {
             let output = NSMutableAttributedString(string: "")
@@ -199,7 +217,7 @@ extension NSAttributedString {
             return output
         }
         // Preserve line structure while applying block Markdown styles locally.
-        if raw.contains("\n") || raw.hasPrefix("#") || raw.hasPrefix("> ") || raw.hasPrefix("- ") || raw.hasPrefix("* ") {
+        if raw.contains("\n") || raw.hasPrefix("#") || raw.hasPrefix("> ") || raw.hasPrefix("- ") || raw.hasPrefix("* ") || raw.hasPrefix("+ ") || raw.range(of: #"^\d+\. "#, options: .regularExpression) != nil {
             let output = NSMutableAttributedString(string: "")
             var fenced = false
             for (number, line) in raw.components(separatedBy: "\n").enumerated() {
@@ -234,7 +252,15 @@ extension NSAttributedString {
                     let range = NSRange(location: 0, length: text.length)
                     paragraph.firstLineHeadIndent = CGFloat(indent * 6)
                     text.addAttribute(.paragraphStyle, value: paragraph, range: range)
-                    if heading > 0 { text.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: MessageTextScale.baseFontSize * (1.7 - Double(heading) * 0.1)), range: range) }
+                    if heading > 0 {
+                        text.enumerateAttributes(in: range) { attributes, run, _ in
+                            guard attributes[.matrixMathSource] == nil else { return }
+                            if let font = attributes[.font] as? NSFont, font.fontName.lowercased().contains("mono") { return }
+                            let size = MessageTextScale.baseFontSize * (1.7 - Double(heading) * 0.1)
+                            let font = (attributes[.font] as? NSFont) ?? NSFont.systemFont(ofSize: MessageTextScale.baseFontSize)
+                            text.addAttribute(.font, value: font.adding(font.fontDescriptor.symbolicTraits.union(.bold), size: size), range: run)
+                        }
+                    }
                     if prefix == "│ " { text.addAttribute(.foregroundColor, value: PlatformColor.label.withAlphaComponent(0.65), range: range) }
                 } else {
                     // Single unmarked lines take the inline parser below.
@@ -424,9 +450,9 @@ private struct MatrixHTMLParser {
         var suppressNextBlockBreak = false
         /// Nesting depth inside tags whose content should be suppressed (e.g. `<script>`).
         var opaqueDepth = 0
-        var mathDepth = 0
+        var mathTags: [String] = []
         /// Whether the first `<td>`/`<th>` in the current `<tr>` has been emitted.
-        var isFirstCellInRow = true
+        var tableCells: [Bool] = [true]
 
         // Deferred block-element post-processing (headings, blockquotes, pre, list items).
         struct DeferredBlock {
@@ -436,11 +462,11 @@ private struct MatrixHTMLParser {
         }
         var deferredStack: [DeferredBlock] = []
 
-        for token in tokens {
+        for (tokenIndex, token) in tokens.enumerated() {
             switch token {
             case .text(let text):
                 // Suppress text inside opaque-content tags like <script>.
-                guard opaqueDepth == 0, mathDepth == 0 else { continue }
+                guard opaqueDepth == 0, mathTags.isEmpty else { continue }
 
                 let current = styleStack.last!
                 let processed: String
@@ -473,15 +499,24 @@ private struct MatrixHTMLParser {
                 }
                 guard opaqueDepth == 0 else { continue }
 
-                if mathDepth > 0 {
-                    if !Self.voidTags.contains(tag) { mathDepth += 1 }
+                if !mathTags.isEmpty {
+                    if !Self.voidTags.contains(tag) { mathTags.append(tag) }
                     continue
                 }
                 if (tag == "span" || tag == "div"), let latex = attributes["data-mx-maths"] {
                     if tag == "div" { ensureBlockBreak(in: result) }
                     result.append(MathText.render(latex, display: tag == "div"))
                     if tag == "div" { ensureBlockBreak(in: result) }
-                    mathDepth = 1
+                    var balance = 1
+                    for following in tokens.dropFirst(tokenIndex + 1) {
+                        switch following {
+                        case .openTag(let name, _) where name == tag: balance += 1
+                        case .closeTag(let name) where name == tag: balance -= 1
+                        default: break
+                        }
+                        if balance == 0 { break }
+                    }
+                    if balance == 0 { mathTags = [tag] }
                     continue
                 }
                 guard Self.allowedTags.contains(tag) else { continue }
@@ -633,25 +668,25 @@ private struct MatrixHTMLParser {
                 case "table", "thead", "tbody":
                     style.isCode = true
                     if tag == "table" {
-                        isFirstCellInRow = true
+                        tableCells.append(true)
                     }
                 case "tr":
-                    isFirstCellInRow = true
+                    tableCells[tableCells.count - 1] = true
                 case "caption":
                     style.bold = true
                 case "th":
                     style.bold = true
-                    if !isFirstCellInRow {
+                    if !tableCells[tableCells.count - 1] {
                         let attrs = buildAttributes(from: styleStack.last!)
                         result.append(NSAttributedString(string: "\t", attributes: attrs))
                     }
-                    isFirstCellInRow = false
+                    tableCells[tableCells.count - 1] = false
                 case "td":
-                    if !isFirstCellInRow {
+                    if !tableCells[tableCells.count - 1] {
                         let attrs = buildAttributes(from: styleStack.last!)
                         result.append(NSAttributedString(string: "\t", attributes: attrs))
                     }
-                    isFirstCellInRow = false
+                    tableCells[tableCells.count - 1] = false
 
                 default:
                     break
@@ -664,8 +699,8 @@ private struct MatrixHTMLParser {
 
             case .closeTag(let name):
                 let tag = name.lowercased()
-                if mathDepth > 0 {
-                    if !Self.voidTags.contains(tag) { mathDepth -= 1 }
+                if !mathTags.isEmpty {
+                    if let index = mathTags.lastIndex(of: tag) { mathTags.removeSubrange(index...) }
                     continue
                 }
 
@@ -817,7 +852,10 @@ private struct MatrixHTMLParser {
                         }
                     }
 
+                case "summary":
+                    ensureNewline(in: result)
                 case "table":
+                    if tableCells.count > 1 { tableCells.removeLast() }
                     ensureBlockBreak(in: result)
                 case "caption", "tr":
                     ensureBlockBreak(in: result)
@@ -1009,8 +1047,8 @@ private struct MatrixHTMLParser {
                         let lowerName = name.lowercased()
                         tokens.append(.openTag(name: lowerName, attributes: attributes))
                         // If self-closing or a void element, auto-close.
-                        if tagString.hasSuffix("/") || Self.voidTags.contains(lowerName) {
-                            // Void tags don't get a close token — handled by not pushing style.
+                        if tagString.hasSuffix("/"), !Self.voidTags.contains(lowerName) {
+                            tokens.append(.closeTag(name: lowerName))
                         }
                     }
                     index = scalars.index(after: tagEnd)

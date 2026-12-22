@@ -18,10 +18,10 @@ public nonisolated enum ComposeKeyDecision: Equatable, Sendable {
 
     /// Mention confirmation belongs to the caller; pass through to it before sending.
     public static func decide(key: String, shift: Bool = false, option: Bool = false,
-                              command: Bool = false, setting: ComposeSendKey,
+                              command: Bool = false, control: Bool = false, setting: ComposeSendKey,
                               hasMarkedText: Bool, mentionOpen: Bool) -> Self {
-        guard key == "\r", !hasMarkedText else { return .passThrough }
-        let sends = setting == .return ? !(shift || option || command) : command
+        guard key == "\r", !hasMarkedText, !control else { return .passThrough }
+        let sends = setting == .return ? !(shift || option || command) : command && !shift && !option
         guard sends else { return .newline }
         return mentionOpen ? .passThrough : .send
     }

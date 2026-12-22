@@ -70,7 +70,22 @@ final class CallManager {
         isPreparingCredentials = false
         let viewModel = activeCallViewModel
         let task = Task { @MainActor in
-            await viewModel?.disconnect()
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                var finished = false
+                let disconnect = Task { @MainActor in
+                    await viewModel?.disconnect()
+                    guard !finished else { return }
+                    finished = true
+                    continuation.resume()
+                }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(5))
+                    guard !finished else { return }
+                    finished = true
+                    disconnect.cancel()
+                    continuation.resume()
+                }
+            }
             // Let an active AppKit layout pass finish before removing its view.
             await withCheckedContinuation { continuation in
                 DispatchQueue.main.async { continuation.resume() }

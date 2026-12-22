@@ -409,7 +409,7 @@ struct ComposeTextView: NSViewRepresentable {
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
             if event.keyCode == 36 || event.keyCode == 76 {
-                guard !textView.hasMarkedText() else { return false }
+                guard !textView.hasMarkedText(), !flags.contains(.control) else { return false }
                 let setting = ComposeSendKey(rawValue: UserDefaults.standard.string(forKey: ComposeSendKey.key) ?? "") ?? .return
                 let decision = ComposeKeyDecision.decide(
                     key: "\r", shift: flags.contains(.shift), option: flags.contains(.option),

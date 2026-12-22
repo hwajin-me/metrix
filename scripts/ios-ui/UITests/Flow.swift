@@ -51,6 +51,34 @@ extension Flow {
         hit(app.alerts.buttons["Cancel"],"cancel")
         XCTAssertTrue(sign.exists)
     }
+    func testSendMenu() {
+        start(["-metrix-ui-fixture", "-metrix-stream-fixture"])
+        hit(element("서울 디자인 회의"), "openStream")
+        let input = app.textViews.firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        let send = app.buttons["Send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Record a voice message"].exists)
+        capture("sendEmpty")
+        hit(input, "draft")
+        input.typeText("Menu check")
+        send.press(forDuration: 0.8)
+        let later = app.buttons["Send Later"]
+        XCTAssertTrue(later.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Voice Message"].exists)
+        XCTAssertTrue(app.buttons["Text Input"].exists)
+        XCTAssertEqual(input.value as? String, "Menu check")
+        capture("sendMenu")
+        hit(app.buttons["Text Input"], "textInput")
+        Thread.sleep(forTimeInterval: 1)
+        capture("textInputSheet")
+        app.buttons["Cancel"].firstMatch.tap()
+        send.press(forDuration: 0.8)
+        XCTAssertTrue(later.waitForExistence(timeout: 5))
+        hit(later, "later")
+        Thread.sleep(forTimeInterval: 1)
+        capture("sendLaterSheet")
+    }
     func testTypingWhileLoading() {
         start(["-metrix-ui-fixture", "-metrix-stream-fixture"])
         hit(element("서울 디자인 회의"), "openStream")

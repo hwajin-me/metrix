@@ -201,7 +201,14 @@ struct MessageTextView: UIViewRepresentable {
         view.attributedText = resolved
         view.isAccessibilityElement = false
         var elements: [UIAccessibilityElement] = []
-        resolved.enumerateAttributes(in: NSRange(location: 0, length: resolved.length)) { attributes, range, _ in
+        var mathEnd = 0
+        resolved.enumerateAttributes(in: NSRange(location: 0, length: resolved.length)) { attributes, originalRange, _ in
+            guard originalRange.location >= mathEnd else { return }
+            var range = originalRange
+            if attributes[.matrixMathAccessibility] != nil {
+                _ = resolved.attribute(.matrixMathAccessibility, at: range.location, longestEffectiveRange: &range, in: NSRange(location: 0, length: resolved.length))
+                mathEnd = NSMaxRange(range)
+            }
             let element = MessageTextAccessibilityElement(view: view, range: range)
             element.accessibilityLabel = Self.accessibilityText(resolved.attributedSubstring(from: range))
             element.accessibilityTraits = attributes[.link] == nil ? .staticText : .link

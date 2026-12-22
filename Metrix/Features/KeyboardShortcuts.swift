@@ -45,10 +45,12 @@ enum KeyboardShortcuts {
             entry("Activity Log", "a", [.option, .command], "Windows", [.macOS]),
             entry("Save Activity Log", "s", .command, "Windows", [.macOS]),
             entry("Cancel Dialog", "⎋", [], "Dialogs", both),
-            entry("Send Message", "↩", commandReturn ? .command : [], "Compose", both),
-            entry("New Line", "↩", commandReturn ? [] : .command, "Compose", both),
+            entry("Send Message", "↩", commandReturn ? .command : [], "Compose", [.macOS]),
+            entry("Send Message", "↩", [], "Compose", [.iOS]),
+            entry("Send Message (Command)", "↩", .command, "Compose", [.iOS]),
+            entry("New Line", "↩", commandReturn ? [] : .command, "Compose", [.macOS]),
             entry("New Line (Shift)", "↩", .shift, "Compose", both),
-            entry("New Line (Option)", "↩", .option, "Compose", [.macOS])
+            entry("New Line (Option)", "↩", .option, "Compose", both)
         ]
     }
 }

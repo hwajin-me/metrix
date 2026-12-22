@@ -429,6 +429,9 @@ final class ComposeInputTextView: UITextView {
             UIKeyCommand(input: "\r", modifierFlags: [], action: #selector(returnPressed)),
             UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(returnPressed)),
             UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(newlinePressed)),
+            UIKeyCommand(input: "\r", modifierFlags: .alternate, action: #selector(newlinePressed)),
+            UIKeyCommand(input: "\r", modifierFlags: [.command, .shift], action: #selector(newlinePressed)),
+            UIKeyCommand(input: "\r", modifierFlags: [.command, .alternate], action: #selector(newlinePressed)),
             UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(escapePressed)),
         ]
         if keyDelegate?.isShowingMentions == true {
@@ -472,6 +475,7 @@ final class ComposeInputTextView: UITextView {
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if markedTextRange != nil, action == #selector(returnPressed) || action == #selector(newlinePressed) { return false }
         if action == #selector(paste(_:)), receivePaste != nil, PasteHandler.supports(UIPasteboard.general) { return true }
         return super.canPerformAction(action, withSender: sender)
     }

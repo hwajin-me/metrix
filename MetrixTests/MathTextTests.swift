@@ -15,6 +15,22 @@ struct MathTextTests {
         #expect(MathText.render(String(repeating: "x", count: 5000)).length <= 4097)
         #expect(MathText.render(String(repeating: "{", count: 100) + "x").length < 110)
     }
+    @Test func codeIsOpaqueToMath() {
+        for source in ["`$x$` tail", "```sh\necho $HOME $PATH\n```\n$x$"] {
+            let parsed = NSAttributedString(matrixMarkdown: source)
+            #expect(parsed.string.contains(source.hasPrefix("```") ? "echo $HOME $PATH" : "$x$"))
+            #expect(parsed.attribute(.matrixMathSource, at: 0, effectiveRange: nil) == nil)
+        }
+        #expect(NSAttributedString(matrixMarkdown: "+ item").string.contains("• item"))
+        #expect(NSAttributedString(matrixMarkdown: "1. item").string.contains("1. item"))
+    }
+    @Test func safety() {
+        #expect(MathText.matches(in: "$HOME and $PATH").isEmpty)
+        #expect(MathText.render("a\u{202E}b\u{200B}c").string == "abc")
+        #expect(NSAttributedString(matrixHTML: "<span data-mx-maths=\"x\"/>tail")?.string.contains("tail") == true)
+        #expect(NSAttributedString(matrixHTML: "<span data-mx-maths=\"x\">tail")?.string.contains("tail") == true)
+        #expect(NSAttributedString(matrixHTML: "<details><summary>Title</summary>Body</details>")?.string.contains("Title\nBody") == true)
+    }
     @Test func currency() {
         #expect(MathText.matches(in: "$5 and $10").isEmpty)
         #expect(MathText.matches(in: "$ x $").isEmpty)

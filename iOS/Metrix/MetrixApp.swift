@@ -67,6 +67,7 @@ struct MetrixApp: App {
         matrixService.keepStoresOpen { [weak callManager] in callManager?.hasActiveCall ?? false }
         // Before launch ends, as iOS asks for the handlers by then.
         BackgroundFetch.shared.register(service: matrixService)
+        ScheduledMessages.shared.onQueueChange = { BackgroundFetch.shared.schedule() }
         _matrixService = State(initialValue: matrixService)
         _appActions = State(initialValue: appActions)
         _callManager = State(initialValue: callManager)
@@ -148,7 +149,6 @@ struct MetrixApp: App {
                 }
                 .task {
                     matrixService.willSignOut = { [callManager] in
-                        if case let .loggedIn(userId: account) = matrixService.authState { ScheduledMessages.shared.removeAccount(account) }
                         await callManager.endCall()
                         await BackgroundFetch.shared.cancelForAccountChange()
                     }

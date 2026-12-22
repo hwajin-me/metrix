@@ -8,6 +8,8 @@ struct ComposeSendOptions: View {
     var onVoice: () -> Void
     var onSchedule: ((Date) throws -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var editorFocused: Bool
+    @State private var pending: String?
     @State private var menu = false
     @State private var appeared = false
     @State private var editor = false
@@ -18,55 +20,32 @@ struct ComposeSendOptions: View {
         onSchedule != nil && !compose.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && compose.attachments.isEmpty && compose.editingMessage == nil
     }
     var body: some View {
-        Image(systemName: "arrow.up")
+        Button {
+            if !menu && compose.hasContent { onSend() }
+        } label: { Image(systemName: "arrow.up")
             .font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
             .frame(width: 36, height: 30)
             .background(compose.hasContent ? Color.accentColor : Color.secondary.opacity(0.45), in: .capsule)
-            .frame(width: 48, height: 40).contentShape(Rectangle())
-            .gesture(LongPressGesture(minimumDuration: 0.35).onEnded { _ in
+            .frame(width: 48, height: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .simultaneousGesture(LongPressGesture(minimumDuration: 0.35).onEnded { _ in
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.25)) { menu = true }
-            }.exclusively(before: TapGesture().onEnded { if compose.hasContent { onSend() } }))
+                menu = true
+            })
             .accessibilityElement().accessibilityAddTraits(.isButton)
-            .accessibilityLabel("Send").accessibilityHint("Touch and hold for more options")
+            .accessibilityLabel(compose.hasContent ? "Send" : "Nothing to send").accessibilityHint("Touch and hold for more options")
             .accessibilityAction { if compose.hasContent { onSend() } }
-            .accessibilityAction(named: "Voice Message") { onVoice() }
-            .accessibilityAction(named: "Text Input") { if compose.mentions.isEmpty { editor = true } }
-            .accessibilityAction(named: "Send Later") { if canSchedule { schedule = true } }
-            .popover(isPresented: $menu, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        row("Voice Message", icon: "waveform", color: .red) { menu = false; onVoice() }
-                        row("Text Input", icon: "text.alignleft", color: .blue) { menu = false; editor = true }
-                            .disabled(!compose.mentions.isEmpty)
-                        if !compose.mentions.isEmpty {
-                            Text("Text Input unavailable with mentions").font(.caption).foregroundStyle(.secondary)
-                        }
-                        row("Send Later", icon: "clock", color: .orange) { menu = false; schedule = true }
-                            .disabled(!canSchedule)
-                    }.padding(.horizontal, 14).padding(.vertical, 8)
-                }
-                .frame(width: 230).frame(maxHeight: 320).fixedSize(horizontal: false, vertical: true)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
-                .scaleEffect(reduceMotion || appeared ? 1 : 0.85, anchor: .bottomTrailing)
-                .opacity(appeared ? 1 : 0)
-                .onAppear { withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.25)) { appeared = true } }
-                .onDisappear { appeared = false }
-                .presentationCompactAdaptation(.popover).presentationBackground(.clear)
-                .simultaneousGesture(DragGesture().onEnded { if $0.translation.height > 35 { menu = false } })
-                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .accessibilityActions {
+                Button("Voice Message") { onVoice() }
+                if compose.mentions.isEmpty { Button("Text Input") { editor = true } }
+                if canSchedule { Button("Send Later") { schedule = true } }
             }
-            .sheet(isPresented: $editor) {
-                NavigationStack {
-                    TextEditor(text: $compose.text).padding()
-                        .navigationTitle("Text Input")
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editor = false } }
-                            ToolbarItem(placement: .confirmationAction) { Button("Send") { editor = false; onSend() }.disabled(!compose.hasContent) }
-                        }
-                }
-            }
-            .sheet(isPresented: $schedule) {
+            .popover(isPresented: $menu, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) { optionsMenu }
+            .sheet(isPresented: $editor) { editorSheet }
+            .sheet(isPresented: $schedule) { scheduleSheet }
+    }
+    private var scheduleSheet: some View {
+
                 NavigationStack {
                     Form {
                         DatePicker("Send at", selection: $date, in: Date.now.addingTimeInterval(60)...Date.now.addingTimeInterval(30 * 86400))
@@ -86,9 +65,56 @@ struct ComposeSendOptions: View {
                             Text("Sends from this device at the chosen time. If the app can't run, it sends the next time you open Metrix.")
                         }
                     }.navigationTitle("Send Later")
+                        .onAppear { date = .now.addingTimeInterval(3600); error = nil }
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { schedule = false } } }
                 }
-            }
+
+    }
+    private var editorSheet: some View {
+
+                NavigationStack {
+                    TextEditor(text: Binding(get: { compose.text }, set: { compose.userEditedText($0) })).padding()
+                        .focused($editorFocused).onAppear { editorFocused = true }
+                        .navigationTitle("Text Input")
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editor = false } }
+                            ToolbarItem(placement: .confirmationAction) { Button("Send") { editor = false; onSend() }.disabled(!compose.hasContent).keyboardShortcut(.return, modifiers: .command) }
+                        }
+                }
+
+    }
+    private var optionsMenu: some View {
+
+                ScrollView {
+                    VStack(spacing: 0) {
+                        row("Voice Message", icon: "waveform", color: .red) { pending = "voice"; menu = false }
+                        row("Text Input", icon: "text.alignleft", color: .blue) { pending = "editor"; menu = false }
+                            .disabled(!compose.mentions.isEmpty)
+                        if !compose.mentions.isEmpty {
+                            Text("Text Input unavailable with mentions").font(.caption).foregroundStyle(.secondary)
+                        }
+                        row("Send Later", icon: "clock", color: .orange) { pending = "schedule"; menu = false }
+                            .disabled(!canSchedule)
+                    }.padding(.horizontal, 14).padding(.vertical, 8)
+                }
+                .frame(minWidth: 230, idealWidth: 290, maxWidth: 320).frame(maxHeight: 320).fixedSize(horizontal: false, vertical: true)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+                .scaleEffect(reduceMotion || appeared ? 1 : 0.85, anchor: .bottomTrailing)
+                .opacity(reduceMotion || appeared ? 1 : 0)
+                .onAppear { if reduceMotion { appeared = true } else { withAnimation(.spring(duration: 0.25)) { appeared = true } } }
+                .onDisappear {
+                    appeared = false
+                    let action = pending; pending = nil
+                    Task { @MainActor in
+                        await Task.yield()
+                        if action == "editor" { editor = true }
+                        if action == "schedule" { schedule = true }
+                        if action == "voice" { onVoice() }
+                    }
+                }
+                .presentationCompactAdaptation(.popover).presentationBackground(.clear)
+                .simultaneousGesture(DragGesture().onEnded { if $0.translation.height > 35 { menu = false } })
+
     }
     private func preset(hour: Int) {
         date = Calendar.current.nextDate(after: .now.addingTimeInterval(60), matching: DateComponents(hour: hour, minute: 0), matchingPolicy: .nextTime)!

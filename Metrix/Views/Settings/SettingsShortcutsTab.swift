@@ -6,7 +6,7 @@ struct SettingsShortcutsTab: View {
         #if os(macOS)
         KeyboardShortcuts.catalog(sendKey: sendKey).filter { $0.platforms.contains(.macOS) }
         #else
-        KeyboardShortcuts.catalog(sendKey: sendKey).filter { $0.platforms.contains(.iOS) }
+        KeyboardShortcuts.catalog().filter { $0.platforms.contains(.iOS) }
         #endif
     }
     var body: some View {
@@ -22,6 +22,9 @@ struct SettingsShortcutsTab: View {
             }
             Section {
                 Text("Return also confirms the default action in dialogs. Shortcuts apply while their conversation, window or dialog is active. On iPhone and iPad, use a hardware keyboard.")
+                #if os(iOS)
+                Text("Hardware Return and Command-Return send. Shift-Return and Option-Return insert a new line. Return Key Sends controls the software keyboard only.")
+                #endif
                 #if os(macOS)
                 Text("Shortcuts follow system conventions; customize app shortcuts in System Settings > Keyboard > Keyboard Shortcuts > App Shortcuts")
                 #endif

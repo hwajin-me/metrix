@@ -21,6 +21,7 @@ enum MathText {
     ]
 
     static func render(_ source: String, display: Bool = false) -> NSAttributedString {
+        let source = String(source.unicodeScalars.filter { ![0x061C, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF].contains($0.value) })
         guard source.utf8.prefix(maximumBytes + 1).count <= maximumBytes else {
             return NSAttributedString(string: String(source.prefix(maximumBytes)) + "…")
         }
@@ -95,9 +96,15 @@ enum MathText {
         }
     }
 
+    private static let shellVariable = try! NSRegularExpression(pattern: #"^[A-Z_][A-Z0-9_]*(?:\s|[\"\']).*"#)
+    private static let mathRegex = try! NSRegularExpression(pattern: #"(?<![\\$])\$\$([^$]{1,4096})\$\$(?!\d)|(?<![\\$])\$(?![\s\d$])([^$\n]{0,4095}[^\s$])\$(?![\d$])"#)
+
     /// Conservative delimiters: reject currency, escaped dollars and multiline inline math.
     static func matches(in text: String) -> [NSTextCheckingResult] {
-        guard let regex = try? NSRegularExpression(pattern: #"(?<![\\$])\$\$([^$]{1,4096})\$\$(?!\d)|(?<![\\$])\$(?![\s\d$])([^$\n]{0,4095}[^\s$])\$(?![\d$])"#) else { return [] }
-        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        mathRegex.matches(in: text, range: NSRange(text.startIndex..., in: text)).filter { match in
+            guard match.range(at: 2).location != NSNotFound else { return true }
+            let value = (text as NSString).substring(with: match.range(at: 2))
+            return shellVariable.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) == nil
+        }
     }
 }

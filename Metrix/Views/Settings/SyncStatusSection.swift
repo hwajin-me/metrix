@@ -23,6 +23,8 @@ struct SyncStatusSection: View {
     @Environment(\.matrixService) private var matrixService
 
     @State private var refreshing = false
+    @MainActor private static var refreshInFlight = false
+    @MainActor private static var lastRefresh = Date.distantPast
 
     var body: some View {
         Section {
@@ -36,9 +38,13 @@ struct SyncStatusSection: View {
             }
             LabeledContent("Last Synced", value: "Unavailable")
             Button(refreshing ? "Syncing…" : "Sync Now") {
+                guard !Self.refreshInFlight, Date.now.timeIntervalSince(Self.lastRefresh) >= 5 else { return }
+                Self.refreshInFlight = true
+                Self.lastRefresh = .now
                 refreshing = true
                 Task {
                     await matrixService.refreshNow()
+                    Self.refreshInFlight = false
                     refreshing = false
                 }
             }
