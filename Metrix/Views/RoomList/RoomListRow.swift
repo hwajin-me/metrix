@@ -105,7 +105,7 @@ struct RoomListRow: View {
                 if showBadge {
                     Image(systemName: room.highlightCount > 0 && !room.isDirect ? "at.circle.fill" : "circle.fill")
                         .font(.system(size: room.highlightCount > 0 && !room.isDirect ? 14 : 10))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(badgeColor)
                         .accessibilityLabel(
                             room.notificationCount > 0 ? "^[\(room.notificationCount) unread message](inflect: true)" : "Unread"
                         )

@@ -61,6 +61,7 @@ struct SettingsBehaviorTab: View {
                 Toggle("Always Load Newest Messages", isOn: $alwaysLoadNewest)
             } header: {
                 Text("Timeline")
+            } footer: {
                 // swiftlint:disable:next line_length
                 Text("When disabled, rooms open at your last read position so you can catch up on missed messages.")
             }
@@ -70,6 +71,7 @@ struct SettingsBehaviorTab: View {
                 Toggle("Show Room State Changes", isOn: $showStateEvents)
             } header: {
                 Text("Timeline Events")
+            } footer: {
                 // swiftlint:disable:next line_length
                 Text("Control which system events appear in the timeline, such as users joining or leaving, and room setting changes.")
             }
@@ -78,6 +80,7 @@ struct SettingsBehaviorTab: View {
                 Toggle("Show URL Previews", isOn: $showURLPreviews)
             } header: {
                 Text("Link Previews")
+            } footer: {
                 // swiftlint:disable:next line_length
                 Text("A preview is fetched by this \(PlatformActions.deviceName) from the linked site, which then learns your IP address and when you read the message. Addresses on your local network are never fetched.")
             }
@@ -93,8 +96,12 @@ struct SettingsBehaviorTab: View {
             }
 
             Section {
-                Picker("Animate GIFs", selection: $animateGIFs) {
-                    ForEach(GIFAnimationMode.allCases, id: \.self) { mode in
+                Picker("Animate GIFs", selection: Binding(
+                    // A Mac may have synced its choice here.
+                    get: { GIFAnimationMode.choices.contains(animateGIFs) ? animateGIFs : .always },
+                    set: { animateGIFs = $0 }
+                )) {
+                    ForEach(GIFAnimationMode.choices, id: \.self) { mode in
                         Text(mode.label).tag(mode)
                     }
                 }
@@ -106,6 +113,7 @@ struct SettingsBehaviorTab: View {
                 }
             } header: {
                 Text("Media")
+            } footer: {
                 Text("Photos, videos and files show as they arrive unless you choose otherwise. Hidden ones show when you tap or click them.")
             }
 
@@ -122,6 +130,15 @@ enum GIFAnimationMode: String, CaseIterable {
     case always
     case onHover
     case never
+
+    /// There is no pointer to hover with on iPhone and iPad.
+    static var choices: [GIFAnimationMode] {
+        #if os(iOS)
+        [.always, .never]
+        #else
+        allCases
+        #endif
+    }
 
     var label: String {
         switch self {
@@ -223,37 +240,57 @@ private struct ReaderFilterSettings: View {
 struct CombinedSpacesSettingsSection: View {
     @Environment(\.matrixService) private var matrixService
     private var combined = CombinedSpaces.shared
-    @State private var isEditing = false
-    @State private var isConfirmingStop = false
+    @State private var editing: CombinedSpaces.Group?
+    @State private var isAdding = false
+    @State private var removing: CombinedSpaces.Group?
 
     var body: some View {
         Section {
-            LabeledContent("Spaces") {
-                Text(summary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.trailing)
+            ForEach(combined.groups) { group in
+                row(group)
             }
-            Button(combined.isConfigured ? "Edit Combined Spaces\u{2026}" : "Combine Spaces\u{2026}") { isEditing = true }
-                .disabled(matrixService.spaces.isEmpty)
-                .sheet(isPresented: $isEditing) { CombinedSpacesEditor() }
-            if combined.isConfigured {
-                Button("Stop Combining\u{2026}", role: .destructive) { isConfirmingStop = true }
-                    .confirmationDialog("Stop combining these spaces?", isPresented: $isConfirmingStop, titleVisibility: .visible) {
-                        Button("Stop Combining", role: .destructive) { combined.set([]) }
-                    } message: {
-                        Text("Each space shows its own conversations again. Your spaces and conversations are not changed.")
-                    }
-            }
+            Button(combined.isConfigured ? "Add Combined Spaces\u{2026}" : "Combine Spaces\u{2026}") { isAdding = true }
+                .disabled(matrixService.spaces.isEmpty || combined.groups.count > CombinedSpaces.mostGroups)
+                .accessibilityIdentifier("combined.add")
+                // On one row: a sheet on a whole section is a sheet of each
+                // of its rows, and opening one closed the settings.
+                .sheet(isPresented: $isAdding) { CombinedSpacesEditor() }
+                .sheet(item: $editing) { CombinedSpacesEditor(group: $0) }
+                .confirmationDialog("Stop combining these spaces?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                                    titleVisibility: .visible, presenting: removing) { group in
+                    Button("Stop Combining", role: .destructive) { combined.remove(group.id) }
+                } message: { _ in
+                    Text("Each space shows its own conversations again. Your spaces and conversations are not changed.")
+                }
         } header: {
             Text("Combined Spaces")
         } footer: {
-            Text("Conversations in the spaces you choose show in one list, and a person's conversations from different services, such as text messages and chats, show as one.")
+            Text("Conversations in the spaces you choose show in one list, and a person's conversations from different services, such as text messages and chats, show as one. You can make several lists.")
         }
     }
 
-    private var summary: String {
-        let names = matrixService.spaces.filter { combined.spaceIDs.contains($0.id) }.map(\.name)
-        if names.isEmpty { return String(localized: "None") }
-        return names.sorted().formatted(.list(type: .and))
+    private func row(_ group: CombinedSpaces.Group) -> some View {
+        HStack(spacing: 10) {
+            Button { editing = group } label: {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(combined.title(of: group, spaces: matrixService.spaces)).foregroundStyle(Color.primary).lineLimit(1)
+                    if group.name != nil {
+                        Text(names(of: group)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .accessibilityHint("Changes its name and spaces")
+            Button("Stop Combining", systemImage: "minus.circle.fill", role: .destructive) { removing = group }
+                .labelStyle(.iconOnly)
+                .foregroundStyle(.red)
+        }
+        // Each button in the row takes its own taps.
+        .buttonStyle(.borderless)
+    }
+
+    private func names(of group: CombinedSpaces.Group) -> String {
+        matrixService.spaces.filter { group.spaces.contains($0.id) }.map(\.name).sorted().formatted(.list(type: .and))
     }
 }

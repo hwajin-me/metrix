@@ -61,11 +61,12 @@ struct SpaceRail: View {
 
     var body: some View {
         // From the index, not from every room: the rail follows one value.
-        let unread = SpaceUnreadIndex.shared.snapshot.bySpace
+        let snapshot = SpaceUnreadIndex.shared.snapshot
+        let unread = snapshot.bySpace
         ScrollView {
-            VStack(spacing: 6) {
+            VStack(spacing: 4) {
                 homeButton
-                if CombinedSpaces.shared.isConfigured { combinedButton }
+                ForEach(CombinedSpaces.shared.groups) { combinedButton($0, unread: snapshot.together($0.spaces)) }
 
                 if !matrixService.spaces.isEmpty {
                     SpaceRailDivider()
@@ -146,13 +147,13 @@ struct SpaceRail: View {
         }
     }
 
-    /// The spaces shown together, such as the ones for SMS and RCS.
-    private var combinedButton: some View {
-        let isSelected = selectedSpaceId == CombinedSpaces.selectionID
-        let title = CombinedSpaces.shared.title(spaces: matrixService.spaces)
+    /// Spaces shown together, such as the ones for SMS and RCS.
+    private func combinedButton(_ group: CombinedSpaces.Group, unread: SpaceUnread) -> some View {
+        let isSelected = selectedSpaceId == group.id
+        let title = CombinedSpaces.shared.title(of: group, spaces: matrixService.spaces)
         return SpaceRailButton(isSelected: isSelected) {
             onSpaceTapped?()
-            selectedSpaceId = CombinedSpaces.selectionID
+            selectedSpaceId = group.id
         } label: {
             Image(systemName: "square.stack.3d.down.right.fill")
                 .font(.system(size: 15, weight: .medium))
@@ -163,6 +164,7 @@ struct SpaceRail: View {
                     in: .rect(cornerRadius: 36 * 0.28, style: .continuous)
                 )
         }
+        .overlay(alignment: .topTrailing) { spaceUnreadBadge(unread) }
         .help(title)
         .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -200,7 +202,6 @@ struct SpaceRail: View {
         }
         .overlay(alignment: .topTrailing) {
             spaceUnreadBadge(unread)
-                .offset(x: -2, y: 2)
         }
         .contextMenu {
             Button("Space Settings\u{2026}", systemImage: "gearshape") {
@@ -235,7 +236,6 @@ struct SpaceRail: View {
         }
         .overlay(alignment: .topTrailing) {
             spaceUnreadBadge(unread)
-                .offset(x: -2, y: 2)
         }
         .contextMenu {
             Button("Space Settings\u{2026}", systemImage: "gearshape") {
@@ -253,10 +253,10 @@ struct SpaceRail: View {
 
     // MARK: - Helpers
 
-    /// A colored dot badge for the space icon, or nothing when there are no unreads:
-    /// red for a mention or a direct conversation, the accent color otherwise.
+    /// The space's unread messages on its picture, as chosen in the settings.
     private func spaceUnreadBadge(_ unread: SpaceUnread?) -> some View {
-        UnreadDot(unread: unread)
+        SpaceUnreadBadge(unread: unread, isCompact: true)
+            .allowsHitTesting(false)
     }
 }
 

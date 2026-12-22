@@ -18,11 +18,12 @@ import RelayKit
 import UniformTypeIdentifiers
 import AVKit
 import ObjectiveC
+import QuickLook
 import SwiftUI
 
 /// Renders a file attachment as a compact bubble with a system document icon,
-/// filename, file size, and download button on hover. Double-click opens a PDF
-/// in Metrix's own viewer, and offers to save any other file.
+/// filename, file size, and download button on hover. Tapped, it asks whether to
+/// open the file, save it or, on iPhone and iPad, share it.
 struct FileMessageView: View {
     @Environment(\.matrixService) private var matrixService
     @Environment(\.errorReporter) private var errorReporter
@@ -30,6 +31,11 @@ struct FileMessageView: View {
 
     @State private var isLoadingMedia = false
     @State private var isHovering = false
+    @State private var isChoosing = false
+    #if os(macOS)
+    @State private var preview: URL?
+    @State private var previewed: DownloadedMediaFile?
+    #endif
     @AppStorage(MessageBubbleStyle.key) private var bubbleStyle = MessageBubbleStyle.standard
 
     private var mediaInfo: TimelineMessage.MediaInfo {
@@ -104,9 +110,28 @@ struct FileMessageView: View {
         .frame(minWidth: 200, maxWidth: 300)
         .background(style.backgroundColor)
         .foregroundStyle(style.usesWhiteText ? .white : .primary)
-        .onTapGesture(count: 2) {
-            Task { await openAttachment() }
+        .contentShape(.rect)
+        .onTapGesture { if !isLoadingMedia { isChoosing = true } }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { if !isLoadingMedia { isChoosing = true } }
+        .accessibilityIdentifier("file.attachment")
+        .confirmationDialog(mediaInfo.filename, isPresented: $isChoosing, titleVisibility: .visible) {
+            Button("Open") { Task { await openAttachment() } }
+            #if os(iOS)
+            Button("Save to Files…") { Task { await saveMedia() } }
+            Button("Share…") { Task { await shareAttachment() } }
+            #else
+            Button("Save…") { Task { await saveMedia() } }
+            #endif
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if let size = mediaInfo.size, size > 0 { Text(formatFileSize(size)) }
         }
+        #if os(macOS)
+        .quickLookPreview($preview)
+        .onChange(of: preview) { if preview == nil { previewed = nil } }
+        #endif
         .overlay {
             if isLoadingMedia {
                 BubbleStyle.shape
@@ -135,20 +160,40 @@ struct FileMessageView: View {
         .help("Save…")
     }
 
-    /// Opens PDFs from a temporary file and offers other documents for saving.
-    private func openAttachment() async {
-        guard isPDF else {
-            await saveMedia(
-                message: "Metrix keeps attachments in memory and never writes them to disk on its own. Save this file to open it in another app."
-            )
-            return
-        }
-        guard !isLoadingMedia else { return }
+    private func download() async -> DownloadedMediaFile? {
+        guard !isLoadingMedia else { return nil }
         isLoadingMedia = true
         defer { isLoadingMedia = false }
+        do {
+            return try await AttachmentFiles.download(mediaInfo, service: matrixService)
+        } catch {
+            errorReporter.report(.mediaPreviewFailed(filename: mediaInfo.filename, reason: error.readableDescription))
+            return nil
+        }
+    }
 
-        guard let file = try? await AttachmentFiles.download(mediaInfo, service: matrixService),
-              let document = PDFDocument(url: file.url) else {
+    #if os(iOS)
+    private func shareAttachment() async {
+        guard let file = await download() else { return }
+        AttachmentFiles.share(file)
+    }
+    #endif
+
+    /// Opens a PDF in Metrix's own viewer, whose links go through the link
+    /// policy, and other files in Quick Look, from a temporary file that is
+    /// removed once closed.
+    private func openAttachment() async {
+        guard let file = await download() else { return }
+        guard isPDF else {
+            #if os(iOS)
+            AttachmentFiles.preview(file, title: mediaInfo.filename)
+            #else
+            previewed = file
+            preview = file.url
+            #endif
+            return
+        }
+        guard let document = PDFDocument(url: file.url) else {
             errorReporter.report(.mediaPreviewFailed(filename: mediaInfo.filename, reason: "The PDF could not be opened."))
             return
         }
@@ -210,6 +255,41 @@ enum AttachmentFiles {
         try await DocumentExporter.export(file.url, filename: mediaInfo.filename)
         #endif
     }
+
+    #if os(iOS)
+    static func preview(_ file: DownloadedMediaFile, title: String) {
+        let controller = QLPreviewController()
+        let source = PreviewSource(file: file, title: title)
+        controller.dataSource = source
+        // The controller does not keep its data source, nor the file.
+        objc_setAssociatedObject(controller, &retentionKey, source, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        UIApplication.shared.topViewController?.present(controller, animated: true)
+    }
+
+    static func share(_ file: DownloadedMediaFile) {
+        guard let presenter = UIApplication.shared.topViewController else { return }
+        let controller = UIActivityViewController(activityItems: [file.url], applicationActivities: nil)
+        objc_setAssociatedObject(controller, &retentionKey, file, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        // iPad shows it as a popover, which needs a place.
+        controller.popoverPresentationController?.sourceView = presenter.view
+        controller.popoverPresentationController?.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 0, height: 0)
+        controller.popoverPresentationController?.permittedArrowDirections = []
+        presenter.present(controller, animated: true)
+    }
+
+    private final class PreviewSource: NSObject, QLPreviewControllerDataSource {
+        final class Item: NSObject, QLPreviewItem {
+            let previewItemURL: URL?
+            let previewItemTitle: String?
+            init(url: URL, title: String) { previewItemURL = url; previewItemTitle = title }
+        }
+        let file: DownloadedMediaFile
+        let item: Item
+        init(file: DownloadedMediaFile, title: String) { self.file = file; item = Item(url: file.url, title: title) }
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem { item }
+    }
+    #endif
 
     static func playVideo(_ file: DownloadedMediaFile, title: String) {
         #if os(macOS)

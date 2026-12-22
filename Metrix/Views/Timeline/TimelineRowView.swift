@@ -99,6 +99,7 @@ struct TimelineRowView: View, Equatable {
             && lhs.showURLPreviews == rhs.showURLPreviews
     }
 
+    @AppStorage(SenderSpacing.key) private var senderSpacing = SenderSpacing.regular
     private var message: TimelineMessage { row.message }
     private var showsHighlight: Bool {
         guard let injectedActions else { return isHighlighted }
@@ -153,7 +154,7 @@ struct TimelineRowView: View, Equatable {
         }
 
         if info.showGroupSpacer {
-            Spacer().frame(height: TimelineMetrics.senderChangeSpacing)
+            Spacer().frame(height: senderSpacing.points)
         }
 
         if let collapsedEvents = row.collapsedSystemEvents {

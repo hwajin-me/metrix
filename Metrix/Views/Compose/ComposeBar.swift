@@ -553,7 +553,7 @@ private struct ComposeBarActions: View {
         }
         .buttonStyle(.plain)
         #if os(macOS)
-        .glassEffect(in: .circle)
+        .glassEffect(.regular.interactive(), in: .circle)
         #endif
         .help("Record a voice message")
         .accessibilityLabel("Record a voice message")
@@ -638,7 +638,7 @@ private struct ComposeAttachButton: View {
         .menuIndicator(.hidden)
         .accessibilityLabel("Attach")
         .help("Attach a file; hold for a poll")
-        .glassEffect(in: .circle)
+        .glassEffect(.regular.interactive(), in: .circle)
     }
 }
 
@@ -659,7 +659,7 @@ private struct ComposeEmojiButton: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .glassEffect(in: .circle)
+        .glassEffect(.regular.interactive(), in: .circle)
         .help("Emoji")
             .accessibilityLabel("Emoji")
         // Anchored to the button rather than calling orderFrontCharacterPalette

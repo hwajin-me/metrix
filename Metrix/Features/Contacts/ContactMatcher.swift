@@ -8,7 +8,17 @@ nonisolated struct ContactLinkFields: OptionSet, Sendable, Hashable {
     static let instantMessage = Self(rawValue: 1 << 2)
     static let socialProfiles = Self(rawValue: 1 << 3)
     static let urls = Self(rawValue: 1 << 4)
-    static let all: Self = [.phoneNumbers, .emailAddresses, .instantMessage, .socialProfiles, .urls]
+    /// Whatever field of the card has the person's own label, such as "Matrix".
+    static let labelled = Self(rawValue: 1 << 5)
+    static let all: Self = [.phoneNumbers, .emailAddresses, .instantMessage, .socialProfiles, .urls, .labelled]
+    static let matrixIDs: Self = [.instantMessage, .socialProfiles, .urls, .labelled]
+    static let labelKey = "contacts.customLabel"
+    static let standardLabel = "Matrix"
+    /// The label, or the service, that marks a Matrix ID on a card.
+    static func label(in defaults: UserDefaults = .standard) -> String {
+        let label = defaults.string(forKey: labelKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return label.isEmpty ? standardLabel : label
+    }
     static let defaultsKey = "contacts.linkFields"
     static let enabledKey = "contacts.enabled"
 
@@ -29,7 +39,27 @@ nonisolated struct ContactRecord: Identifiable, Sendable, Equatable {
     var phones: [String] = []
     var emails: [String] = []
     var matrixIDs: [String] = []
+    /// Where on the card each of ``matrixIDs`` stands.
+    var matrixFields: [ContactMatrixField] = []
     var hasImage: Bool = false
+}
+
+/// A field of a contact's card that holds a Matrix ID.
+nonisolated struct ContactMatrixField: Identifiable, Sendable, Hashable {
+    enum Kind: String, Sendable { case instantMessage, socialProfile, url, related }
+    /// The field's own identifier on the card.
+    let id: String
+    let kind: Kind
+    let matrixID: String
+
+    var title: String {
+        switch kind {
+        case .instantMessage: "Instant message"
+        case .socialProfile: "Social profile"
+        case .url: "Web address"
+        case .related: "Related name"
+        }
+    }
 }
 
 nonisolated struct ContactPerson: Identifiable, Sendable, Equatable {
@@ -55,7 +85,7 @@ nonisolated struct ContactMatcher: Sendable {
                 }
             }
             // The directory filters Matrix IDs by their source field before indexing.
-            if !fields.intersection([.instantMessage, .socialProfiles, .urls]).isEmpty {
+            if !fields.intersection(.matrixIDs).isEmpty {
                 for value in record.matrixIDs {
                     if let identity = Self.matrixID(value) { add(["m:" + identity], id: record.id) }
                 }

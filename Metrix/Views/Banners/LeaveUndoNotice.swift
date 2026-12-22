@@ -18,6 +18,19 @@ struct LeaveUndoNotice: View {
                     .floatingNotice()
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
             }
+            let more = items.dropFirst(Self.shown)
+            if !more.isEmpty {
+                HStack(spacing: 10) {
+                    Text("\(more.count) more").font(.callout.weight(.medium))
+                    Spacer(minLength: 2)
+                    Button("Undo") { more.map(\.roomId).forEach(onUndo) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .fixedSize()
+                        .accessibilityLabel("Undo leaving \(more.count) more")
+                }
+                .floatingNotice()
+            }
         }
         .animation(.smooth(duration: 0.25), value: items.map(\.id))
         .onChange(of: items.map(\.id)) { old, new in

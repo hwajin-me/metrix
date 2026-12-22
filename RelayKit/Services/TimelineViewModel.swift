@@ -803,12 +803,24 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         do {
             let handle: SendAttachmentJoinHandle
 
-            if utType.conforms(to: .image),
-               let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil),
-               let cgImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) {
+            // Convert before the file fallback so failed conversions stay in the draft.
+            let convert = utType == .webP || utType == .svg
+            let encoded = convert ? try await UploadPNG.encode(url, maxSide: 2048) : nil
+            try Task.checkCancellation()
+            let source = if let encoded {
+                CGImageSourceCreateWithData(encoded as CFData, nil)
+            } else if utType.conforms(to: .image) {
+                CGImageSourceCreateWithURL(url as CFURL, nil)
+            } else {
+                nil as CGImageSource?
+            }
+            let bitmap = source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+            if convert && bitmap == nil { throw CocoaError(.fileReadCorruptFile) }
+            if let imageSource = source, let cgImage = bitmap {
+                let imageName = convert ? (filename as NSString).deletingPathExtension + ".png" : filename
                 let data: Data
                 do {
-                    data = try Data(contentsOf: url)
+                    data = try encoded ?? Data(contentsOf: url)
                 } catch {
                     activityLog?.log(
                         category: .timeline, severity: .error, source: "TimelineViewModel",
@@ -843,7 +855,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 let hash = blurHash(from: preview) ?? "000000"
 
                 let params = UploadParameters(
-                    source: .data(bytes: data, filename: filename),
+                    source: .data(bytes: data, filename: imageName),
                     caption: caption,
                     formattedCaption: formattedCaption.map { .init(format: .html, body: $0) },
                     mentions: nil,
@@ -853,7 +865,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                     params: params,
                     thumbnailSource: nil,
                     imageInfo: ImageInfo(
-                        height: height, width: width, mimetype: mime, size: fileSize,
+                        height: height, width: width, mimetype: convert ? "image/png" : mime, size: fileSize,
                         thumbnailInfo: nil, thumbnailSource: nil, blurhash: hash, isAnimated: nil
                     )
                 )
@@ -946,21 +958,15 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                     )
                 )
             } else {
-                let data: Data
-                do {
-                    data = try Data(contentsOf: url)
-                } catch {
-                    activityLog?.log(
-                        category: .timeline, severity: .error, source: "TimelineViewModel",
-                        summary: "Failed to read attachment \(filename) in \(roomLabel)",
-                        detail: error.localizedDescription, roomId: roomId
-                    )
-                    errorReporter.report(.fileCopyFailed(filename: filename, reason: error.localizedDescription))
-                    return false
-                }
-                let fileSize = UInt64(data.count)
+                // From the file, as video and audio: a large one read into
+                // memory would freeze the app, or end it.
+                try FileManager.default.createDirectory(at: uploadFolder, withIntermediateDirectories: true)
+                let fileURL = uploadFolder.appending(path: filename)
+                try FileManager.default.moveItem(at: url, to: fileURL)
+                let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
+                let fileSize = UInt64((attrs?[.size] as? UInt64) ?? 0)
                 let params = UploadParameters(
-                    source: .data(bytes: data, filename: filename),
+                    source: .file(filename: fileURL.path),
                     caption: caption,
                     formattedCaption: formattedCaption.map { .init(format: .html, body: $0) },
                     mentions: nil,

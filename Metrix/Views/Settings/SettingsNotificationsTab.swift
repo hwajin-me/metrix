@@ -64,12 +64,12 @@ final class NotificationSettingsViewModel {
             errorReporter?.report(.notificationSettingsFailed(failure.readableDescription))
         }
 
-        // Check system notification authorization
+        isLoading = false
+
+        // Asked last: the settings above need not wait for the system.
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
         systemNotificationsGranted = settings.authorizationStatus == .authorized
-
-        isLoading = false
     }
 
     @MainActor
@@ -82,6 +82,15 @@ final class NotificationSettingsViewModel {
                 onFailure()
                 errorReporter?.report(.notificationSettingsFailed(error.readableDescription))
             }
+        }
+    }
+
+    /// The conversation follows the defaults again.
+    @MainActor
+    func restoreDefault(_ roomId: String) {
+        update { [weak self] in
+            try await $0.restoreDefaultRoomNotificationMode(roomId: roomId)
+            self?.roomsWithCustomSettings.removeAll { $0 == roomId }
         }
     }
 
@@ -147,6 +156,8 @@ struct SettingsNotificationsTab: View {
                     systemPermissionSection
                 }
                 defaultLevelsSection
+                AlertChoiceSection(target: .everything)
+                CustomAlertsSection()
                 InAppNotificationSection()
                 NotificationPreviewSection()
                 NotificationTrySection()
@@ -231,7 +242,8 @@ struct SettingsNotificationsTab: View {
             }
         } header: {
             Text("Default Notification Level")
-            Text("Choose the default notification level for new conversations.")
+        } footer: {
+            Text("Used for every conversation without a level of its own.")
         }
     }
 
@@ -251,8 +263,7 @@ struct SettingsNotificationsTab: View {
         } header: {
             Text("Mentions & Keywords")
         } footer: {
-            Text("Allow time-sensitive mention notifications during Focus. Off by default.")
-            Text("Get notified and highlight messages containing your name, a mention, or a keyword you specify.")
+            Text("Breaking through Focus is off by default. Get notified and highlight messages containing your name, a mention, or a keyword you specify.")
         }
     }
 
@@ -277,16 +288,25 @@ struct SettingsNotificationsTab: View {
                             .lineLimit(1)
                         Spacer()
                         if let mode = room.notificationMode {
-                            Text(mode.label)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            Menu(mode.label) {
+                                ForEach(RoomNotificationMode.allCases, id: \.self) { choice in
+                                    Button(choice.label) {
+                                        viewModel.update { try await $0.setRoomNotificationMode(roomId: roomId, mode: choice) }
+                                    }
+                                }
+                                Divider()
+                                Button("Restore Default", systemImage: "arrow.uturn.backward") {
+                                    viewModel.restoreDefault(roomId)
+                                }
+                            }
+                            .font(.callout)
+                            .fixedSize()
                         }
                     }
                 }
             }
         } header: {
-            Text("Per-Room Overrides")
-            Text("These rooms have notification settings that differ from the defaults above.")
+            Text("Conversations with Their Own Level")
         }
     }
 
@@ -519,18 +539,34 @@ private struct NotificationPreviewSection: View {
 private struct InAppNotificationSection: View {
     @AppStorage(InAppNotificationStyle.key) private var style = InAppNotificationStyle.standard
     @AppStorage(InAppNotificationStyle.soundKey) private var playsSound = true
+    @AppStorage(InAppNotificationStyle.hapticKey) private var vibrates = true
+    @AppStorage(InAppBannerSize.key) private var size = InAppBannerSize.standard
+    @AppStorage(InAppBannerDuration.key) private var duration = InAppBannerDuration.standard
 
     var body: some View {
         Section {
             Picker("Show", selection: $style) {
                 ForEach(InAppNotificationStyle.allCases) { Text($0.title).tag($0) }
             }
-            Toggle("Play Sound", isOn: $playsSound)
-                .disabled(style == .off)
+            if style == .banner {
+                Picker("Banner Size", selection: $size) {
+                    ForEach(InAppBannerSize.allCases) { Text($0.title).tag($0) }
+                }
+                Picker("Stays For", selection: $duration) {
+                    ForEach(InAppBannerDuration.allCases) { Text($0.title).tag($0) }
+                }
+                Toggle("Play Sound", isOn: $playsSound)
+                #if os(iOS)
+                Toggle("Vibrate", isOn: $vibrates)
+                #endif
+            }
         } header: {
             Text("While Using Metrix")
         } footer: {
             Text("A message in the conversation you are reading never shows a banner. The Metrix banner opens the conversation when you \(tapOrClick) it, and swipes away.")
+            if style == .banner, duration == .untilDismissed {
+                Text("A newer message from another conversation takes its place after 10 seconds.")
+            }
         }
     }
 

@@ -313,8 +313,9 @@ struct SignInPage: View {
     // MARK: - Validation
 
     private func validateMatrixID() {
-        if !matrixIDText.hasPrefix("@"), MatrixID.server(in: matrixIDText) != nil {
-            // Only a server: enough to sign in with the browser.
+        if matrixIDText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (!matrixIDText.hasPrefix("@") && MatrixID.server(in: matrixIDText) != nil) {
+            // An empty field is neutral. A server alone allows browser sign-in.
             matrixID = MatrixID()
             matrixIDError = nil
             return

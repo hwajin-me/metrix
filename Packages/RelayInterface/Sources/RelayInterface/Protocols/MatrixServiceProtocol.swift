@@ -237,6 +237,9 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// the open conversations reopened from what the SDK has.
     func refreshNow() async
 
+    /// Whether the refresh request was accepted. Does not guarantee delivery of all events.
+    func requestRefresh() async -> Bool
+
     /// Whether reading may be recorded now: connected and syncing. Offline,
     /// a conversation is only shown; nothing is marked read, here, on the
     /// server or for the other devices.
@@ -969,7 +972,8 @@ public extension MatrixServiceProtocol {
         await markAsRead(roomId: roomId, sendPublicReceipt: sendPublicReceipt)
         return true
     }
-    func refreshNow() async {}
+    func refreshNow() async { _ = await requestRefresh() }
+    func requestRefresh() async -> Bool { false }
     var canSendReadMarkers: Bool { true }
     var searchIndexStatus: String { "Unavailable" }
     func rebuildSearchIndexOnNextLaunch() {}

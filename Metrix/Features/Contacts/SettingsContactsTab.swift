@@ -25,6 +25,7 @@ struct SettingsContactsTab: View {
         Form {
             ContactsSettingsSection()
             if ContactsDirectory.shared.enabled {
+                ContactLinksSection()
                 Section {
                     Toggle("Trust Bridge Accounts on \(matrixService.ownServer ?? "My Server")", isOn: Binding(
                         get: {

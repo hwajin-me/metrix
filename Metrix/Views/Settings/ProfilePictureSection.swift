@@ -36,6 +36,7 @@ struct ProfilePictureSection: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             SpaceMarkPicker()
+            SpaceBadgePicker()
             if mark == .badge {
                 Picker("Corner", selection: $corner) {
                     ForEach(SpaceMarkCorner.allCases) { Text($0.title).tag($0) }

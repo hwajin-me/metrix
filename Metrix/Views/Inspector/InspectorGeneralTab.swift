@@ -84,7 +84,7 @@ struct InspectorGeneralTab: View {
         }
         .fileImporter(
             isPresented: $showImagePicker,
-            allowedContentTypes: [.png, .jpeg, .gif],
+            allowedContentTypes: AvatarUpload.acceptedTypes,
             allowsMultipleSelection: false
         ) { result in
             handleImageSelection(result)
@@ -362,18 +362,11 @@ struct InspectorGeneralTab: View {
     // MARK: - Image Handling
 
     private func handleImageSelection(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let url = urls.first else { return }
-        guard url.startAccessingSecurityScopedResource() else { return }
-        defer { url.stopAccessingSecurityScopedResource() }
-        guard let data = try? Data(contentsOf: url) else { return }
-        let ext = url.pathExtension.lowercased()
-        let mimeType: String =
-            switch ext {
-            case "png": "image/png"
-            case "gif": "image/gif"
-            default: "image/jpeg"
-            }
-        performUpdate { try await viewModel.uploadRoomAvatar(mimeType: mimeType, data: data) }
+        performUpdate {
+            guard let url = try result.get().first else { return }
+            let payload = try await AvatarUpload.load(url)
+            try await viewModel.uploadRoomAvatar(mimeType: payload.mimeType, data: payload.data)
+        }
     }
 
     // MARK: - Space Access Sections
@@ -485,7 +478,8 @@ struct InspectorGeneralTab: View {
         isSaving = true
         Task {
             defer { isSaving = false }
-            try? await action()
+            do { try await action() }
+            catch { saveFailure = error.readableDescription }
         }
     }
 }

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import RelayInterface
 import SwiftUI
 
 /// The Behavior tab of the timeline inspector, showing per-room overrides for
@@ -26,6 +27,9 @@ struct InspectorBehaviorTab: View {
         .standard
     @AppStorage("behavior.showMembershipEvents") private var globalShowMembershipEvents = true
     @AppStorage("behavior.showStateEvents") private var globalShowStateEvents = true
+
+    @AppStorage(MediaPreviewMode.key) private var globalMediaPreviews = MediaPreviewMode.standard
+    @Environment(\.matrixService) private var matrixService
 
     private let store = RoomBehaviorStore.shared
 
@@ -53,15 +57,16 @@ struct InspectorBehaviorTab: View {
                 label: "Media Previews",
                 icon: "photo",
                 selection: $overrides.showMediaPreviews,
-                standard: true,
+                standard: globalMediaPreviews.reveals(
+                    isPrivate: matrixService.rooms.first { $0.id == roomId }?.isOneToOne == true),
                 options: Self.shown
             )
             OverridePicker(
                 label: "Animate GIFs",
                 icon: "play.circle",
                 selection: $overrides.animateGIFs,
-                standard: globalAnimateGIFs.rawValue,
-                options: GIFAnimationMode.allCases.map { ($0.rawValue, $0.label) }
+                standard: (GIFAnimationMode.choices.contains(globalAnimateGIFs) ? globalAnimateGIFs : .always).rawValue,
+                options: GIFAnimationMode.choices.map { ($0.rawValue, $0.label) }
             )
             OverridePicker(
                 label: "Link Previews",
@@ -85,7 +90,7 @@ struct InspectorBehaviorTab: View {
                 options: Self.shown
             )
             OverridePicker(
-                label: "Name Changes",
+                label: "Room State Changes",
                 icon: "textformat.alt",
                 selection: $overrides.showStateEvents,
                 standard: globalShowStateEvents,

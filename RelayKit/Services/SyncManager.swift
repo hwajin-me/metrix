@@ -205,6 +205,8 @@ final class SyncManager {
     /// state emission (even repeated `.running`) would invalidate the
     /// entire view tree.
     private(set) var lastSyncedAt: Date?
+    /// How long a first start has to last to count as a sync.
+    static let firstSyncSettle: Duration = .seconds(2)
     @ObservationIgnored private var _syncState: SyncState = .idle
     private(set) var syncState: SyncState {
         get {
@@ -1074,8 +1076,10 @@ final class SyncManager {
                 guard let self, generation == self.observerGeneration else { return }
                 self.firstState = state
                 let now = Date.now
-                // The first start counts at once; one after a drop has to last.
-                if state == .running, !self.health.hasDropped(at: now) { self.lastSyncedAt = now }
+                // The service says it runs before the server has answered, and
+                // a refused session stops it a moment later: the first start
+                // counts once it has lasted; one after a drop, for longer.
+                let isFirst = state == .running && !self.health.hasDropped(at: now)
                 let flapping = self.health.observe(running: state == .running, offline: state == .offline, now: now)
                 if state != .running {
                     self.healthTask?.cancel()
@@ -1083,6 +1087,11 @@ final class SyncManager {
                 }
                 if state == .running, self.healthTask == nil {
                     self.healthTask = Task { [weak self] in
+                        if isFirst {
+                            do { try await Task.sleep(for: Self.firstSyncSettle) } catch { return }
+                            guard let self, generation == self.observerGeneration, self.firstState == .running else { return }
+                            self.lastSyncedAt = .now
+                        }
                         while true {
                             do { try await Task.sleep(for: .seconds(31), tolerance: .seconds(5)) } catch { return }
                             guard let self, generation == self.observerGeneration,

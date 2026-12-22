@@ -223,6 +223,7 @@
 		3C105A00000F0000001F0EA1 /* Exceptions for "Metrix" folder in "MetrixNotifications" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
+				Models/AlertChoice.swift,
 				Models/NotificationPreview.swift,
 				Utilities/BannerSupport.swift,
 			);

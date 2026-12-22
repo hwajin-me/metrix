@@ -54,6 +54,7 @@ struct InspectorNotificationsTab: View {
                 Text("This conversation follows your default.")
             }
         }
+        AlertChoiceSection(target: .room(viewModel.roomId))
         if !viewModel.isNotificationDefault {
             Section {
                 Button("Restore Default", systemImage: "arrow.uturn.backward") {

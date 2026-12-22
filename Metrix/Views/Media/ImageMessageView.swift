@@ -26,6 +26,9 @@ struct ImageMessageView: View {
     @Environment(\.mediaAutoReveal) private var autoReveal
     @Environment(\.errorReporter) private var errorReporter
     @Environment(\.gifAnimationOverride) private var gifAnimationOverride
+    #if os(iOS)
+    @Environment(\.accessibilityPlayAnimatedImages) private var playsAnimatedImages
+    #endif
     @AppStorage("behavior.animateGIFs") private var globalAnimateGIFs = GIFAnimationMode.onHover
 
     private var animateGIFs: GIFAnimationMode {
@@ -68,7 +71,13 @@ struct ImageMessageView: View {
     private var shouldAnimateGIF: Bool {
         switch animateGIFs {
         case .always: true
-        case .onHover: isHovering
+        case .onHover:
+            #if os(iOS)
+            // No pointer: they play, unless iOS is set to keep them still.
+            playsAnimatedImages
+            #else
+            isHovering
+            #endif
         case .never: false
         }
     }

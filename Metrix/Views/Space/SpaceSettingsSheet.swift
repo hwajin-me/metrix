@@ -24,7 +24,7 @@ import UniformTypeIdentifiers
 /// behavior of the existing room security settings.
 struct SpaceSettingsSheet: View {
     @Environment(\.matrixService) private var matrixService
-    @Environment(\.errorReporter) private var errorReporter
+    @State private var saveFailure: String?
     @Environment(\.dismiss) private var dismiss
 
     let spaceId: String
@@ -61,9 +61,14 @@ struct SpaceSettingsSheet: View {
                 .disabled(isSaving)
         }
         .sheetFrame(width: 500, height: 620)
+        .alert("Couldn't Save", isPresented: Binding(get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(saveFailure ?? "")
+        }
         .fileImporter(
             isPresented: $showImagePicker,
-            allowedContentTypes: [.png, .jpeg, .gif],
+            allowedContentTypes: AvatarUpload.acceptedTypes,
             allowsMultipleSelection: false
         ) { result in
             handleImageSelection(result)
@@ -97,6 +102,7 @@ struct SpaceSettingsSheet: View {
                 notificationMode: $notificationMode,
                 isLoading: $isLoadingNotificationMode
             )
+            AlertChoiceSection(target: .space(spaceId))
         }
         .formStyle(.grouped)
     }
@@ -239,12 +245,11 @@ struct SpaceSettingsSheet: View {
     }
 
     private func handleImageSelection(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result, let url = urls.first else { return }
-        guard url.startAccessingSecurityScopedResource() else { return }
-        defer { url.stopAccessingSecurityScopedResource() }
-        guard let data = try? Data(contentsOf: url) else { return }
-        let mimeType = mimeTypeForURL(url)
-        performUpdate { try await matrixService.uploadRoomAvatar(roomId: spaceId, mimeType: mimeType, data: data) }
+        performUpdate {
+            guard let url = try result.get().first else { return }
+            let payload = try await AvatarUpload.load(url)
+            try await matrixService.uploadRoomAvatar(roomId: spaceId, mimeType: payload.mimeType, data: payload.data)
+        }
     }
 
     private func performUpdate(_ action: @escaping () async throws -> Void) {
@@ -254,19 +259,11 @@ struct SpaceSettingsSheet: View {
             do {
                 try await action()
             } catch {
-                errorReporter.report(.roomJoinFailed(error.readableDescription))
+                saveFailure = error.readableDescription
             }
         }
     }
 
-    private func mimeTypeForURL(_ url: URL) -> String {
-        let ext = url.pathExtension.lowercased()
-        switch ext {
-        case "png": return "image/png"
-        case "gif": return "image/gif"
-        default: return "image/jpeg"
-        }
-    }
 }
 
 // MARK: - Previews

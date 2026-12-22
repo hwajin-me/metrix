@@ -161,6 +161,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         tableView.selfSizingInvalidation = .enabledIncludingConstraints
         tableView.topEdgeEffect.isHidden = true
         tableView.bottomEdgeEffect.isHidden = true
+        tableView.addGestureRecognizer(ScrollStop { [weak self] in self?.finishScrolling() })
         tableView.delegate = self
         tableView.register(TimelineRowCell.self, forCellReuseIdentifier: "row")
         dataSource = UITableViewDiffableDataSource(tableView: tableView) { [weak self] tableView, indexPath, id in
@@ -202,17 +203,16 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         tableHost.view.frame = view.bounds
         let cancelled = UIEdgeInsets(top: -insets.top, left: -insets.left, bottom: -insets.bottom, right: -insets.right)
         if tableHost.additionalSafeAreaInsets != cancelled { tableHost.additionalSafeAreaInsets = cancelled }
-        // Keep the visual bottom anchored. An inset alone allows scrolling
-        // cells to show through the transparent title and status bars.
-        let header = min(view.bounds.height, max(0, insets.top + barInsets.top))
+        // The table reaches under the title and status bars, where messages
+        // blur away; its inset keeps the first one clear of them.
         let size = CGSize(width: max(0, view.bounds.width - insets.left - insets.right),
-                          height: view.bounds.height - header)
+                          height: view.bounds.height)
         if measuredWidth != size.width {
             heldAnchor = nil
             measuredWidth = size.width
             measured.removeAll()
         }
-        let center = CGPoint(x: insets.left + size.width / 2, y: header + size.height / 2)
+        let center = CGPoint(x: insets.left + size.width / 2, y: size.height / 2)
         let overlap = max(0, view.bounds.maxY - keyboardMarker.frame.maxY)
         if tableView.bounds.size != size || tableView.center != center || overlap != keyboardOverlap {
             tableView.bounds.size = size
@@ -623,7 +623,8 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         // stands below the message before it.
         let below = max(keyboardOverlap, view.safeAreaInsets.bottom) + barInsets.bottom
             + (typingIndicatorShown ? 44 : 0) + 7
-        let next = UIEdgeInsets(top: 0, left: 0, bottom: below, right: 0)
+        let header = min(view.bounds.height, max(0, view.safeAreaInsets.top + barInsets.top))
+        let next = UIEdgeInsets(top: header, left: 0, bottom: below, right: 0)
         guard tableView.contentInset != next else { return }
         let wasPinned = pinnedToLatest && isLive
         tableView.contentInset = next
@@ -940,4 +941,8 @@ private enum TimelineMessageMenu {
 /// A timeline row's cell, knowing which row it last showed.
 final class TimelineRowCell: UITableViewCell {
     var rowID: String?
+
+    /// None, wherever the row is: SwiftUI adds it to the row's height, and a
+    /// row measured under the title bar would keep a gap that tall.
+    override var safeAreaInsets: UIEdgeInsets { .zero }
 }

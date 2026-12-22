@@ -239,6 +239,7 @@ struct MetrixMacApp: App {
                         // Per-room settings are keyed by room ID, and those
                         // IDs are the previous account's too.
                         RoomBehaviorStore.shared.removeAll()
+                        AlertStore.shared.forgetAccount()
                     }
                 }
                 .onChange(of: notificationPreview, initial: true) {
@@ -400,7 +401,8 @@ struct MetrixMacApp: App {
         )
         content.title = banner.title
         content.body = banner.body
-        content.sound = event.playsSound ? .default : nil
+        content.sound = event.playsSound
+            ? AlertStore.shared.choices.sound(room: event.roomId, sender: event.senderId) : nil
         if event.isMention,
            UserDefaults(suiteName: AppGroup.identifier)?.bool(forKey: MentionNotificationPolicy.focusKey) == true {
             content.interruptionLevel = .timeSensitive

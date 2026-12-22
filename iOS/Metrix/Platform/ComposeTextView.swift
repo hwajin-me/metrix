@@ -68,7 +68,8 @@ struct ComposeTextView: UIViewRepresentable {
         textView.pasteFailed = { [errorReporter] in
             errorReporter.report(.fileCopyFailed(filename: "Clipboard", reason: "Could not import the pasted attachment."))
         }
-        textView.placeholder = "Message"
+        textView.placeholder = String(localized: "Message")
+        textView.accessibilityLabel = String(localized: "Message")
         textView.returnKeyType = returnKeySends ? .send : .default
         textView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 

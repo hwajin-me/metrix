@@ -75,7 +75,10 @@ struct NotificationMessage: Sendable {
         content.relevanceScore = isMention ? 1 : 0.5
         content.interruptionLevel = isMention && UserDefaults(suiteName: AppGroup.identifier)?
             .bool(forKey: "notifications.mentionsBreakThroughFocus") == true ? .timeSensitive : .active
-        if !isNoisy { content.sound = nil }
+        content.sound = isNoisy
+            ? AlertChoices.load(from: UserDefaults(suiteName: AppGroup.identifier))
+                .sound(room: content.threadIdentifier, sender: senderId)
+            : nil
     }
 
     /// A ringing call as a banner that rings: time-sensitive, so it gets

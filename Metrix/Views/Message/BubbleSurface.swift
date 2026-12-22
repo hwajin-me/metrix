@@ -31,13 +31,26 @@ struct BubbleAppearanceControls: View {
     @AppStorage(MessageBubbleStyle.key) private var style = MessageBubbleStyle.standard
     @AppStorage(BubbleSize.key) private var size = BubbleSize.regular
     @AppStorage(BubbleSpacing.key) private var spacing = BubbleSpacing.regular
+    @AppStorage(SenderPictureSize.key) private var picture = SenderPictureSize.regular
+    @AppStorage(SenderPictureGap.key) private var pictureGap = SenderPictureGap.regular
+    @AppStorage(SenderSpacing.key) private var senderSpacing = SenderSpacing.regular
 
     var body: some View {
         Section("Message Bubbles") {
-            VStack(spacing: spacing.gap) {
-                sample("Coffee tomorrow?", outgoing: false)
+            VStack(spacing: 0) {
+                HStack(alignment: .bottom, spacing: pictureGap.points) {
+                    if picture != .hidden {
+                        AvatarView(name: "Mina Park", mxcURL: nil, size: picture.points, colorID: "@mina:example.org")
+                    }
+                    VStack(spacing: spacing.gap) {
+                        sample("Coffee tomorrow?", outgoing: false)
+                        sample("Around ten?", outgoing: false)
+                    }
+                }
                 sample("Sounds good!", outgoing: true)
+                    .padding(.top, spacing.gap + senderSpacing.points)
             }
+            .animation(.snappy, value: [picture.points, pictureGap.points, senderSpacing.points, spacing.gap])
             .padding(16)
             .groupedCard()
             .accessibilityHidden(true)
@@ -52,14 +65,29 @@ struct BubbleAppearanceControls: View {
             Picker("Spacing", selection: $spacing) {
                 ForEach(BubbleSpacing.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
             }.accessibilityIdentifier("bubbles.spacing")
+            Picker("Profile Picture Size", selection: $picture) {
+                ForEach(SenderPictureSize.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
+            }.accessibilityIdentifier("bubbles.picture")
+            Picker("Gap Beside Picture", selection: $pictureGap) {
+                ForEach(SenderPictureGap.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
+            }.accessibilityIdentifier("bubbles.pictureGap")
+            Picker("Space Between People", selection: $senderSpacing) {
+                ForEach(SenderSpacing.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
+            }.accessibilityIdentifier("bubbles.senderSpacing")
             Button("Reset Bubble Style") {
                 style = .grey
                 size = .regular
                 spacing = .regular
+                picture = .regular
+                pictureGap = .regular
+                senderSpacing = .regular
             }
         }
         .onChange(of: size) { refreshLayout() }
         .onChange(of: spacing) { refreshLayout() }
+        .onChange(of: picture) { refreshLayout() }
+        .onChange(of: pictureGap) { refreshLayout() }
+        .onChange(of: senderSpacing) { refreshLayout() }
     }
 
     private func refreshLayout() {

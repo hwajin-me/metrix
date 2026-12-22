@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import Foundation
+import SwiftUI
 
 /// How messages are drawn in the timeline.
 ///
@@ -86,4 +86,41 @@ enum BubbleSpacing: String, CaseIterable {
     case tight = "Tight", regular = "Regular", roomy = "Roomy"
     static let key = "appearance.bubbleSpacing"
     var gap: CGFloat { switch self { case .tight: 2; case .regular: 4; case .roomy: 9 } }
+}
+
+/// How large the sender's picture beside a message is.
+enum SenderPictureSize: String, CaseIterable {
+    case hidden = "Hidden", small = "Small", regular = "Regular", large = "Large", largest = "Extra Large"
+    static let key = "appearance.senderPictureSize"
+    var points: CGFloat {
+        switch self { case .hidden: 0; case .small: 24; case .regular: 32; case .large: 40; case .largest: 48 }
+    }
+}
+
+/// The gap between the sender's picture and the bubble.
+enum SenderPictureGap: String, CaseIterable {
+    case tight = "Tight", regular = "Regular", roomy = "Roomy"
+    static let key = "appearance.senderPictureGap"
+    var points: CGFloat { switch self { case .tight: 4; case .regular: 7; case .roomy: 12 } }
+}
+
+/// The extra gap where the sender changes.
+enum SenderSpacing: String, CaseIterable {
+    case tight = "Tight", regular = "Regular", roomy = "Roomy"
+    static let key = "appearance.senderSpacing"
+    var points: CGFloat {
+        switch self { case .tight: 5; case .regular: TimelineMetrics.senderChangeSpacing; case .roomy: 18 }
+    }
+}
+
+/// Where a tap opens the sender's profile: the picture, the margin beside it
+/// and half the gap to the bubble, at least 48 points tall.
+nonisolated struct SenderPictureTarget: Shape {
+    var gap: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let height = max(rect.height, 48)
+        return Path(CGRect(x: rect.minX - 16, y: rect.maxY - height,
+                           width: rect.width + 16 + gap / 2, height: height))
+    }
 }

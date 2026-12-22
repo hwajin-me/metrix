@@ -1,0 +1,88 @@
+// SyncNow.swift
+//
+// The sync a person asks for in the settings: what it is doing, and how it
+// ended, kept here so leaving the page does not lose it.
+
+import RelayInterface
+import SwiftUI
+
+@MainActor
+@Observable
+final class SyncNow {
+    static let shared = SyncNow()
+
+    enum Phase: Equatable {
+        case idle
+        /// Under way, with what it is doing.
+        case running(String)
+        case done(Date)
+        case failed(String)
+    }
+
+    private(set) var phase = Phase.idle
+    var isRunning: Bool { if case .running = phase { true } else { false } }
+
+    /// How long the server is given to answer.
+    private let limit: Duration
+    @ObservationIgnored private var account: String?
+    @ObservationIgnored private var work: Task<Void, Never>?
+
+    init(limit: Duration = .seconds(30)) { self.limit = limit }
+
+    /// Starts a sync, unless one is under way.
+    func start(_ service: any MatrixServiceProtocol, needsSignIn: @escaping @MainActor () -> Bool) {
+        guard !isRunning, let user = service.userId() else { return }
+        account = user
+        phase = .running(String(localized: "Connecting to the server\u{2026}"))
+        work = Task {
+            #if os(iOS)
+            await BackgroundFetch.shared.runSync { step in
+                await self.sync(service, account: user, needsSignIn: needsSignIn, step: step)
+            }
+            #else
+            _ = await sync(service, account: user, needsSignIn: needsSignIn) { _ in }
+            #endif
+        }
+    }
+
+    /// Another account's result is not this one's.
+    func show(for user: String?) {
+        guard account != user else { return }
+        work?.cancel()
+        work = nil
+        account = nil
+        phase = .idle
+    }
+
+    /// - Returns: Whether refresh was accepted and sync is running.
+    private func sync(
+        _ service: any MatrixServiceProtocol, account user: String, needsSignIn: @MainActor () -> Bool,
+        step: @MainActor (String) -> Void
+    ) async -> Bool {
+        let deadline = ContinuousClock.now + limit
+        var accepted: Bool?
+        let refresh = Task { accepted = await service.requestRefresh() }
+        // A running event loop alone cannot confirm that this request succeeded.
+        while !Task.isCancelled, account == user, !needsSignIn(), ContinuousClock.now < deadline {
+            if accepted == false { break }
+            if service.syncState == .running {
+                if accepted == true { break }
+                phase = .running(String(localized: "Updating conversations\u{2026}"))
+                step("Updating")
+            }
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { break }
+        }
+        refresh.cancel()
+        guard !Task.isCancelled, account == user else { return false }
+        let succeeded = accepted == true && service.isNetworkConnected && service.syncState == .running
+            && !needsSignIn() && service.userId() == user && ContinuousClock.now < deadline
+        phase = succeeded ? .done(.now) : .failed(Self.reason(service, needsSignIn: needsSignIn()))
+        return succeeded
+    }
+
+    private static func reason(_ service: any MatrixServiceProtocol, needsSignIn: Bool) -> String {
+        if needsSignIn { return String(localized: "Your session has expired. Sign in again to sync.") }
+        if !service.isNetworkConnected { return String(localized: "This device is offline.") }
+        return String(localized: "Could not confirm the refresh. Metrix keeps trying on its own.")
+    }
+}

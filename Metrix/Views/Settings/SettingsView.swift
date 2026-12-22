@@ -75,10 +75,12 @@ struct SettingsView: View {
                 TabView {
                     SettingsAccountTab()
                         .tabItem { Label("Account", systemImage: "person.crop.circle") }
+                    SettingsGeneralTab()
+                        .tabItem { Label("General", systemImage: "gearshape") }
                     SettingsAppearanceTab()
                         .tabItem { Label("Appearance", systemImage: "paintbrush") }
                     SettingsBehaviorTab()
-                        .tabItem { Label("Behavior", systemImage: "gearshape") }
+                        .tabItem { Label("Behavior", systemImage: "slider.horizontal.3") }
                     SettingsDevicesTab()
                         .tabItem { Label("Devices & Sync", systemImage: "laptopcomputer.and.iphone") }
                     SettingsNotificationsTab()
@@ -113,6 +115,7 @@ struct SettingsView: View {
     private var paneContent: some View {
         switch pane {
         case .account: SettingsAccountTab()
+        case .general: SettingsGeneralTab()
         case .appearance: SettingsAppearanceTab()
         case .behavior: SettingsBehaviorTab()
         case .devices: SettingsDevicesTab()
@@ -159,6 +162,7 @@ struct SettingsView: View {
 #if os(macOS)
 private enum SettingsPane: String, CaseIterable, Identifiable {
     case account = "Account"
+    case general = "General"
     case appearance = "Appearance"
     case behavior = "Behavior"
     case devices = "Devices & Sync"
@@ -177,6 +181,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
         switch self {
         case .account: ["Display Name", "Photo", "User ID", "Homeserver", "Search Index", "Password", "Cache", "Log Out", "Delete Account"]
         case .appearance: ["Dark", "Light", "Liquid Glass", "Profile Pictures", "Avatar", "Space Icon", "List Size", "Message Font", "Text Size", "Bubbles", "Background"]
+        case .general: ["Server Status", "Bridges", "Response Time", "Homeserver"]
         case .behavior: ["Combined Spaces", "Read Receipts", "Typing", "Link Previews", "GIF", "Media", "Timeline", "Ignored Users"]
         case .shortcuts: ["Keyboard", "Commands", "Send", "Return"]
         case .devices: ["My Devices", "iCloud", "Nearby", "Peer", "P2P", "Messages in iCloud", "Approve", "Background"]
@@ -192,8 +197,9 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .account: "person.crop.circle"
+        case .general: "gearshape"
         case .appearance: "paintbrush"
-        case .behavior: "gearshape"
+        case .behavior: "slider.horizontal.3"
         case .devices: "laptopcomputer.and.iphone"
         case .shortcuts: "keyboard"
         case .contacts: "person.crop.circle.badge.checkmark"

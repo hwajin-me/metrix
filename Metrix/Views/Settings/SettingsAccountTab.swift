@@ -236,16 +236,32 @@ struct SettingsAccountTab: View {
         }
         .formStyle(.grouped)
         .task(id: matrixService.syncState) {
+            let account = userId
+            let previousName = savedDisplayName
+            let previousAvatar = avatarURL
+            let name = await matrixService.userDisplayName()
+            guard !Task.isCancelled, account == userId else { return }
+            if !isEditingDisplayName, savedDisplayName == previousName, let name {
+                displayName = name
+                savedDisplayName = name
+            }
+            let avatar = await matrixService.userAvatarURL()
+            guard !Task.isCancelled, account == userId else { return }
+            if avatarURL == previousAvatar { avatarURL = avatar }
             guard matrixService.syncState == .running else { return }
-            let name = await matrixService.userDisplayName() ?? ""
-            displayName = name
-            savedDisplayName = name
-            avatarURL = await matrixService.userAvatarURL()
 
             // Resolved once the session is live: the URLs come from the
             // homeserver's OIDC metadata, which is unavailable before sync.
-            profileURL = await accountURL(for: .profile)
-            deactivateURL = await accountURL(for: .deactivate)
+            if profileURL == nil {
+                let url = await accountURL(for: .profile)
+                guard !Task.isCancelled, account == userId else { return }
+                profileURL = url
+            }
+            if deactivateURL == nil {
+                let url = await accountURL(for: .deactivate)
+                guard !Task.isCancelled, account == userId else { return }
+                deactivateURL = url
+            }
         }
         .confirmationDialog("Remove profile photo?", isPresented: $confirmingRemoval, titleVisibility: .visible) {
             Button("Remove Photo", role: .destructive) { Task { await removeAvatar() } }
@@ -267,7 +283,7 @@ struct SettingsAccountTab: View {
         #endif
         .fileImporter(
             isPresented: $showImagePicker,
-            allowedContentTypes: [.png, .jpeg, .gif, .heic, .heif],
+            allowedContentTypes: AvatarUpload.acceptedTypes,
             allowsMultipleSelection: false
         ) { result in
             handleImageSelection(result)
@@ -328,11 +344,7 @@ struct SettingsAccountTab: View {
         Task {
             await updateAvatar {
                 guard let url = try result.get().first else { throw CancellationError() }
-                return try await Task.detached(priority: .userInitiated) {
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                    return try AvatarUpload(Data(contentsOf: url, options: .mappedIfSafe))
-                }.value
+                return try await AvatarUpload.load(url)
             }
         }
     }
@@ -495,6 +507,26 @@ nonisolated struct AvatarUpload: Sendable {
     let mimeType: String
     let data: Data
 
+    static let acceptedTypes: [UTType] = [.png, .jpeg, .gif, .heic, .heif, .webP, .svg]
+
+    private init(png: Data) {
+        mimeType = "image/png"
+        data = png
+    }
+
+    static func load(_ url: URL) async throws -> Self {
+        let upload = try await Task.detached(priority: .userInitiated) {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            if ["svg", "webp"].contains(url.pathExtension.lowercased()) {
+                return try await AvatarUpload(png: UploadPNG.encode(url, maxSide: 1024))
+            }
+            return try AvatarUpload(Data(contentsOf: url, options: .mappedIfSafe))
+        }.value
+        try Task.checkCancellation()
+        return upload
+    }
+
     init(_ input: Data) throws {
         guard let source = CGImageSourceCreateWithData(input as CFData, nil),
               let type = CGImageSourceGetType(source), CGImageSourceGetCount(source) > 0,
@@ -513,7 +545,7 @@ nonisolated struct AvatarUpload: Sendable {
             throw CocoaError(.fileReadCorruptFile)
         }
         let output = NSMutableData()
-        let png = type as String == UTType.png.identifier
+        let png = type as String == UTType.png.identifier || type as String == UTType.webP.identifier
         let format: UTType = png ? .png : .jpeg
         guard let destination = CGImageDestinationCreateWithData(output, format.identifier as CFString, 1, nil)
         else { throw CocoaError(.fileWriteUnknown) }

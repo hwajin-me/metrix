@@ -142,12 +142,12 @@ struct HomeDigest: Equatable {
             result.joinedCount += 1
             let isMention = room.highlightCount > 0
             let isMuted = room.isMuted
-            let hasNew = room.notificationCount > 0
+            let hasNew = room.notificationCount > 0 || room.isMarkedUnread
             if isMention {
                 result.mentionCount += 1
                 if result.mentions.count < 5 { result.mentions.append(room) }
             }
-            if !isMuted, hasNew || room.isMarkedUnread {
+            if !isMuted, hasNew {
                 result.unreadCount += 1
                 if !isMention, result.unread.count < 8 { result.unread.append(room) }
             }

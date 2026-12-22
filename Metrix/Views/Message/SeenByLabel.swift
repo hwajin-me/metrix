@@ -59,7 +59,8 @@ struct SeenByLabel: View {
             }
             .frame(minWidth: 32, minHeight: 24)
             .padding(.horizontal, 5)
-            .contentShape(.rect)
+            // Taller to a finger than it looks.
+            .contentShape(Rectangle().inset(by: -10))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Read by")

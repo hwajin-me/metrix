@@ -54,19 +54,11 @@ struct RoomPreviewView: View {
     var body: some View {
         // Below the messages, not over them: the last one stays readable.
         VStack(spacing: 0) {
+            if showsHeader { previewHeader }
+            if inviterName != nil { inviteBanner }
             previewContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             joinBar
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(spacing: 0) {
-                if showsHeader {
-                    previewHeader
-                }
-                if inviterName != nil {
-                    inviteBanner
-                }
-            }
         }
         .task(id: room.roomId) {
             let preview = matrixService.makeRoomPreviewViewModel(roomId: room.roomId, via: room.via)

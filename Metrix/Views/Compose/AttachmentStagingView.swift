@@ -21,6 +21,7 @@ import UniformTypeIdentifiers
 /// button. Image attachments include an inline alt-text editing field below the thumbnail.
 struct AttachmentStagingView: View {
     @Bindable var compose: ComposeViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ScrollView(.horizontal) {
@@ -30,7 +31,7 @@ struct AttachmentStagingView: View {
                         attachment: attachment,
                         isEditingCaption: compose.editingCaptionId == attachment.id,
                         onEditCaption: {
-                            withAnimation(.easeOut(duration: 0.15)) {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                                 compose.editingCaptionId = attachment.id
                             }
                         },
@@ -45,7 +46,7 @@ struct AttachmentStagingView: View {
                             }
                         },
                         onRemove: {
-                            withAnimation(.easeOut(duration: 0.15)) {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                                 compose.removeAttachment(id: attachment.id)
                             }
                         }
@@ -88,6 +89,10 @@ struct AttachmentThumbnail: View {
                     .font(.title3)
                     .foregroundStyle(.white, .black.opacity(0.6))
                     .padding(4)
+                    #if os(iOS)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .topTrailing)
+                    .contentShape(.rect)
+                    #endif
             }
 
             if isImage {

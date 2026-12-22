@@ -54,10 +54,6 @@ struct RoomListColumn: View {
         }
         .listStyle(.plain)
         .demoBanner(appActions.demo != nil)
-        .toolbarBackground(
-            Color(uiColor: searchModel.isActive ? .systemGroupedBackground : .systemBackground),
-            for: .navigationBar
-        )
         .searchable(text: $searchModel.searchText, isPresented: $isSearching, prompt: "Search")
         .onSubmit(of: .search) { triggerMessageSearch(immediate: true) }
         .onChange(of: searchModel.messageQuery) {

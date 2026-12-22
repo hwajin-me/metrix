@@ -575,6 +575,7 @@ final class ComposeViewModel {
             (.jpeg, ".jpg"),
             (.gif, ".gif"),
             (.webP, ".webp"),
+            (.svg, ".svg"),
             (.heic, ".heic"),
             (.tiff, ".png"),
         ]

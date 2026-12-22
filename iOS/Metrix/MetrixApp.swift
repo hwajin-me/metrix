@@ -14,6 +14,7 @@
 
 import RelayInterface
 import RelayKit
+import PDFKit
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -84,8 +85,29 @@ struct MetrixApp: App {
         service.rooms.removeAll { $0.isInvited }
         service.rooms.insert(RoomSummary(id: "!seoul:example.org", name: "서울 디자인 회의",
             lastMessage: AttributedString("내일 오전 회의"), lastMessageTimestamp: .now), at: 0)
+        if ProcessInfo.processInfo.environment["METRIX_TEST_PDF"] == "1" { Self.showSamplePDF() }
         return service
     }()
+    #endif
+
+    #if DEBUG && targetEnvironment(simulator)
+    /// The viewer for a received PDF, over the list, with pages made here.
+    private static func showSamplePDF() {
+        let page = CGRect(x: 0, y: 0, width: 595, height: 842)
+        let data = UIGraphicsPDFRenderer(bounds: page).pdfData { context in
+            for number in 1...3 {
+                context.beginPage()
+                UIColor.systemTeal.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: page.width, height: 24))
+                ("Top of page \(number)" as NSString).draw(at: CGPoint(x: 40, y: 40), withAttributes: [.font: UIFont.systemFont(ofSize: 32)])
+            }
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            guard let document = PDFDocument(data: data) else { return }
+            MediaViewer.show(.pdf(document), title: "Quarterly report with a rather long file name.pdf")
+        }
+    }
     #endif
 
     private var contentService: any MatrixServiceProtocol {
@@ -138,6 +160,9 @@ struct MetrixApp: App {
                 .respectsReduceMotion()
                 .environment(\.matrixService, contentService)
                 .environment(\.errorReporter, matrixService.errorReporter)
+                #if DEBUG && targetEnvironment(simulator)
+                .task { if ProcessInfo.processInfo.environment["METRIX_TEST_EXPIRED"] == "1" { matrixService.errorReporter.noteExpiredSession() } }
+                #endif
                 .environment(\.activityLog, matrixService.activityLog)
                 .environment(\.audioPlayback, audioPlayback)
                 .environment(\.composeDraftStore, composeDraftStore)
@@ -173,6 +198,7 @@ struct MetrixApp: App {
                     if state == .loggedOut {
                         composeDraftStore.removeAll()
                         RoomBehaviorStore.shared.removeAll()
+                        AlertStore.shared.forgetAccount()
                         notifications.clearForSignOut()
                     }
                 }

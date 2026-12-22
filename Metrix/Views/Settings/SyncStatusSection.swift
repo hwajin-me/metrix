@@ -22,21 +22,25 @@ import SwiftUI
 struct SyncStatusSection: View {
     @Environment(\.matrixService) private var matrixService
 
-    @State private var refreshingAccount: String?
-    @State private var refreshTask: Task<Void, Never>?
-    @MainActor private static var refreshInFlight: [String: UUID] = [:]
-    @MainActor private static var lastRefresh: [String: Date] = [:]
-    private var refreshing: Bool { refreshingAccount != nil && refreshingAccount == matrixService.userId() }
+    @Environment(\.errorReporter) private var errorReporter
+    private var syncNow = SyncNow.shared
+
+    /// Signed in, with a session the server still takes.
+    private var isSignedIn: Bool {
+        if case .loggedIn = matrixService.authState { return !errorReporter.needsSignIn }
+        return false
+    }
 
     var body: some View {
         Section {
             LabeledContent("Connection") {
-                // The color on the symbol: colored text would be hard to read.
-                Label {
-                    Text(connection.title)
-                } icon: {
+                // A plain row, not a Label: in a form that one stretches the
+                // row. The color is on the symbol: colored text is hard to read.
+                HStack(spacing: 6) {
                     Image(systemName: connection.symbol).foregroundStyle(connection.tint)
+                    Text(connection.title)
                 }
+                .accessibilityElement(children: .combine)
             }
             LabeledContent("Last Synced") {
                 if let date = (matrixService as? MatrixService)?.lastSyncedAt {
@@ -53,45 +57,12 @@ struct SyncStatusSection: View {
                     }
                 }
             }
-            Button(refreshing ? "Syncing…" : "Sync Now") {
-                guard let account = matrixService.userId(), Self.refreshInFlight[account] == nil,
-                      Date.now.timeIntervalSince(Self.lastRefresh[account] ?? .distantPast) >= 5 else { return }
-                let token = UUID()
-                Self.refreshInFlight[account] = token
-                Self.lastRefresh[account] = .now
-                refreshingAccount = account
-                refreshTask = Task { @MainActor in
-                    let work = Task { await matrixService.refreshNow() }
-                    let timeout = Task { @MainActor in
-                        do { try await Task.sleep(for: .seconds(30)) } catch { return }
-                        work.cancel()
-                        if Self.refreshInFlight[account] == token {
-                            Self.refreshInFlight[account] = nil
-                            if refreshingAccount == account { refreshingAccount = nil }
-                        }
-                    }
-                    await withTaskCancellationHandler {
-                        await work.value
-                    } onCancel: {
-                        work.cancel()
-                        timeout.cancel()
-                        Task { @MainActor in
-                            if Self.refreshInFlight[account] == token {
-                                Self.refreshInFlight[account] = nil
-                                if refreshingAccount == account { refreshingAccount = nil }
-                            }
-                        }
-                    }
-                    timeout.cancel()
-                    if Self.refreshInFlight[account] == token {
-                        Self.refreshInFlight[account] = nil
-                        if refreshingAccount == account { refreshingAccount = nil }
-                    }
-                }
+            if isSignedIn {
+                syncRow
+            } else {
+                // Nothing can be synced or fetched before that.
+                SignInAgainButton()
             }
-            .disabled(refreshing)
-            .onDisappear { refreshTask?.cancel() }
-            .onChange(of: matrixService.userId()) { _, _ in refreshTask?.cancel() }
             if let server = matrixService.homeserverAddress() {
                 LabeledContent("Server", value: server)
             }
@@ -100,19 +71,41 @@ struct SyncStatusSection: View {
                            format: .number)
             LabeledContent("Spaces", value: matrixService.spaces.count, format: .number)
             if let fetcher {
-                HistoryRows(fetcher: fetcher)
+                HistoryRows(fetcher: fetcher, isSignedIn: isSignedIn)
             }
         } header: {
             Text("Sync")
+                .onChange(of: matrixService.userId(), initial: true) { _, user in syncNow.show(for: user) }
         } footer: {
             Text("Rooms' earlier messages are fetched in the background, newest activity first, so they open at once and search reaches further back. Up to \(HistoryFetcher.deepest.formatted()) messages are fetched per room.")
         }
     }
 
+    private var syncRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                syncNow.start(matrixService) { [errorReporter] in errorReporter.needsSignIn }
+            } label: {
+                ActionRow(title: syncNow.isRunning ? "Syncing\u{2026}" : "Sync Now",
+                          symbol: "arrow.triangle.2.circlepath", isRunning: syncNow.isRunning)
+            }
+            .disabled(syncNow.isRunning)
+            .accessibilityIdentifier("sync.now")
+            switch syncNow.phase {
+            case .idle: EmptyView()
+            case .running(let step): StatusLine(text: step)
+            case .done(let date): StatusLine(text: String(localized: "Sync active at \(date.formatted(date: .omitted, time: .shortened))"), symbol: "checkmark.circle.fill", tint: .green)
+            case .failed(let reason): StatusLine(text: reason, symbol: "exclamationmark.triangle.fill", tint: .orange)
+            }
+        }
+        .task(id: matrixService.userId()) { syncNow.show(for: matrixService.userId()) }
+    }
+
     private var fetcher: HistoryFetcher? { (matrixService as? MatrixService)?.historyFetcher }
 
     private var connection: (title: LocalizedStringKey, symbol: String, tint: Color) {
-        switch matrixService.syncState {
+        if !isSignedIn { return ("Signed Out", "person.crop.circle.badge.exclamationmark", .orange) }
+        return switch matrixService.syncState {
         case .running: ("Live", "checkmark.circle.fill", .green)
         case .syncing, .idle: ("Connecting", "arrow.triangle.2.circlepath", .orange)
         case .offline: ("Offline", "wifi.slash", .secondary)
@@ -121,25 +114,68 @@ struct SyncStatusSection: View {
     }
 }
 
+/// A button's title with its symbol, and a spinner while it works.
+private struct ActionRow: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    let isRunning: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol).frame(width: 22)
+            Text(title)
+            Spacer(minLength: 0)
+            if isRunning { ProgressView().controlSize(.small) }
+        }
+        .contentShape(.rect)
+    }
+}
+
+/// What a sync or a fetch is doing, or how it ended.
+private struct StatusLine: View {
+    let text: String
+    var symbol: String?
+    var tint = Color.secondary
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            if let symbol { Image(systemName: symbol).foregroundStyle(tint) }
+            Text(text).foregroundStyle(.secondary).monospacedDigit()
+        }
+        .font(.caption)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct HistoryRows: View {
     @Bindable var fetcher: HistoryFetcher
+    let isSignedIn: Bool
+    #if os(iOS)
+    private var background: BackgroundFetch { .shared }
+    #endif
 
     var body: some View {
         let progress = fetcher.progress
         LabeledContent("History Fetched") {
-            Text("\(progress.roomsComplete) of \(progress.rooms)")
-                .monospacedDigit()
+            if progress.rooms > 0 {
+                Text("\(progress.roomsComplete) of \(progress.rooms)").monospacedDigit()
+            } else {
+                Text("Not yet")
+            }
         }
-        .accessibilityHidden(true)
-        ProgressView(value: Double(progress.roomsComplete), total: Double(max(progress.rooms, 1)))
-            .accessibilityLabel("History fetched")
-            .accessibilityValue("\(progress.roomsComplete) of \(progress.rooms) rooms")
+        if progress.rooms > 0 {
+            ProgressView(value: Double(progress.roomsComplete), total: Double(progress.rooms))
+                .accessibilityLabel("History fetched")
+                .accessibilityValue("\(progress.roomsComplete) of \(progress.rooms) rooms")
+        }
         LabeledContent("Rooms Remaining", value: progress.roomsRemaining, format: .number)
         // Asked of the server this session; a room that reached its start
         // may have had fewer.
         LabeledContent("Requested This Session", value: progress.eventsFetched, format: .number)
         LabeledContent("Now") {
-            if let current = progress.current {
+            if !isSignedIn {
+                Text("Signed Out")
+            } else if let current = progress.current {
                 Text(current).lineLimit(1)
             } else if progress.roomsRemaining == 0, progress.rooms > 0 {
                 Text("Up to date")
@@ -151,6 +187,44 @@ private struct HistoryRows: View {
             LabeledContent("Last Pass") { Text(lastPass, style: .relative) }
         }
         Toggle("Fetch Faster While Open", isOn: $fetcher.fetchesFaster)
-        Button("Fetch Now", systemImage: "arrow.down.circle") { fetcher.fetchNow() }
+        fetchRow
     }
+
+    #if os(iOS)
+    /// Goes on after the person leaves the app, as a Live Activity.
+    private var fetchRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Button { background.startContinuedFetch() } label: {
+                    ActionRow(title: background.isContinuing ? "Fetching\u{2026}" : "Fetch Now",
+                              symbol: "arrow.down.circle", isRunning: background.isContinuing)
+                }
+                .disabled(!isSignedIn || background.isContinuing)
+                .accessibilityIdentifier("fetch.now")
+                if background.isContinuing {
+                    Button("Stop") { background.stopContinuedFetch() }.font(.callout)
+                }
+            }
+            // Each button in the row takes its own taps.
+            .buttonStyle(.borderless)
+            if background.isContinuing {
+                if let fraction = background.fraction { ProgressView(value: fraction) }
+                StatusLine(text: background.progressText)
+            } else if isSignedIn, let problem = background.problem {
+                StatusLine(text: problem, symbol: "exclamationmark.triangle.fill", tint: .orange)
+            }
+            if !isSignedIn { StatusLine(text: String(localized: "Sign in again to fetch messages.")) }
+        }
+    }
+    #else
+    private var fetchRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { fetcher.fetchNow() } label: {
+                ActionRow(title: "Fetch Now", symbol: "arrow.down.circle", isRunning: isSignedIn && fetcher.progress.current != nil)
+            }
+            .disabled(!isSignedIn || fetcher.progress.current != nil)
+            if !isSignedIn { StatusLine(text: String(localized: "Sign in again to fetch messages.")) }
+        }
+    }
+    #endif
 }

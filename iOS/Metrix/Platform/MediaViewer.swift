@@ -110,6 +110,11 @@ private struct ViewerChrome: View {
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        // Between the two buttons however long the name is,
+                        // its extension in sight.
+                        Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
+                    }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done") { dismiss() }
                     }
@@ -199,13 +204,26 @@ struct ZoomingImage: UIViewRepresentable {
         return scrollView
     }
 
-    func updateUIView(_ scrollView: UIScrollView, context: Context) {}
+    func updateUIView(_ scrollView: UIScrollView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.zoomed = zoomed
+        guard let view = coordinator.imageView else { return }
+        view.accessibilityLabel = description.isEmpty ? String(localized: "Image") : description
+        guard view.image !== image else { return }
+        view.image = image
+        guard scrollView.zoomScale != 1 else { return }
+        // Defer the delegate's binding write until SwiftUI finishes this update.
+        Task { @MainActor [weak scrollView, weak view] in
+            guard view?.image === image else { return }
+            scrollView?.setZoomScale(1, animated: false)
+        }
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(zoomed: zoomed) }
 
     final class Coordinator: NSObject, UIScrollViewDelegate {
         weak var imageView: UIImageView?
-        let zoomed: Binding<Bool>
+        var zoomed: Binding<Bool>
         init(zoomed: Binding<Bool>) { self.zoomed = zoomed }
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
             zoomed.wrappedValue = scrollView.zoomScale > 1.01
@@ -230,8 +248,31 @@ struct ZoomingImage: UIViewRepresentable {
 private struct PDFViewer: UIViewRepresentable {
     let document: PDFDocument
 
+    /// Opens at the top of the first page, below the title bar. PDFKit sets
+    /// its scale once it has a size, and leaves the page partly under the bar.
+    private final class TopAlignedPDFView: PDFView {
+        private var placedSize = CGSize.zero
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard placedSize.width != bounds.width, bounds.width > 0, let first = document?.page(at: 0) else { return }
+            let isFirst = placedSize == .zero
+            placedSize = bounds.size
+            guard isFirst else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                scaleFactor = scaleFactorForSizeToFit
+                let page = first.bounds(for: displayBox)
+                go(to: CGRect(x: page.minX, y: page.maxY, width: 0, height: 0), on: first)
+                if let scroll = subviews.lazy.compactMap({ $0 as? UIScrollView }).first {
+                    scroll.contentOffset.y = -scroll.adjustedContentInset.top
+                }
+            }
+        }
+    }
+
     func makeUIView(context: Context) -> PDFView {
-        let view = PDFView()
+        let view = TopAlignedPDFView()
         view.document = document
         view.autoScales = true
         view.displayMode = .singlePageContinuous

@@ -31,26 +31,27 @@ private struct ConversationHeader: ViewModifier {
     /// How far the name reaches into the conversation.
     @ScaledMetric(relativeTo: .footnote) private var initialHeight: CGFloat = 32
     /// The picture reaches below the bar, as in Messages, and the name sits
-    /// just under it in small type, on nothing but the fade of the bar.
-    private static let avatarSize: CGFloat = 40
-    private static let avatarDrop: CGFloat = 4
-    private static let nameLift: CGFloat = 2
+    /// just under it on a capsule of glass that touches it.
+    private static let avatarSize: CGFloat = 46
+    private static let avatarDrop: CGFloat = 5
     @State private var measuredHeight: CGFloat?
     private var nameHeight: CGFloat { measuredHeight ?? initialHeight }
 
     func body(content: Content) -> some View {
         content
             .environment(\.timelineTopInset, nameHeight)
-            // The bar's fade reaches down behind the name, so it reads over
-            // the conversation without a plate of its own.
+            // Messages blur away under the bar and the name, as in Messages,
+            // instead of ending at an edge.
             .overlay(alignment: .top) {
                 Rectangle()
-                    .fill(.background)
-                    .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.45),
+                    .fill(.ultraThinMaterial)
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black.opacity(0.95), location: 0.7),
                                                  .init(color: .clear, location: 1)],
                                          startPoint: .top, endPoint: .bottom))
-                    .frame(height: nameHeight + Self.avatarDrop + 10)
+                    // In this order it reaches up under the bar and the
+                    // status bar too.
                     .ignoresSafeArea(edges: .top)
+                    .frame(height: nameHeight + Self.avatarDrop)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -63,25 +64,31 @@ private struct ConversationHeader: ViewModifier {
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
-                    .font(.caption)
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(.primary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
                     .frame(minWidth: 44)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .frame(minHeight: 44, alignment: .top)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .frame(maxWidth: 280)
                 .accessibilityHint("Shows the conversation\u{2019}s info")
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredHeight = $0 }
-                .offset(y: Self.avatarDrop - Self.nameLift)
+                .offset(y: Self.avatarDrop - 3)
             }
             .toolbarBackground(.hidden, for: .navigationBar)
             .navigationTitle(room.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Button(action: onAvatar) { ContactAvatarView(room: room, size: Self.avatarSize) }
+                    Button(action: onAvatar) {
+                        // Solid behind: messages pass under it.
+                        ContactAvatarView(room: room, size: Self.avatarSize)
+                            .background(Color(uiColor: .systemBackground), in: .circle)
+                    }
                         .buttonStyle(.plain)
                         .offset(y: Self.avatarDrop)
                         .accessibilityLabel(room.isOneToOne ? "Show profile" : "Conversation info")

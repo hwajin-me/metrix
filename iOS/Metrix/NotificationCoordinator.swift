@@ -156,7 +156,8 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         let content = UNMutableNotificationContent()
         content.title = banner.title
         content.body = banner.body
-        content.sound = event.playsSound ? .default : nil
+        content.sound = event.playsSound
+            ? AlertStore.shared.choices.sound(room: event.roomId, sender: event.senderId) : nil
         content.subtitle = event.isMention && preview != .nothing ? "Mentioned you" : ""
         content.relevanceScore = event.isMention ? 1 : 0.5
         if event.isMention,

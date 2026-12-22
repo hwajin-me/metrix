@@ -113,6 +113,7 @@ struct MemberDetailPanel: View {
                     MemberTrustSection(userId: profile.userId, name: name).id(profile.userId)
                 }
                 if matrixService.userId() != nil, !contactLinks.isEmpty { contactSection }
+                AlertChoiceSection(target: .person(profile.userId))
                 actionsSection
             }
         }

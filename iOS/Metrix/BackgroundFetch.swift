@@ -58,6 +58,8 @@ final class BackgroundFetch {
     @ObservationIgnored private var continuedCompletion: Completion?
     @ObservationIgnored private var activity: Activity<FetchActivityAttributes>?
     private(set) var progressText = "Starting…"
+    /// How much of the history is fetched, once the rooms are known.
+    private(set) var fraction: Double?
     var showLiveActivity: Bool {
         didSet {
             defaults.set(showLiveActivity, forKey: "background.liveActivity")
@@ -80,6 +82,7 @@ final class BackgroundFetch {
         self.service = service
         guard !isRegistered else { return }
         isRegistered = true
+        endLeftoverActivities()
         let scheduler = BGTaskScheduler.shared
         scheduler.register(forTaskWithIdentifier: Self.refreshIdentifier, using: .main) { task in
             MainActor.assumeIsolated { BackgroundFetch.shared.run(task, history: false, for: .seconds(25)) }
@@ -205,12 +208,17 @@ final class BackgroundFetch {
             problem = "History fetch is not ready. Try again after signing in."
             return
         }
+        guard !service.errorReporter.needsSignIn else {
+            problem = "Your session has expired. Sign in again to fetch history."
+            return
+        }
         guard UIApplication.shared.applicationState == .active else {
             problem = "Open Metrix to start fetching history."
             return
         }
         isContinuing = true
         progressText = "Starting…"
+        fraction = nil
         let identifier = Self.continuedIdentifier
         running = identifier
         let request = BGContinuedProcessingTaskRequest(
@@ -219,12 +227,8 @@ final class BackgroundFetch {
         do { try BGTaskScheduler.shared.submit(request) }
         catch { problem = "Background continuation unavailable: \(error.localizedDescription) Foreground fetch will continue." }
         let initial = FetchActivityAttributes.ContentState(roomsDone: 0, roomsTotal: 0, messages: 0, state: "Starting")
-        if showLiveActivity, ActivityAuthorizationInfo().areActivitiesEnabled {
-            do {
-                activity = try Activity.request(attributes: FetchActivityAttributes(),
-                    content: ActivityContent(state: initial, staleDate: .now.addingTimeInterval(60)))
-            } catch { problem = "Live Activity could not start: \(error.localizedDescription)" }
-        }
+        do { activity = try startActivity("Fetching Message History", initial) }
+        catch { problem = "Live Activity could not start: \(error.localizedDescription)" }
         work = Task { @MainActor in
             let accountWatch = Task { @MainActor in
                 while !Task.isCancelled {
@@ -241,7 +245,9 @@ final class BackgroundFetch {
             var update: Task<Void, Never>?
             await service.fetchInBackground(until: ContinuousClock.now + Self.longestContinued, history: true) { state in
                 guard service.authState == .loggedIn(userId: account), !Task.isCancelled else { return }
-                self.progressText = "\(state.roomsComplete)/\(state.rooms) rooms · \(state.eventsFetched) messages"
+                self.progressText = state.rooms == 0 ? "Connecting…"
+                    : "\(state.roomsComplete) of \(state.rooms) rooms · \(state.eventsFetched) messages"
+                self.fraction = state.rooms > 0 ? Double(state.roomsComplete) / Double(state.rooms) : nil
                 latest = .init(roomsDone: state.roomsComplete, roomsTotal: state.rooms,
                                messages: state.eventsFetched, state: "Fetching")
                 if let task = self.continuedTask {
@@ -261,7 +267,10 @@ final class BackgroundFetch {
             let cancelled = Task.isCancelled || service.authState != .loggedIn(userId: account)
             let complete = latest.roomsTotal > 0 && latest.roomsDone >= latest.roomsTotal
             latest.state = cancelled ? "Stopped" : complete ? "Complete" : "Paused"
-            if !complete && !cancelled {
+            latest.outcome = complete && !cancelled ? .succeeded : .stopped
+            if service.errorReporter.needsSignIn {
+                self.problem = "Your session has expired. Sign in again to fetch history."
+            } else if !complete && !cancelled {
                 self.problem = "History fetch paused before completion. Check your connection and try again."
             }
             if let activity = self.activity {
@@ -277,6 +286,67 @@ final class BackgroundFetch {
             self.work = nil
             self.isContinuing = false
             self.noteRun()
+        }
+    }
+
+    /// Ends the fetch the person started; what was fetched stays.
+    func stopContinuedFetch() { work?.cancel() }
+
+    /// Ends what an earlier run of the app left behind: nothing here updates it.
+    private func endLeftoverActivities() {
+        for activity in Activity<FetchActivityAttributes>.activities where activity.id != self.activity?.id {
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        }
+    }
+
+    /// nil when the person, or iOS, has Live Activities turned off.
+    private func startActivity(
+        _ title: String, _ state: FetchActivityAttributes.ContentState
+    ) throws -> Activity<FetchActivityAttributes>? {
+        guard showLiveActivity, ActivityAuthorizationInfo().areActivitiesEnabled else { return nil }
+        return try Activity.request(attributes: FetchActivityAttributes(title: title),
+                                    content: ActivityContent(state: state, staleDate: .now.addingTimeInterval(60)))
+    }
+
+    // MARK: - Sync Now
+
+    /// Runs a sync the person asked for so that it goes on when they leave
+    /// the app, shown as a Live Activity like a history fetch.
+    func runSync(_ sync: @MainActor (_ step: @MainActor (String) -> Void) async -> Bool) async {
+        var state = FetchActivityAttributes.ContentState(roomsDone: 0, roomsTotal: 0, messages: 0, state: "Connecting")
+        let activity = try? startActivity("Syncing Messages", state)
+        // Held until the sync ends, or iOS takes the time back: the app is
+        // suspended then, and nothing would end what the Lock Screen shows.
+        let hold = BackgroundHold(name: "Sync Now") { await activity?.end(nil, dismissalPolicy: .immediate) }
+        defer { hold.end() }
+        var update: Task<Void, Never>?
+        let succeeded = await sync { step in
+            guard let activity, state.state != step else { return }
+            state.state = step
+            let (content, previous) = (ActivityContent(state: state, staleDate: .now.addingTimeInterval(60)), update)
+            update = Task { await previous?.value; await activity.update(content) }
+        }
+        await update?.value
+        state.state = succeeded ? "Up to Date" : "Not Synced"
+        state.outcome = succeeded ? .succeeded : .stopped
+        await activity?.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(8)))
+    }
+
+    /// Time in the background for work that is nearly done.
+    private final class BackgroundHold {
+        private var id = UIBackgroundTaskIdentifier.invalid
+        init(name: String, onExpiry: @escaping @MainActor () async -> Void) {
+            id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+                Task { @MainActor in
+                    await onExpiry()
+                    self?.end()
+                }
+            }
+        }
+        func end() {
+            guard id != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(id)
+            id = .invalid
         }
     }
 
@@ -343,28 +413,10 @@ struct BackgroundFetchSection: View {
                     }
                 }
             }
-            Button {
-                fetch.startContinuedFetch()
-            } label: {
-                if fetch.isContinuing {
-                    Label("Fetching History\u{2026}", systemImage: "arrow.down.circle.dotted")
-                } else {
-                    Label("Fetch All History Now", systemImage: "arrow.down.circle")
-                }
-            }
-            .disabled(fetch.isContinuing)
-            if fetch.isContinuing {
-                ProgressView()
-                Text(fetch.progressText).font(.caption)
-            }
-            if let problem = fetch.problem {
-                Label(problem, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
-            }
         } header: {
             Text("Background Fetch")
         } footer: {
-            Text("After you leave Metrix, messages keep arriving for the time chosen, so a reply that comes right after shows at once. iOS also wakes Metrix from time to time to bring new messages and older history, more often the more you use it. Fetch All History Now goes on after you leave Metrix, with its progress on the Lock Screen; iOS may stop it to save power.")
+            Text("After you leave Metrix, messages keep arriving for the time chosen, so a reply that comes right after shows at once. iOS also wakes Metrix from time to time to bring new messages and older history, more often the more you use it. Sync Now and Fetch Now go on after you leave Metrix, with their progress on the Lock Screen; iOS may stop them to save power.")
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.backgroundRefreshStatusDidChangeNotification)) { _ in
             refreshStatus = UIApplication.shared.backgroundRefreshStatus

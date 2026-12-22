@@ -20,14 +20,112 @@ import SwiftUI
 /// and LMS: their conversations in one list, and one person's conversations
 /// in them as one.
 ///
+/// There can be several such groups, each with its own list. The first is the
+/// choice every version of Metrix knows and passes between devices; the rest,
+/// and the names given to them, are kept and synced beside it.
+///
 /// Chosen under All Messages in the Spaces menu. Each conversation keeps its
 /// own room; a reply goes to the one that heard from the person last.
 @Observable
 @MainActor
 final class CombinedSpaces {
     static let shared = CombinedSpaces()
-    /// What the space selection holds while the combined spaces are shown.
-    static let selectionID = "metrix.combinedSpaces"
+    /// What the space selection holds while the first group is shown; the
+    /// others' IDs begin with it.
+    nonisolated static let selectionID = "metrix.combinedSpaces"
+
+    /// Spaces shown together under one name.
+    struct Group: Codable, Equatable, Identifiable {
+        var id: String
+        /// The name the person gave it; the spaces' own names without one.
+        var name: String?
+        var spaces: Set<String>
+    }
+
+    /// The groups beside the first, and the name of the first.
+    struct Extra: Codable, Equatable {
+        var time: Double = 0
+        var firstName: String?
+        var groups: [Group] = []
+    }
+
+    static let mostGroups = 20
+    static let longestName = 60
+
+    private(set) var extra = Extra()
+
+    /// Every group, the first one first.
+    var groups: [Group] {
+        (spaceIDs.isEmpty ? [] : [Group(id: Self.selectionID, name: extra.firstName, spaces: spaceIDs)]) + extra.groups
+    }
+
+    nonisolated static func isCombined(_ selection: String?) -> Bool { selection?.hasPrefix(selectionID) == true }
+
+    /// The spaces the selection shows together: none unless it is a group.
+    func spaces(in selection: String?) -> Set<String> {
+        groups.first { $0.id == selection }?.spaces ?? []
+    }
+
+    /// The spaces of every group.
+    var allSpaces: Set<String> { groups.reduce(into: []) { $0.formUnion($1.spaces) } }
+
+    static func extraKey(_ account: String) -> String { "combinedSpaces.more." + account }
+
+    func storedExtra(account: String) -> Extra? {
+        UserDefaults.standard.data(forKey: Self.extraKey(account)).flatMap { try? JSONDecoder().decode(Extra.self, from: $0) }
+    }
+
+    private func store(_ value: Extra, account: String) {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        UserDefaults.standard.set(data, forKey: Self.extraKey(account))
+    }
+
+    /// Takes another device's groups when they were chosen after this one's.
+    func adopt(_ theirs: Extra, account: String) {
+        guard theirs.time.isFinite, theirs.time > (storedExtra(account: account)?.time ?? 0),
+              theirs.time <= Date.now.timeIntervalSince1970 + ActivityEntry.leeway,
+              theirs.groups.count <= Self.mostGroups, (theirs.firstName?.count ?? 0) <= Self.longestName,
+              Set(theirs.groups.map(\.id)).count == theirs.groups.count,
+              theirs.groups.allSatisfy({ group in
+                  group.id.hasPrefix(Self.selectionID + ".") && group.id.utf8.count <= 100
+                      && (group.name?.count ?? 0) <= Self.longestName
+                      && !group.spaces.isEmpty && group.spaces.count <= Self.mostSpaces
+                      && group.spaces.allSatisfy { $0.hasPrefix("!") && $0.utf8.count <= ActivityEntry.longestName }
+              }) else { return }
+        store(theirs, account: account)
+        if account == self.account { extra = theirs }
+    }
+
+    /// Adds a group, or changes the one with its ID. One left with no spaces
+    /// is removed.
+    /// - Returns: The group's ID.
+    @discardableResult
+    func save(_ spaces: Set<String>, name: String?, id: String?) -> String {
+        let name = name.map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.longestName)) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+        let id = id ?? (groups.isEmpty ? Self.selectionID : "\(Self.selectionID).\(UUID().uuidString)")
+        var next = extra
+        if id == Self.selectionID {
+            if spaces != spaceIDs { set(spaces) }
+            next.firstName = spaces.isEmpty ? nil : name
+        } else {
+            let kept = Set(spaces.sorted().prefix(Self.mostSpaces))
+            if kept.isEmpty {
+                next.groups.removeAll { $0.id == id }
+            } else if let index = next.groups.firstIndex(where: { $0.id == id }) {
+                next.groups[index] = Group(id: id, name: name, spaces: kept)
+            } else if next.groups.count < Self.mostGroups {
+                next.groups.append(Group(id: id, name: name, spaces: kept))
+            }
+        }
+        guard next != extra else { return id }
+        next.time = max(Date.now.timeIntervalSince1970, extra.time + 0.001)
+        extra = next
+        if let account { store(next, account: account) }
+        return id
+    }
+
+    func remove(_ id: String) { save([], name: nil, id: id) }
 
     /// The signed-in account, whose choice this is.
     var account: String? {
@@ -54,7 +152,7 @@ final class CombinedSpaces {
         if let deferred { adopt(deferred.ids, chosenAt: deferred.time, account: account, replaying: true) }
     }
 
-    var isConfigured: Bool { !spaceIDs.isEmpty }
+    var isConfigured: Bool { !groups.isEmpty }
 
     static func key(_ account: String) -> String { "combinedSpaces." + account }
     /// When the choice was made, so the newest wins between devices.
@@ -81,6 +179,7 @@ final class CombinedSpaces {
 
     private func load() {
         spaceIDs = Set(account.flatMap { UserDefaults.standard.stringArray(forKey: Self.key($0)) } ?? [])
+        extra = account.flatMap { storedExtra(account: $0) } ?? Extra()
     }
 
     /// Reads the choice again, after another device changed it.
@@ -138,13 +237,20 @@ final class CombinedSpaces {
         if account == self.account { load() }
     }
 
-    func includes(_ room: RoomSummary) -> Bool {
-        !room.parentSpaceIds.isDisjoint(with: spaceIDs)
+    func includes(_ room: RoomSummary, in selection: String?) -> Bool {
+        !room.parentSpaceIds.isDisjoint(with: spaces(in: selection))
     }
 
-    /// The name the selection shows: the spaces' own, when there are few.
-    func title(spaces: [RoomSummary]) -> String {
-        let names = spaces.filter { spaceIDs.contains($0.id) }.map(\.name)
+    /// The name the selection shows: the one given to it, or the spaces'
+    /// own, when there are few.
+    func title(of selection: String?, spaces: [RoomSummary]) -> String {
+        guard let group = groups.first(where: { $0.id == selection }) else { return String(localized: "Combined Messages") }
+        return title(of: group, spaces: spaces)
+    }
+
+    func title(of group: Group, spaces: [RoomSummary]) -> String {
+        if let name = group.name { return name }
+        let names = spaces.filter { group.spaces.contains($0.id) }.map(\.name)
         guard !names.isEmpty, names.count <= 3 else { return String(localized: "Combined Messages") }
         return names.formatted(.list(type: .and, width: .narrow))
     }
@@ -153,7 +259,8 @@ final class CombinedSpaces {
     /// came through.
     func source(of room: RoomSummary, spaces: [RoomSummary]) -> RoomSummary? {
         // The same one each time, for a room in more than one of them.
-        spaces.filter { spaceIDs.contains($0.id) && room.parentSpaceIds.contains($0.id) }.min { $0.id < $1.id }
+        let combined = allSpaces
+        return spaces.filter { combined.contains($0.id) && room.parentSpaceIds.contains($0.id) }.min { $0.id < $1.id }
     }
 
     // MARK: - People
@@ -220,23 +327,23 @@ final class CombinedSpaces {
     /// one the user chose to open on its own.
     func shown(for selection: String?, room: RoomSummary?, separate: String?,
                in service: any MatrixServiceProtocol) -> [RoomSummary]? {
-        guard selection == Self.selectionID, let room, !room.isInvited, separate != room.id else { return nil }
-        let together = conversations(with: room, in: service.rooms, ownServer: service.ownServer)
+        guard Self.isCombined(selection), let room, !room.isInvited, separate != room.id else { return nil }
+        let together = conversations(with: room, for: selection, in: service.rooms, ownServer: service.ownServer)
         return together.count > 1 ? together : nil
     }
 
     /// Whether the combined selection is left with no space: back to all rooms then.
     func isGone(for selection: String?, spaces: [RoomSummary]) -> Bool {
-        selection == Self.selectionID && spaceIDs.isDisjoint(with: spaces.map(\.id))
+        Self.isCombined(selection) && self.spaces(in: selection).isDisjoint(with: spaces.map(\.id))
     }
 
     /// The conversations shown as one with `room`, newest first, itself
     /// included; just itself when it has no others.
-    func conversations(with room: RoomSummary, in all: [RoomSummary], ownServer: String?) -> [RoomSummary] {
-        guard includes(room), let person = Self.person(of: room, ownServer: ownServer) else { return [room] }
+    func conversations(with room: RoomSummary, for selection: String?, in all: [RoomSummary], ownServer: String?) -> [RoomSummary] {
+        guard includes(room, in: selection), let person = Self.person(of: room, ownServer: ownServer) else { return [room] }
         var seen = Set<String>()
         let together = all.filter {
-            $0.membership == .joined && !$0.isSpace && includes($0)
+            $0.membership == .joined && !$0.isSpace && includes($0, in: selection)
                 && Self.person(of: $0, ownServer: ownServer) == person && seen.insert($0.id).inserted
         }
         return together.count > 1
@@ -245,15 +352,35 @@ final class CombinedSpaces {
     }
 }
 
-/// Picks the spaces to show together.
+/// Picks the spaces to show together, and what to call them.
 struct CombinedSpacesEditor: View {
+    /// The group being changed; nil for a new one.
+    var group: CombinedSpaces.Group?
     @Environment(\.matrixService) private var service
     @Environment(\.dismiss) private var dismiss
-    @State private var chosen: Set<String> = CombinedSpaces.shared.spaceIDs
+    @State private var chosen: Set<String>
+    @State private var name: String
+
+    init(group: CombinedSpaces.Group? = nil) {
+        self.group = group
+        _chosen = State(initialValue: group?.spaces ?? [])
+        _name = State(initialValue: group?.name ?? "")
+    }
+
+    /// What it is called without a name of its own.
+    private var suggestedName: String {
+        CombinedSpaces.shared.title(of: .init(id: "", name: nil, spaces: chosen), spaces: service.spaces)
+    }
 
     var body: some View {
         NavigationStack {
             Form {
+                #if os(macOS)
+                // A Mac sheet does not show its navigation title.
+                Section { TextField("Name", text: $name, prompt: Text(suggestedName)).accessibilityIdentifier("combine.name") } header: { Text(title).font(.headline) }
+                #else
+                Section("Name") { TextField("Name", text: $name, prompt: Text(suggestedName)).accessibilityIdentifier("combine.name") }
+                #endif
                 Section {
                     ForEach(service.spaces) { space in
                         Toggle(isOn: Binding(
@@ -267,28 +394,28 @@ struct CombinedSpacesEditor: View {
                         }
                     }
                 } header: {
-                    #if os(macOS)
-                    // A Mac sheet does not show its navigation title.
-                    Text("Combine Spaces").font(.headline)
-                    #endif
+                    Text("Spaces")
                 } footer: {
                     Text("Conversations in these spaces show in one list, and one person's conversations in them, such as SMS, RCS, MMS and LMS, show as one. A reply goes to the conversation that heard from them last.")
                 }
             }
             .formStyle(.grouped)
-            .navigationTitle("Combine Spaces")
+            .navigationTitle(title)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
-                        CombinedSpaces.shared.set(chosen)
+                        CombinedSpaces.shared.save(chosen, name: name, id: group?.id)
                         dismiss()
                     }
+                    .disabled(chosen.isEmpty)
                 }
             }
         }
         #if os(macOS)
-        .frame(minWidth: 360, minHeight: 360)
+        .frame(minWidth: 360, minHeight: 420)
         #endif
     }
+
+    private var title: LocalizedStringKey { group == nil ? "Combine Spaces" : "Edit Combined Spaces" }
 }

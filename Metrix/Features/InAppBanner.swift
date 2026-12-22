@@ -11,7 +11,6 @@ import RelayKit
 import SwiftUI
 #if os(iOS)
 import Intents
-import AudioToolbox
 import UIKit
 #else
 import AppKit
@@ -28,6 +27,7 @@ enum InAppNotificationStyle: String, CaseIterable, Identifiable {
 
     static let key = "notifications.inApp.style"
     static let soundKey = "notifications.inApp.sound"
+    static let hapticKey = "notifications.inApp.haptic"
     static let standard = InAppNotificationStyle.banner
 
     var id: String { rawValue }
@@ -44,9 +44,63 @@ enum InAppNotificationStyle: String, CaseIterable, Identifiable {
         UserDefaults.standard.string(forKey: key).flatMap(Self.init(rawValue:)) ?? standard
     }
 
+    static var vibrates: Bool {
+        UserDefaults.standard.object(forKey: hapticKey) as? Bool ?? true
+    }
+
     static var playsSound: Bool {
         UserDefaults.standard.object(forKey: soundKey) as? Bool ?? true
     }
+}
+
+/// How long Metrix's own banner stays.
+enum InAppBannerDuration: String, CaseIterable, Identifiable {
+    case brief, standard, long, untilDismissed
+
+    static let key = "notifications.inApp.duration"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .brief: String(localized: "2 Seconds")
+        case .standard: String(localized: "4 Seconds")
+        case .long: String(localized: "10 Seconds")
+        case .untilDismissed: String(localized: "Until Dismissed")
+        }
+    }
+
+    /// Nil when it stays.
+    var length: Duration? {
+        switch self {
+        case .brief: .seconds(2)
+        case .standard: .seconds(4)
+        case .long: .seconds(10)
+        case .untilDismissed: nil
+        }
+    }
+
+    static var current: InAppBannerDuration {
+        UserDefaults.standard.string(forKey: key).flatMap(Self.init(rawValue:)) ?? .standard
+    }
+}
+
+/// How much of a message Metrix's own banner shows.
+enum InAppBannerSize: String, CaseIterable, Identifiable {
+    case compact, standard, expanded
+
+    static let key = "notifications.inApp.size"
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .compact: String(localized: "Compact")
+        case .standard: String(localized: "Standard")
+        case .expanded: String(localized: "Expanded")
+        }
+    }
+    var lines: Int { switch self { case .compact: 1; case .standard: 2; case .expanded: 5 } }
+    var picture: CGFloat { self == .compact ? 30 : 40 }
 }
 
 /// One banner's content, as the notification preview setting allows.
@@ -60,6 +114,8 @@ struct InAppMessage: Identifiable, Equatable {
     let pictureURL: String?
     let pictureID: String?
     var isMention: Bool
+    /// Whose sound it plays.
+    var senderId: String?
     /// Messages from the same conversation folded into this banner.
     var count = 1
     /// Not a real message: the settings' preview opens nothing.
@@ -71,9 +127,6 @@ struct InAppMessage: Identifiable, Equatable {
 @Observable
 final class InAppBanners {
     static let shared = InAppBanners()
-
-    /// How long a banner stays, unless the pointer is on it.
-    static let shownFor: Duration = .seconds(4)
 
     private(set) var current: InAppMessage?
     /// The window whose host shows the banners: the last one in front.
@@ -123,7 +176,8 @@ final class InAppBanners {
             pictureURL: showsWho ? (event.isDirect ? event.senderAvatarURL ?? event.roomAvatarURL
                                     : event.roomAvatarURL ?? event.senderAvatarURL) : nil,
             pictureID: showsWho ? (event.senderId ?? event.roomId) : nil,
-            isMention: event.isMention))
+            isMention: event.isMention,
+            senderId: event.senderId))
         return true
     }
 
@@ -167,7 +221,7 @@ final class InAppBanners {
             else { queue.removeFirst() }
         }
         if message.isMention { queue.insert(message, at: 0) } else { queue.append(message) }
-        if current == nil || force { showNext() }
+        if current == nil || force { showNext() } else if InAppBannerDuration.current.length == nil, !isHeld { restartTimer() }
     }
 
     private func showNext() {
@@ -186,7 +240,16 @@ final class InAppBanners {
 
     private func restartTimer() {
         timer?.cancel()
-        let duration: Duration = current?.isMention == true ? .seconds(10) : Self.shownFor
+        guard var duration = InAppBannerDuration.current.length else {
+            // It stays; one that waits behind it still gets its turn.
+            guard !queue.isEmpty else { return }
+            return timer = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(10))
+                guard !Task.isCancelled, let self, !self.isHeld else { return }
+                self.showNext()
+            }
+        }
+        if current?.isMention == true { duration = max(duration, .seconds(10)) }
         timer = Task { [weak self] in
             try? await Task.sleep(for: duration)
             guard !Task.isCancelled, let self, !self.isHeld else { return }
@@ -268,7 +331,8 @@ final class InAppBanners {
             let content = UNMutableNotificationContent()
             content.title = message.title
             content.body = message.body
-            content.sound = InAppNotificationStyle.playsSound ? .default : nil
+            content.sound = InAppNotificationStyle.playsSound
+                ? AlertStore.shared.choices.sound(room: message.roomId, sender: message.senderId) : nil
             content.threadIdentifier = message.roomId
             content.userInfo = ["roomId": message.roomId]
             content.categoryIdentifier = "ROOM_MESSAGE"
@@ -285,17 +349,16 @@ final class InAppBanners {
     }
 
     private func playSound(_ message: InAppMessage) {
-        guard InAppNotificationStyle.playsSound else { return }
         #if os(iOS)
         let center = INFocusStatusCenter.default
         if center.authorizationStatus == .authorized, center.focusStatus.isFocused == true {
             guard message.isMention,
                   UserDefaults(suiteName: AppGroup.identifier)?.bool(forKey: MentionNotificationPolicy.focusKey) == true else { return }
         }
-        AudioServicesPlaySystemSound(1007)
-        #else
-        NSSound(named: "Glass")?.play()
         #endif
+        let choice = AlertStore.shared.choices.resolved(room: message.roomId, sender: message.senderId)
+        if InAppNotificationStyle.playsSound { AlertPlayer.play(choice.tone) }
+        if InAppNotificationStyle.vibrates { AlertPlayer.vibrate(choice.haptic) }
     }
 
     private func announce(_ message: InAppMessage) {
@@ -319,11 +382,12 @@ struct InAppBannerView: View {
     let onHold: (Bool) -> Void
 
     @State private var drag: CGFloat = 0
+    @AppStorage(InAppBannerSize.key) private var size = InAppBannerSize.standard
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 12) {
-            AvatarView(name: message.pictureName, mxcURL: message.pictureURL, size: 40, colorID: message.pictureID)
+            AvatarView(name: message.pictureName, mxcURL: message.pictureURL, size: size.picture, colorID: message.pictureID)
                 .overlay(alignment: .bottomTrailing) {
                     if message.isMention {
                         Image(systemName: "at.circle.fill")
@@ -359,7 +423,7 @@ struct InAppBannerView: View {
                 Text(message.body)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .lineLimit(size.lines)
                     .multilineTextAlignment(.leading)
             }
         }

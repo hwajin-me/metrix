@@ -174,7 +174,7 @@ nonisolated struct RoomSearchQuery: Equatable, Sendable {
     @MainActor private static func includes(_ room: RoomSummary, space: String?) -> Bool {
         guard room.membership == .joined, !room.isSpace else { return false }
         guard let space else { return true }
-        if space == CombinedSpaces.selectionID { return CombinedSpaces.shared.includes(room) }
+        if CombinedSpaces.isCombined(space) { return CombinedSpaces.shared.includes(room, in: space) }
         return room.parentSpaceIds.contains(space)
     }
 

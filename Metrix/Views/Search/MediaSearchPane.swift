@@ -184,7 +184,9 @@ private struct RoomMediaResults: View {
 
     private func imageText(_ message: TimelineMessage, visible: Bool) -> String? {
         guard scan, let key = OCRSource(message, reveal: visible) else { return nil }
-        return recognized[key]
+        // Keep empty results cached, but let the row fall back to its caption.
+        guard let text = recognized[key], !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text
     }
 
     var body: some View {

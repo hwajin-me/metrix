@@ -133,6 +133,30 @@ enum ContactLinks {
         return ContactsDirectory.shared.person(roomName: room.name, directUserId: room.directUserId, directDisplayName: nil)
     }
 
+    /// Why a conversation shows its contact.
+    enum Source { case user, card, bridge }
+
+    static func source(for room: RoomSummary, matched person: ContactPerson, ownServer: String?) -> Source {
+        if links[room.id] != nil { return .user }
+        // Only a trusted local bridge could have matched anything besides the full ID.
+        guard let userId = room.directUserId, trustsBridges(on: ownServer),
+              isBridged(userId, ownServer: ownServer) else { return .card }
+        return ContactsDirectory.shared.person(matrixID: userId)?.id == person.id ? .card : .bridge
+    }
+
+    /// Every link the user made, by room, also of rooms no longer here.
+    static var userLinks: [String: String] { links }
+    /// The rooms the user said show no contact.
+    static var declinedRooms: Set<String> { declined }
+
+    /// Takes back a link, or a refusal: the conversation is as if never
+    /// decided, and may be suggested again.
+    static func reset(roomID: String) {
+        if links[roomID] != nil { links[roomID] = nil }
+        if declined.contains(roomID) { declined.remove(roomID) }
+        ContactsDirectory.shared.touch()
+    }
+
     static func isLinkedByUser(_ room: RoomSummary) -> Bool { links[room.id] != nil }
 
     static func link(_ room: RoomSummary, to person: ContactPerson) {

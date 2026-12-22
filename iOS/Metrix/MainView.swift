@@ -33,6 +33,9 @@ struct MainView: View {
 
     @State private var selectedRoomId: String?
     @State private var showingSpaces = false
+    /// Opened by the grabber, the Spaces rise out of it.
+    @State private var spacesFromGrabber = false
+    @Namespace private var transition
     @State private var spaceAction: SpaceSheetAction?
     @State private var selectedSpaceId: String?
     @State private var focusedMessageId: String?
@@ -41,6 +44,8 @@ struct MainView: View {
     @State private var openThread: ThreadSelection?
     @State private var roomInfo: RoomInfoSelection?
     @State private var showingSettings = false
+    /// The page Settings opens at, when not at its list.
+    @State private var settingsStart: SettingsSheet.Page?
     @State private var incomingVerificationItem: VerificationItem?
     @State private var previewingLinkedRoom: DirectoryRoom?
     @State private var isJoiningLinkedRoom = false
@@ -81,13 +86,15 @@ struct MainView: View {
             )
                 .navigationTitle(spaceTitle)
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(.visible, for: .navigationBar)
                 .toolbar { listToolbar }
                 // Swiped up from above the bottom bar, the Spaces, as the
                 // avatar at the top opens them: within the thumb's reach.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if sizeClass == .compact {
-                        SpacesSwipeZone { showingSpaces = true }
+                        SpacesSwipeZone(namespace: transition) {
+                            spacesFromGrabber = true
+                            showingSpaces = true
+                        }
                     }
                 }
                 // On iPad, where the list is a column of its own.
@@ -104,12 +111,13 @@ struct MainView: View {
             }
             .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
             .presentationDragIndicator(.visible)
+            .modifier(RisesFromGrabber(isOn: spacesFromGrabber, namespace: transition))
         }
         .callPresentation(callManager)
         .onChange(of: searchJump?.id) {
             if searchJump != nil { compactColumn = .detail }
         }
-        .onChange(of: CombinedSpaces.shared.spaceIDs) { leaveCombinedIfGone() }
+        .onChange(of: CombinedSpaces.shared.groups) { leaveCombinedIfGone() }
         .onChange(of: matrixService.spaces.map(\.id)) { leaveCombinedIfGone() }
         .onChange(of: selectedRoomId, initial: true) { _, roomId in
             if searchJump?.roomID != roomId { searchJump = nil }
@@ -190,8 +198,9 @@ struct MainView: View {
                 RoomDirectoryView(selectedRoomId: $selectedRoomId)
             }
         }
-        .sheet(isPresented: $showingSettings) {
-            SettingsSheet()
+        .sheet(isPresented: $showingSettings, onDismiss: { settingsStart = nil }) { [settingsStart] in
+            // Captured, so the page is the one set along with showing it.
+            SettingsSheet(start: settingsStart)
         }
         .sheet(item: $previewingLinkedRoom) { room in
             RoomPreviewView(
@@ -208,8 +217,8 @@ struct MainView: View {
         if let selectedSpaceId, let space = matrixService.spaces.first(where: { $0.id == selectedSpaceId }) {
             return space.name
         }
-        if selectedSpaceId == CombinedSpaces.selectionID {
-            return CombinedSpaces.shared.title(spaces: matrixService.spaces)
+        if CombinedSpaces.isCombined(selectedSpaceId) {
+            return CombinedSpaces.shared.title(of: selectedSpaceId, spaces: matrixService.spaces)
         }
         return "Messages"
     }
@@ -400,7 +409,11 @@ struct MainView: View {
 
     private func performSpaceAction() {
         defer { spaceAction = nil }
+        spacesFromGrabber = false
         switch spaceAction {
+        case .profile:
+            settingsStart = .account
+            showingSettings = true
         case .settings: showingSettings = true
         case .create: appActions.showCreateSpace = true
         case .manage(let space): openSettings(of: space)
@@ -508,7 +521,7 @@ private struct ElsewhereDot: View {
 
     var body: some View {
         let unread = SpaceUnreadIndex.shared.snapshot.elsewhere(selected: selected) { spaces in
-            selected == CombinedSpaces.selectionID && !spaces.isDisjoint(with: CombinedSpaces.shared.spaceIDs)
+            !spaces.isDisjoint(with: CombinedSpaces.shared.spaces(in: selected))
         }
         // Always a view, empty or not, so the task below runs.
         ZStack {
@@ -546,7 +559,7 @@ private struct AccountAvatar: View {
 }
 
 private enum SpaceSheetAction {
-    case settings, create, manage(RoomSummary), invite(RoomSummary), leave(RoomSummary)
+    case settings, profile, create, manage(RoomSummary), invite(RoomSummary), leave(RoomSummary)
 }
 
 private struct SpacePickerSheet: View {
@@ -561,7 +574,7 @@ private struct SpacePickerSheet: View {
         NavigationStack {
             List {
                 Section {
-                    HStack(spacing: 14) {
+                    Button { perform(.profile) } label: { HStack(spacing: 14) {
                         let id = service.userId() ?? ""
                         AvatarView(name: name.isEmpty ? id : name, mxcURL: avatar, size: 44, colorID: id)
                         VStack(alignment: .leading, spacing: 3) {
@@ -572,9 +585,15 @@ private struct SpacePickerSheet: View {
                             }
                             if let server = service.homeserverAddress() { ServerAliasLabel(server: server) }
                         }
-                    }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.forward")
+                            .font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }.contentShape(.rect) }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens your profile settings")
+                    .accessibilityIdentifier("spaces.profile")
                     .listRowInsets(Self.rowInsets)
-                    // Tapping one's own profile sets one's status.
                     OwnStatusButton()
                         .listRowInsets(Self.rowInsets)
                 }
@@ -582,11 +601,23 @@ private struct SpacePickerSheet: View {
                     choice(nil)
                     // Spaces shown together, such as the ones for SMS and RCS.
                     // Set up in Settings, under Behavior.
-                    if CombinedSpaces.shared.isConfigured { combinedChoice }
-                    let unread = SpaceUnreadIndex.shared.snapshot.bySpace
+                    let snapshot = SpaceUnreadIndex.shared.snapshot
+                    ForEach(CombinedSpaces.shared.groups) { combinedChoice($0, unread: snapshot.together($0.spaces)) }
+                    let unread = snapshot.bySpace
                     ForEach(service.spaces) { space in choice(space, unread: unread[space.id]) }
-                    Button("New Space…", systemImage: "plus") { perform(.create) }
-                        .listRowInsets(Self.rowInsets)
+                    // Laid out as the rows above it, not as a list label,
+                    // whose symbol and title sit elsewhere.
+                    Button { perform(.create) } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "plus").fontWeight(.medium).frame(width: Self.picture, height: Self.picture)
+                            Text("New Space…")
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .foregroundStyle(.tint)
+                    .buttonStyle(.plain)
+                    .listRowInsets(Self.rowInsets)
                 }
                 if let space = service.spaces.first(where: { $0.id == selected }) {
                     Section(space.name) {
@@ -602,7 +633,7 @@ private struct SpacePickerSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .listSectionSpacing(.compact)
             // Rows as tall as their content, as in Settings: not the roomy default.
-            .environment(\.defaultMinListRowHeight, 40)
+            .environment(\.defaultMinListRowHeight, 36)
             .contentMargins(.top, 8, for: .scrollContent)
             .safeAreaBar(edge: .bottom, spacing: 0) {
                 Button { perform(.settings) } label: {
@@ -628,18 +659,19 @@ private struct SpacePickerSheet: View {
         }
     }
 
-    private var combinedChoice: some View {
-        let active = selected == CombinedSpaces.selectionID
+    private func combinedChoice(_ group: CombinedSpaces.Group, unread: SpaceUnread) -> some View {
+        let active = selected == group.id
         return Button {
-            selected = CombinedSpaces.selectionID
+            selected = group.id
             dismiss()
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: "square.stack.3d.down.right.fill").foregroundStyle(.tint)
-                    .frame(width: 30, height: 30)
-                Text(CombinedSpaces.shared.title(spaces: service.spaces))
+                    .frame(width: Self.picture, height: Self.picture)
+                Text(CombinedSpaces.shared.title(of: group, spaces: service.spaces))
                     .fontWeight(active ? .semibold : .regular).lineLimit(2)
                 Spacer(minLength: 0)
+                SpaceUnreadBadge(unread: unread)
                 if active { Image(systemName: "checkmark").font(.headline).foregroundStyle(.tint) }
             }
             .contentShape(Rectangle())
@@ -658,16 +690,16 @@ private struct SpacePickerSheet: View {
         } label: {
             HStack(spacing: 12) {
                 if let space {
-                    AvatarView(name: space.name, mxcURL: space.avatarURL, size: 30, symbol: space.avatarSymbol)
+                    AvatarView(name: space.name, mxcURL: space.avatarURL, size: Self.picture, symbol: space.avatarSymbol)
                 } else {
                     Image(systemName: "bubble.left.and.bubble.right.fill").foregroundStyle(.tint)
-                        .frame(width: 30, height: 30)
+                        .frame(width: Self.picture, height: Self.picture)
                 }
                 Text(space?.name ?? String(localized: "All Messages"))
                     .fontWeight(active ? .semibold : .regular).lineLimit(2)
                 Spacer(minLength: 0)
                 // New messages in a space show here, without opening it.
-                if let unread { UnreadCountBadge(unread: unread) }
+                SpaceUnreadBadge(unread: unread)
                 if active { Image(systemName: "checkmark").font(.headline).foregroundStyle(.tint) }
             }
             .contentShape(Rectangle())
@@ -677,40 +709,73 @@ private struct SpacePickerSheet: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    /// Settings' own row spacing: 44 points tall with a 30 point picture.
-    private static let rowInsets = EdgeInsets(top: 7, leading: 20, bottom: 7, trailing: 20)
+    /// A little closer than Settings' own rows: 40 points tall, picture and all.
+    private static let picture: CGFloat = 28
+    private static let rowInsets = EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 20)
 }
 
-/// A grabber above the bottom bar: swiped up, or tapped, it opens the Spaces.
+private struct RisesFromGrabber: ViewModifier {
+    let isOn: Bool
+    let namespace: Namespace.ID
+
+    func body(content: Content) -> some View {
+        if isOn {
+            content.navigationTransition(.zoom(sourceID: SpacesSwipeZone.sourceID, in: namespace))
+        } else {
+            content
+        }
+    }
+}
+
+/// A grabber above the search field: swiped up, or tapped, it opens the Spaces.
+///
+/// It follows the finger, growing into a glass pill that says what it opens,
+/// and the Spaces rise out of that pill.
 private struct SpacesSwipeZone: View {
+    let namespace: Namespace.ID
     let open: () -> Void
-    /// Back at rest by itself when the system takes the drag away, as for a
-    /// call or the swipe home.
-    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.3, dampingFraction: 0.7)))
-    private var pull: CGFloat = 0
+    /// How far up the finger is. Back at rest by itself when the system takes
+    /// the drag away, as for a call or the swipe home.
+    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.38, dampingFraction: 0.72)))
+    private var lift: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let sourceID = "spaces"
+    /// Lifted this far, letting go opens the Spaces.
+    private static let threshold: CGFloat = 36
+
+    /// 0 at rest, 1 where letting go opens the Spaces.
+    private var progress: CGFloat { min(1, lift / Self.threshold) }
 
     var body: some View {
-        Capsule()
-            .fill(.secondary.opacity(0.7))
-            .frame(width: 36, height: 5)
-            .offset(y: pull)
-            // Wide and tall enough to find with a thumb, yet not the whole
-            // bar, so a row scrolling past beside it is not taken for it.
-            .frame(width: 180, height: 44)
+        let grown = reduceMotion ? 0 : progress
+        Label("Spaces", systemImage: "square.stack.fill")
+            .font(.subheadline.weight(.semibold))
+            .fixedSize()
+            .opacity(max(0, grown * 2 - 1))
+            .scaleEffect(0.7 + 0.3 * grown)
+            .frame(width: 36 + 74 * grown, height: 5 + 31 * grown)
+            .background { Capsule().fill(.secondary.opacity(0.6 * (1 - grown))) }
+            .glassEffect(grown > 0 ? .regular : .identity, in: .capsule)
+            .matchedTransitionSource(id: Self.sourceID, in: namespace)
+            // Slower the further it goes, as anything pulled past its end.
+            .offset(y: -30 * (1 - exp(-lift / 60)))
+            .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.8), value: lift)
+            // At the foot of its room, so it sits by the search field. Not the
+            // whole bar's width, so a row scrolling past beside it is not
+            // taken for it, nor over the last row, which keeps its taps.
+            .frame(width: 180, height: 30, alignment: .bottom)
             .contentShape(.rect)
             .simultaneousGesture(
-                DragGesture(minimumDistance: 12)
-                    .updating($pull) { value, pull, _ in
-                        pull = max(-14, min(0, value.translation.height / 3))
-                    }
+                DragGesture(minimumDistance: 6)
+                    .updating($lift) { value, lift, _ in lift = max(0, -value.translation.height) }
                     .onEnded { value in
-                        let swipedUp = value.translation.height < -24 || value.predictedEndTranslation.height < -80
-                        if swipedUp { open() }
+                        let up = -value.translation.height
+                        if up > Self.threshold || (up > 12 && -value.predictedEndTranslation.height > 80) { open() }
                     }
             )
             .onTapGesture(perform: open)
-            .sensoryFeedback(.impact(weight: .light), trigger: pull == -14) { _, reached in reached }
-            .padding(.bottom, 2)
+            .sensoryFeedback(.impact(weight: .light), trigger: progress == 1) { _, reached in reached }
             .accessibilityElement()
             .accessibilityLabel("Spaces")
             .accessibilityAddTraits(.isButton)

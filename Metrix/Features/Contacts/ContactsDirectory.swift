@@ -23,6 +23,14 @@ final class ContactsDirectory {
             scheduleReload()
         }
     }
+    /// The label that marks a Matrix ID on a contact's card.
+    var customLabel: String {
+        didSet {
+            guard customLabel != oldValue else { return }
+            defaults.set(customLabel, forKey: ContactLinkFields.labelKey)
+            scheduleReload()
+        }
+    }
     var isAuthorized: Bool {
         #if os(iOS)
         authorizationStatus == .authorized || authorizationStatus == .limited
@@ -43,6 +51,7 @@ final class ContactsDirectory {
         self.defaults = defaults
         enabled = defaults.bool(forKey: ContactLinkFields.enabledKey)
         linkFields = ContactLinkFields.load(from: defaults)
+        customLabel = ContactLinkFields.label(in: defaults)
         thumbnails.countLimit = 64
         thumbnails.totalCostLimit = 8 * 1_024 * 1_024
         observers.append(NotificationCenter.default.addObserver(
@@ -132,9 +141,10 @@ final class ContactsDirectory {
             return
         }
         let fields = linkFields
+        let label = customLabel
         do {
             let result = try await Task.detached(priority: .utility) {
-                let records = try Self.readContacts(fields: fields)
+                let records = try Self.readContacts(fields: fields, label: label)
                 return (records, ContactMatcher(records: records, fields: fields))
             }.value
             guard currentGeneration == generation, !Task.isCancelled else { return }
@@ -158,6 +168,8 @@ final class ContactsDirectory {
         let newFields = ContactLinkFields.load(from: defaults)
         if enabled != newEnabled { enabled = newEnabled }
         if linkFields != newFields { linkFields = newFields }
+        let newLabel = ContactLinkFields.label(in: defaults)
+        if customLabel != newLabel { customLabel = newLabel }
     }
 
     private func scheduleReload() {
@@ -170,7 +182,7 @@ final class ContactsDirectory {
         }
     }
 
-    nonisolated private static func readContacts(fields: ContactLinkFields) throws -> [ContactRecord] {
+    nonisolated private static func readContacts(fields: ContactLinkFields, label: String) throws -> [ContactRecord] {
         let keys: [CNKeyDescriptor] = [
             CNContactIdentifierKey as CNKeyDescriptor,
             CNContactOrganizationNameKey as CNKeyDescriptor,
@@ -180,40 +192,122 @@ final class ContactsDirectory {
             CNContactInstantMessageAddressesKey as CNKeyDescriptor,
             CNContactSocialProfilesKey as CNKeyDescriptor,
             CNContactUrlAddressesKey as CNKeyDescriptor,
+            CNContactRelationsKey as CNKeyDescriptor,
             CNContactImageDataAvailableKey as CNKeyDescriptor
         ]
         let request = CNContactFetchRequest(keysToFetch: keys)
         var records: [ContactRecord] = []
         try CNContactStore().enumerateContacts(with: request) { contact, _ in
-            var matrixIDs: [String] = []
-            if fields.contains(.instantMessage) {
-                matrixIDs += contact.instantMessageAddresses.compactMap {
-                    let address = $0.value
-                    guard address.service.caseInsensitiveCompare("Matrix") == .orderedSame ||
-                            ContactMatcher.matrixID(address.username) != nil else { return nil }
-                    return ContactMatcher.matrixID(address.username)
-                }
-            }
-            if fields.contains(.socialProfiles) {
-                matrixIDs += contact.socialProfiles.compactMap {
-                    guard $0.value.service.caseInsensitiveCompare("Matrix") == .orderedSame else { return nil }
-                    return ContactMatcher.matrixID($0.value.username)
-                }
-            }
-            if fields.contains(.urls) {
-                matrixIDs += contact.urlAddresses.compactMap { ContactMatcher.matrixID($0.value as String) }
-            }
+            let matrixFields = matrixFields(of: contact, fields: fields, label: label)
             let name = CNContactFormatter.string(from: contact, style: .fullName) ?? ""
             records.append(ContactRecord(
                 id: contact.identifier,
                 displayName: name.isEmpty ? contact.organizationName : name,
                 phones: fields.contains(.phoneNumbers) ? contact.phoneNumbers.map { $0.value.stringValue } : [],
                 emails: fields.contains(.emailAddresses) ? contact.emailAddresses.map { $0.value as String } : [],
-                matrixIDs: matrixIDs,
+                matrixIDs: matrixFields.map(\.matrixID),
+                matrixFields: matrixFields,
                 hasImage: contact.imageDataAvailable
             ))
         }
         return records
+    }
+
+    /// The fields of a card that hold a Matrix ID, each ID once.
+    ///
+    /// A Matrix ID counts wherever it is written in full. The label, or the
+    /// service's name, is asked for where a card says something else in the
+    /// same form, as a related name or a social profile does.
+    nonisolated static func matrixFields(of contact: CNContact, fields: ContactLinkFields, label: String) -> [ContactMatrixField] {
+        func isMarked(_ value: String?) -> Bool {
+            guard let value else { return false }
+            return [label, ContactLinkFields.standardLabel].contains { $0.caseInsensitiveCompare(value) == .orderedSame }
+        }
+        let labelled = fields.contains(.labelled)
+        var found: [ContactMatrixField] = []
+        func add(_ id: String, _ kind: ContactMatrixField.Kind, _ value: String) {
+            guard let matrixID = ContactMatcher.matrixID(value), !found.contains(where: { $0.matrixID == matrixID }) else { return }
+            found.append(ContactMatrixField(id: id, kind: kind, matrixID: matrixID))
+        }
+        for field in contact.instantMessageAddresses
+        where fields.contains(.instantMessage) || (labelled && (isMarked(field.label) || isMarked(field.value.service))) {
+            add(field.identifier, .instantMessage, field.value.username)
+        }
+        for field in contact.socialProfiles
+        where (fields.contains(.socialProfiles) && isMarked(field.value.service)) || (labelled && isMarked(field.label)) {
+            add(field.identifier, .socialProfile, field.value.username)
+        }
+        for field in contact.urlAddresses where fields.contains(.urls) || (labelled && isMarked(field.label)) {
+            add(field.identifier, .url, field.value as String)
+        }
+        for field in contact.contactRelations where labelled && isMarked(field.label) {
+            add(field.identifier, .related, field.value.name)
+        }
+        return found
+    }
+
+    // MARK: - Matrix IDs on the cards
+
+    /// Everyone whose card holds a Matrix ID, by name.
+    func matrixCards() -> [(person: ContactPerson, fields: [ContactMatrixField])] {
+        _ = revision
+        guard enabled, isAuthorized else { return [] }
+        return records.values.filter { !$0.matrixFields.isEmpty }
+            .map { (ContactPerson(id: $0.id, name: $0.displayName, hasImage: $0.hasImage), $0.matrixFields) }
+            .sorted { $0.0.name.localizedStandardCompare($1.0.name) == .orderedAscending }
+    }
+
+    /// Writes a Matrix ID on a contact's card, as an instant message address
+    /// under the person's own label. Every device with these contacts then
+    /// knows whose account it is.
+    func addMatrixID(_ matrixID: String, to id: ContactRecord.ID) async throws {
+        guard let matrixID = ContactMatcher.matrixID(matrixID) else { throw CardError.notAMatrixID }
+        let label = customLabel
+        try await edit(id) { card in
+            guard !card.instantMessageAddresses.contains(where: { ContactMatcher.matrixID($0.value.username) == matrixID }) else { return }
+            card.instantMessageAddresses.append(CNLabeledValue(
+                label: label, value: CNInstantMessageAddress(username: matrixID, service: ContactLinkFields.standardLabel)))
+        }
+        // Written to be used: with both of its kinds off it would not show.
+        if linkFields.isDisjoint(with: [.instantMessage, .labelled]) { linkFields.insert(.labelled) }
+    }
+
+    /// Takes a Matrix ID off a contact's card; the rest of the card stays.
+    func removeMatrixField(_ field: ContactMatrixField, from id: ContactRecord.ID) async throws {
+        try await edit(id) { card in
+            switch field.kind {
+            case .instantMessage: card.instantMessageAddresses.removeAll { $0.identifier == field.id }
+            case .socialProfile: card.socialProfiles.removeAll { $0.identifier == field.id }
+            case .url: card.urlAddresses.removeAll { $0.identifier == field.id }
+            case .related: card.contactRelations.removeAll { $0.identifier == field.id }
+            }
+        }
+    }
+
+    enum CardError: LocalizedError {
+        case notAMatrixID, missing
+        var errorDescription: String? {
+            switch self {
+            case .notAMatrixID: "Enter a full Matrix ID, such as @name:example.org."
+            case .missing: "This contact can no longer be found."
+            }
+        }
+    }
+
+    private func edit(_ id: ContactRecord.ID, _ change: @escaping @Sendable (CNMutableContact) -> Void) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let store = CNContactStore()
+            let keys = [CNContactInstantMessageAddressesKey, CNContactSocialProfilesKey, CNContactUrlAddressesKey,
+                        CNContactRelationsKey].map { $0 as CNKeyDescriptor }
+            guard let card = try store.unifiedContact(withIdentifier: id, keysToFetch: keys).mutableCopy() as? CNMutableContact else {
+                throw CardError.missing
+            }
+            change(card)
+            let request = CNSaveRequest()
+            request.update(card)
+            try store.execute(request)
+        }.value
+        await reload()
     }
 
     nonisolated private static func readThumbnail(id: String) -> Data? {

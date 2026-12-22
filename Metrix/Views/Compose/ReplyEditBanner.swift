@@ -51,6 +51,10 @@ struct ReplyEditBanner: View {
             .font(.title2)
             .foregroundStyle(.tertiary)
             .buttonStyle(.plain)
+            #if os(iOS)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(.rect)
+            #endif
         }
         .padding(.top, 8)
         .padding(.horizontal, 12)

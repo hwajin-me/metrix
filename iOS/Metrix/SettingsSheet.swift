@@ -21,13 +21,21 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.matrixService) private var matrixService
     @State private var name = ""
+    @State private var path: [Page]
+
+    enum Page: Hashable { case account }
+
+    /// - Parameter start: The page to open at, with the list behind it.
+    init(start: Page? = nil) {
+        _path = State(initialValue: start.map { [$0] } ?? [])
+    }
     @State private var avatarURL: String?
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 Section {
-                    NavigationLink { page(SettingsAccountTab(), "Account") } label: { account }
+                    NavigationLink(value: Page.account) { account }
                         .accessibilityIdentifier("settings.account")
                 }
                 Section("Session") {
@@ -37,12 +45,13 @@ struct SettingsSheet: View {
                         .tint(.accentColor)
                 }
                 Section {
-                    link("Keyboard Shortcuts", "keyboard", .gray) { SettingsShortcutsTab() }
+                    link("General", "gearshape.fill", .gray) { SettingsGeneralTab() }
                     link("Notifications", "bell.badge.fill", .red) { SettingsNotificationsTab() }
                     link("Appearance", "paintbrush.fill", .blue) { SettingsAppearanceTab() }
-                    link("Behavior", "gearshape.fill", .gray) { SettingsBehaviorTab() }
+                    link("Behavior", "slider.horizontal.3", .orange) { SettingsBehaviorTab() }
                     link("Devices & Sync", "laptopcomputer.and.iphone", .teal) { SettingsDevicesTab() }
                     link("Contacts", "person.crop.circle.fill", .brown) { SettingsContactsTab() }
+                    link("Keyboard Shortcuts", "keyboard", .gray) { SettingsShortcutsTab() }
                 }
                 Section {
                     link("Sessions", "iphone", .green) { SettingsSessionsTab() }
@@ -55,6 +64,7 @@ struct SettingsSheet: View {
                 }
             }
             .navigationTitle("Settings")
+            .navigationDestination(for: Page.self) { _ in page(SettingsAccountTab(), "Account") }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
             }

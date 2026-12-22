@@ -41,6 +41,32 @@ struct SettingsSyncTests {
         #expect(two.knownAccount() == alice)
     }
 
+    @Test func whatChangedOnlyHereSurvivesARestart() {
+        let (one, first) = device()
+        first.set("name", forKey: "roomSortOrder")
+        first.set("dark", forKey: "appearance.mode")
+        one.begin(account: alice)
+        // Changed, and closed before it was sent. Another device changed one too.
+        first.set("lastMessage", forKey: "roomSortOrder")
+        first.set("light", forKey: "appearance.mode")
+        cloud.values["appearance.mode"] = "system"
+        let again = SettingsSync(cloud: cloud, defaults: first)
+        again.begin(account: alice)
+        #expect(first.string(forKey: "roomSortOrder") == "lastMessage")
+        #expect(cloud.values["roomSortOrder"] as? String == "lastMessage")
+        #expect(first.string(forKey: "appearance.mode") == "system")
+    }
+
+    @Test func whatIsClearedAtSignOutIsNoChange() {
+        let (one, first) = device()
+        first.set("name", forKey: "roomSortOrder")
+        one.begin(account: alice)
+        one.end()
+        first.set("lastMessage", forKey: "roomSortOrder")
+        one.begin(account: alice)
+        #expect(first.string(forKey: "roomSortOrder") == "name")
+    }
+
     @Test func sendsNothingUntilTurnedOn() {
         let (sync, defaults) = device(on: false)
         defaults.set("name", forKey: "roomSortOrder")

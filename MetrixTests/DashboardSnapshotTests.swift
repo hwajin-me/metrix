@@ -43,6 +43,16 @@ struct DashboardSnapshotTests {
         #expect(Set(digest.mentions.map(\.id)).isDisjoint(with: digest.unread.map(\.id)))
     }
 
+    @Test func manuallyUnreadRoomIsNotAlsoRecent() {
+        let room = RoomSummary(id: "manual", name: "Room", lastMessageTimestamp: .now)
+        room.isMarkedUnread = true
+        let digest = HomeDigest.compute([room], hidden: [])
+        #expect(digest.unread.map(\.id) == [room.id])
+        #expect(digest.recent.isEmpty)
+        room.isMarkedUnread = false
+        #expect(HomeDigest.compute([room], hidden: []).recent.first === room)
+    }
+
     @Test func mutedAndMarkedUnreadAndRecentOrdering() {
         let rooms = (0..<12).map { index in
             RoomSummary(id: "\(index)", name: "Room",

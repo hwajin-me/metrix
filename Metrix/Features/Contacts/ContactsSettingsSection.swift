@@ -30,6 +30,10 @@ struct ContactsSettingsSection: View {
                 field("Instant messages", explanation: "Match Matrix accounts in instant message fields.", field: .instantMessage)
                 field("Social profiles", explanation: "Match social profiles with the Matrix service.", field: .socialProfiles)
                 field("Web addresses", explanation: "Match matrix.to links and matrix: addresses.", field: .urls)
+                field("Custom label", explanation: "Match a Matrix ID in any field with the label below.", field: .labelled)
+                if directory.linkFields.contains(.labelled) {
+                    ContactLabelField()
+                }
                 LabeledContent("Contacts loaded", value: directory.contactCount.formatted())
                 if let error = directory.loadError {
                     Text(error).font(.caption).foregroundStyle(.secondary)

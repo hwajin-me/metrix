@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#if os(macOS)
+import AppKit
+#endif
 import os
 import RelayInterface
 import RelayKit
@@ -53,6 +56,7 @@ struct RoomListView: View {
     /// How many rows of the main section are made; more as the list is scrolled.
     @State private var rowLimit = RoomListSections.windowStep
     @State private var feed = RoomFeed<RoomListQuery, RoomListSnapshot>(isSame: RoomListSnapshot.sameOrder)
+    @State private var holds = RoomListHolds()
     @State private var inviteToDecline: RoomSummary?
     @State private var showDeclineConfirmation = false
     /// A conversation the user is about to report as spam.
@@ -108,13 +112,24 @@ struct RoomListView: View {
         // with the trackpad on the Mac too.
         .pullToRefresh { @MainActor in await matrixService.refreshNow() }
         // Rows stay where they are while the list moves; new places come after.
-        .onScrollPhaseChange { _, phase in feed.hold(phase.isScrolling) }
+        .onScrollPhaseChange { _, phase in
+            holds.isScrolling = phase.isScrolling
+            feed.hold(holds.isHeld)
+        }
         // A list that goes away mid-scroll never says it stopped.
-        .onDisappear { feed.hold(false) }
+        .onDisappear {
+            holds.release()
+            feed.hold(false)
+        }
         #if os(iOS)
+        // Nor under a finger: a row that moved would lose its tap.
+        .gesture(TouchHold { down in
+            holds.touch(down) { feed.hold(holds.isHeld) }
+        })
         .listStyle(.plain)
-        .scrollEdgeEffectHidden(true, for: .top)
-        .safeAreaInset(edge: .top, spacing: 0) {
+        // A bar of the list's own: rows blur away under it and the title, as
+        // they do in Messages, rather than being cut off.
+        .safeAreaBar(edge: .top, spacing: 0) {
             statusBanners
                 .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity)
@@ -302,21 +317,7 @@ struct RoomListView: View {
     @ViewBuilder
     private var statusNotices: some View {
         if errorReporter.needsSignIn {
-            let expired = Label("Session expired", systemImage: "person.crop.circle.badge.exclamationmark")
-                .font(.callout.weight(.medium))
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    expired.fixedSize()
-                    Spacer(minLength: 2)
-                    SignInAgainButton().fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    expired
-                    SignInAgainButton()
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .floatingNotice()
+            SessionExpiredNotice()
         } else {
             OfflineBanner()
             SessionVerificationBanner(verificationItem: $verificationItem)
@@ -776,7 +777,7 @@ extension RoomListView {
         RoomListQuery(hidden: HiddenRooms.shared.ids(account: matrixService.userId()), showsHidden: showsHiddenRooms,
                       space: selectedSpaceId, unreadOnly: unreadOnly, type: typeFilter, archived: showArchivedRooms,
                       order: sortOrder, direction: sortDirection, ownServer: matrixService.ownServer,
-                      combined: CombinedSpaces.shared.spaceIDs)
+                      combined: CombinedSpaces.shared.spaces(in: selectedSpaceId))
     }
 }
 
@@ -795,7 +796,7 @@ struct RoomListQuery: Equatable {
     var combined: Set<String> = []
 
     func snapshot(of service: any MatrixServiceProtocol, ordering: RoomListOrdering.Cache? = nil) -> RoomListSnapshot {
-        let isCombined = space == CombinedSpaces.selectionID
+        let isCombined = CombinedSpaces.isCombined(space)
         let sections = RoomListSections(service.rooms, hidden: hidden, showsHidden: showsHidden,
                                         space: isCombined ? nil : space, within: isCombined ? combined : nil,
                                         unreadOnly: unreadOnly, type: type, archived: archived,
@@ -833,6 +834,38 @@ struct RoomFeedKey: Equatable {
     let service: ObjectIdentifier
     let query: RoomListQuery
     let isLarge: Bool
+}
+
+/// Why the list keeps its places for now.
+@MainActor
+final class RoomListHolds {
+    var isScrolling = false
+    private(set) var isTouched = false
+    private var letGo: Task<Void, Never>?
+
+    var isHeld: Bool { isScrolling || isTouched }
+
+    /// - Parameter changed: Called once it holds, and once it lets go: a
+    ///   moment after the finger lifts, when the tap has been taken.
+    func touch(_ down: Bool, changed: @escaping @MainActor () -> Void) {
+        letGo?.cancel()
+        if down {
+            isTouched = true
+            changed()
+        } else {
+            letGo = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                self?.isTouched = false
+                changed()
+            }
+        }
+    }
+
+    func release() {
+        letGo?.cancel()
+        isScrolling = false
+        isTouched = false
+    }
 }
 
 enum RoomFeedPace {
@@ -924,6 +957,19 @@ final class RoomFeed<Query: Equatable, Value> {
             missed = true
             return
         }
+        #if os(macOS)
+        // A table tracks a click in an event loop of its own, where this can
+        // run too: rows moved from under it then have crashed AppKit.
+        if held == nil, NSEvent.pressedMouseButtons != 0 {
+            guard !isPending else { return }
+            isPending = true
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(120))
+                self?.update(current)
+            }
+            return
+        }
+        #endif
         let new = withObservationTracking(make) { [weak self] in
             Task { @MainActor in self?.changed(current) }
         }

@@ -102,6 +102,7 @@ final class PasteHandler {
         (NSPasteboard.PasteboardType("public.jpeg"), ".jpg"),
         (NSPasteboard.PasteboardType("com.compuserve.gif"), ".gif"),
         (NSPasteboard.PasteboardType("org.webmproject.webp"), ".webp"),
+        (NSPasteboard.PasteboardType("public.svg-image"), ".svg"),
         (NSPasteboard.PasteboardType("public.heic"), ".heic"),
         (.tiff, ".png"),
     ]

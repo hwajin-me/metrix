@@ -57,6 +57,8 @@ struct MessageView: View {
     @Environment(\.swipeOffset) private var swipeOffset
     @Environment(\.swipeIsLocked) private var swipeIsLocked
     @AppStorage(BubbleSpacing.key) private var spacing = BubbleSpacing.regular
+    @AppStorage(SenderPictureSize.key) private var pictureSize = SenderPictureSize.regular
+    @AppStorage(SenderPictureGap.key) private var pictureGap = SenderPictureGap.regular
     @State private var bubbleFrame: CGRect = .zero
     #if os(iOS)
     @Environment(\.timelineMenuIsTheTables) private var tableMenu
@@ -88,7 +90,7 @@ struct MessageView: View {
     }
 
     private var hasInteractiveContent: Bool {
-        !readerPreview.isEmpty || message.poll != nil || message.location != nil || message.threadSummary != nil
+        message.kind == .audio || !readerPreview.isEmpty || message.poll != nil || message.location != nil || message.threadSummary != nil
             || bridgeHasActions || message.sendState != nil || !message.reactions.isEmpty
     }
 
@@ -131,19 +133,28 @@ struct MessageView: View {
     /// right during a swipe-to-reply gesture.
     private var bubbleContent: some View {
         VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 2) {
-            HStack(alignment: .bottom, spacing: 6) {
-                if !message.isOutgoing, !actions.isOneToOne {
+            HStack(alignment: .bottom, spacing: pictureGap.points) {
+                if !message.isOutgoing, !actions.isOneToOne, pictureSize != .hidden {
                     if isLastInGroup {
                         AvatarView(
                             name: message.displayName,
                             mxcURL: message.senderAvatarURL,
-                            size: 28,
+                            size: pictureSize.points,
                             colorID: message.senderID
                         )
-                        .onTapGesture(count: 2) { actions.avatarDoubleTap(message) }
+                        // Up to the screen's edge and the bubble, and tall
+                        // enough for a finger, whatever the picture's size.
+                        .contentShape(SenderPictureTarget(gap: pictureGap.points))
+                        .onTapGesture {
+                            #if os(iOS)
+                            // The touch that stops the list opens nothing.
+                            guard !ScrollStop.justStopped else { return }
+                            #endif
+                            actions.avatarDoubleTap(message)
+                        }
                     } else {
                         Spacer()
-                            .frame(width: 28)
+                            .frame(width: pictureSize.points)
                     }
                 }
 

@@ -146,7 +146,6 @@ struct SearchResultsList: View {
         .listStyle(.insetGrouped)
         .listSectionSpacing(.compact)
         .contentMargins(.top, 8, for: .scrollContent)
-        .scrollEdgeEffectHidden(true, for: .top)
         .scrollDismissesKeyboard(.interactively)
         .environment(\.defaultMinListRowHeight, 48)
         #else

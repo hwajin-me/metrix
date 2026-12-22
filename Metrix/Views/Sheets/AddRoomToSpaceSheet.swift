@@ -21,7 +21,7 @@ import SwiftUI
 /// of the current space via `m.space.child` state events.
 struct AddRoomToSpaceSheet: View {
     @Environment(\.matrixService) private var matrixService
-    @Environment(\.errorReporter) private var errorReporter
+    @State private var addFailure: String?
     @Environment(\.dismiss) private var dismiss
 
     let spaceId: String
@@ -43,17 +43,11 @@ struct AddRoomToSpaceSheet: View {
     }
 
     /// Filtered rooms based on search text.
-    private var filteredRooms: [RoomSummary] {
-        guard !searchText.isEmpty else { return availableRooms }
-        return availableRooms.filter { room in
-            room.name.localizedStandardContains(searchText)
-        }
-    }
-
     var body: some View {
         SheetStack(title: "Add Room to \(spaceName)", search: $searchText, searchPrompt: "Find a room") {
+            let rooms = availableRooms
             Group {
-                if availableRooms.isEmpty {
+                if rooms.isEmpty {
                     ContentUnavailableView(
                         "No Rooms Available",
                         systemImage: "tray",
@@ -61,15 +55,21 @@ struct AddRoomToSpaceSheet: View {
                     )
                     .frame(maxHeight: .infinity)
                 } else {
-                    roomList
+                    roomList(rooms)
                 }
             }
         }
         .sheetFrame(width: 400, height: 480)
+        .alert("Couldn't Add Room to Space", isPresented: Binding(get: { addFailure != nil }, set: { if !$0 { addFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(addFailure ?? "")
+        }
     }
 
-    private var roomList: some View {
-        List(filteredRooms) { room in
+    private func roomList(_ rooms: [RoomSummary]) -> some View {
+        let filteredRooms = searchText.isEmpty ? rooms : rooms.filter { $0.name.localizedStandardContains(searchText) }
+        return List(filteredRooms) { room in
             RoomPickerRow(
                 room: room,
                 isAdding: isAdding,
@@ -88,7 +88,7 @@ struct AddRoomToSpaceSheet: View {
                 try await matrixService.addChildToSpace(childId: room.id, spaceId: spaceId)
                 dismiss()
             } catch {
-                errorReporter.report(.roomJoinFailed(error.readableDescription))
+                addFailure = error.readableDescription
                 isAdding = false
             }
         }

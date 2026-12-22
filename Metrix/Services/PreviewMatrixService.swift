@@ -30,6 +30,7 @@ class PreviewMatrixService: MatrixServiceProtocol {
     let activityLog: any ActivityLogProtocol = PreviewActivityLog()
     var authState: AuthState = .loggedIn(userId: "@preview:matrix.org")
     var syncState: SyncState = .running
+    func requestRefresh() async -> Bool { syncState == .running && isNetworkConnected }
     var rooms: [RoomSummary] = PreviewMatrixService.sampleRooms
     var spaces: [RoomSummary] = PreviewMatrixService.sampleSpaces
     var isSyncing: Bool { false }

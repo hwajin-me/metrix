@@ -785,11 +785,13 @@ public final class MatrixService: MatrixServiceProtocol {
 
     // MARK: - Refresh
 
-    public func refreshNow() async {
-        guard case .loggedIn = authState, !errorReporter.needsSignIn, !isTearingDown, client != nil else { return }
+    public func requestRefresh() async -> Bool {
+        let session = sessionGeneration
+        guard case .loggedIn = authState, !errorReporter.needsSignIn, !isTearingDown, client != nil else { return false }
         #if os(iOS)
-        guard await storeSuspension.ready() else { return }
+        guard await storeSuspension.ready() else { return false }
         #endif
+        guard session == sessionGeneration, !Task.isCancelled else { return false }
         switch syncManager.syncState {
         case .offline:
             syncManager.retryNow()
@@ -808,11 +810,11 @@ public final class MatrixService: MatrixServiceProtocol {
                 syncTask = nil
                 await syncManager.stop()
                 guard generation == sessionGeneration, syncGeneration == restartGeneration,
-                      logoutInFlight == nil, !isTearingDown else { return }
+                      logoutInFlight == nil, !isTearingDown else { return false }
                 startSyncIfNeeded()
             }
             await waitForSync(seconds: 5)
-            return
+            return session == sessionGeneration && !Task.isCancelled
         default:
             break
         }
@@ -823,10 +825,13 @@ public final class MatrixService: MatrixServiceProtocol {
             if viewModel.needsResume { await viewModel.reload() }
             if timelineViewModels[roomId] === viewModel { open.append(roomId) }
         }
-        if !open.isEmpty, let rls = roomListManager.roomListService {
-            try? await rls.subscribeToRooms(roomIds: open)
+        if !open.isEmpty {
+            guard session == sessionGeneration, !Task.isCancelled, let rls = roomListManager.roomListService else { return false }
+            do { try await rls.subscribeToRooms(roomIds: open) }
+            catch { return false }
         }
         await waitForSync(seconds: 5)
+        return session == sessionGeneration && !Task.isCancelled
     }
 
     /// Waits up to `seconds` for the sync to be running.

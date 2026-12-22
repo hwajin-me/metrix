@@ -298,13 +298,13 @@ struct MainView: View { // swiftlint:disable:this type_body_length
             }
         }
         .onChange(of: matrixService.spaces.map(\.id)) {
-            if let selectedSpaceId, selectedSpaceId != CombinedSpaces.selectionID,
+            if let selectedSpaceId, !CombinedSpaces.isCombined(selectedSpaceId),
                !matrixService.spaces.contains(where: { $0.id == selectedSpaceId }) {
                 self.selectedSpaceId = nil
             }
             leaveCombinedIfGone()
         }
-        .onChange(of: CombinedSpaces.shared.spaceIDs) { leaveCombinedIfGone() }
+        .onChange(of: CombinedSpaces.shared.groups) { leaveCombinedIfGone() }
         .messageUserPrompt($linkedUserId) { startConversation(with: $0) }
         .onChange(of: matrixService.pendingDeepLink) { _, deepLink in
             guard let deepLink else { return }
