@@ -239,6 +239,66 @@ extension Flow {
         XCTAssertTrue(app.buttons["demo.enter"].waitForExistence(timeout: 8))
     }
 
+    /// Walks the demo like a person would, timing each step.
+    func testDemoExperience() {
+        func step(_ name: String, _ work: () -> Void) {
+            let begin = Date()
+            work()
+            print("TIMING \(name) \(Int(Date().timeIntervalSince(begin) * 1000)) ms")
+            capture("exp-" + name)
+        }
+        start()
+        step("enterDemo") { enterDemo() }
+        step("listFling") {
+            app.swipeUp(velocity: .fast); app.swipeUp(velocity: .fast)
+            app.swipeDown(velocity: .fast); app.swipeDown(velocity: .fast)
+        }
+        step("openCafe") {
+            hit(element("Tokyo Café"), "cafe")
+            XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 8))
+        }
+        step("historyFling") {
+            app.swipeDown(velocity: .fast); app.swipeDown(velocity: .fast); app.swipeDown(velocity: .fast)
+        }
+        step("backToLatest") {
+            let latest = app.buttons["Scroll to Latest Messages"]
+            if latest.waitForExistence(timeout: 3) { latest.tap() }
+        }
+        step("typeAndSend") {
+            let input = app.textViews.firstMatch
+            input.tap(); input.typeText("Perf check 1")
+            app.buttons["Send"].tap()
+            XCTAssertTrue(element("Perf check 1").waitForExistence(timeout: 8))
+        }
+        step("sendMenu") {
+            let input = app.textViews.firstMatch
+            input.typeText("Later")
+            app.buttons["Send"].press(forDuration: 0.8)
+            XCTAssertTrue(app.buttons["Send Later"].waitForExistence(timeout: 5))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        }
+        step("back") { app.navigationBars.buttons.firstMatch.tap() }
+        step("openSecondRoom") {
+            let cells = app.cells.allElementsBoundByIndex.filter { $0.isHittable }
+            if cells.count > 3 { cells[3].tap() }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        step("backAgain") { app.navigationBars.buttons.firstMatch.tap() }
+        step("spaces") {
+            let open = app.buttons["spaces.open"]
+            if open.waitForExistence(timeout: 3) { open.tap(); Thread.sleep(forTimeInterval: 0.8) }
+        }
+        step("closeSpaces") { app.swipeDown(velocity: .fast); Thread.sleep(forTimeInterval: 0.5) }
+        step("search") {
+            let search = app.searchFields.firstMatch
+            if search.waitForExistence(timeout: 3) { search.tap(); search.typeText("café"); Thread.sleep(forTimeInterval: 0.8) }
+        }
+        step("exitDemo") {
+            if app.buttons["Cancel"].exists { app.buttons["Cancel"].tap() }
+            hit(app.buttons["demo.exit"], "exit")
+        }
+    }
+
     func testDemoIsGoneAfterRelaunch() {
         start()
         enterDemo()
