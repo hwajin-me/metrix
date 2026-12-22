@@ -51,11 +51,45 @@ struct TimelineBottomBar: View {
         }
     }
 
+    #if os(iOS)
+    private var scheduledPill: some View {
+        let items = ScheduledMessages.shared.items.filter { item in
+            guard case let .loggedIn(userId: account) = matrixService.authState else { return false }
+            return item.roomId == roomId && item.accountUserId == account
+        }
+        return Group {
+            if !items.isEmpty {
+                Menu {
+                    ForEach(items) { item in
+                        Menu {
+                            Text(item.text)
+                            Button("Send Now") {
+                                guard let service = matrixService as? MatrixService else { return }
+                                Task { await ScheduledMessages.shared.sendDue(service: service, only: item.id) }
+                            }
+                            Button("Cancel", role: .destructive) {
+                                do { try ScheduledMessages.shared.cancel(item.id) } catch { scheduleError = error.localizedDescription }
+                            }
+                        } label: { Text(item.sendAt.formatted(date: .abbreviated, time: .shortened)) }
+                    }
+                } label: { Label("Scheduled · \(items.count)", systemImage: "clock").font(.caption).padding(8) }
+                .glassEffect(in: .capsule)
+            }
+        }.alert("Scheduled Messages", isPresented: Binding(get: { scheduleError != nil }, set: { if !$0 { scheduleError = nil } })) {
+            Button("OK") { scheduleError = nil }
+        } message: { Text(scheduleError ?? "") }
+    }
+    @State private var scheduleError: String?
+    #endif
+
     // MARK: - Compose Bar
 
     private var composeBarSection: some View {
         VStack(spacing: 0) {
             OfflineBanner()
+            #if os(iOS)
+            scheduledPill
+            #endif
             ComposeBar(
                 compose: compose,
                 onSend: {
@@ -67,6 +101,17 @@ struct TimelineBottomBar: View {
                     ) {
                         onSendWillScroll()
                     }
+                },
+                onSchedule: { date in
+                    guard case let .loggedIn(userId: account) = matrixService.authState else { throw CocoaError(.userCancelled) }
+                    let item = ScheduledMessage(accountUserId: account, roomId: roomId,
+                        text: compose.markdownWithMentions().trimmingCharacters(in: .whitespacesAndNewlines),
+                        inReplyTo: compose.replyingTo?.eventID, sendAt: date)
+                    try ScheduledMessages.shared.add(item)
+                    compose.text = ""
+                    compose.mentions = []
+                    compose.replyingTo = nil
+                    if !isThread { compose.persistDraft(roomId: roomId, matrixService: matrixService) }
                 },
                 onAttach: { urls in
                     compose.stageAttachments(urls, errorReporter: errorReporter)

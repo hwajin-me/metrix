@@ -139,7 +139,10 @@ final class BackgroundFetch {
         schedule()
         guard isOn, let service else { return task.setTaskCompleted(success: false) }
         let deadline = ContinuousClock.now + duration
-        let work = Task { @MainActor in await service.fetchInBackground(until: deadline, history: history) }
+        let work = Task { @MainActor in
+            await ScheduledMessages.shared.sendDue(service: service)
+            await service.fetchInBackground(until: deadline, history: history)
+        }
         let done = Completion(task)
         // iOS wants it completed when time is up, not once the work notices.
         task.expirationHandler = {

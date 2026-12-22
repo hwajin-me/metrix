@@ -148,13 +148,15 @@ struct MetrixApp: App {
                 }
                 .task {
                     matrixService.willSignOut = { [callManager] in
+                        if case let .loggedIn(userId: account) = matrixService.authState { ScheduledMessages.shared.removeAccount(account) }
                         await callManager.endCall()
                         await BackgroundFetch.shared.cancelForAccountChange()
                     }
                 }
                 .onChange(of: matrixService.authState) { old, state in
                     // A session that ended without a sign-out (revoked elsewhere).
-                    if case .loggedIn = old, old != state {
+                    if case let .loggedIn(userId: account) = old, old != state {
+                        if state == .loggedOut { ScheduledMessages.shared.removeAccount(account) }
                         Task { @MainActor in
                             await callManager.endCall()
                             await BackgroundFetch.shared.cancelForAccountChange()
@@ -200,12 +202,19 @@ struct MetrixApp: App {
                 .onChange(of: notificationIcon) {
                     if isPrimary { writeSpacePictures() }
                 }
+                .task {
+                    while !Task.isCancelled {
+                        await ScheduledMessages.shared.sendDue(service: matrixService)
+                        try? await Task.sleep(for: .seconds(30))
+                    }
+                }
                 .onChange(of: scenePhase) { _, phase in
                     // The app's phase, seen by every window. Each takes shares
                     // and locks: taking a share empties it, and locking twice
                     // changes nothing.
                     if phase == .active {
                         takePendingShare()
+                        Task { await ScheduledMessages.shared.sendDue(service: matrixService) }
                         Task { await appLock.returnedToForeground() }
                     }
                     if phase == .background {

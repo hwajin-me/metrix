@@ -31,6 +31,7 @@ struct ComposeBar: View {
 
     /// Called when the user submits a message.
     var onSend: () async -> Void
+    var onSchedule: ((Date) throws -> Void)? = nil
 
     /// Called when the user stages files (from file picker, drag, or paste).
     var onAttach: ([URL]) -> Void
@@ -197,7 +198,7 @@ struct ComposeBar: View {
     // MARK: - Action Buttons
 
     private var actionButtons: some View {
-        ComposeBarActions(compose: compose, onSend: { Task { await onSend() } }) {
+        ComposeBarActions(compose: compose, onSchedule: onSchedule, onSend: { Task { await onSend() } }) {
             if !recorder.start() {
                 errorReporter.report(
                     .attachmentSendFailed(
@@ -522,14 +523,14 @@ private struct ComposeBarContent<Accessory: View>: View {
 }
 
 /// The buttons on the right side of the compose bar: on the Mac attach,
-/// record and emoji; on iOS the send button, or the microphone while there
-/// is nothing to send.
+/// record and emoji; on iOS an always-visible send button with more options.
 private struct ComposeBarActions: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var compose: ComposeViewModel
 
     /// Sends the draft. The Mac sends on Return; a touch keyboard's Return
     /// breaks the line, so iOS shows a send button instead.
+    var onSchedule: ((Date) throws -> Void)? = nil
     var onSend: () -> Void
 
     /// Called when the user presses the microphone button.
@@ -560,23 +561,7 @@ private struct ComposeBarActions: View {
 
     var body: some View {
         #if os(iOS)
-        if compose.hasContent {
-            // In the microphone's place while there is something to send.
-            Button(action: onSend) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 30)
-                    .background(Color.accentColor, in: .capsule)
-                    .frame(width: 48, height: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Send")
-            .transition(reduceMotion ? .opacity : .scale.combined(with: .opacity))
-        } else {
-            recordButton
-        }
+        ComposeSendOptions(compose: compose, onSend: onSend, onVoice: onStartRecording, onSchedule: onSchedule)
         #else
         ComposeAttachButton(compose: compose)
         recordButton
