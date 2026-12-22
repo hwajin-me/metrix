@@ -1,1 +1,0 @@
-Find conversations across Matrix rooms, search text inside shared images and try the offline demo before signing in.

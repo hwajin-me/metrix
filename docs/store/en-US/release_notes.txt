@@ -1,1 +1,0 @@
-Search now shows recent messages first and loads more results in pages. This update also improves Korean and Japanese search, room list stability and scrolling in busy conversations.

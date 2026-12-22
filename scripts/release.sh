@@ -15,7 +15,7 @@
 # DEVELOPMENT_TEAM comes from the environment or Secrets.xcconfig. Signing is
 # automatic: Xcode, signed in to the team's account, makes the certificates
 # and profiles it needs. Uploading needs the app record in App Store Connect
-# first (docs/AppStore.md). Outputs go to .release/.
+# first. Outputs go to .release/.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 

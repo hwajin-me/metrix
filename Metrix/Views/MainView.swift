@@ -77,7 +77,6 @@ struct MainView: View { // swiftlint:disable:this type_body_length
     @State private var linkedUserId: String?
     @State private var inspectorSelectedProfile: UserProfile?
     @State private var inspectorInitialTab: InspectorTab?
-    @State private var isPreparingCall = false
     @State private var showCallConfirmation = false
     @State private var pendingCallRoomId: String?
     /// Whether the call awaiting confirmation will publish video. Set by
@@ -88,7 +87,6 @@ struct MainView: View { // swiftlint:disable:this type_body_length
     @State private var showPermissionDeniedAlert = false
     @State private var messageSearchTask: Task<Void, Never>?
     @FocusState private var isSearchFocused: Bool
-    @Namespace private var toolbarNamespace
 
     private func scrollToMessage(_ eventId: String) {
         showingPinnedMessages = false
@@ -921,10 +919,6 @@ struct MainView: View { // swiftlint:disable:this type_body_length
     }
 
     // MARK: - Inspector Panel
-
-    private func dismissInspector() {
-        showingInspector = false
-    }
 
     private func inspectorPanel(roomId: String) -> some View {
         TimelineInspectorView(

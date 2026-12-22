@@ -24,8 +24,7 @@
 /// popBack, truncate, reset). `DiffEngine` applies these operations
 /// to maintain a local Swift array that mirrors the SDK's internal state.
 ///
-/// Used by ``RoomSummaryProvider`` (for `RoomListEntriesUpdate`) and
-/// ``SpaceListManager`` (for `SpaceListUpdate` and `SpaceFilterUpdate`).
+/// Used by ``SpaceListManager`` (for `SpaceListUpdate` and `SpaceFilterUpdate`).
 ///
 /// ## Usage
 ///

@@ -116,21 +116,6 @@ nonisolated enum InMemoryAudio {
         return result
     }
 
-    /// Decodes off the calling actor, for callers on the main actor.
-    ///
-    /// The buffer is created inside the task and handed over whole, never
-    /// shared, so it crosses to the caller safely.
-    static func decodeInBackground(_ data: Data) async -> sending AVAudioPCMBuffer? {
-        let handoff = await Task.detached(priority: .userInitiated) {
-            Handoff(buffer: try? decode(data))
-        }.value
-        return handoff.buffer
-    }
-
-    private struct Handoff: @unchecked Sendable {
-        let buffer: AVAudioPCMBuffer?
-    }
-
     /// The frames of `buffer` from `start` to its end, as a new buffer — what
     /// a player node needs to begin playing partway through.
     static func tail(of buffer: AVAudioPCMBuffer, from start: AVAudioFramePosition) -> AVAudioPCMBuffer? {

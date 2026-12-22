@@ -21,8 +21,7 @@ import Foundation
 /// ``isActive`` is true the room list is replaced by search results showing
 /// matching rooms and messages.
 ///
-/// Concrete implementations include ``SearchViewModel`` (app layer) and
-/// ``PreviewSearchViewModel`` (for SwiftUI previews).
+/// Implemented by ``SearchViewModel`` (app layer).
 @MainActor
 public protocol SearchViewModelProtocol: AnyObject, Observable {
     /// The text content of the sidebar search field.

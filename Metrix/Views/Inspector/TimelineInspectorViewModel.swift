@@ -278,9 +278,6 @@ final class TimelineInspectorViewModel {
     /// Whether the current user can edit the room's canonical alias and alternative aliases.
     var canEditCanonicalAlias: Bool { permissions?.canEditCanonicalAlias ?? false }
 
-    /// Whether the current user can edit any room access setting (join rules or history visibility).
-    var canEditAccess: Bool { canEditJoinRules || canEditHistoryVisibility }
-
     // MARK: - Helpers
 
     var currentUserId: String? {

@@ -32,9 +32,6 @@ struct HomeServer: Identifiable {
     /// in the browser instead of the OAuth "Sign in with Browser" button.
     let signUpURL: URL?
 
-    /// Whether this server supports OAuth/OIDC login via the browser flow.
-    var supportsOAuth: Bool { signUpURL == nil }
-
     /// The primary servers shown directly in the picker.
     static let primary: [HomeServer] = [
         HomeServer(

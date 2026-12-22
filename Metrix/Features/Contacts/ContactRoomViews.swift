@@ -157,8 +157,6 @@ enum ContactLinks {
         ContactsDirectory.shared.touch()
     }
 
-    static func isLinkedByUser(_ room: RoomSummary) -> Bool { links[room.id] != nil }
-
     static func link(_ room: RoomSummary, to person: ContactPerson) {
         declined.remove(room.id)
         links[room.id] = person.id

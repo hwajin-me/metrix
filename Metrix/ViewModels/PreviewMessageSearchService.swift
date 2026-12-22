@@ -50,21 +50,6 @@ final class PreviewMessageSearchService: MessageSearchServiceProtocol {
         isSearching = false
     }
 
-    /// Returns a service pre-populated with sample results for previews.
-    static func preloaded() -> PreviewMessageSearchService {
-        let service = PreviewMessageSearchService()
-        service.results = sampleResults
-        service.totalCount = sampleResults.count
-        return service
-    }
-
-    /// Returns a service in the searching state for previews.
-    static func searching() -> PreviewMessageSearchService {
-        let service = PreviewMessageSearchService()
-        service.isSearching = true
-        return service
-    }
-
     static let sampleResults: [MessageSearchResult] = [
         MessageSearchResult(
             eventId: "$evt1",

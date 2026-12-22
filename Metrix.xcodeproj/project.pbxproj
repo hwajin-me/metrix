@@ -139,7 +139,6 @@
 		3B3B82B82FC69A9F008DCEDC /* MetrixShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MetrixShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		3B3B82D42FC69C2F008DCEDC /* Intents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Intents.framework; path = System/Library/Frameworks/Intents.framework; sourceTree = SDKROOT; };
 		3B4AFD892F638A35001F0EA1 /* Metrix.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Metrix.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		3BAE76A72F6A43BA000EC1E6 /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		3BRK00002FC00000001F0EA1 /* RelayKit.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = RelayKit.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		3BSEC0012FEF0001001F0EA1 /* Secrets.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Secrets.xcconfig; sourceTree = "<group>"; };
 		3C105A0000070000001F0EA1 /* Metrix.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Metrix.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -209,7 +208,6 @@
 				Views/Message/MessageTextContent.swift,
 				Views/Message/MessageTextView.swift,
 				Views/Settings/SettingsView.swift,
-				Views/Timeline/PreviewTimeline.swift,
 				Views/Timeline/TimelineTableView.swift,
 				Views/Timeline/TimelineTableViewRepresentable.swift,
 			);
@@ -408,7 +406,6 @@
 			isa = PBXGroup;
 			children = (
 				3BSEC0012FEF0001001F0EA1 /* Secrets.xcconfig */,
-				3BAE76A72F6A43BA000EC1E6 /* README.md */,
 				3B4AFD8B2F638A35001F0EA1 /* Metrix */,
 				3C105A0000120000001F0EA1 /* iOS */,
 				3BRK00112FC00011001F0EA1 /* RelayKit */,

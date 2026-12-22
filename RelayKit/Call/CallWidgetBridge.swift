@@ -44,8 +44,8 @@ import os
 /// 2. The recv loop handles SDK-initiated requests (capabilities, notify,
 ///    incoming events) and dispatches responses to pending outbound requests.
 /// 3. `awaitReady()` blocks until the capabilities handshake has completed.
-/// 4. `sendEncryptionKey(...)` and `sendCallMemberState(...)` issue
-///    fromWidget requests and await their responses.
+/// 4. `sendEncryptionKey(...)` issues a fromWidget request and awaits its
+///    response.
 /// 5. `shutdown()` cancels both tasks and fails any outstanding continuations.
 final class CallWidgetBridge: @unchecked Sendable {
 
@@ -409,34 +409,6 @@ final class CallWidgetBridge: @unchecked Sendable {
                 category: .call, severity: .debug, source: "CallWidgetBridge",
                 summary: "Sent E2EE key to \(toMembers.count) user(s)",
                 detail: "Key index: \(keyIndex), member.id: \(self.membershipId), sha256[0..8]: \(fp).",
-                roomId: self.roomId
-            )
-        }
-    }
-
-    /// Sends a MatrixRTC call member state event
-    /// (`org.matrix.msc3401.call.member`) via a fromWidget `send_event`
-    /// request.
-    public func sendCallMemberState(
-        content: [String: Any],
-        stateKey: String
-    ) async throws {
-        await awaitReady()
-
-        let data: [String: Any] = [
-            "type": CallEncryptionService.callMemberEventType,
-            "state_key": stateKey,
-            "content": content,
-            "room_id": roomId
-        ]
-
-        _ = try await sendRequest(action: "send_event", data: data)
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.activityLog?.log(
-                category: .call, severity: .debug, source: "CallWidgetBridge",
-                summary: "Sent call member state event via widget",
-                detail: "state_key: \(stateKey)",
                 roomId: self.roomId
             )
         }

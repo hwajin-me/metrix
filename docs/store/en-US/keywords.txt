@@ -1,1 +1,0 @@
-messenger,encrypted,group,communities,photos,files,search,kana,hangul
