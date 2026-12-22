@@ -57,9 +57,12 @@ import XCTest
             hit(add, "add")
             let field = app.textFields["combine.name"]
             hit(field, "name")
-            field.typeText(name)
-            let space = app.switches.element(boundBy: name == "Friends" ? 1 : 0)
-            hit(space.switches.firstMatch, "space")
+            field.typeText(name + "\n")
+            // By name: the page behind the sheet has switches too.
+            let label = name == "Friends" ? "Friends" : "Engineering"
+            let space = app.switches.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+            XCTAssertTrue(space.waitForExistence(timeout: 5))
+            space.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
             expectation(for: NSPredicate(format: "value == '1'"), evaluatedWith: space)
             waitForExpectations(timeout: 5)
             capture("combine " + name)
