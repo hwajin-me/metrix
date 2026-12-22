@@ -156,7 +156,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         let content = UNMutableNotificationContent()
         content.title = banner.title
         content.body = banner.body
-        content.sound = .default
+        content.sound = event.playsSound ? .default : nil
         content.subtitle = event.isMention && preview != .nothing ? "Mentioned you" : ""
         content.relevanceScore = event.isMention ? 1 : 0.5
         if event.isMention,
@@ -175,7 +175,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         }
 
         UNUserNotificationCenter.current().add(UNNotificationRequest(
-            identifier: "room-\(event.roomId)-\(Date.now.timeIntervalSince1970)",
+            identifier: event.replacementID ?? "room-\(event.roomId)-\(Date.now.timeIntervalSince1970)",
             content: content, trigger: nil
         ))
     }

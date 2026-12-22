@@ -120,6 +120,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// be idle — which left a live subscription, and the SDK timeline it kept
     /// alive, behind on every quick room switch.
     @ObservationIgnored private var setupGeneration = 0
+    @ObservationIgnored private var focusRequest = 0
     @ObservationIgnored private var openingLiveTimeline: Task<Void, Never>?
 
     /// Fetches of quoted events still in flight, cancelled with the timeline.
@@ -341,46 +342,71 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     func focusOnEvent(eventId: String) async {
+        let generation = setupGeneration
+        // Asked for twice, the later one counts, whichever answers first.
+        focusRequest &+= 1
+        let asked = focusRequest
         isLoading = true
-        teardownTimeline()
-
+        let focus = TimelineFocus.event(
+            eventId: eventId, numContextEvents: 50,
+            threadMode: .automatic(hideThreadedEvents: true)
+        )
+        let config = TimelineConfiguration(
+            focus: focus,
+            filter: mediaOnly ? .onlyMessage(types: [.image, .video, .file, .audio]) : .all,
+            internalIdPrefix: nil, dateDividerMode: .daily,
+            trackReadReceipts: .allEvents, reportUtds: false
+        )
+        let (results, continuation) = AsyncStream<Result<Timeline, Error>>.makeStream()
+        let request = Task { @MainActor [room] in
+            do { continuation.yield(.success(try await room.timelineWithConfiguration(configuration: config))) }
+            catch { continuation.yield(.failure(error)) }
+            continuation.finish()
+        }
+        let timeout = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            continuation.yield(.failure(URLError(.timedOut)))
+            continuation.finish()
+        }
+        defer { request.cancel(); timeout.cancel(); continuation.finish() }
+        var swapped = false
         do {
-            try await setupTimeline(focus: .event(
-                eventId: eventId,
-                numContextEvents: 50,
-                threadMode: .automatic(hideThreadedEvents: true)
-            ))
+            var iterator = results.makeAsyncIterator()
+            guard let result = await iterator.next() else { throw CancellationError() }
+            let prepared = try result.get()
+            guard asked == focusRequest, generation == setupGeneration else { return }
+            guard !Task.isCancelled, !isSuspended else { isLoading = false; return }
+            teardownTimeline()
+            isLoading = true
+            swapped = true
+            try await setupTimeline(focus: focus, prepared: prepared)
             timelineFocus = .focusedOnEvent(eventId)
             hasReachedEnd = false
-        } catch is CancellationError {
-            isLoading = false
-            return
         } catch {
-            activityLog?.log(
-                category: .timeline, severity: .error, source: "TimelineViewModel",
-                summary: "Failed to focus on event in \(roomLabel)",
-                detail: "\(eventId): \(error.localizedDescription)", roomId: roomId
-            )
-            errorReporter.report(.messageLoadFailed(error.localizedDescription))
-            // Attempt to recover by returning to live
-            do {
-                try await setupTimeline(focus: .live(hideThreadedEvents: true))
-                timelineFocus = .live
-            } catch {
-                activityLog?.log(
-                    category: .timeline, severity: .error, source: "TimelineViewModel",
-                    summary: "Failed to recover live timeline in \(roomLabel)",
-                    detail: error.localizedDescription, roomId: roomId
-                )
+            guard asked == focusRequest else { return }
+            if swapped {
+                // The live one is gone already: open it again.
+                guard !(error is CancellationError) else { isLoading = false; return }
+                errorReporter.report(.messageLoadFailed(error.localizedDescription))
+                await returnToLive()
+                return
             }
+            guard generation == setupGeneration else { return }
+            isLoading = false
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
+            errorReporter.report(.messageLoadFailed(error.localizedDescription))
+            return
         }
 
         // Wait for the diff observer to deliver initial content so
         // `timelineItems` is populated before we clear the loading flag.
         // Focused timelines don't use the pagination-status observer,
         // so this is the only gate that prevents an empty flash.
+        let focusedGeneration = setupGeneration
         await waitForInitialDiffs()
+        guard focusedGeneration == setupGeneration, !Task.isCancelled else { return }
         await rebuildMessages()
+        guard focusedGeneration == setupGeneration, !Task.isCancelled else { return }
         isLoading = false
     }
 
@@ -980,6 +1006,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     @ObservationIgnored private var pendingSetups = 0
 
     func suspend() {
+        paginationPermanentlyFailed = false
         // Put away on purpose: a resume that failed tries no more.
         resumeRetry?.cancel()
         resumeRetry = nil
@@ -1033,6 +1060,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// resume does not show a loading spinner — the existing ``messages`` remain
     /// visible until fresh data arrives via the normal diff pipeline.
     func resume() async {
+        paginationPermanentlyFailed = false
         guard isSuspended else { return }
         let label = roomLabel
         let resumeState = PerformanceSignposts.roomSwitch.beginInterval(
@@ -1157,7 +1185,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     ///
     /// Throws `CancellationError` when the view model was suspended or torn
     /// down while the SDK was building the timeline; nothing is installed then.
-    private func setupTimeline(focus: TimelineFocus) async throws {
+    private func setupTimeline(focus: TimelineFocus, prepared: Timeline? = nil) async throws {
         try Task.checkCancellation()
         guard !isSuspended else { throw CancellationError() }
         pendingSetups += 1
@@ -1192,7 +1220,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             "\(label)"
         )
         // swiftlint:disable:next identifier_name
-        let tl = try await room.timelineWithConfiguration(configuration: config)
+        let tl: Timeline
+        if let prepared { tl = prepared }
+        else { tl = try await room.timelineWithConfiguration(configuration: config) }
         PerformanceSignposts.roomSwitch.endInterval(
             PerformanceSignposts.RoomSwitchName.sdkTimelineCreate,
             createState

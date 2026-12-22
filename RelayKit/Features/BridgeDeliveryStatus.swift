@@ -106,7 +106,10 @@ struct BridgeDeliveryStatus: Sendable {
         guard seen.insert(update.id).inserted else { return }
         seenOrder.append(update.id)
         if seenOrder.count > 1000 { seen.remove(seenOrder.removeFirst()) }
-        if let old = latest[update.target], old.timestamp >= update.timestamp { return }
+        if let old = latest[update.target], old.timestamp >= update.timestamp {
+            // In the same millisecond, having arrived settles it.
+            guard old.timestamp == update.timestamp, update.status == .delivered else { return }
+        }
         latest[update.target] = update
         order.removeAll { $0 == update.target }
         order.append(update.target)

@@ -118,8 +118,8 @@ public final class ClientProxy: ClientProxyProtocol, @unchecked Sendable {
     /// Called eagerly after login so profile data is available before views
     /// access it. Safe to call multiple times; each call refreshes the values.
     public func loadProfile() async {
-        self.avatarURL = try? await client.avatarUrl()?.matrixURL
-        self.displayName = try? await client.displayName()
+        do { self.avatarURL = try await client.avatarUrl()?.matrixURL } catch {}
+        do { self.displayName = try await client.displayName() } catch {}
     }
 
     /// Reports every message the sync brings that the account's push rules

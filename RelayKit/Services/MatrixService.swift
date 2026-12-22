@@ -344,6 +344,9 @@ public final class MatrixService: MatrixServiceProtocol {
         try await storeSuspension.withStores(body)
     }
 
+    /// Counts the background fetches in which the sync really ran.
+    public private(set) var backgroundFetchGeneration = 0
+
     /// Time iOS gave the app in the background: the session is restored if
     /// the app was started for it, the sync brings what came meanwhile, and
     /// with `history` older messages are fetched, until `deadline`.
@@ -351,25 +354,34 @@ public final class MatrixService: MatrixServiceProtocol {
         until deadline: ContinuousClock.Instant, history: Bool,
         report: @escaping (HistoryFetcher.Progress) -> Void = { _ in }
     ) async {
+        let rebuild = syncManager.completedRebuildGeneration
+        let needsWake = syncManager.isSleeping || syncManager.suspended
+        let needsRebuild = needsWake || syncManager.isRebuilding
         await withStores {
             // Started for this, or deferred earlier while data was locked.
             if authState == .unknown || authState == .keychainUnavailable { await restoreSession() }
             guard case .loggedIn = authState, !errorReporter.needsSignIn else { return }
+            if needsWake { syncManager.wake() }
             startSyncIfNeeded()
             // Not for ever: offline, iOS would see a task that does nothing.
             let syncDeadline = min(deadline, ContinuousClock.now + .seconds(30))
-            while !Task.isCancelled, ContinuousClock.now < syncDeadline, syncState != .running {
+            while !Task.isCancelled, ContinuousClock.now < syncDeadline, (syncState != .running || (needsRebuild && syncManager.completedRebuildGeneration == rebuild)) {
                 try? await Task.sleep(for: .milliseconds(500))
             }
-            guard syncState == .running, !Task.isCancelled else { return }
+            guard syncState == .running, !Task.isCancelled,
+                  !needsRebuild || syncManager.completedRebuildGeneration != rebuild,
+                  ContinuousClock.now < deadline else { return }
             if history {
                 await historyFetcher.fetchBoosted(until: deadline, report: report)
             } else {
                 // What came while away arrives with the first answers: a few
                 // seconds once running, not the whole time iOS allows.
-                let settled = min(deadline, ContinuousClock.now + .seconds(5))
+                let settled = ContinuousClock.now + .seconds(5)
+                guard settled <= deadline else { return }
                 while !Task.isCancelled, ContinuousClock.now < settled { try? await Task.sleep(for: .seconds(1)) }
             }
+            guard !Task.isCancelled, syncState == .running else { return }
+            backgroundFetchGeneration &+= 1
         }
     }
     #endif
@@ -431,10 +443,10 @@ public final class MatrixService: MatrixServiceProtocol {
             // Tokens refused later may be tried from the Keychain again; the
             // same ones never, as they are no longer different.
             triedKeychainTokens = false
-            await restoredClient.loadProfile()
             guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
             client = restoredClient
             authState = .loggedIn(userId: userId)
+            loadProfile(of: restoredClient)
             _activityLog.log(
                 category: .auth, severity: .info, source: "MatrixService",
                 summary: "Session restored",
@@ -494,9 +506,9 @@ public final class MatrixService: MatrixServiceProtocol {
         switch restored {
         case .restored(let restoredClient, let userId):
             client = restoredClient
-            await restoredClient.loadProfile()
             guard !Task.isCancelled, client === restoredClient, authState == .loggedIn(userId: account) else { return }
             authState = .loggedIn(userId: userId)
+            loadProfile(of: restoredClient)
             await performSync(generation: syncGeneration)
 
         case .offlineWithSavedSession:
@@ -538,9 +550,8 @@ public final class MatrixService: MatrixServiceProtocol {
             // A new session: the warning about the old one no longer holds,
             // and would keep its sync from starting.
             errorReporter.resetSessionWarning()
-            await newClient.loadProfile()
-            guard isCurrentSession(client: newClient, generation: generation) else { return }
             authState = .loggedIn(userId: userId)
+            loadProfile(of: newClient)
         } catch is KeychainUnavailableError {
             guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
             authState = .keychainUnavailable
@@ -597,9 +608,8 @@ public final class MatrixService: MatrixServiceProtocol {
             // A new session: the warning about the old one no longer holds,
             // and would keep its sync from starting.
             errorReporter.resetSessionWarning()
-            await newClient.loadProfile()
-            guard isCurrentSession(client: newClient, generation: generation) else { return }
             authState = .loggedIn(userId: userId)
+            loadProfile(of: newClient)
         } catch is KeychainUnavailableError {
             guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
             authState = .keychainUnavailable
@@ -1069,7 +1079,7 @@ public final class MatrixService: MatrixServiceProtocol {
                 // reconnect hold stale references and never receive new
                 // events.
                 var activeRoomIds: [String] = []
-                for (roomId, vm) in self.timelineViewModels where vm.shouldBeLive {
+                for (roomId, vm) in self.timelineViewModels where vm.shouldBeLive && vm.timelineFocus == .live {
                     // Dropped from the cache during an earlier resume: left alone.
                     guard self.timelineViewModels[roomId] === vm else { continue }
                     vm.suspend()
@@ -1430,8 +1440,17 @@ public final class MatrixService: MatrixServiceProtocol {
         client?.userID
     }
 
+    @ObservationIgnored private var profileTask: Task<Void, Never>?
+
+    /// Not waited for when signing in: a slow server would hold up showing
+    /// the conversations already on this device.
+    private func loadProfile(of client: ClientProxy) {
+        profileTask = Task { await client.loadProfile() }
+    }
+
     public func userDisplayName() async -> String? {
         guard let client = currentClient else { return nil }
+        await profileTask?.value
         return client.displayName
     }
 
@@ -1442,6 +1461,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func userAvatarURL() async -> String? {
         guard let client = currentClient else { return nil }
+        await profileTask?.value
         return client.avatarURL?.absoluteString
     }
 

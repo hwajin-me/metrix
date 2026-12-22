@@ -400,7 +400,7 @@ struct MetrixMacApp: App {
         )
         content.title = banner.title
         content.body = banner.body
-        content.sound = .default
+        content.sound = event.playsSound ? .default : nil
         if event.isMention,
            UserDefaults(suiteName: AppGroup.identifier)?.bool(forKey: MentionNotificationPolicy.focusKey) == true {
             content.interruptionLevel = .timeSensitive
@@ -420,7 +420,7 @@ struct MetrixMacApp: App {
         }
 
         // With the picture the user chose; the plain banner when it has none.
-        let identifier = "room-\(event.roomId)-\(Date.now.timeIntervalSince1970)"
+        let identifier = event.replacementID ?? "room-\(event.roomId)-\(Date.now.timeIntervalSince1970)"
         MacNotificationBanner.post(content, identifier: identifier, for: event, preview: preview, service: matrixService)
     }
 

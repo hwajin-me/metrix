@@ -11,6 +11,7 @@ public struct AnnouncedMessages: Sendable {
 
     nonisolated public mutating func admitSynced(eventID: String) -> Bool {
         undecrypted = undecrypted.mapValues { $0.filter { $0 != eventID } }.filter { !$0.value.isEmpty }
+        undecryptedOrder.removeAll { undecrypted[$0] == nil }
         guard eventIDs.insert(eventID).inserted else { return false }
         arrivalOrder.append(eventID)
         if arrivalOrder.count > 2_000 {
@@ -19,8 +20,9 @@ public struct AnnouncedMessages: Sendable {
         return true
     }
 
-    nonisolated public mutating func noteUndecrypted(eventID: String, timestamp: UInt64, sender: String) {
-        guard !eventIDs.contains(eventID) else { return }
+    @discardableResult
+    nonisolated public mutating func noteUndecrypted(eventID: String, timestamp: UInt64, sender: String) -> Bool {
+        guard !eventIDs.contains(eventID), !undecrypted.values.contains(where: { $0.contains(eventID) }) else { return false }
         let key = "\(timestamp)|\(sender)"
         if undecrypted[key] == nil {
             undecryptedOrder.append(key)
@@ -30,6 +32,7 @@ public struct AnnouncedMessages: Sendable {
             undecrypted[key, default: []].append(eventID)
             if undecrypted[key, default: []].count > 16 { undecrypted[key]?.removeFirst() }
         }
+        return true
     }
 
     nonisolated public mutating func admitDecrypted(timestamp: UInt64, sender: String) -> Bool {

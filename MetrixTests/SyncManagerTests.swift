@@ -154,7 +154,7 @@ extension SyncManagerTests {
         for status in [408, 429, 500, 502, 503, 504] {
             #expect(!SyncManager.acceptsResponse(status))
         }
-        for status in [200, 401, 403, 404] {
+        for status in [401, 403, 404] {
             #expect(SyncManager.acceptsResponse(status))
         }
         #expect(await !SyncManager.responds(at: "invalid server"))
@@ -214,5 +214,34 @@ struct RoomRefreshGateTests {
         }
         #expect(order == ["u1", "u2", "u3", "n1", "u4", "n2"])
         for task in tasks { await task.value }
+    }
+}
+
+extension SyncManagerTests {
+    @Test func flapDetectionAndStableRecovery() {
+        var health = SyncHealth()
+        let start = Date(timeIntervalSince1970: 0)
+        for second in [0, 4] {
+            let seen1 = health.observe(running: false, offline: true, now: start.addingTimeInterval(Double(second)))
+            #expect(!seen1)
+            let seen2 = health.observe(running: true, offline: false, now: start.addingTimeInterval(Double(second + 1)))
+            #expect(!seen2)
+        }
+        let seen3 = health.observe(running: false, offline: true, now: start.addingTimeInterval(8))
+        #expect(seen3)
+        _ = health.observe(running: true, offline: false, now: start.addingTimeInterval(9))
+        #expect(!health.isStable(at: start.addingTimeInterval(38)))
+        #expect(health.isStable(at: start.addingTimeInterval(39)))
+        let seen4 = health.observe(running: false, offline: true, now: start.addingTimeInterval(40))
+        #expect(!seen4)
+    }
+
+    @Test func versionsRequireBoundedJSON() {
+        #expect(!SyncManager.acceptsResponse(200))
+        #expect(!SyncManager.acceptsResponse(200, body: Data("<html>Maintenance</html>".utf8)))
+        #expect(!SyncManager.acceptsResponse(200, body: Data(#"{"versions":[]}"#.utf8)))
+        #expect(SyncManager.acceptsResponse(200, body: Data(#"{"versions":["v1.12"]}"#.utf8)))
+        #expect(!SyncManager.acceptsResponse(200, body: Data(repeating: 32, count: 65_536)))
+        #expect(SyncManager.retrySlots(attempt: 1000, pending: false) == 32...64)
     }
 }

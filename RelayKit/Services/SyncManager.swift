@@ -212,7 +212,6 @@ final class SyncManager {
             return _syncState
         }
         set {
-            if newValue == .running { lastSyncedAt = .now }
             guard newValue != _syncState else { return }
             withMutation(keyPath: \.syncState) {
                 _syncState = newValue
@@ -306,11 +305,16 @@ final class SyncManager {
     @ObservationIgnored private var observerGeneration: UInt = 0
     @ObservationIgnored private var firstState: SyncServiceState?
     @ObservationIgnored private var retryGeneration: UInt = 0
-    @ObservationIgnored private var suspended = false
+    private(set) var suspended = false
+    private(set) var completedRebuildGeneration = 0
+    private var health = SyncHealth()
+    private var healthTask: Task<Void, Never>?
     @ObservationIgnored private var requiresSignIn = false
 
     private func invalidateObserver() {
         observerGeneration &+= 1
+        healthTask?.cancel()
+        health = SyncHealth()
         syncStateHandle = nil
         firstState = nil
     }
@@ -791,6 +795,7 @@ final class SyncManager {
 
     /// Stops the sync service, for an app started in the background.
     var isSleeping: Bool { phase == .sleeping }
+    var isRebuilding: Bool { phase == .rebuilding }
 
     func sleep() {
         inputContinuation?.yield(.systemWillSleep)
@@ -938,10 +943,6 @@ final class SyncManager {
                 guard session == stops else { return }
                 if networkMonitor.isConnected { consecutiveRebuildFailures += 1 }
                 else { consecutiveRebuildFailures = 0 }
-                guard consecutiveRebuildFailures < 8 else {
-                    syncState = .error("Could not restore sync after repeated attempts. Try reconnecting.")
-                    return
-                }
                 scheduleReconnect()
                 return
             }
@@ -964,8 +965,6 @@ final class SyncManager {
             }
             transitionPhase(to: .active)
             syncState = .running
-            consecutiveRebuildFailures = 0
-            reconnectAttempt = 0
         } catch is CancellationError {
             // Shutdown in progress — don't overwrite state
         } catch {
@@ -996,10 +995,6 @@ final class SyncManager {
                 guard session == stops else { return }
                 if networkMonitor.isConnected { consecutiveRebuildFailures += 1 }
                 else { consecutiveRebuildFailures = 0 }
-                guard consecutiveRebuildFailures < 8 else {
-                    syncState = .error("Could not restore sync after repeated attempts. Try reconnecting.")
-                    return
-                }
                 scheduleReconnect()
 
             }
@@ -1064,6 +1059,31 @@ final class SyncManager {
             Task { @MainActor [weak self] in
                 guard let self, generation == self.observerGeneration else { return }
                 self.firstState = state
+                let now = Date.now
+                // The first start counts at once; one after a drop has to last.
+                if state == .running, !self.health.hasDropped { self.lastSyncedAt = now }
+                let flapping = self.health.observe(running: state == .running, offline: state == .offline, now: now)
+                if state != .running {
+                    self.healthTask?.cancel()
+                    self.healthTask = nil
+                }
+                if state == .running, self.healthTask == nil {
+                    self.healthTask = Task { [weak self] in
+                        while true {
+                            do { try await Task.sleep(for: .seconds(31), tolerance: .seconds(5)) } catch { return }
+                            guard let self, generation == self.observerGeneration,
+                                  self.firstState == .running, self.health.isStable(at: .now) else { return }
+                            self.lastSyncedAt = .now
+                            self.reconnectAttempt = 0
+                            self.consecutiveRebuildFailures = 0
+                        }
+                    }
+                }
+                if flapping, self.phase == .active {
+                    self.offlineGraceTask?.cancel()
+                    self.inputContinuation?.yield(.observedSDK(generation, .offline))
+                    return
+                }
                 self.offlineGraceTask?.cancel()
                 // Offline mode retries inside the SDK. Give it a grace period
                 // before replacing its service; never block the event consumer.
@@ -1120,6 +1140,7 @@ final class SyncManager {
     private func transitionPhase(to newPhase: LifecyclePhase) {
         let oldPhase = phase
         phase = newPhase
+        if newPhase == .active { completedRebuildGeneration &+= 1 }
         refreshReconnecting()
         if oldPhase != newPhase {
             activityLog.log(
@@ -1151,14 +1172,19 @@ final class SyncManager {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return false }
             }
             do {
-                let (data, response) = try await session.data(from: url.appending(path: "_matrix/client/versions"))
+                let (bytes, response) = try await session.bytes(from: url.appending(path: "_matrix/client/versions"))
+                var data = Data()
+                for try await byte in bytes {
+                    guard data.count < 65_536 else { break }
+                    data.append(byte)
+                }
                 if let http = response as? HTTPURLResponse, http.statusCode == 429 {
                     if let delay = retryAfter(header: http.value(forHTTPHeaderField: "Retry-After"), body: data) {
                         await rateLimited?(delay)
                     }
                     return false
                 }
-                if let http = response as? HTTPURLResponse, acceptsResponse(http.statusCode) { return true }
+                if let http = response as? HTTPURLResponse, acceptsResponse(http.statusCode, body: data) { return true }
             } catch is CancellationError {
                 return false
             } catch {}
@@ -1166,8 +1192,14 @@ final class SyncManager {
         return false
     }
 
-    nonisolated static func acceptsResponse(_ status: Int) -> Bool {
-        (200..<500).contains(status) && status != 408 && status != 429
+    nonisolated static func acceptsResponse(_ status: Int, body: Data = Data()) -> Bool {
+        if (200..<300).contains(status) {
+            guard body.count < 65_536,
+                  let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let versions = object["versions"] as? [String] else { return false }
+            return !versions.isEmpty && versions.allSatisfy { !$0.isEmpty }
+        }
+        return (300..<500).contains(status) && status != 408 && status != 429
     }
 
     nonisolated static func retrySlots(attempt: Int, pending: Bool) -> ClosedRange<Int> {
@@ -1186,5 +1218,27 @@ final class SyncManager {
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return false }
         }
         return firstState == .running
+    }
+}
+
+/// SDK running is provisional until it survives the flap window.
+nonisolated struct SyncHealth {
+    nonisolated init() {}
+    private var offlineDates: [Date] = []
+    private var runningSince: Date?
+    private var wasOffline = false
+    nonisolated mutating func observe(running: Bool, offline: Bool, now: Date) -> Bool {
+        if isStable(at: now) { offlineDates.removeAll() }
+        if running {
+            if runningSince == nil { runningSince = now }
+        } else { runningSince = nil }
+        offlineDates.removeAll { now.timeIntervalSince($0) > 60 }
+        if offline && !wasOffline { offlineDates.append(now) }
+        wasOffline = offline
+        return offlineDates.count >= 3
+    }
+    nonisolated var hasDropped: Bool { !offlineDates.isEmpty }
+    nonisolated func isStable(at now: Date) -> Bool {
+        runningSince.map { now.timeIntervalSince($0) >= 30 } ?? false
     }
 }

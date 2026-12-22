@@ -10,6 +10,13 @@ struct BridgeDeliveryStatusTests {
         #expect(BridgeDeliveryStatus.boundedTimestamp(Int64.max, now: 100) == 100)
     }
 
+    @Test func deliveredWinsATie() {
+        var reducer = BridgeDeliveryStatus()
+        reducer.ingest(.init(id: "$1", target: "$m", timestamp: 5, status: .failedPermanent("x"), network: nil))
+        reducer.ingest(.init(id: "$2", target: "$m", timestamp: 5, status: .delivered, network: nil))
+        #expect(reducer.latest["$m"]?.status == .delivered)
+    }
+
     @Test func noticesOfTheMautrixBridges() {
         let certain = "\u{26A0}\u{FE0F} Your message was not bridged: not logged in"
         #expect(BridgeDeliveryStatus.isFailureNotice(certain))

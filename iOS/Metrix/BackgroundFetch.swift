@@ -141,6 +141,7 @@ final class BackgroundFetch {
         guard isOn, let service else { return task.setTaskCompleted(success: false) }
         let id = UUID()
         let deadline = ContinuousClock.now + duration
+        let fetchGeneration = service.backgroundFetchGeneration
         let work = Task { @MainActor in
             await service.withStores {
                 // Restore and settle the room list before looking up delivery targets.
@@ -159,8 +160,9 @@ final class BackgroundFetch {
         Task { @MainActor in
             await work.value
             self.backgroundWork[id] = nil
-            self.noteRun()
-            done.finish(success: !work.isCancelled)
+            let succeeded = !work.isCancelled && service.backgroundFetchGeneration != fetchGeneration
+            if succeeded { self.noteRun() }
+            done.finish(success: succeeded)
         }
     }
 
