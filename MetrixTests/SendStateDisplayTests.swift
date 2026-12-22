@@ -33,7 +33,7 @@ struct SendStateDisplayTests {
                 let display = SendStateDisplay.failure(kind: kind, recoverable: recoverable)
                 #expect(display.label == "Not sent")
                 #expect(display.retryTitle == "Try Again")
-                #expect(!display.canCopy)
+                #expect(display.canCopy == (recoverable == false))
             }
         }
     }

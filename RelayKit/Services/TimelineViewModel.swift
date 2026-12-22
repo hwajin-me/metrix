@@ -584,7 +584,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// rather not wait for the queue to notice.
     func retrySend(messageId: String) async {
         if let message = messages.first(where: { $0.id == messageId || $0.eventID == messageId }),
-           case .failedRetriable = message.bridgeStatus, message.kind == .text {
+           case .failedRetriable(let reason) = message.bridgeStatus, message.kind == .text {
             // Suppress repeated taps before yielding to the send queue. The SDK
             // propagates thread context from the replied-to event.
             bridgeDelivery.ingest(.init(id: UUID().uuidString, target: message.eventID,
@@ -595,7 +595,15 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             }
             let sent = await send(text: message.body, inReplyTo: message.replyDetail?.eventID
                 ?? (message.threadRootEventID == nil ? nil : message.eventID))
-            if !sent {
+            if sent {
+                let status = BridgeStatus.failedResent(reason)
+                bridgeDelivery.ingest(.init(id: UUID().uuidString, target: message.eventID,
+                    timestamp: (bridgeDelivery.latest[message.eventID]?.timestamp ?? 0) + 1,
+                    status: status, network: message.bridgeNetwork))
+                if let index = messages.firstIndex(where: { $0.id == message.id }) {
+                    messages[index].bridgeStatus = status
+                }
+            } else {
                 bridgeDelivery.ingest(.init(id: UUID().uuidString, target: message.eventID,
                     timestamp: (bridgeDelivery.latest[message.eventID]?.timestamp ?? 0) + 1,
                     status: message.bridgeStatus ?? .pending, network: message.bridgeNetwork))

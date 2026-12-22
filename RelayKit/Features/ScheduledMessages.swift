@@ -67,7 +67,7 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         set { UserDefaults.standard.set(Array(newValue), forKey: "ScheduledMessages.blocked." + url.path) }
     }
     public var nextDue: Date? {
-        items.filter { !blockedAccounts.contains($0.accountUserId) && $0.nonRetryable != true && ($0.queuedAt != nil || ($0.deliveryUncertain != true && ($0.attempts ?? 0) < 5)) }
+        items.filter { !blockedAccounts.contains($0.accountUserId) && $0.nonRetryable != true && ($0.queuedAt == nil && $0.deliveryUncertain != true && ($0.attempts ?? 0) < 5) }
             .map { max($0.sendAt, $0.retryAt ?? .distantPast) }.min()
     }
     public init(url: URL? = nil) {
@@ -184,7 +184,7 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         catch { quarantined = false; problem = error.localizedDescription }
     }
     public func due(account: String, now: Date = .now) -> [ScheduledMessage] {
-        items.filter { $0.accountUserId == account && !blockedAccounts.contains(account) && $0.nonRetryable != true && ($0.queuedAt != nil || ($0.deliveryUncertain != true && ($0.attempts ?? 0) < 5)) && $0.sendAt <= now && ($0.retryAt ?? .distantPast) <= now }.sorted { $0.sendAt < $1.sendAt }
+        items.filter { $0.accountUserId == account && !blockedAccounts.contains(account) && $0.nonRetryable != true && ($0.queuedAt == nil && $0.deliveryUncertain != true && ($0.attempts ?? 0) < 5) && $0.sendAt <= now && ($0.retryAt ?? .distantPast) <= now }.sorted { $0.sendAt < $1.sendAt }
     }
     private func fail(_ id: UUID, reason: String, permanent: Bool = false) throws {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
@@ -209,6 +209,16 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         try save(next)
     }
 
+    public func prepareSendAgain(_ id: UUID) throws {
+        guard let index = items.firstIndex(where: { $0.id == id }), items[index].nonRetryable != true else { return }
+        var next = items
+        next[index].queuedAt = nil
+        next[index].deliveryUncertain = false
+        next[index].attempts = 0
+        next[index].retryAt = nil
+        try save(next)
+    }
+
     public func sendDue(service: MatrixService, now: Date = .now, only id: UUID? = nil) async {
         reloadIfNeeded()
         guard service.hasLoadedRooms else { return }
@@ -219,6 +229,7 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
             guard !blockedAccounts.contains(account), !inFlight.contains(item.id),
                   items.contains(where: { $0.id == item.id }), item.nonRetryable != true,
                   item.queuedAt != nil || item.deliveryUncertain != true else { continue }
+            guard !PendingRoomLeaves.shared.hiddenRooms(account: account).contains(item.roomId) else { continue }
             inFlight.insert(item.id)
             defer { inFlight.remove(item.id) }
             do {

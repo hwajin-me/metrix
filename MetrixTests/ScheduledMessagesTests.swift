@@ -7,6 +7,19 @@ import RelayInterface
     private func item(account: String = "@a:example.org", text: String = "hello", date: Date = .distantPast) -> ScheduledMessage {
         ScheduledMessage(accountUserId: account, roomId: "!room:example.org", text: text, inReplyTo: "$reply", sendAt: date)
     }
+    @Test func queuedItemsDoNotScheduleBackgroundWork() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ScheduledMessages(url: directory.appending(path: "items.json"))
+        var queued = item()
+        queued.queuedAt = .now
+        try store.add(queued)
+        #expect(store.nextDue == nil)
+        #expect(store.due(account: queued.accountUserId).isEmpty)
+        try store.prepareSendAgain(queued.id)
+        #expect(store.items.first?.queuedAt == nil)
+        #expect(store.nextDue != nil)
+    }
     @Test func persistenceAndIsolation() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -127,8 +140,9 @@ import RelayInterface
         let restored = ScheduledMessages(url: url)
         #expect(restored.items == [message])
         #expect(!restored.items[0].canRetry)
-        // Due means reconcile only for queued items, never submit again.
-        #expect(restored.due(account: message.accountUserId) == [message])
+        // It may have been sent: only the user can have it sent again.
+        #expect(restored.due(account: message.accountUserId).isEmpty)
+        #expect(restored.nextDue == nil)
     }
 
     @Test func accountIsUnblockedBeforeQueueNotification() throws {

@@ -420,6 +420,9 @@ struct MetrixMacApp: App {
         }
 
         // With the picture the user chose; the plain banner when it has none.
+        if let placeholder = event.removesID {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [placeholder])
+        }
         let identifier = event.replacementID ?? "room-\(event.roomId)-\(Date.now.timeIntervalSince1970)"
         MacNotificationBanner.post(content, identifier: identifier, for: event, preview: preview, service: matrixService)
     }

@@ -68,15 +68,20 @@ struct TimelineBottomBar: View {
                     ForEach(items) { item in
                         Menu {
                             Text(String(item.text.prefix(60)))
-                            if item.queuedAt != nil { Text("Handed to send queue. Waiting for delivery confirmation.") }
-                            else if item.deliveryUncertain == true { Text("Delivery uncertain. Check the room before scheduling again.") }
+                            if item.queuedAt != nil || item.deliveryUncertain == true { Text("It may have been sent. Check the conversation.") }
+                            else if let reason = item.failureReason { Text(reason) }
                             else if (item.attempts ?? 0) >= 5 { Text(item.failureReason ?? "Delivery failed") }
-                            Button((item.attempts ?? 0) >= 5 ? "Retry" : "Send Now") {
+                            Button(item.queuedAt != nil || item.deliveryUncertain == true ? "Send Again" : (item.attempts ?? 0) >= 5 ? "Retry" : "Send Now") {
                                 guard let service = matrixService as? MatrixService else { return }
-                                Task { await ScheduledMessages.shared.sendDue(service: service, only: item.id) }
+                                Task {
+                                    do {
+                                        try ScheduledMessages.shared.prepareSendAgain(item.id)
+                                        await ScheduledMessages.shared.sendDue(service: service, only: item.id)
+                                    } catch { scheduleError = error.localizedDescription }
+                                }
                             }
-                            .disabled(!item.canRetry)
-                            Button("Cancel", role: .destructive) {
+                            .disabled(item.nonRetryable == true)
+                            Button("Delete", role: .destructive) {
                                 do { try ScheduledMessages.shared.cancel(item.id) } catch { scheduleError = error.localizedDescription }
                             }
                         } label: { Text(item.sendAt.formatted(date: .abbreviated, time: .shortened)) }

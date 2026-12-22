@@ -9,6 +9,9 @@ public struct AnnouncedMessages: Sendable {
 
     nonisolated public init() {}
 
+    /// A message is still waiting for its keys.
+    nonisolated public var hasUndecrypted: Bool { !undecrypted.isEmpty }
+
     nonisolated public mutating func admitSynced(eventID: String) -> Bool {
         undecrypted = undecrypted.mapValues { $0.filter { $0 != eventID } }.filter { !$0.value.isEmpty }
         undecryptedOrder.removeAll { undecrypted[$0] == nil }

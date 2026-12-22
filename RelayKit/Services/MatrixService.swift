@@ -45,6 +45,7 @@ public final class MatrixService: MatrixServiceProtocol {
     public var hasLoadedRooms: Bool { roomListManager.hasLoadedRooms }
     public var isNetworkConnected: Bool { networkMonitor.isConnected }
     public var isReconnecting: Bool { syncManager.isReconnecting }
+    public var isSyncFailing: Bool { syncManager.isSyncFailing }
 
     public private(set) var isSessionVerified: Bool = false
     public private(set) var hasCheckedVerificationState: Bool = false
@@ -166,6 +167,9 @@ public final class MatrixService: MatrixServiceProtocol {
                 switch update {
                 case .newLocalEvent(let id), .replacedLocalEvent(let id):
                     self.pendingQueueItems.insert(roomId + "/" + id)
+                    // A new message does not wait out the pause of older ones.
+                    self.queueRecoveryTasks[roomId]?.cancel()
+                    self.queueRecoveryTasks[roomId] = nil
                     self.recoverQueue(roomId: roomId, owner: owner)
                 case .sentEvent(let id, _), .cancelledLocalEvent(let id):
                     self.pendingQueueItems.remove(roomId + "/" + id)
@@ -934,6 +938,7 @@ public final class MatrixService: MatrixServiceProtocol {
             category: .auth, severity: .error, source: "MatrixService",
             summary: "Session invalidated — sign-in required"
         )
+        syncManager.signInRequired()
         errorReporter.report(.sessionExpired)
     }
 
@@ -958,6 +963,8 @@ public final class MatrixService: MatrixServiceProtocol {
     /// Cancels all background tasks, stops sync, and resets all in-memory state.
     private func teardown() async {
         sessionGeneration = UUID()
+        profileTask?.cancel()
+        profileTask = nil
         cancelTokenCheck()
         triedKeychainTokens = false
         tearDowns += 1
@@ -1072,7 +1079,9 @@ public final class MatrixService: MatrixServiceProtocol {
             // preserving existing room state and receiving incremental diffs.
             syncManager.onSyncServiceRestarted = { [weak self] syncService in
                 guard let self else { return }
-                try await self.roomListManager.restart(syncService: syncService)
+                // Away for long, a call found running is not a new one.
+                let away = self.syncManager.lastSyncedAt.map { Date.now.timeIntervalSince($0) > 180 } ?? true
+                try await self.roomListManager.restart(syncService: syncService, callsAreNews: !away)
 
                 // Cycle active timelines through suspend/resume so they
                 // rebuild their SDK Timeline objects under the new sync
@@ -1080,11 +1089,15 @@ public final class MatrixService: MatrixServiceProtocol {
                 // reconnect hold stale references and never receive new
                 // events.
                 var activeRoomIds: [String] = []
-                for (roomId, vm) in self.timelineViewModels where vm.shouldBeLive && vm.timelineFocus == .live {
+                for (roomId, vm) in self.timelineViewModels where vm.shouldBeLive {
                     // Dropped from the cache during an earlier resume: left alone.
                     guard self.timelineViewModels[roomId] === vm else { continue }
-                    vm.suspend()
-                    await vm.resume()
+                    // One opened at an older message stays there: resuming
+                    // would take the reader to the end.
+                    if vm.timelineFocus == .live {
+                        vm.suspend()
+                        await vm.resume()
+                    }
                     guard self.timelineViewModels[roomId] === vm else { continue }
                     activeRoomIds.append(roomId)
                 }
@@ -1980,8 +1993,9 @@ public final class MatrixService: MatrixServiceProtocol {
         receiptEvents = receiptEvents.filter { pendingReadReceipts[$0.key] != nil }
         receiptAttempts = receiptAttempts.filter { pendingReadReceipts[$0.key] != nil }
         if pendingReadReceipts.count >= 256, pendingReadReceipts[roomId] == nil { return }
-        guard let eventID = timelineViewModels[roomId]?.messages.last(where: { $0.eventID.hasPrefix("$") })?.eventID else { return }
-        receiptEvents[roomId] = eventID
+        // Unknown for a room marked as read from the list, never opened: that
+        // was asked for whatever is in it.
+        receiptEvents[roomId] = timelineViewModels[roomId]?.messages.last(where: { $0.eventID.hasPrefix("$") })?.eventID
         pendingReadReceipts[roomId] = publicReceipt
         guard receiptRetryTask == nil, let owner = client else { return }
         let generation = UUID()
@@ -2000,8 +2014,9 @@ public final class MatrixService: MatrixServiceProtocol {
                 self.receiptCursor = keys.isEmpty ? 0 : (self.receiptCursor + batch.count) % keys.count
                 for roomId in batch {
                     guard self.pendingReadReceipts[roomId] != nil else { continue }
+                    // Marking it unread drops the receipt itself, so a mark still
+                    // there is one that this is to clear.
                     guard self.room(id: roomId) != nil,
-                          self.rooms.first(where: { $0.id == roomId })?.isMarkedUnread != true,
                           (self.receiptAttempts[roomId] ?? 0) < 5 else {
                         self.clearReadReceipt(roomId: roomId)
                         continue
@@ -2009,7 +2024,7 @@ public final class MatrixService: MatrixServiceProtocol {
                     self.receiptAttempts[roomId, default: 0] += 1
                     guard !Task.isCancelled, self.client === owner else { return }
                     guard let room = self.room(id: roomId), let eventID = self.receiptEvents[roomId] else {
-                        self.clearReadReceipt(roomId: roomId)
+                        _ = await self.markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: self.pendingReadReceipts[roomId] ?? true)
                         continue
                     }
                     do {
@@ -2018,12 +2033,12 @@ public final class MatrixService: MatrixServiceProtocol {
                               // A newer one has taken its place: that is sent next time.
                               self.receiptEvents[roomId] == eventID,
                               self.pendingReadReceipts[roomId] != nil else { continue }
-                        guard self.rooms.first(where: { $0.id == roomId })?.isMarkedUnread != true else {
-                            self.clearReadReceipt(roomId: roomId)
-                            continue
-                        }
                         let isPublic = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
                         try await timeline.sendReadReceipt(receiptType: isPublic ? .read : .readPrivate, eventId: eventID)
+                        if self.pendingReadReceipts[roomId] != nil, self.receiptEvents[roomId] == eventID,
+                           self.rooms.first(where: { $0.id == roomId })?.isMarkedUnread == true {
+                            try await room.setUnreadFlag(newValue: false)
+                        }
                         if self.receiptEvents[roomId] == eventID { self.clearReadReceipt(roomId: roomId) }
                     } catch {
                         if Self.permanentReceiptFailure(String(describing: error)) { self.clearReadReceipt(roomId: roomId) }

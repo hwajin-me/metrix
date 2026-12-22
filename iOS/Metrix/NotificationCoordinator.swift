@@ -174,6 +174,9 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             return
         }
 
+        if let placeholder = event.removesID {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [placeholder])
+        }
         UNUserNotificationCenter.current().add(UNNotificationRequest(
             identifier: event.replacementID ?? "room-\(event.roomId)-\(Date.now.timeIntervalSince1970)",
             content: content, trigger: nil
@@ -368,21 +371,26 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         }
         guard let owner = matrixService.userId(), owner == expectedOwner, !owner.isEmpty else { return }
         var queued = false
+        var reason: String?
         do {
             // From a banner that was there before the lock was turned on.
             guard !UserDefaults.standard.bool(forKey: AppLock.key) else { throw RelayError.notLoggedIn }
             guard case .loggedIn = matrixService.authState else { throw RelayError.notLoggedIn }
+            // Started for this alone, nothing else would turn a queue that an
+            // earlier failure stopped on again.
+            matrixService.startSyncIfNeeded()
             switch await matrixService.sendTextNow(roomId: roomId, text: text, expectedOwner: expectedOwner) {
             case .sent: return
             case .queued: queued = true
-            case .failed(let reason): throw RelayError.messageSendFailed(reason)
+            case .failed(let why): reason = why; throw RelayError.messageSendFailed(why)
             }
             throw RelayError.messageSendFailed("Queued")
         } catch {
             let content = UNMutableNotificationContent()
             guard matrixService.userId() == owner, !Task.isCancelled else { return }
             content.title = queued ? "Reply will send when online" : "Reply Not Sent"
-            content.body = queued ? "Your reply is in the send queue." : "Open the conversation to send it again."
+            content.body = queued ? "Your reply is in the send queue."
+                : [reason.map { String($0.prefix(120)) }, "Open the conversation to send it again."].compactMap(\.self).joined(separator: "\n")
             content.sound = .default
             content.threadIdentifier = roomId
             content.userInfo = ["roomId": roomId, "userId": owner]

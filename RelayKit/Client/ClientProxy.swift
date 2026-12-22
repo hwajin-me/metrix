@@ -119,6 +119,7 @@ public final class ClientProxy: ClientProxyProtocol, @unchecked Sendable {
     /// access it. Safe to call multiple times; each call refreshes the values.
     public func loadProfile() async {
         do { self.avatarURL = try await client.avatarUrl()?.matrixURL } catch {}
+        guard !Task.isCancelled else { return }
         do { self.displayName = try await client.displayName() } catch {}
     }
 

@@ -180,10 +180,13 @@ struct MessageBubbleContent: View {
     /// Queue failure copy avoids promising recovery that may be suspended.
     private var sendFailedLabel: some View {
         let display = SendStateDisplay.failure(
-            kind: message.sendFailureKind, recoverable: message.isSendFailureRecoverable
+            kind: message.sendFailureKind, recoverable: message.isSendFailureRecoverable, reason: {
+                if case .sendingFailed(let reason) = message.sendState { return reason }; return nil
+            }(), isText: message.kind == .text
         )
         return VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
             Label(display.label, systemImage: "exclamationmark.circle")
+                .lineLimit(3)
                 .foregroundStyle(.red)
             HStack(spacing: 8) {
                 if let retry = display.retryTitle {
@@ -533,7 +536,7 @@ struct SendStateDisplay: Equatable {
     let retryTitle: String?
     let canCopy: Bool
 
-    static func failure(kind: TimelineMessage.SendFailureKind?, recoverable: Bool?) -> Self {
+    static func failure(kind: TimelineMessage.SendFailureKind?, recoverable: Bool?, reason: String? = nil, isText: Bool = true) -> Self {
         switch kind {
         case .transient where recoverable == true:
             Self(label: "Not sent — try again", retryTitle: "Try Again Now", canCopy: false)
@@ -544,7 +547,10 @@ struct SendStateDisplay: Equatable {
         case .auth:
             Self(label: "Checking sign-in…", retryTitle: nil, canCopy: false)
         default:
-            Self(label: "Not sent", retryTitle: "Try Again", canCopy: false)
+            // Can still be tried again: the cause may be gone, as after
+            // verifying someone's device.
+            Self(label: recoverable == false ? reason.map { "Not sent. " + $0 } ?? "Not sent" : "Not sent",
+                 retryTitle: "Try Again", canCopy: recoverable == false && isText)
         }
     }
 }

@@ -81,8 +81,8 @@ struct MessageView: View {
     private var bridgeHasActions: Bool {
         guard message.kind != .redacted else { return false }
         switch message.bridgeStatus {
-        case .failedRetriable: return message.kind == .text
-        case .failedPermanent: return true
+        case .failedRetriable: return true
+        case .failedPermanent, .failedResent: return true
         default: return false
         }
     }
@@ -105,7 +105,7 @@ struct MessageView: View {
         default: parts.append(message.body)
         }
         if case .notSentYet = message.sendState { parts.append("Sending") }
-        if case .sendingFailed = message.sendState { parts.append("Not sent") }
+        if case .sendingFailed(let reason) = message.sendState { parts.append("Not sent. " + reason) }
         if message.kind != .redacted {
             switch message.bridgeStatus {
             case .delivered: parts.append("Delivered to \(message.bridgeNetwork ?? "bridge")")
@@ -225,10 +225,18 @@ struct MessageView: View {
                         .accessibilityLabel("Delivered to \(network)")
                 case .failedRetriable(let reason):
                     Text("Not delivered to \(network): \(reason)").lineLimit(3)
-                    if message.kind == .text {
-                        Button("Try Again") { actions.retrySend(message.id) }
-                            .accessibilityLabel("Try sending this text again to \(network)")
+                    HStack {
+                        if message.kind == .text {
+                            Button("Try Again") { actions.retrySend(message.id) }
+                                .accessibilityLabel("Try sending this text again to \(network)")
+                            Button("Copy") { actions.contextAction(.copy(message.body)) }
+                        }
+                        Button("Delete") { actions.contextAction(.delete(message)) }
+                            .accessibilityLabel("Delete undelivered message")
                     }
+                case .failedResent(let reason):
+                    Text("Not delivered to \(network): \(reason). Sent again").lineLimit(3)
+                    Button("Delete") { actions.contextAction(.delete(message)) }
                 case .failedPermanent(let reason):
                     Text("Not delivered to \(network): \(reason)").lineLimit(3)
                     HStack {

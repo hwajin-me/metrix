@@ -227,7 +227,8 @@ extension SyncManagerTests {
         }
         health.serviceReplaced()
         let atStart = health.observe(running: true, offline: false, now: start.addingTimeInterval(10))
-        #expect(!atStart && health.hasDropped)
+        #expect(!atStart && health.hasDropped(at: start.addingTimeInterval(10)))
+        #expect(!health.hasDropped(at: start.addingTimeInterval(90)))
         #expect(!health.isStable(at: start.addingTimeInterval(39)))
         #expect(health.isStable(at: start.addingTimeInterval(41)))
         let next = health.observe(running: false, offline: true, now: start.addingTimeInterval(11))

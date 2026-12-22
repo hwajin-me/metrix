@@ -323,6 +323,15 @@ final class SyncManager {
         firstState = nil
     }
 
+    /// The server ended the session: nothing here can bring sync back.
+    func signInRequired() {
+        requiresSignIn = true
+        cancelRetry()
+    }
+
+    /// The server answers, but the sync could not be started several times.
+    var isSyncFailing: Bool { consecutiveRebuildFailures >= 2 }
+
     private func cancelRetry() {
         retryGeneration &+= 1
         reconnectTask?.cancel()
@@ -468,6 +477,7 @@ final class SyncManager {
         inputContinuation = nil
         cancelRetry()
         invalidateObserver()
+        health = SyncHealth()
         suspended = false
         requiresSignIn = false
 
@@ -1065,7 +1075,7 @@ final class SyncManager {
                 self.firstState = state
                 let now = Date.now
                 // The first start counts at once; one after a drop has to last.
-                if state == .running, !self.health.hasDropped { self.lastSyncedAt = now }
+                if state == .running, !self.health.hasDropped(at: now) { self.lastSyncedAt = now }
                 let flapping = self.health.observe(running: state == .running, offline: state == .offline, now: now)
                 if state != .running {
                     self.healthTask?.cancel()
@@ -1078,6 +1088,7 @@ final class SyncManager {
                             guard let self, generation == self.observerGeneration,
                                   self.firstState == .running, self.health.isStable(at: .now) else { return }
                             self.lastSyncedAt = .now
+                            self.health.settle()
                             self.reconnectAttempt = 0
                             self.consecutiveRebuildFailures = 0
                         }
@@ -1245,7 +1256,10 @@ nonisolated struct SyncHealth {
         runningSince = nil
         wasOffline = false
     }
-    nonisolated var hasDropped: Bool { !offlineDates.isEmpty }
+    nonisolated func hasDropped(at now: Date) -> Bool {
+        offlineDates.contains { now.timeIntervalSince($0) <= 60 }
+    }
+    nonisolated mutating func settle() { offlineDates.removeAll() }
     nonisolated func isStable(at now: Date) -> Bool {
         runningSince.map { now.timeIntervalSince($0) >= 30 } ?? false
     }

@@ -24,6 +24,7 @@ public enum BridgeStatus: Sendable, Equatable {
     case delivered
     case failedRetriable(String)
     case failedPermanent(String)
+    case failedResent(String)
 }
 
 public struct TimelineMessage: Identifiable, Sendable, Equatable {

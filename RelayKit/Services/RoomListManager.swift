@@ -40,6 +40,8 @@ public struct RoomNotificationEvent: Sendable {
     /// The photo a message carries, for a banner that shows it.
     public var photo: NotificationPhoto?
     public var replacementID: String? = nil
+    /// A placeholder that this message takes the place of.
+    public var removesID: String? = nil
     public var playsSound: Bool = true
 }
 
@@ -97,6 +99,9 @@ final class RoomListManager {
     @ObservationIgnored private var restartTarget = 0
     /// The new service has begun its list; until then the old one stands.
     @ObservationIgnored private var restartFilling = false
+    /// Most rooms seen in the new list so far.
+    @ObservationIgnored private var restartPeak = 0
+    @ObservationIgnored private var callsAreNews = false
     @ObservationIgnored private var restartLimit = ContinuousClock.now
     @ObservationIgnored private var restartDeadlineTask: Task<Void, Never>?
 
@@ -216,7 +221,11 @@ final class RoomListManager {
     /// the room list state without requiring a full replacement.
     ///
     /// - Parameter syncService: The newly rebuilt SDK sync service.
-    func restart(syncService: SyncService) async throws {
+    func restart(syncService: SyncService, callsAreNews: Bool = false) async throws {
+        // The old list stands until the new one has filled.
+        publicationTask?.cancel()
+        publicationTask = nil
+        self.callsAreNews = callsAreNews
         restartDeadlineTask?.cancel()
         restartDeadlineTask = nil
         for entry in roomEntries { restartEntries[entry.id] = entry }
@@ -479,8 +488,9 @@ final class RoomListManager {
             if !restartFilling, updates.contains(where: { if case .reset = $0 { true } else if case .clear = $0 { true } else { false } }) {
                 restartFilling = true
                 restartLimit = .now + .seconds(20)
+                restartPeak = 0
+                awaitMoreRooms()
             }
-            if restartFilling { awaitMoreRooms() }
         }
         var removed: [String: RoomEntry] = [:]
         func remember(_ old: RoomEntry) {
@@ -492,7 +502,7 @@ final class RoomListManager {
                 return makeEntry(room: room)
             }
             restartEntries.removeValue(forKey: room.id())
-            existing.updateRoom(room)
+            existing.updateRoom(room, afterRestart: restartFilling, callsAreNews: !restartFilling || callsAreNews)
             return existing
         }
 
@@ -589,7 +599,15 @@ final class RoomListManager {
             entriesHandle.controller().addOnePage()
         }
 
-        if restartFilling, roomEntries.count >= restartTarget { finishRestart() }
+        if restartFilling {
+            if roomEntries.count >= restartTarget {
+                finishRestart()
+            } else if roomEntries.count > restartPeak {
+                // Only growth is waited for: other news may never pause.
+                restartPeak = roomEntries.count
+                awaitMoreRooms()
+            }
+        }
         let entryCountAfter = roomEntries.count
         PerformanceSignposts.roomList.endInterval(
             PerformanceSignposts.RoomListName.applyEntryUpdates,
@@ -646,7 +664,9 @@ final class RoomListManager {
         restartDeadlineTask?.cancel()
         restartDeadlineTask = Task { [weak self] in
             repeat {
-                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                guard let limit = self?.restartLimit else { return }
+                let pause = max(.milliseconds(100), min(.seconds(4), limit - .now))
+                do { try await Task.sleep(for: pause) } catch { return }
             } while self.map { $0.roomEntries.isEmpty && .now < $0.restartLimit } ?? false
             guard let self else { return }
             self.finishRestart()
@@ -666,7 +686,7 @@ final class RoomListManager {
     }
 
     private func rebuildRoomSummaries() {
-        if restartFilling {
+        if restartFilling || (restartTarget > 0 && roomEntries.count < restartTarget) {
             // The new list is still filling: the old one stays, less what
             // was left meanwhile.
             rooms.removeAll { hasDeparted($0.id) }
@@ -809,8 +829,15 @@ private final class RoomEntry: Identifiable {
     @ObservationIgnored private var hasReceivedLiveInfo = false
     /// Counts the room references this entry has had.
     @ObservationIgnored private var roomGeneration = 0
+    static func shortAddress(_ userId: String) -> String {
+        guard userId.hasPrefix("@"), let end = userId.firstIndex(of: ":") else { return userId }
+        return String(userId[userId.index(after: userId.startIndex)..<end])
+    }
+
     @ObservationIgnored private var lastPlaceholderSound: Date?
     @ObservationIgnored private var nameTask: Task<Void, Never>?
+    @ObservationIgnored private var callsAreNews = false
+    @ObservationIgnored private var isRestartRefresh = false
 
     /// One sound a minute for a placeholder and the text that replaces it.
     private func takesPlaceholderSound() -> Bool {
@@ -896,7 +923,11 @@ private final class RoomEntry: Identifiable {
     }
 
     /// Updates the underlying room reference in-place without replacing this entry.
-    func updateRoom(_ newRoom: Room) {
+    ///
+    /// After a reconnect every room comes at once: none is ahead of others.
+    func updateRoom(_ newRoom: Room, afterRestart: Bool = false, callsAreNews: Bool = true) {
+        self.callsAreNews = callsAreNews
+        isRestartRefresh = afterRestart
         assert(id == newRoom.id())
         latestEventGeneration &+= 1
         room = newRoom
@@ -917,7 +948,7 @@ private final class RoomEntry: Identifiable {
         // so ahead of rooms still loading.
         refreshTask = Task { [weak self] in
             guard let self else { return }
-            await RoomRefreshGate.shared.acquire(urgent: hasBaseline)
+            await RoomRefreshGate.shared.acquire(urgent: hasBaseline && !afterRestart)
             defer { RoomRefreshGate.shared.release() }
             guard !Task.isCancelled else { return }
             await self.fetchAndApplyRoomInfo(checkNotification: hasBaseline, generation: generation)
@@ -1030,7 +1061,7 @@ private final class RoomEntry: Identifiable {
         if summary.successorRoomId != info.successorRoom?.roomId { summary.successorRoomId = info.successorRoom?.roomId }
         // A call that was not there a moment ago is one to announce; one
         // found already running at launch is not.
-        if Self.shouldAnnounceCall(hasCall: info.hasRoomCall, hadCall: summary.hasRoomCall, hasReceivedLiveInfo: hasReceivedLiveInfo, isInitialFetch: isInitialFetch && roomGeneration == 0, sessionAge: Date.now.timeIntervalSince(sessionStarted)) {
+        if Self.shouldAnnounceCall(hasCall: info.hasRoomCall, hadCall: summary.hasRoomCall, hasReceivedLiveInfo: hasReceivedLiveInfo, isInitialFetch: isInitialFetch && !(roomGeneration > 0 && callsAreNews), sessionAge: Date.now.timeIntervalSince(sessionStarted)) {
             onCallStarted?(id)
         }
         if summary.hasRoomCall != info.hasRoomCall { summary.hasRoomCall = info.hasRoomCall }
@@ -1172,7 +1203,9 @@ private final class RoomEntry: Identifiable {
         // Retry if the event looks stale (same timestamp as what we
         // already processed).  Two short retries cover the common
         // case where the event cache lags by a few milliseconds.
-        if checkNotification,
+        // Not after a reconnect: most rooms have nothing new, and each would
+        // hold its place in the queue for nothing.
+        if checkNotification, !isRestartRefresh,
            let ts = eventInfo?.timestamp,
            ts <= lastNotifiedEventTimestamp {
             for _ in 0 ..< 2 {
@@ -1282,7 +1315,9 @@ private final class RoomEntry: Identifiable {
         onNotificationEvent?(RoomNotificationEvent(
             roomId: roomId,
             roomName: roomName,
-            messageAuthor: author,
+            // The name may still be on its way: better the short form of the
+            // address than all of it.
+            messageAuthor: author == eventInfo.senderId ? author.map(Self.shortAddress) : author,
             messageBody: eventInfo.body,
             isMention: isMention,
             isDirect: isDirect,
@@ -1292,7 +1327,7 @@ private final class RoomEntry: Identifiable {
             senderAvatarURL: eventInfo.avatarURL,
             roomAvatarURL: summary.avatarURL,
             photo: eventInfo.photo,
-            replacementID: decrypted ? "utd-\(id)" : nil, playsSound: !decrypted || takesPlaceholderSound()
+            removesID: decrypted && !announced.hasUndecrypted ? "utd-\(id)" : nil, playsSound: !decrypted || takesPlaceholderSound()
         ))
     }
 
@@ -1415,7 +1450,7 @@ private final class RoomEntry: Identifiable {
             let sound = takesPlaceholderSound()
             onNotificationEvent?(RoomNotificationEvent(
                 roomId: id, roomName: summary.name,
-                messageAuthor: item.senderInfo.displayName ?? sender,
+                messageAuthor: item.senderInfo.displayName ?? Self.shortAddress(sender),
                 messageBody: "New encrypted message", isMention: item.hasMention == true,
                 isDirect: summary.isDirect, notificationMode: summary.notificationMode,
                 isCatchUp: isCatchUp, senderId: sender,
@@ -1454,7 +1489,7 @@ private final class RoomEntry: Identifiable {
         onNotificationEvent?(RoomNotificationEvent(
             roomId: id,
             roomName: summary.name,
-            messageAuthor: item.senderInfo.displayName ?? sender,
+            messageAuthor: item.senderInfo.displayName ?? Self.shortAddress(sender),
             messageBody: body,
             isMention: isMention,
             isDirect: summary.isDirect,
@@ -1464,7 +1499,7 @@ private final class RoomEntry: Identifiable {
             senderAvatarURL: item.senderInfo.avatarUrl,
             roomAvatarURL: item.roomInfo.avatarUrl ?? summary.avatarURL,
             photo: photo,
-            replacementID: decrypted ? "utd-\(id)" : nil, playsSound: !decrypted || takesPlaceholderSound()
+            removesID: decrypted && !announced.hasUndecrypted ? "utd-\(id)" : nil, playsSound: !decrypted || takesPlaceholderSound()
         ))
     }
 

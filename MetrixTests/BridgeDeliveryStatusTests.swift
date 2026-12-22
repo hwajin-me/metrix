@@ -4,6 +4,15 @@ import Testing
 @testable import RelayKit
 
 struct BridgeDeliveryStatusTests {
+    @Test func resentFailureRemainsAFailure() {
+        var reducer = BridgeDeliveryStatus()
+        reducer.ingest(.init(id: "$failure", target: "$original", timestamp: 1,
+                             status: .failedRetriable("Offline"), network: nil))
+        reducer.ingest(.init(id: "$resent", target: "$original", timestamp: 2,
+                             status: .failedResent("Offline"), network: nil))
+        #expect(reducer.latest["$original"]?.status == .failedResent("Offline"))
+    }
+
     @Test func untrustedLabelsAndFutureTime() {
         #expect(BridgeDeliveryStatus.safeLabel("ok\n\u{202E}text\u{0000}") == "oktext")
         #expect(BridgeDeliveryStatus.safeLabel(String(repeating: "x", count: 200)).count == 160)

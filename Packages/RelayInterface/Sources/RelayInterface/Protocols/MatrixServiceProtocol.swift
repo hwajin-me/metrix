@@ -187,6 +187,9 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// rather than "unreachable".
     var isReconnecting: Bool { get }
 
+    /// The homeserver answers, but sync has failed several times in a row.
+    var isSyncFailing: Bool { get }
+
     /// Attempts to restore a previously saved session from the keychain.
     func restoreSession() async
 
@@ -957,6 +960,8 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
 }
 
 public extension MatrixServiceProtocol {
+    var isSyncFailing: Bool { false }
+
     var roomsWithFailedSends: Set<String> { [] }
 
     /// Services that cannot tell whether a receipt arrived count it as sent.

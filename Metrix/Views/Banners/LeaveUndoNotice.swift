@@ -58,6 +58,8 @@ struct LeaveUndoNotice: View {
     private func detail(_ item: PendingRoomLeave, now: Date) -> String {
         let left = Int(item.leaveAt.timeIntervalSince(now).rounded(.up))
         if item.attempts == 0, left > 0 { return String(localized: "In \(left) s") }
-        return String(localized: "Waiting for the server")
+        return matrixService.syncState == .running
+            ? String(localized: "Waiting for the server")
+            : String(localized: "Waiting for a connection")
     }
 }

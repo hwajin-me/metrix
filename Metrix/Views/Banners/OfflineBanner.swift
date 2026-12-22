@@ -55,7 +55,8 @@ struct OfflineBanner: View {
 
     private var titleText: String {
         if isNetworkOffline { return "Network Offline" }
-        return isReconnecting ? "Reconnecting\u{2026}" : "Server Unreachable"
+        if isReconnecting { return "Reconnecting\u{2026}" }
+        return matrixService.isSyncFailing ? "Messages Not Updating" : "Server Unreachable"
     }
 
     /// Status icon. For "Network Offline" we use the standard
