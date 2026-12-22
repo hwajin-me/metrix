@@ -99,6 +99,31 @@ struct PendingRoomLeavesTests {
         #expect(failed == ["!a"] && leaves.items.isEmpty && service.left.isEmpty)
     }
 
+    @Test func aRoomNotKnownYetIsNotTakenForLeft() async throws {
+        let service = Service(); service.errors = [RelayError.roomNotFound("!a")]
+        let leaves = attached(service)
+        try leaves.leave(roomId: "!a", name: "A", account: account)
+        await leaves.leaveDue(now: later)
+        #expect(leaves.hiddenRooms(account: account) == ["!a"])
+        await leaves.leaveDue(now: later)
+        #expect(service.left == ["!a"])
+    }
+
+    @Test func nothingIsSentBeforeTheRoomsAreLoaded() async throws {
+        let service = Service(); service.hasLoadedRooms = false
+        let leaves = attached(service)
+        try leaves.leave(roomId: "!a", name: "A", account: account)
+        await leaves.leaveDue(now: later)
+        #expect(service.left.isEmpty && leaves.items.count == 1)
+    }
+
+    @Test func anotherAccountsChoiceIsLeftAlone() async throws {
+        let service = Service(); let leaves = attached(service)
+        try leaves.leave(roomId: "!a", name: "A", account: "@other:x")
+        await leaves.leaveDue(now: later)
+        #expect(service.left.isEmpty && leaves.items.count == 1)
+    }
+
     @Test func tooLateToUndoOnceSentAndSentOnlyOnce() async throws {
         let service = Service(); let leaves = attached(service)
         try leaves.leave(roomId: "!a", name: "A", account: account)

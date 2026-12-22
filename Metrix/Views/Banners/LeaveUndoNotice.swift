@@ -20,8 +20,9 @@ struct LeaveUndoNotice: View {
             }
         }
         .animation(.smooth(duration: 0.25), value: items.map(\.id))
-        .onChange(of: items.first?.id) { _, newest in
-            guard newest != nil, let item = items.first, item.attempts == 0 else { return }
+        .onChange(of: items.map(\.id)) { old, new in
+            // Only one just added, not the next in line after an Undo.
+            guard let item = items.first, !old.contains(item.id), new.contains(item.id), item.attempts == 0 else { return }
             AccessibilityNotification.Announcement(
                 String(localized: "Leaving \(item.roomName). Undo is available for 10 seconds.")
             ).post()
@@ -41,8 +42,8 @@ struct LeaveUndoNotice: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
-                // Read once in the announcement, not every second.
-                .accessibilityHidden(true)
+                // The seconds are said once, in the announcement.
+                .accessibilityHidden(item.attempts == 0 && item.leaveAt > .now)
             }
             Spacer(minLength: 2)
             Button("Undo") { onUndo(item.roomId) }

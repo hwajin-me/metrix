@@ -562,7 +562,8 @@ extension RoomListView {
     private func undoLeave(_ roomId: String) {
         guard PendingRoomLeaves.shared.undo(roomId: roomId) else { return }
         // Back to the conversation, unless another was opened.
-        if selectionBeforeLeaving == roomId, selectedRoomId == nil { selectedRoomId = roomId }
+        guard selectionBeforeLeaving == roomId else { return }
+        if selectedRoomId == nil { selectedRoomId = roomId }
         selectionBeforeLeaving = nil
     }
 

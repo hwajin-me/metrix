@@ -97,7 +97,9 @@ public nonisolated struct PendingRoomLeave: Codable, Identifiable, Equatable, Se
     /// Leaves the conversations whose time is over. Without a connection they
     /// stay hidden, and can still be undone, until there is one.
     public func leaveDue(now: Date = .now) async {
-        guard let service, service.syncState == .running, let account = service.userId() else { return }
+        load()
+        guard let service, service.syncState == .running, service.hasLoadedRooms,
+              let account = service.userId() else { return }
         for item in items where item.accountUserId == account && item.leaveAt <= now && !leaving.contains(item.roomId) {
             // An earlier one took its time, and this one may have been undone meanwhile.
             guard items.contains(item) else { continue }
@@ -109,9 +111,16 @@ public nonisolated struct PendingRoomLeave: Codable, Identifiable, Equatable, Se
     /// as nothing on this device can do so later. Waits a few seconds at most.
     public func finish(limit: Duration = .seconds(5)) async {
         timer?.cancel()
-        let waiting = items.filter { !leaving.contains($0.roomId) }
-        if let service, !waiting.isEmpty {
-            let work = Task { for item in waiting where !Task.isCancelled { try? await service.leaveRoom(id: item.roomId) } }
+        // The account is already signed out for the rest of the app, so it is
+        // asked of the service, whose client is still there.
+        let account = service?.userId()
+        let waiting = items.filter { !leaving.contains($0.roomId) && (account == nil || $0.accountUserId == account) }
+        if let service, !waiting.isEmpty || !leaving.isEmpty {
+            let work = Task {
+                for item in waiting where !Task.isCancelled { try? await service.leaveRoom(id: item.roomId) }
+                // One already on its way needs the client as well.
+                while !self.leaving.isEmpty, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+            }
             let (done, end) = AsyncStream<Void>.makeStream()
             Task { await work.value; end.finish() }
             let timeout = Task { try? await Task.sleep(for: limit); end.finish() }
@@ -130,7 +139,10 @@ public nonisolated struct PendingRoomLeave: Codable, Identifiable, Equatable, Se
             remove(item.roomId)
         } catch {
             guard let index = items.firstIndex(where: { $0.roomId == item.roomId }) else { return }
-            if Self.mayRetry(error), item.attempts + 1 < Self.maxAttempts {
+            if Self.isUnknownRoom(error), item.attempts + 1 >= Self.maxAttempts {
+                // Not among the account's rooms after all this time: left elsewhere.
+                remove(item.roomId)
+            } else if Self.mayRetry(error) || Self.isUnknownRoom(error), item.attempts + 1 < Self.maxAttempts {
                 var next = items
                 next[index].attempts += 1
                 next[index].leaveAt = .now.addingTimeInterval(Self.retryDelay(attempts: next[index].attempts))
@@ -148,13 +160,24 @@ public nonisolated struct PendingRoomLeave: Codable, Identifiable, Equatable, Se
         NetworkErrorClassifier.isOfflineShaped(error) || String(describing: error).contains("M_LIMIT_EXCEEDED")
     }
 
+    private static func isUnknownRoom(_ error: any Error) -> Bool {
+        if case RelayError.roomNotFound = error { return true }
+        return false
+    }
+
     nonisolated static func retryDelay(attempts: Int) -> TimeInterval {
         min(300, 5 * pow(2, Double(max(attempts, 1) - 1)))
     }
 
     private func schedule() {
         timer?.cancel()
-        guard service != nil, let next = items.filter({ !leaving.contains($0.roomId) }).map(\.leaveAt).min() else { return }
+        guard let service else { return }
+        let account = service.userId()
+        // Unread as yet, the file is looked at again once the device is unlocked.
+        let next = loaded
+            ? items.filter { !leaving.contains($0.roomId) && $0.accountUserId == account }.map(\.leaveAt).min()
+            : Date.now.addingTimeInterval(5)
+        guard let next else { return }
         // Overdue and not sent means no connection: looked at again shortly.
         let delay = max(next.timeIntervalSinceNow, 0)
         timer = Task { [weak self] in
@@ -172,9 +195,12 @@ public nonisolated struct PendingRoomLeave: Codable, Identifiable, Equatable, Se
 
     private func remove(_ roomId: String) {
         let next = items.filter { $0.roomId != roomId }
-        // Unsaved, it would at worst be left again after a relaunch; the
-        // user's latest choice still counts for now.
-        do { try update(next) } catch { apply(next) }
+        do { try update(next) } catch {
+            // Left in the file it would be left after a relaunch, though the
+            // user kept it. Better to forget them all: those come back.
+            try? FileManager.default.removeItem(at: url)
+            apply(next)
+        }
     }
 
     private func update(_ next: [PendingRoomLeave]) throws {

@@ -1804,7 +1804,8 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     public func leaveRoom(id: String) async throws {
-        guard let client, let room = room(id: id) else { return }
+        // Not a success: the caller would take the room for left.
+        guard let client, let room = room(id: id) else { throw RelayError.roomNotFound(id) }
         let generation = sessionGeneration
         try await room.leave()
         guard isCurrentSession(client: client, generation: generation) else { return }
