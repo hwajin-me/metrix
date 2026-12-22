@@ -209,6 +209,7 @@ struct MetrixMacApp: App {
                 .task {
                     matrixService.willSignOut = { [callManager] in
                         await callManager.endCall()
+                        await PendingRoomLeaves.shared.finish()
                     }
                 }
                 .onChange(of: matrixService.authState) { old, state in
@@ -709,11 +710,12 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
 
     /// Sends a reply typed into a banner. One that cannot go out says so, and
     /// becomes the conversation's draft unless something else is written there.
-    private func sendReply(_ text: String, to roomId: String) async {
-        guard let matrixService, let owner = matrixService.userId(),
+    private func sendReply(_ text: String, to roomId: String, expectedOwner: String) async {
+        guard let matrixService, let owner = matrixService.userId(), owner == expectedOwner,
               case .loggedIn = matrixService.authState else { return }
         do {
-            try await matrixService.sendText(roomId: roomId, text: text)
+            let result = await matrixService.sendTextNow(roomId: roomId, text: text, expectedOwner: expectedOwner)
+            if case .failed(let reason) = result { throw RelayError.messageSendFailed(reason) }
         } catch {
             guard matrixService.userId() == owner,
                   case .loggedIn = matrixService.authState else { return }
@@ -773,7 +775,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
                response.actionIdentifier == Self.replyActionIdentifier {
                 let text = reply.userText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let roomId, !text.isEmpty else { return }
-                await sendReply(text, to: roomId)
+                await sendReply(text, to: roomId, expectedOwner: owner)
                 return
             }
             if response.actionIdentifier == Self.markReadActionIdentifier {

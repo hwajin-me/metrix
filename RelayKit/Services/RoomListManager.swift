@@ -96,6 +96,7 @@ final class RoomListManager {
     @ObservationIgnored private var publicationTask: Task<Void, Never>?
     /// Rooms just left, and until when each is kept out of the list.
     @ObservationIgnored private var departedRooms: [String: Date] = [:]
+    @ObservationIgnored private var observesLeaves = false
     /// Rooms in which the user's own membership is still to be looked up.
     @ObservationIgnored private var roomsToPrepare: [Room] = []
     /// Where the next room to prepare is in ``roomsToPrepare``, and which
@@ -144,6 +145,10 @@ final class RoomListManager {
     ///
     /// - Parameter syncService: The active SDK sync service.
     func start(syncService: SyncService) async throws {
+        if !observesLeaves {
+            observesLeaves = true
+            PendingRoomLeaves.shared.observe(self) { [weak self] in self?.rebuildRoomSummaries() }
+        }
         sessionStarted = .now
         let rls = syncService.roomListService()
         roomListService = rls
@@ -361,6 +366,7 @@ final class RoomListManager {
 
     private func hasDeparted(_ roomId: String) -> Bool {
         departedRooms[roomId].map { $0 > .now } ?? false
+            || PendingRoomLeaves.shared.hiddenRooms(account: currentUserId).contains(roomId)
     }
 
     /// Makes sure the SDK knows the user's own membership of a room, without
@@ -631,10 +637,13 @@ final class RoomListManager {
             departedRooms = departedRooms.filter { $0.value > now && present.contains($0.key) }
         }
         scheduleExpiry()
-        if departedRooms.isEmpty {
+        let leaving = PendingRoomLeaves.shared.hiddenRooms(account: currentUserId)
+        if departedRooms.isEmpty, leaving.isEmpty {
             rooms = roomEntries.map(\.summary)
         } else {
-            rooms = roomEntries.compactMap { departedRooms[$0.id] == nil ? $0.summary : nil }
+            rooms = roomEntries.compactMap {
+                departedRooms[$0.id] == nil && !leaving.contains($0.id) ? $0.summary : nil
+            }
         }
         let roomCount = rooms.count
         PerformanceSignposts.roomList.endInterval(
@@ -671,6 +680,8 @@ final class RoomListManager {
 
     /// Shows a room again that was left moments ago and is joined anew.
     func roomJoined(id: String) {
+        // Joining it is a newer choice than leaving it.
+        PendingRoomLeaves.shared.undo(roomId: id)
         guard departedRooms.removeValue(forKey: id) != nil else { return }
         rebuildRoomSummaries()
     }

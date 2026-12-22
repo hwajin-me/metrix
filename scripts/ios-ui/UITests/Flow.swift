@@ -435,6 +435,35 @@ extension Flow {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)).tap()
     }
 
+    /// Leaving hides the conversation at once; Undo brings it back, and
+    /// without it the conversation is gone after the wait.
+    func testLeaveAndUndo() {
+        fixture()
+        let name = "서울 디자인 회의"
+        func leave() {
+            let room = element(name)
+            XCTAssertTrue(room.waitForExistence(timeout: 10))
+            room.press(forDuration: 1.0)
+            hit(app.buttons["Leave"].firstMatch, "leaveAction")
+            hit(app.alerts.buttons["Leave"].firstMatch, "leaveConfirm")
+        }
+        let undo = app.buttons["undo-leave"].firstMatch
+        let row = app.cells.containing(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        leave()
+        XCTAssertTrue(undo.waitForExistence(timeout: 4))
+        capture("leaveUndoNotice")
+        XCTAssertFalse(row.exists, "still listed while leaving")
+        undo.tap()
+        XCTAssertTrue(element(name).waitForExistence(timeout: 5))
+        XCTAssertTrue(undo.waitForNonExistence(timeout: 3))
+        capture("leaveUndone")
+        leave()
+        XCTAssertTrue(undo.waitForExistence(timeout: 4))
+        XCTAssertTrue(undo.waitForNonExistence(timeout: 16))
+        XCTAssertFalse(element(name).exists)
+        capture("left")
+    }
+
     func testAppIconAndNotificationSettings() {
         fixture()
         hit(element("Account and Spaces"), "account")

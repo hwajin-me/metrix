@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import RelayInterface
+import RelayKit
 import SwiftUI
 
 /// What the Mac's inspector column holds, as the info page of a conversation
@@ -90,7 +91,7 @@ struct RoomInfoSheet: View {
             Button("Cancel", role: .cancel) {}
             Button("Leave", role: .destructive, action: leave)
         } message: {
-            Text("You\u{2019}ll need to be invited again, or join again yourself.")
+            Text("You can undo this for 10 seconds. After that you\u{2019}ll need to be invited again, or join again yourself.")
         }
     }
 
@@ -217,15 +218,17 @@ struct RoomInfoSheet: View {
         .tint(.primary)
     }
 
+    /// Hidden now, left once the time to undo is over: the list says so.
     private func leave() {
-        Task {
-            do {
-                try await matrixService.leaveRoom(id: selection.roomId)
-                dismiss()
-                onLeave()
-            } catch {
-                errorReporter.report(.roomLeaveFailed(error.readableDescription))
-            }
+        guard let account = matrixService.userId() else { return }
+        do {
+            try PendingRoomLeaves.shared.leave(
+                roomId: selection.roomId, name: room?.name ?? selection.roomId, account: account
+            )
+            dismiss()
+            onLeave()
+        } catch {
+            errorReporter.report(.roomLeaveFailed(error.localizedDescription))
         }
     }
 }

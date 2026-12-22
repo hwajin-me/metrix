@@ -18,6 +18,7 @@ import AppKit
 import UIKit
 #endif
 import RelayInterface
+import RelayKit
 
 /// A mock implementation of ``MatrixServiceProtocol`` for use in SwiftUI previews.
 ///
@@ -42,6 +43,7 @@ class PreviewMatrixService: MatrixServiceProtocol {
     var pendingDeepLink: MatrixURI?
 
     init() {
+        PendingRoomLeaves.shared.observe(self) { [weak self] in self?.hideLeavingRooms() }
         #if DEBUG
         // Lets a test start on the welcome page without a keychain or server.
         let environment = ProcessInfo.processInfo.environment
@@ -145,7 +147,18 @@ class PreviewMatrixService: MatrixServiceProtocol {
         }
         return PreviewSpaceHierarchyViewModel()
     }
+    @ObservationIgnored private var leavingRooms: [RoomSummary] = []
+
+    /// Keeps conversations out of the list while leaving them can be undone.
+    private func hideLeavingRooms() {
+        let hidden = PendingRoomLeaves.shared.hiddenRooms(account: userId())
+        rooms += leavingRooms.filter { !hidden.contains($0.id) }
+        leavingRooms = (leavingRooms + rooms).filter { hidden.contains($0.id) }
+        rooms.removeAll { hidden.contains($0.id) }
+    }
+
     func leaveRoom(id: String) async throws {
+        leavingRooms.removeAll { $0.id == id }
         rooms.removeAll { $0.id == id }
     }
     func leaveSpace(spaceId: String) async throws -> [LeaveSpaceChild] {
@@ -261,8 +274,8 @@ class PreviewMatrixService: MatrixServiceProtocol {
     func getNotificationKeywords() async throws -> [String] { ["matrix", "relay"] }
     func addNotificationKeyword(_ keyword: String) async throws {}
     func removeNotificationKeyword(_ keyword: String) async throws {}
-    func getRoomNotificationMode(roomId: String) async throws -> RoomNotificationMode? { nil }
-    func setRoomNotificationMode(roomId: String, mode: RoomNotificationMode) async throws {}
+    func getRoomNotificationMode(roomId: String) async throws -> RelayInterface.RoomNotificationMode? { nil }
+    func setRoomNotificationMode(roomId: String, mode: RelayInterface.RoomNotificationMode) async throws {}
     func restoreDefaultRoomNotificationMode(roomId: String) async throws {}
     func setMemberPowerLevel(roomId: String, userId: String, powerLevel: Int64) async throws {}
     func updatePowerLevelSettings(roomId: String, settings: RoomPowerLevelSettings) async throws {}

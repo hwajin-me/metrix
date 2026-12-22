@@ -14,6 +14,7 @@
 
 import os
 import RelayInterface
+import RelayKit
 import SwiftUI
 
 /// The sidebar list of joined rooms with unread indicators, search filtering, and swipe-to-leave.
@@ -44,6 +45,8 @@ struct RoomListView: View {
     @State private var pinnedWidth: CGFloat = 0
     @State private var roomToLeave: RoomSummary?
     @State private var showLeaveConfirmation = false
+    /// The open conversation that was left, opened again by Undo.
+    @State private var selectionBeforeLeaving: String?
     @State private var verificationItem: VerificationItem?
     @State private var pace = ReorderPace()
     @State private var ordering = RoomListOrdering.Cache()
@@ -148,6 +151,11 @@ struct RoomListView: View {
         #if os(macOS)
         .safeAreaInset(edge: .bottom, spacing: 0) { statusBanners }
         #endif
+        .task(id: matrixService.userId()) {
+            PendingRoomLeaves.shared.attach(to: matrixService) { [errorReporter] _, error in
+                errorReporter.report(.roomLeaveFailed(error.readableDescription))
+            }
+        }
         .sheet(item: $contactPickerRoom) { room in
             ContactPickerSheet(room: room)
         }
@@ -158,7 +166,7 @@ struct RoomListView: View {
             Button("Cancel", role: .cancel) {}
             Button("Leave", role: .destructive, action: { leaveRoom(room) })
         } message: { room in
-            Text("Are you sure you want to leave \"\(room.name)\"? You'll need to be re-invited or rejoin manually.")
+            Text("Are you sure you want to leave \"\(room.name)\"? You can undo this for 10 seconds. After that you'll need to be re-invited or rejoin manually.")
         }
         .alert(
             "Report Spam and Block",
@@ -313,6 +321,7 @@ struct RoomListView: View {
             OfflineBanner()
             SessionVerificationBanner(verificationItem: $verificationItem)
         }
+        LeaveUndoNotice(onUndo: undoLeave)
     }
 
     // MARK: - Public Rooms Directory
@@ -536,20 +545,25 @@ extension RoomListView {
         showLeaveConfirmation = true
     }
 
+    /// Hidden now, left on the server once the time to undo is over.
     private func leaveRoom(_ room: RoomSummary) {
-        let wasSelected = selectedRoomId == room.id
-        if wasSelected {
-            selectedRoomId = nil
-        }
-        Task {
-            do {
-                try await matrixService.leaveRoom(id: room.id)
-            } catch {
-                errorReporter.report(.roomLeaveFailed(error.readableDescription))
-                // Still a member: back to the conversation, unless another was opened.
-                if wasSelected, selectedRoomId == nil { selectedRoomId = room.id }
+        guard let account = matrixService.userId() else { return }
+        do {
+            try PendingRoomLeaves.shared.leave(roomId: room.id, name: room.name, account: account)
+            if selectedRoomId == room.id {
+                selectionBeforeLeaving = room.id
+                selectedRoomId = nil
             }
+        } catch {
+            errorReporter.report(.roomLeaveFailed(error.localizedDescription))
         }
+    }
+
+    private func undoLeave(_ roomId: String) {
+        guard PendingRoomLeaves.shared.undo(roomId: roomId) else { return }
+        // Back to the conversation, unless another was opened.
+        if selectionBeforeLeaving == roomId, selectedRoomId == nil { selectedRoomId = roomId }
+        selectionBeforeLeaving = nil
     }
 
     /// Async so callers can show progress for the whole operation. The row's

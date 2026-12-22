@@ -150,6 +150,7 @@ struct MetrixApp: App {
                 .task {
                     matrixService.willSignOut = { [callManager] in
                         await callManager.endCall()
+                        await PendingRoomLeaves.shared.finish()
                         await BackgroundFetch.shared.cancelForAccountChange()
                     }
                 }
