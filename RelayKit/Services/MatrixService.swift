@@ -142,6 +142,7 @@ public final class MatrixService: MatrixServiceProtocol {
         sendUpdatesTask?.cancel()
         queueRecoveryTasks.values.forEach { $0.cancel() }
         queueRecoveryTasks.removeAll()
+        slowRecoveries.removeAll()
         pendingQueueItems.removeAll()
         failedQueueItems.removeAll()
         guard let owner = client else { authDelegate = nil; return }
@@ -168,8 +169,12 @@ public final class MatrixService: MatrixServiceProtocol {
                 case .newLocalEvent(let id), .replacedLocalEvent(let id):
                     self.pendingQueueItems.insert(roomId + "/" + id)
                     // A new message does not wait out the pause of older ones.
-                    self.queueRecoveryTasks[roomId]?.cancel()
-                    self.queueRecoveryTasks[roomId] = nil
+                    // Only a long one: many messages in a row would otherwise
+                    // put off the next try each time.
+                    if self.slowRecoveries.remove(roomId) != nil {
+                        self.queueRecoveryTasks[roomId]?.cancel()
+                        self.queueRecoveryTasks[roomId] = nil
+                    }
                     self.recoverQueue(roomId: roomId, owner: owner)
                 case .sentEvent(let id, _), .cancelledLocalEvent(let id):
                     self.pendingQueueItems.remove(roomId + "/" + id)
@@ -203,6 +208,9 @@ public final class MatrixService: MatrixServiceProtocol {
         }
     }
 
+    /// Rooms whose next try is many seconds away.
+    @ObservationIgnored private var slowRecoveries: Set<String> = []
+
     private func recoverQueue(roomId: String, owner: ClientProxy) {
         guard queueRecoveryTasks[roomId] == nil else { return }
         // One retry loop per room. Suspension and connectivity gate every attempt.
@@ -218,8 +226,10 @@ public final class MatrixService: MatrixServiceProtocol {
                     (try? owner.getRoom(roomId: roomId))?.enableSendQueue(enable: true)
                 }
                 delay = min(180, delay * 2)
+                if delay >= 16 { self.slowRecoveries.insert(roomId) }
                 if !self.pendingQueueItems.contains(where: { $0.hasPrefix(roomId + "/") }) {
                     self.queueRecoveryTasks[roomId] = nil
+                    self.slowRecoveries.remove(roomId)
                     return
                 }
             }

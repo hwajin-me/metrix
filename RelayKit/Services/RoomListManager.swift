@@ -485,7 +485,8 @@ final class RoomListManager {
         // do not disappear while the new room reference is being refreshed.
         // Timed from the first answer: a slow server may take long to give it.
         if restartTarget > 0 {
-            if !restartFilling, updates.contains(where: { if case .reset = $0 { true } else if case .clear = $0 { true } else { false } }) {
+            // Whatever comes first is from the new service: its list has begun.
+            if !restartFilling {
                 restartFilling = true
                 restartLimit = .now + .seconds(20)
                 restartPeak = 0
@@ -952,6 +953,7 @@ private final class RoomEntry: Identifiable {
             defer { RoomRefreshGate.shared.release() }
             guard !Task.isCancelled else { return }
             await self.fetchAndApplyRoomInfo(checkNotification: hasBaseline, generation: generation)
+            if generation == self.roomGeneration { self.isRestartRefresh = false }
         }
     }
 

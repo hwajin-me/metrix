@@ -243,6 +243,8 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
                 await timeline.loadTimeline()
                 guard !Task.isCancelled, service.authState == .loggedIn(userId: account),
                       !blockedAccounts.contains(account),
+                      // Asked again: leaving may have been chosen meanwhile.
+                      !PendingRoomLeaves.shared.hiddenRooms(account: account).contains(item.roomId),
                       let index = items.firstIndex(where: { $0.id == item.id }) else { continue }
                 if item.queuedAt == nil {
                     // The fallback cannot disambiguate identical concurrent submissions.
