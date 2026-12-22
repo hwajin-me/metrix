@@ -31,6 +31,20 @@ struct MathTextTests {
         #expect(NSAttributedString(matrixHTML: "<span data-mx-maths=\"x\">tail")?.string.contains("tail") == true)
         #expect(NSAttributedString(matrixHTML: "<details><summary>Title</summary>Body</details>")?.string.contains("Title\nBody") == true)
     }
+    @Test func roundThreeSafety() {
+        for source in ["$HOME/$USER", "$HOME=$PATH", #"$x\$"#, #"\$x\$"#] {
+            #expect(MathText.matches(in: source).isEmpty)
+        }
+        #expect(MathText.matches(in: #"\\$x$"#).count == 1)
+        #expect(MathText.render("👨‍👩‍👧").string == "👨‍👩‍👧")
+        for source in [String(repeating: "α", count: 3000), String(repeating: "👨‍👩‍👧", count: 500)] {
+            let result = MathText.render(source).string
+            #expect(result.hasSuffix("…"))
+            #expect(result.dropLast().utf8.count <= MathText.maximumBytes)
+            #expect(source.hasPrefix(String(result.dropLast())))
+        }
+        #expect(MathText.render("x").attribute(.paragraphStyle, at: 0, effectiveRange: nil) == nil)
+    }
     @Test func currency() {
         #expect(MathText.matches(in: "$5 and $10").isEmpty)
         #expect(MathText.matches(in: "$ x $").isEmpty)

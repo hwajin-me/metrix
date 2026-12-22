@@ -33,7 +33,7 @@ struct ComposeSendOptions: View {
                 menu = true
             })
             .accessibilityElement().accessibilityAddTraits(.isButton)
-            .accessibilityLabel(compose.hasContent ? "Send" : "Nothing to send").accessibilityHint("Touch and hold for more options")
+            .accessibilityLabel("Send").accessibilityHint(compose.hasContent ? "Touch and hold for more options" : "Nothing to send yet. Touch and hold for more options")
             .accessibilityAction { if compose.hasContent { onSend() } }
             .accessibilityActions {
                 Button("Voice Message") { onVoice() }

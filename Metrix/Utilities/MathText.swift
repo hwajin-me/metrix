@@ -21,17 +21,24 @@ enum MathText {
     ]
 
     static func render(_ source: String, display: Bool = false) -> NSAttributedString {
-        let source = String(source.unicodeScalars.filter { ![0x061C, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF].contains($0.value) })
+        let source = String(source.unicodeScalars.filter { ![0x061C, 0x200B, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2060, 0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF].contains($0.value) })
         guard source.utf8.prefix(maximumBytes + 1).count <= maximumBytes else {
-            return NSAttributedString(string: String(source.prefix(maximumBytes)) + "…")
+            var bounded = ""
+            var bytes = 0
+            for character in source {
+                let count = String(character).utf8.count
+                guard bytes + count <= maximumBytes else { break }
+                bounded.append(character); bytes += count
+            }
+            return NSAttributedString(string: bounded + "…")
         }
         var parser = Parser(chars: Array(source))
         let result = parser.parse(depth: 0)
         let range = NSRange(location: 0, length: result.length)
         let paragraph = NSMutableParagraphStyle()
         if display { paragraph.alignment = .center; paragraph.paragraphSpacing = 8 }
-        result.addAttributes([.matrixMathSource: source, .matrixMathAccessibility: "Math: " + source,
-                              .paragraphStyle: paragraph], range: range)
+        result.addAttributes([.matrixMathSource: source, .matrixMathAccessibility: "Math: " + source], range: range)
+        if display { result.addAttribute(.paragraphStyle, value: paragraph, range: range) }
         return result
     }
 
@@ -96,12 +103,21 @@ enum MathText {
         }
     }
 
-    private static let shellVariable = try! NSRegularExpression(pattern: #"^[A-Z_][A-Z0-9_]*(?:\s|[\"\']).*"#)
-    private static let mathRegex = try! NSRegularExpression(pattern: #"(?<![\\$])\$\$([^$]{1,4096})\$\$(?!\d)|(?<![\\$])\$(?![\s\d$])([^$\n]{0,4095}[^\s$])\$(?![\d$])"#)
+    private static let shellVariable = try! NSRegularExpression(pattern: #"^[A-Z_][A-Z0-9_]*(?:\s|[\"\'=/,:;]).*"#)
+    private static let mathRegex = try! NSRegularExpression(pattern: #"(?<![$])\$\$([^$]{1,4096})\$\$(?!\d)|(?<![$])\$(?![\s\d$])([^$\n]{0,4095}[^\s$])\$(?![\d$])"#)
 
     /// Conservative delimiters: reject currency, escaped dollars and multiline inline math.
     static func matches(in text: String) -> [NSTextCheckingResult] {
         mathRegex.matches(in: text, range: NSRange(text.startIndex..., in: text)).filter { match in
+            let input = text as NSString
+            func escaped(_ index: Int) -> Bool {
+                var cursor = index
+                while cursor > 0 && input.character(at: cursor - 1) == 92 { cursor -= 1 }
+                return (index - cursor) % 2 == 1
+            }
+            let display = match.range(at: 1).location != NSNotFound
+            guard !escaped(match.range.location),
+                  !escaped(NSMaxRange(match.range) - (display ? 2 : 1)) else { return false }
             guard match.range(at: 2).location != NSNotFound else { return true }
             let value = (text as NSString).substring(with: match.range(at: 2))
             return shellVariable.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) == nil

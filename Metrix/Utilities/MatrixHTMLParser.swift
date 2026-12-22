@@ -181,48 +181,75 @@ extension NSAttributedString {
     /// for rendering.
     private static func resolveMarkdown(_ raw: String, depth: Int = 0) -> NSAttributedString {
         guard depth < 20 else { return NSAttributedString(string: raw) }
-        // Extract code before scanning math so delimiter splitting cannot lose fence context.
-        if let code = raw.range(of: #"(?ms)^[ \t]*```[^\n]*\n.*?(?:^[ \t]*```[^\n]*$|\z)|(`+)[^`\n]*?\1"#, options: .regularExpression) {
-            let output = NSMutableAttributedString(string: "")
-            output.append(resolveMarkdown(String(raw[..<code.lowerBound]), depth: depth + 1))
-            var literal = String(raw[code])
-            if literal.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                var lines = literal.components(separatedBy: "\n")
-                lines.removeFirst()
-                if lines.last?.trimmingCharacters(in: .whitespaces).hasPrefix("```") == true { lines.removeLast() }
-                literal = lines.joined(separator: "\n")
-            } else {
-                let count = literal.prefix(while: { $0 == "`" }).count
-                literal = String(literal.dropFirst(count).dropLast(count))
-            }
-            output.append(NSAttributedString(string: literal, attributes: [.font: NSFont.monospacedSystemFont(ofSize: MessageTextScale.baseFontSize, weight: .regular)]))
-            output.append(resolveMarkdown(String(raw[code.upperBound...]), depth: depth + 1))
-            return output
+        // Tokenize complete delimiter runs once; siblings never consume nesting depth.
+        let runs = try! NSRegularExpression(pattern: "`+")
+        let input = raw as NSString
+        let delimiters = runs.matches(in: raw, range: NSRange(location: 0, length: input.length))
+        var nextSame = [Int: Int]()
+        var last = [Int: Int]()
+        for i in delimiters.indices.reversed() {
+            let length = delimiters[i].range.length
+            nextSame[i] = last[length]
+            last[length] = i
         }
-        let math = MathText.matches(in: raw)
-        if !math.isEmpty {
+        var pieces: [(NSRange, String)] = []
+        var i = 0
+        while i < delimiters.count {
+            let run = delimiters[i].range
+            let lineStart = input.lineRange(for: NSRange(location: run.location, length: 0)).location
+            let prefix = input.substring(with: NSRange(location: lineStart, length: run.location - lineStart))
+            let openingLineEnd = NSMaxRange(input.lineRange(for: run))
+            let info = input.substring(with: NSRange(location: NSMaxRange(run), length: openingLineEnd - NSMaxRange(run)))
+            let isFence = !info.contains("`") && run.length >= 3 && prefix.count <= 3 && prefix.allSatisfy { $0 == " " }
+            if isFence {
+                let openingLine = input.lineRange(for: run)
+                var j = i + 1
+                var closing: Int?
+                while j < delimiters.count {
+                    let candidate = delimiters[j].range
+                    let line = input.lineRange(for: candidate)
+                    let before = input.substring(with: NSRange(location: line.location, length: candidate.location - line.location))
+                    let after = input.substring(with: NSRange(location: NSMaxRange(candidate), length: NSMaxRange(line) - NSMaxRange(candidate)))
+                    if candidate.length >= run.length && before.count <= 3 && before.allSatisfy({ $0 == " " }) && after.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        closing = j; break
+                    }
+                    j += 1
+                }
+                let end = closing.map { NSMaxRange(delimiters[$0].range) } ?? input.length
+                let contentEnd = closing.map { input.lineRange(for: delimiters[$0].range).location } ?? input.length
+                var literal = input.substring(with: NSRange(location: NSMaxRange(openingLine), length: max(0, contentEnd - NSMaxRange(openingLine))))
+                if literal.hasSuffix("\n") { literal.removeLast() }
+                pieces.append((NSRange(location: lineStart, length: end - lineStart), literal))
+                i = closing.map { $0 + 1 } ?? delimiters.count
+            } else if let closing = nextSame[i] {
+                let end = delimiters[closing].range
+                var literal = input.substring(with: NSRange(location: NSMaxRange(run), length: end.location - NSMaxRange(run))).replacingOccurrences(of: "\n", with: " ")
+                if literal.hasPrefix(" "), literal.hasSuffix(" "), !literal.allSatisfy({ $0 == " " }) {
+                    literal.removeFirst(); literal.removeLast()
+                }
+                pieces.append((NSRange(location: run.location, length: NSMaxRange(end) - run.location), literal))
+                i = closing + 1
+            } else { i += 1 }
+        }
+        if !pieces.isEmpty {
             let output = NSMutableAttributedString(string: "")
-            let input = raw as NSString
             var cursor = 0
-            for match in math {
-                output.append(resolveMarkdown(input.substring(with: NSRange(location: cursor, length: match.range.location - cursor)), depth: depth + 1))
-                let display = match.range(at: 1).location != NSNotFound
-                let sourceRange = match.range(at: display ? 1 : 2)
-                if display { output.append(NSAttributedString(string: "\n")) }
-                output.append(MathText.render(input.substring(with: sourceRange), display: display))
-                if display { output.append(NSAttributedString(string: "\n")) }
-                cursor = NSMaxRange(match.range)
+            for (range, literal) in pieces {
+                output.append(resolveMarkdown(input.substring(with: NSRange(location: cursor, length: range.location - cursor)), depth: depth))
+                output.append(NSAttributedString(string: literal, attributes: [
+                    .font: NSFont.monospacedSystemFont(ofSize: MessageTextScale.baseFontSize, weight: .regular),
+                    .backgroundColor: NSColor.gray.withAlphaComponent(0.12)
+                ]))
+                cursor = NSMaxRange(range)
             }
-            output.append(resolveMarkdown(input.substring(from: cursor), depth: depth + 1))
+            output.append(resolveMarkdown(input.substring(from: cursor), depth: depth))
             return output
         }
         // Preserve line structure while applying block Markdown styles locally.
-        if raw.contains("\n") || raw.hasPrefix("#") || raw.hasPrefix("> ") || raw.hasPrefix("- ") || raw.hasPrefix("* ") || raw.hasPrefix("+ ") || raw.range(of: #"^\d+\. "#, options: .regularExpression) != nil {
+        if !MathText.matches(in: raw).contains(where: { $0.range(at: 1).location != NSNotFound }), raw.contains("\n") || raw.hasPrefix("#") || raw.hasPrefix("> ") || raw.hasPrefix("- ") || raw.hasPrefix("* ") || raw.hasPrefix("+ ") || raw.range(of: #"^[ \t]*(?:[-*+] |\d+\. )"#, options: .regularExpression) != nil {
             let output = NSMutableAttributedString(string: "")
-            var fenced = false
             for (number, line) in raw.components(separatedBy: "\n").enumerated() {
                 if number > 0 { output.append(NSAttributedString(string: "\n")) }
-                if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { fenced.toggle(); continue }
                 let text = NSMutableAttributedString(string: line)
                 let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
                 let indent = line.count - trimmed.count
@@ -244,9 +271,7 @@ extension NSAttributedString {
                     if content.hasPrefix("[ ] ") { prefix = "☐ "; content = String(content.dropFirst(4)) }
                     else if content.hasPrefix("[x] ") || content.hasPrefix("[X] ") { prefix = "☑ "; content = String(content.dropFirst(4)) }
                 }
-                if fenced {
-                    text.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: MessageTextScale.baseFontSize, weight: .regular), .backgroundColor: NSColor.gray.withAlphaComponent(0.12)], range: NSRange(location: 0, length: text.length))
-                } else if heading > 0 || !prefix.isEmpty {
+                if heading > 0 || !prefix.isEmpty {
                     text.setAttributedString(NSAttributedString(string: prefix))
                     text.append(resolveMarkdown(content, depth: depth + 1))
                     let range = NSRange(location: 0, length: text.length)
@@ -264,17 +289,32 @@ extension NSAttributedString {
                     if prefix == "│ " { text.addAttribute(.foregroundColor, value: PlatformColor.label.withAlphaComponent(0.65), range: range) }
                 } else {
                     // Single unmarked lines take the inline parser below.
-                    text.setAttributedString(resolveMarkdownLine(line))
+                    text.setAttributedString(resolveMarkdownLine(line, depth: depth))
                 }
                 output.append(text)
             }
             return output
         }
-        return resolveMarkdownLine(raw)
+        return resolveMarkdownLine(raw, depth: depth)
     }
 
-    private static func resolveMarkdownLine(_ raw: String) -> NSAttributedString {
+    private static func resolveMarkdownLine(_ raw: String, depth: Int = 0) -> NSAttributedString {
         // 1. Parse inline Markdown into an AttributedString.
+        let math = MathText.matches(in: raw)
+        if !math.isEmpty {
+            let output = NSMutableAttributedString(string: "")
+            let input = raw as NSString
+            var cursor = 0
+            for match in math {
+                output.append(resolveMarkdown(input.substring(with: NSRange(location: cursor, length: match.range.location - cursor)), depth: depth + 1))
+                let display = match.range(at: 1).location != NSNotFound
+                let sourceRange = match.range(at: display ? 1 : 2)
+                output.append(MathText.render(display ? input.substring(with: sourceRange).trimmingCharacters(in: .newlines) : input.substring(with: sourceRange), display: display))
+                cursor = NSMaxRange(match.range)
+            }
+            output.append(resolveMarkdown(input.substring(from: cursor), depth: depth + 1))
+            return output
+        }
         var source: AttributedString
         if MatrixMessageLimits.markdownMarkers(in: raw) <= MatrixMessageLimits.maximumMarkdownMarkers,
            let md = try? AttributedString(
@@ -443,6 +483,17 @@ private struct MatrixHTMLParser {
         let cleaned = removeMxReply(html)
 
         let tokens = tokenize(cleaned)
+        var openTags = [String: [Int]]()
+        var matchingClose = [Int: Int]()
+        for (index, token) in tokens.enumerated() {
+            switch token {
+            case .openTag(let name, _):
+                openTags[name, default: []].append(index)
+            case .closeTag(let name):
+                if let opening = openTags[name]?.popLast() { matchingClose[opening] = index }
+            default: break
+            }
+        }
         let result = NSMutableAttributedString()
         var styleStack: [Style] = [Style()]
         var blockquoteDepth = 0
@@ -507,16 +558,7 @@ private struct MatrixHTMLParser {
                     if tag == "div" { ensureBlockBreak(in: result) }
                     result.append(MathText.render(latex, display: tag == "div"))
                     if tag == "div" { ensureBlockBreak(in: result) }
-                    var balance = 1
-                    for following in tokens.dropFirst(tokenIndex + 1) {
-                        switch following {
-                        case .openTag(let name, _) where name == tag: balance += 1
-                        case .closeTag(let name) where name == tag: balance -= 1
-                        default: break
-                        }
-                        if balance == 0 { break }
-                    }
-                    if balance == 0 { mathTags = [tag] }
+                    if matchingClose[tokenIndex] != nil { mathTags = [tag] }
                     continue
                 }
                 guard Self.allowedTags.contains(tag) else { continue }
