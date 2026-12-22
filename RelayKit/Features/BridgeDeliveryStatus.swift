@@ -13,11 +13,12 @@ struct BridgeDeliveryStatus: Sendable {
         let network: String?
     }
 
-    static func parse(_ json: String) -> Update? {
-        guard let data = json.data(using: .utf8),
+    static func parse(_ json: String, trustedSenders: Set<String> = []) -> Update? {
+        guard json.utf8.count <= 65_536, let data = json.data(using: .utf8),
               let event = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let content = event["content"] as? [String: Any],
-              let id = event["event_id"] as? String else { return nil }
+              let id = event["event_id"] as? String,
+              let sender = event["sender"] as? String, trustedSenders.contains(sender) else { return nil }
         let relation = (content["m.relates_to"] ?? content["relates_to"]) as? [String: Any]
         let status: BridgeStatus
         let target: String
@@ -37,8 +38,8 @@ struct BridgeDeliveryStatus: Sendable {
             guard event["type"] as? String == "m.room.message",
                   content["msgtype"] as? String == "m.notice",
                   let sender = event["sender"] as? String,
-                  isBridgeBot(sender), let body = content["body"] as? String,
-                  ["error", "failed", "failure", "unable", "could not", "not delivered"].contains(where: body.lowercased().contains),
+                  trustedSenders.contains(sender), let body = content["body"] as? String,
+                  ["bridge delivery failed:", "failed to bridge", "failed to send", "unable to bridge", "not delivered:"].contains(where: body.lowercased().hasPrefix),
                   let reply = relation?["m.in_reply_to"] as? [String: Any],
                   let referenced = reply["event_id"] as? String else { return nil }
             target = referenced
@@ -47,11 +48,6 @@ struct BridgeDeliveryStatus: Sendable {
         return Update(id: id, target: target,
                       timestamp: (event["origin_server_ts"] as? NSNumber)?.int64Value ?? 0,
                       status: status, network: content["network"] as? String)
-    }
-
-    private static func isBridgeBot(_ sender: String) -> Bool {
-        let local = sender.drop(while: { $0 == "@" }).split(separator: ":").first.map(String.init)?.lowercased() ?? ""
-        return local.hasSuffix("bot") || ["mautrix_", "mautrix-", "bridge_", "bridge-"].contains(where: local.hasPrefix)
     }
 
     private(set) var latest: [String: Update] = [:]
@@ -64,7 +60,7 @@ struct BridgeDeliveryStatus: Sendable {
         guard seen.insert(update.id).inserted else { return }
         seenOrder.append(update.id)
         if seenOrder.count > 1000 { seen.remove(seenOrder.removeFirst()) }
-        if let old = latest[update.target], old.timestamp > update.timestamp { return }
+        if let old = latest[update.target], old.timestamp >= update.timestamp { return }
         latest[update.target] = update
         order.removeAll { $0 == update.target }
         order.append(update.target)

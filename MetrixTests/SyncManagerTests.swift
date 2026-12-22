@@ -160,25 +160,23 @@ extension SyncManagerTests {
         #expect(await !SyncManager.responds(at: "invalid server"))
     }
 
-    @Test @MainActor func repeatedRetryAndStop() async throws {
-        let monitor = NetworkMonitor()
+    @Test(.timeLimit(.minutes(1))) @MainActor func repeatedRetryAndStop() async throws {
+        let monitor = NetworkMonitor(monitorsPath: false)
         let manager = SyncManager(networkMonitor: monitor, activityLog: ActivityLog())
         var attempts = 0
-        manager.onPendingOnlineRestore = { attempts += 1 }
+        let (events, continuation) = AsyncStream<Int>.makeStream()
+        var iterator = events.makeAsyncIterator()
+        manager.onPendingOnlineRestore = {
+            attempts += 1
+            continuation.yield(attempts)
+        }
         func waitForAttempt(_ target: Int) async throws {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-            while attempts < target && ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(20))
-            }
+            // Await the consumer rather than racing its MainActor scheduling
+            // against a wall-clock polling deadline in the parallel suite.
+            let received = await iterator.next(isolation: MainActor.shared)
+            #expect(received == target)
             #expect(attempts == target)
         }
-        // The path monitor reports its first state asynchronously; under a
-        // loaded test run that can take seconds, and retryNow needs it.
-        let ready = ContinuousClock.now.advanced(by: .seconds(20))
-        while !monitor.isConnected && ContinuousClock.now < ready {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        try #require(monitor.isConnected)
         manager.enterPendingOnlineRestore()
         for _ in 0..<10 { manager.retryNow() }
         try await waitForAttempt(1)

@@ -65,12 +65,17 @@ final class NetworkMonitor {
     /// full ``settlingInterval``.
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
 
+    private let monitorsPath: Bool
+
+    /// A fixed online path lets lifecycle tests avoid real adapter changes.
+    init(monitorsPath: Bool = true) { self.monitorsPath = monitorsPath }
+
     /// Starts monitoring network connectivity.
     ///
     /// Creates an `NWPathMonitor` and begins observing path updates.
     /// Raw path changes are debounced before updating ``isConnected``.
     func start() {
-        guard monitor == nil else { return }
+        guard monitorsPath, monitor == nil else { return }
 
         let pathMonitor = NWPathMonitor()
         monitor = pathMonitor

@@ -78,9 +78,18 @@ struct MessageView: View {
             }
     }
 
+    private var bridgeHasActions: Bool {
+        guard message.kind != .redacted else { return false }
+        switch message.bridgeStatus {
+        case .failedRetriable: return message.kind == .text
+        case .failedPermanent: return true
+        default: return false
+        }
+    }
+
     private var hasInteractiveContent: Bool {
         !readerPreview.isEmpty || message.poll != nil || message.location != nil || message.threadSummary != nil
-            || message.bridgeStatus != nil || message.sendState != nil || !message.reactions.isEmpty
+            || bridgeHasActions || message.sendState != nil || !message.reactions.isEmpty
     }
 
     private var accessibilityDescription: String {
@@ -97,6 +106,13 @@ struct MessageView: View {
         }
         if case .notSentYet = message.sendState { parts.append("Sending") }
         if case .sendingFailed = message.sendState { parts.append("Not sent") }
+        if message.kind != .redacted {
+            switch message.bridgeStatus {
+            case .delivered: parts.append("Delivered to \(message.bridgeNetwork ?? "bridge")")
+            case .pending: parts.append("Sent to server; awaiting bridge delivery")
+            default: break
+            }
+        }
         if message.isEdited { parts.append("Edited") }
         if let reply = message.replyDetail, !reply.body.isEmpty {
             parts.append("In reply to \(reply.senderDisplayName ?? reply.senderID)")
@@ -195,18 +211,14 @@ struct MessageView: View {
 
     @ViewBuilder
     private var bridgeDeliveryLabel: some View {
-        if message.isOutgoing, let status = message.bridgeStatus {
+        if message.isOutgoing, message.kind != .redacted, let status = message.bridgeStatus {
             let network = message.bridgeNetwork ?? "bridge"
             VStack(alignment: .trailing, spacing: 3) {
                 switch status {
                 case .pending:
-                    // A periodic view makes the delay expire even without another sync.
-                    SwiftUI.TimelineView(.periodic(from: .now, by: 1)) { context in
-                        if message.sendState == .sent,
-                           context.date.timeIntervalSince(message.timestamp) > 10 {
-                            Text("Sent to server")
-                                .accessibilityLabel("Sent to server; awaiting bridge delivery")
-                        }
+                    if message.sendState == nil || message.sendState == .sent {
+                        Text("Sent to server")
+                            .accessibilityLabel("Sent to server; awaiting bridge delivery")
                     }
                 case .delivered:
                     Text("Delivered to \(network)")

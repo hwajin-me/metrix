@@ -556,7 +556,24 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     func retrySend(messageId: String) async {
         if let message = messages.first(where: { $0.id == messageId || $0.eventID == messageId }),
            case .failedRetriable = message.bridgeStatus, message.kind == .text {
-            _ = await send(text: message.body)
+            // Suppress repeated taps before yielding to the send queue. The SDK
+            // propagates thread context from the replied-to event.
+            bridgeDelivery.ingest(.init(id: UUID().uuidString, target: message.eventID,
+                timestamp: max(Int64(Date.now.timeIntervalSince1970 * 1000),
+                    (bridgeDelivery.latest[message.eventID]?.timestamp ?? 0) + 1), status: .pending, network: message.bridgeNetwork))
+            if let index = messages.firstIndex(where: { $0.id == message.id }) {
+                messages[index].bridgeStatus = .pending
+            }
+            let sent = await send(text: message.body, inReplyTo: message.replyDetail?.eventID
+                ?? (message.threadRootEventID == nil ? nil : message.eventID))
+            if !sent {
+                bridgeDelivery.ingest(.init(id: UUID().uuidString, target: message.eventID,
+                    timestamp: (bridgeDelivery.latest[message.eventID]?.timestamp ?? 0) + 1,
+                    status: message.bridgeStatus ?? .pending, network: message.bridgeNetwork))
+                if let index = messages.firstIndex(where: { $0.id == message.id }) {
+                    messages[index].bridgeStatus = message.bridgeStatus
+                }
+            }
             return
         }
         guard let handle = sendHandle(for: messageId) else {
@@ -1930,6 +1947,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             return
         }
 
+        let serviceMembers = (try? await room.roomInfo())?.serviceMembers ?? []
+        guard generation == rebuildGeneration else { return }
         patchState = nextState
         pendingPatches.removeFirst(patches.count)
         pendingChangedIndices = IndexSet()
@@ -1945,7 +1964,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 guard let event = item.asEvent(),
                       event.eventTypeRaw == BridgeDeliveryStatus.eventType || event.eventTypeRaw == "m.room.message",
                       let json = event.lazyProvider.debugInfo().originalJson,
-                      let update = BridgeDeliveryStatus.parse(json) else { continue }
+                      let update = BridgeDeliveryStatus.parse(json, trustedSenders: Set(serviceMembers + [currentUserId].compactMap { $0 })) else { continue }
                 bridgeDelivery.ingest(update)
             }
         }
@@ -1964,7 +1983,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         // consumed from changed SDK items before hiding the acknowledgement row.
         let decorated = mapping.messages.map { original in
             var message = original
-            if message.isOutgoing, let update = bridgeDelivery.latest[message.eventID] {
+            if message.isOutgoing, message.kind != .redacted, let update = bridgeDelivery.latest[message.eventID] {
                 message.bridgeStatus = update.status
                 message.bridgeNetwork = update.network
             }

@@ -59,7 +59,7 @@ struct RoomListView: View {
         let isLarge = matrixService.rooms.count > RoomFeedPace.largeList
         // A large list keeps its last snapshot until the paced one for a new
         // query arrives, rather than reading every room here or flashing empty.
-        let snapshot = feed.value(for: query) ?? feed.value ?? query.snapshot(of: matrixService, ordering: ordering)
+        let snapshot = feed.value(for: query) ?? feed.value ?? query.snapshot(of: matrixService)
         let sections = snapshot.sections
         let invites = sections.invites
         let pinned = arrangePinned(sections.pinned)

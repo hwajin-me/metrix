@@ -72,7 +72,13 @@ struct InMemoryMediaTests {
     /// fills it when a PDF is shown — for text recognition — so the viewer
     /// tests, running in parallel, add to it; it holds Apple's models, never
     /// the content being viewed.
+    ///
+    /// Only in the app's own container. An unsigned test run is not sandboxed:
+    /// its folders are the whole account's, other apps write to them, and
+    /// walking them held the main actor for over a minute, so every other
+    /// test waiting for it timed out.
     private func diskSnapshot() -> Set<String> {
+        guard URL.cachesDirectory.path.contains("/Library/Containers/") else { return [] }
         var names: Set<String> = []
         for root in [URL.temporaryDirectory, URL.cachesDirectory] {
             let enumerator = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)

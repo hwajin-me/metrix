@@ -141,7 +141,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         guard let dataSource else { return }
         var snapshot = dataSource.snapshot()
         snapshot.reconfigureItems(snapshot.itemIdentifiers)
-        dataSource.apply(snapshot, animatingDifferences: false)
+        apply(snapshot, anchor: readingAnchor())
     }
 
     override func loadView() {
@@ -292,7 +292,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         // the old content fits the viewport (and is therefore "pinned").
         // A prepend must not turn an edge position into following the edge.
         let prependAnchor: Anchor? = {
-            guard let path = tableView.indexPathsForVisibleRows?.min(),
+            guard !pinnedToLatest, let path = tableView.indexPathsForVisibleRows?.min(),
                   let id = dataSource?.itemIdentifier(for: path),
                   let oldIndex = rows.index(for: id), let newIndex = next.index(for: id),
                   newIndex > oldIndex,
@@ -428,7 +428,8 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             if anchor != nil {
                 tableView.layoutIfNeeded()
                 restoringAnchor = false
-                restoreReadingPosition()
+                restoreReadingPosition(explicit: true)
+                heldAnchor?.preservesOverscroll = false
             } else {
                 restoringAnchor = false
                 if pinned { scrollToBottom(animated: false) }
@@ -438,9 +439,9 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
 
     // Self-sizing can replace an estimate several layouts after apply().
     // Restore against the same row until the reader chooses another position.
-    private func restoreReadingPosition() {
-        guard !restoringAnchor, !scrolling, !tableView.isTracking,
-              !UIAccessibility.isVoiceOverRunning else { return }
+    private func restoreReadingPosition(explicit: Bool = false) {
+        guard !restoringAnchor,
+              explicit || (!scrolling && !tableView.isTracking && !UIAccessibility.isVoiceOverRunning) else { return }
         guard let anchor = heldAnchor else {
             guard followsLatest, isLive, !tableView.isScrollAnimating, abs(tableView.contentOffset.y - latestOffset) > 0.5 else { return }
             restoringAnchor = true

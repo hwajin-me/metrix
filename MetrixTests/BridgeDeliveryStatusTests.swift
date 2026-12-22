@@ -4,23 +4,34 @@ import Testing
 @testable import RelayKit
 
 struct BridgeDeliveryStatusTests {
+    private func parse(_ json: String) -> BridgeDeliveryStatus.Update? {
+        BridgeDeliveryStatus.parse(json, trustedSenders: ["@bridgebot:localhost"])
+    }
+
     private func fixture(_ name: String) throws -> String {
         let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("Fixtures/Bridge")
         return try String(contentsOf: directory.appendingPathComponent(name + ".json"), encoding: .utf8)
     }
 
+    @Test func senderTrust() throws {
+        let raw = try fixture("mss_success")
+        #expect(BridgeDeliveryStatus.parse(raw) == nil)
+        #expect(parse(raw.replacingOccurrences(of: "@bridgebot:localhost", with: "@talbot:other.org")) == nil)
+        #expect(BridgeDeliveryStatus.parse(raw, trustedSenders: ["@bridgebot:localhost"]) != nil)
+    }
+
     @Test func statuses() throws {
-        #expect(BridgeDeliveryStatus.parse(try fixture("mss_success"))?.status == .delivered)
-        #expect(BridgeDeliveryStatus.parse(try fixture("mss_fail_retriable"))?.status == .failedRetriable("Injected bridge status"))
-        #expect(BridgeDeliveryStatus.parse(try fixture("mss_fail_permanent"))?.status == .failedPermanent("Injected bridge status"))
-        #expect(BridgeDeliveryStatus.parse(try fixture("mss_success").replacingOccurrences(of: "SUCCESS", with: "NEW_STATUS")) == nil)
-        #expect(BridgeDeliveryStatus.parse(try fixture("mss_success").replacingOccurrences(of: "SUCCESS", with: "PENDING"))?.status == .pending)
-        #expect(BridgeDeliveryStatus.parse(try fixture("late_echo")) == nil)
+        #expect(parse(try fixture("mss_success"))?.status == .delivered)
+        #expect(parse(try fixture("mss_fail_retriable"))?.status == .failedRetriable("Injected bridge status"))
+        #expect(parse(try fixture("mss_fail_permanent"))?.status == .failedPermanent("Injected bridge status"))
+        #expect(parse(try fixture("mss_success").replacingOccurrences(of: "SUCCESS", with: "NEW_STATUS")) == nil)
+        #expect(parse(try fixture("mss_success").replacingOccurrences(of: "SUCCESS", with: "PENDING"))?.status == .pending)
+        #expect(parse(try fixture("late_echo")) == nil)
     }
 
     @Test func orderingDuplicatesAndUnknownTargets() throws {
-        let success = try #require(BridgeDeliveryStatus.parse(try fixture("mss_success")))
+        let success = try #require(parse(try fixture("mss_success")))
         var reducer = BridgeDeliveryStatus()
         reducer.ingest(success)
         reducer.ingest(success)
@@ -35,7 +46,7 @@ struct BridgeDeliveryStatusTests {
             timestamp: success.timestamp, status: .pending, network: nil)
         reducer.ingest(tied)
         reducer.ingest(success)
-        #expect(reducer.latest[success.target] == tied)
+        #expect(reducer.latest[success.target] == success)
         for index in 0..<501 {
             reducer.ingest(.init(id: "event\(index)", target: "target\(index)",
                 timestamp: 1, status: .pending, network: nil))
@@ -46,7 +57,7 @@ struct BridgeDeliveryStatusTests {
 
     @Test func noticeRequiresBotAndReply() throws {
         let raw = try fixture("notice_error")
-        #expect(BridgeDeliveryStatus.parse(raw) == nil)
+        #expect(parse(raw) == nil)
         var event = try #require(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
         var content = try #require(event["content"] as? [String: Any])
         content["m.relates_to"] = ["m.in_reply_to": ["event_id": "$SENT_EVENT"]]
@@ -54,8 +65,13 @@ struct BridgeDeliveryStatusTests {
         func json(_ value: [String: Any]) throws -> String {
             String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
         }
-        #expect(BridgeDeliveryStatus.parse(try json(event))?.status == .failedPermanent("Bridge delivery failed: remote service unavailable."))
+        #expect(parse(try json(event))?.status == .failedPermanent("Bridge delivery failed: remote service unavailable."))
+        content["body"] = "No error: command failed in an unrelated tool"
+        event["content"] = content
+        #expect(parse(try json(event)) == nil)
+        content["body"] = "Bridge delivery failed: remote service unavailable."
+        event["content"] = content
         event["sender"] = "@alice:localhost"
-        #expect(BridgeDeliveryStatus.parse(try json(event)) == nil)
+        #expect(parse(try json(event)) == nil)
     }
 }
