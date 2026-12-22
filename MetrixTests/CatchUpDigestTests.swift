@@ -5,6 +5,26 @@ import Testing
 
 @MainActor
 struct CatchUpDigestTests {
+    @Test func undecryptedEvictsOldestKeysAndBoundsSameTimestamp() {
+        var announced = AnnouncedMessages()
+        for timestamp in 0...2_000 {
+            announced.noteUndecrypted(eventID: "$event\(timestamp)", timestamp: UInt64(timestamp), sender: "@sender")
+        }
+        let oldest = announced.admitDecrypted(timestamp: 0, sender: "@sender")
+        #expect(!oldest)
+        let newest = announced.admitDecrypted(timestamp: 2_000, sender: "@sender")
+        #expect(newest)
+        for index in 0..<20 {
+            announced.noteUndecrypted(eventID: "$same\(index)", timestamp: 3_000, sender: "@sender")
+        }
+        for _ in 0..<16 {
+            let admitted = announced.admitDecrypted(timestamp: 3_000, sender: "@sender")
+            #expect(admitted)
+        }
+        let extra = announced.admitDecrypted(timestamp: 3_000, sender: "@sender")
+        #expect(!extra)
+    }
+
     @Test func pendingSpacesSurviveRestartAndKeepTieBreak() {
         let account = "test-" + UUID().uuidString
         let defaults = UserDefaults.standard

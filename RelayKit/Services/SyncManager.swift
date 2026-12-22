@@ -55,6 +55,7 @@ import RelayInterface
 @Observable
 @MainActor
 final class SyncManager {
+    private var consecutiveRebuildFailures = 0
     private var retryNotBefore = Date.distantPast
 
     var reconnectDelay: TimeInterval { max(0, retryNotBefore.timeIntervalSinceNow) }
@@ -79,6 +80,16 @@ final class SyncManager {
            let milliseconds = json["retry_after_ms"] as? Double, milliseconds.isFinite {
             delays.append(milliseconds / 1000)
         }
+        if let body, let text = String(data: body, encoding: .utf8) {
+            for (pattern, divisor) in [(#"(?i)retry_after_ms[\s\":=]+([0-9]+(?:\.[0-9]+)?)"#, 1000.0),
+                                       (#"(?i)Retry-After[\s\":=]+([0-9]+(?:\.[0-9]+)?)"#, 1.0)] {
+                if let regex = try? NSRegularExpression(pattern: pattern),
+                   let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                   let range = Range(match.range(at: 1), in: text), let value = Double(text[range]), value.isFinite {
+                    delays.append(value / divisor)
+                }
+            }
+        }
         return delays.max().map { min(600, max(0, $0)) }
     }
 
@@ -93,8 +104,8 @@ final class SyncManager {
         let monitor = NWPathMonitor()
         pathMonitor = monitor
         monitor.pathUpdateHandler = { [weak self] path in
-            let kind = path.availableInterfaces.filter { path.usesInterfaceType($0.type) }
-                .map { String(describing: $0.type) }.sorted().joined(separator: ",")
+            let kind = [NWInterface.InterfaceType.wiredEthernet, .wifi, .cellular, .other, .loopback]
+                .first(where: { path.usesInterfaceType($0) }).map { String(describing: $0) } ?? "none"
             let online = path.status == .satisfied
             Task { @MainActor [weak self] in
                 guard let self, self.pathMonitor != nil, online else { return }
@@ -104,7 +115,7 @@ final class SyncManager {
                 self.pathDebounce?.cancel()
                 self.pathDebounce = Task { [weak self] in
                     do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                    guard let self, self.syncState == .running else { return }
+                    guard let self, self.syncState != .running || (self.lastSyncedAt?.timeIntervalSinceNow ?? 0) < -90 else { return }
                     self.inputContinuation?.yield(.sdkState(.error))
                 }
             }
@@ -931,6 +942,12 @@ final class SyncManager {
                 )
                 await tearDownSyncForOffline()
                 guard session == stops else { return }
+                if networkMonitor.isConnected { consecutiveRebuildFailures += 1 }
+                else { consecutiveRebuildFailures = 0 }
+                guard consecutiveRebuildFailures < 8 else {
+                    syncState = .error("Could not restore sync after repeated attempts. Try reconnecting.")
+                    return
+                }
                 scheduleReconnect()
                 return
             }
@@ -953,6 +970,7 @@ final class SyncManager {
             }
             transitionPhase(to: .active)
             syncState = .running
+            consecutiveRebuildFailures = 0
             reconnectAttempt = 0
         } catch is CancellationError {
             // Shutdown in progress — don't overwrite state
@@ -982,6 +1000,12 @@ final class SyncManager {
                 )
                 await tearDownSyncForOffline()
                 guard session == stops else { return }
+                if networkMonitor.isConnected { consecutiveRebuildFailures += 1 }
+                else { consecutiveRebuildFailures = 0 }
+                guard consecutiveRebuildFailures < 8 else {
+                    syncState = .error("Could not restore sync after repeated attempts. Try reconnecting.")
+                    return
+                }
                 scheduleReconnect()
 
             }

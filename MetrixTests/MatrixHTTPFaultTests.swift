@@ -42,9 +42,17 @@ struct MatrixHTTPFaultTests {
     }
     @Test(arguments: ["send", "call", "list"])
     func malformedSuccess(kind: String) async throws {
-        for body in ["<html>Sign in</html>", "{\"partial\":", "invalid", "", "null"] {
+        for body in ["<html>Sign in</html>", "{\"partial\":", "invalid", "null"] {
             try await withHTTP([.init(body: Data(body.utf8))]) { http in
                 await #expect(throws: MatrixHTTP.Failure.self) { try await invoke(http, kind) }
+            }
+        }
+    }
+    @Test func emptySuccessfulResponses() async throws {
+        for status in [200, 201, 202, 204, 205] {
+            try await withHTTP([.init(method: "POST", status: status, body: Data())]) { http in
+                let result = try await http.call("POST", ["v3", "fault"])
+                #expect(result.isEmpty)
             }
         }
     }

@@ -770,7 +770,7 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
         if case .genericApiError(let message) = error {
             if ErrorReporter.rejectedToken(message) { return .auth }
             if message.contains("M_FORBIDDEN") { return .forbidden }
-            if message.contains("M_TOO_LARGE") || message.contains("413") { return .tooLarge }
+            if message.contains("M_TOO_LARGE") || message.range(of: #"(?i)(?:HTTP(?:/\d(?:\.\d)?)?\s+|status(?:\s+code)?[\s:=]+)413\b"#, options: .regularExpression) != nil { return .tooLarge }
         }
         return recoverable ? .transient : .unknown
     }

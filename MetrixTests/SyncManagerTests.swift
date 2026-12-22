@@ -23,6 +23,9 @@ import Foundation
 /// how long it waits before trying again.
 struct SyncManagerTests {
     @Test func retryAfterParsing() {
+        #expect(SyncManager.retryAfter(header: nil, body: Data("Rust error retry_after_ms: 4500".utf8)) == 4.5)
+        #expect(SyncManager.retryAfter(header: nil, body: Data("HTTP Retry-After: 12".utf8)) == 12)
+        #expect(SyncManager.retryAfter(header: nil, body: Data("request 413 failed".utf8)) == nil)
         #expect(SyncManager.retryAfter(header: "45") == 45)
         #expect(SyncManager.retryAfter(header: "900") == 600)
         #expect(SyncManager.retryAfter(header: "-2") == 0)
@@ -169,6 +172,13 @@ extension SyncManagerTests {
             }
             #expect(attempts == target)
         }
+        // The path monitor reports its first state asynchronously; under a
+        // loaded test run that can take seconds, and retryNow needs it.
+        let ready = ContinuousClock.now.advanced(by: .seconds(20))
+        while !monitor.isConnected && ContinuousClock.now < ready {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(monitor.isConnected)
         manager.enterPendingOnlineRestore()
         for _ in 0..<10 { manager.retryNow() }
         try await waitForAttempt(1)

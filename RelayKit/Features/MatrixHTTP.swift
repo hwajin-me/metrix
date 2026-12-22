@@ -87,7 +87,7 @@ nonisolated struct MatrixHTTP: Sendable {
         (data, status) = try await raw(method, path, query: query, body: body)
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         if (200..<300).contains(status) {
-            if data.isEmpty, status == 204 || status == 205 { return .ok([:]) }
+            if data.isEmpty { return .ok([:]) }
             guard let object = try? JSONSerialization.jsonObject(with: data),
                   let dictionary = object as? [String: Any] else { throw Failure.invalidResponse }
             return .ok(dictionary)
@@ -127,8 +127,8 @@ nonisolated struct MatrixHTTP: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         // Ephemeral: no cookies, no cache, nothing on disk.
-        let session = injectedSession ?? URLSession(configuration: configuration ?? .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
-        defer { if injectedSession == nil { session.finishTasksAndInvalidate() } }
+        let session = URLSession(configuration: injectedSession?.configuration ?? configuration ?? .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
         let (data, response) = try await session.boundedData(for: request)
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }

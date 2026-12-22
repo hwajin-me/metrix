@@ -199,27 +199,14 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         try save(next)
     }
 
-    /// The public send API supplies no transaction ID. Match a unique outgoing echo
-    /// by account, body and a narrow submission window, then retain its stable ID.
-    /// Ambiguous/missing echoes remain held for review, never automatically resubmitted.
+    /// Without a persisted transaction ID, delivery cannot be inferred safely.
+    /// Keep accepted submissions held rather than matching another device's echo.
     private func reconcile(_ id: UUID, messages: [TimelineMessage]) throws {
-        guard let item = items.first(where: { $0.id == id }), let queued = item.queuedAt else { return }
-        let candidates = messages.filter {
-            !(item.priorMessageIDs ?? []).contains($0.id) &&
-            $0.senderID == item.accountUserId && $0.body == item.text &&
-            abs($0.timestamp.timeIntervalSince(queued)) <= 30 &&
-            (item.echoID == nil || $0.id == item.echoID || $0.eventID == item.echoID)
-        }
-        guard candidates.count == 1, let echo = candidates.first else { return }
-        switch ScheduledMessage.deliveryDecision(state: echo.sendState, serverEvent: echo.eventID.hasPrefix("$")) {
-        case .delivered: try cancel(id)
-        case .failed(let reason): try fail(id, reason: reason, permanent: ScheduledMessage.isPermanentFailure(reason))
-        case .waiting:
-            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-            var next = items
-            next[index].echoID = echo.id
-            try save(next)
-        }
+        guard let index = items.firstIndex(where: { $0.id == id && $0.queuedAt != nil }) else { return }
+        var next = items
+        next[index].deliveryUncertain = true
+        next[index].failureReason = "Submitted to the send queue. Check the conversation before scheduling another copy."
+        try save(next)
     }
 
     public func sendDue(service: MatrixService, now: Date = .now, only id: UUID? = nil) async {
@@ -272,18 +259,14 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
                         try fail(item.id, reason: reason, permanent: ScheduledMessage.isPermanentFailure(reason))
                         continue
                     }
-                }
-                // Bound background work. Future queue passes reconcile without resending.
-                for _ in 0..<10 {
-                    guard !Task.isCancelled, service.authState == .loggedIn(userId: account), !blockedAccounts.contains(account) else { break }
-                    try reconcile(item.id, messages: timeline.messages)
-                    guard items.contains(where: { $0.id == item.id && $0.queuedAt != nil }) else { break }
-                    try await Task.sleep(for: .milliseconds(500))
-                }
-                if let current = items.firstIndex(where: { $0.id == item.id && $0.queuedAt != nil }) {
-                    var next = items
-                    next[current].retryAt = Date.now.addingTimeInterval(60)
-                    try save(next)
+                    // The SDK's send queue now owns the message: it persists and
+                    // retries it, and a failure shows on the message in the
+                    // conversation and on the room in the list.
+                    try cancel(item.id)
+                } else {
+                    // Submitted before the app stopped, outcome unknown: held for
+                    // review, never sent again on its own.
+                    continue
                 }
             } catch is CancellationError { break }
             catch { quarantined = false; problem = error.localizedDescription; break }

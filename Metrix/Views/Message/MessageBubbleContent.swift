@@ -58,7 +58,7 @@ struct MessageBubbleContent: View {
                     }
                     if pendingIsStale {
                         HStack(spacing: 8) {
-                            Text("Waiting for connection…")
+                            Text("Still sending…")
                                 .foregroundStyle(.secondary)
                             Button("Cancel") { actions.cancelSend(message.id) }
                                 .buttonStyle(.inlineLink)
@@ -68,7 +68,7 @@ struct MessageBubbleContent: View {
                 }
             }
         }
-        .task(id: message.id) {
+        .task(id: message.id + String(describing: message.sendState)) {
             pendingIsStale = false
             guard message.isOutgoing, case .notSentYet = message.sendState else { return }
             let delay = max(0, 10 - Date().timeIntervalSince(message.timestamp))
@@ -177,7 +177,7 @@ struct MessageBubbleContent: View {
         }
     }
 
-    /// Only explicitly recoverable transient failures promise automatic retry.
+    /// Queue failure copy avoids promising recovery that may be suspended.
     private var sendFailedLabel: some View {
         let display = SendStateDisplay.failure(
             kind: message.sendFailureKind, recoverable: message.isSendFailureRecoverable
@@ -536,13 +536,13 @@ struct SendStateDisplay: Equatable {
     static func failure(kind: TimelineMessage.SendFailureKind?, recoverable: Bool?) -> Self {
         switch kind {
         case .transient where recoverable == true:
-            Self(label: "Not sent — will retry automatically", retryTitle: "Try Again Now", canCopy: false)
+            Self(label: "Not sent — try again", retryTitle: "Try Again Now", canCopy: false)
         case .forbidden:
             Self(label: "You can't send messages here", retryTitle: nil, canCopy: true)
         case .tooLarge:
             Self(label: "Too large to send", retryTitle: nil, canCopy: false)
         case .auth:
-            Self(label: "Sign in again to send", retryTitle: nil, canCopy: false)
+            Self(label: "Checking sign-in…", retryTitle: nil, canCopy: false)
         default:
             Self(label: "Not sent", retryTitle: "Try Again", canCopy: false)
         }

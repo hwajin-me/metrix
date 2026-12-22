@@ -3,9 +3,9 @@ import Testing
 @testable import Metrix
 
 struct SendStateDisplayTests {
-    @Test func recoverableTransientPromisesAutomaticRetry() {
+    @Test func recoverableTransientOffersManualRetry() {
         let display = SendStateDisplay.failure(kind: .transient, recoverable: true)
-        #expect(display.label == "Not sent — will retry automatically")
+        #expect(display.label == "Not sent — try again")
         #expect(display.retryTitle == "Try Again Now")
         #expect(!display.canCopy)
     }
@@ -20,7 +20,7 @@ struct SendStateDisplayTests {
         #expect(large.retryTitle == nil)
         #expect(!large.canCopy)
         let auth = SendStateDisplay.failure(kind: .auth, recoverable: true)
-        #expect(auth.label == "Sign in again to send")
+        #expect(auth.label == "Checking sign-in…")
         #expect(auth.retryTitle == nil)
         #expect(!auth.canCopy)
     }

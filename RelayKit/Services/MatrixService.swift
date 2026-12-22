@@ -126,6 +126,7 @@ public final class MatrixService: MatrixServiceProtocol {
     private var sendUpdatesTask: Task<Void, Never>?
     private var queueRecoveryTasks: [String: Task<Void, Never>] = [:]
     private var pendingQueueItems: Set<String> = []
+    private var failedQueueItems: Set<String> = []
     private var authDelegate: SessionAuthDelegate?
     private var authDelegateHandle: TaskHandle?
 
@@ -139,28 +140,39 @@ public final class MatrixService: MatrixServiceProtocol {
         queueRecoveryTasks.values.forEach { $0.cancel() }
         queueRecoveryTasks.removeAll()
         pendingQueueItems.removeAll()
+        failedQueueItems.removeAll()
         guard let owner = client else { authDelegate = nil; return }
-        let delegate = SessionAuthDelegate { [weak self, weak owner] _ in
+        let delegate = SessionAuthDelegate { [weak self, weak owner] isSoftLogout in
             Task { @MainActor in
                 guard let self, let owner, self.client === owner else { return }
-                self.tokenRejected()
+                if isSoftLogout { self.tokenRejected() }
+                else { await self.sessionRefused(by: owner) }
             }
         }
         authDelegate = delegate
-        authDelegateHandle = try? owner.client.setDelegate(delegate: delegate)
+        do { authDelegateHandle = try owner.client.setDelegate(delegate: delegate) }
+        catch {
+            _activityLog.log(category: .auth, severity: .error, source: "MatrixService",
+                             summary: "Could not observe session authentication", detail: error.localizedDescription)
+        }
         owner.client.enableSendQueueUploadProgress(enable: true)
         sendUpdatesTask = Task { [weak self, weak owner] in
             guard let owner else { return }
             for await (roomId, update) in owner.sendQueueUpdates {
                 guard !Task.isCancelled, let self, self.client === owner else { return }
                 switch update {
-                case .newLocalEvent(let id): self.pendingQueueItems.insert(roomId + "/" + id)
+                case .newLocalEvent(let id), .replacedLocalEvent(let id):
+                    self.pendingQueueItems.insert(roomId + "/" + id)
+                    self.recoverQueue(roomId: roomId, owner: owner)
                 case .sentEvent(let id, _), .cancelledLocalEvent(let id):
                     self.pendingQueueItems.remove(roomId + "/" + id)
-                    if !self.pendingQueueItems.contains(where: { $0.hasPrefix(roomId + "/") }) {
+                    self.failedQueueItems.remove(roomId + "/" + id)
+                    if !self.failedQueueItems.contains(where: { $0.hasPrefix(roomId + "/") }) {
                         self.roomsWithFailedSends.remove(roomId)
                     }
                 case .sendError(let id, let error, let recoverable):
+                    self.pendingQueueItems.insert(roomId + "/" + id)
+                    self.failedQueueItems.insert(roomId + "/" + id)
                     self.roomsWithFailedSends.insert(roomId)
                     if case .genericApiError(let message) = error,
                        let delay = SyncManager.retryAfter(header: nil, body: message.data(using: .utf8)) {
@@ -171,7 +183,15 @@ public final class MatrixService: MatrixServiceProtocol {
                     }
                     if recoverable { self.recoverQueue(roomId: roomId, owner: owner) }
                     else { self.pendingQueueItems.remove(roomId + "/" + id) }
+                case .retryEvent(let id):
+                    self.pendingQueueItems.insert(roomId + "/" + id)
+                    self.failedQueueItems.remove(roomId + "/" + id)
+                    if !self.failedQueueItems.contains(where: { $0.hasPrefix(roomId + "/") }) {
+                        self.roomsWithFailedSends.remove(roomId)
+                    }
+                    self.recoverQueue(roomId: roomId, owner: owner)
                 case .mediaUpload(let id, _, _, let progress):
+                    self.pendingQueueItems.insert(roomId + "/" + id)
                     self.timelineViewModels[roomId]?.updateUploadProgress(transactionId: id,
                         progress: progress.total == 0 ? nil : min(1, Double(progress.current) / Double(progress.total)))
                 default: break
@@ -1914,14 +1934,19 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     @ObservationIgnored private var pendingReadReceipts: [String: Bool] = [:]
+    @ObservationIgnored private var receiptRetryGeneration = UUID()
     @ObservationIgnored private var receiptRetryTask: Task<Void, Never>?
 
     private func rememberReadReceipt(roomId: String, publicReceipt: Bool) {
         if pendingReadReceipts.count >= 256, pendingReadReceipts[roomId] == nil { return }
         pendingReadReceipts[roomId] = publicReceipt
         guard receiptRetryTask == nil, let owner = client else { return }
+        let generation = UUID()
+        receiptRetryGeneration = generation
         receiptRetryTask = Task { [weak self, weak owner] in
-            defer { self?.receiptRetryTask = nil }
+            defer {
+                if self?.receiptRetryGeneration == generation { self?.receiptRetryTask = nil }
+            }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
                 guard let self, let owner, self.client === owner else { return }
@@ -2105,33 +2130,16 @@ public final class MatrixService: MatrixServiceProtocol {
 
     /// Queue once; only claim delivery after observing the local echo as sent.
     public func sendTextNow(roomId: String, text: String) async -> QuickReplyResult {
-        guard let owner = client,
-              let timeline = makeTimelineViewModel(roomId: roomId) as? TimelineViewModel else {
+        guard let owner = client, let room = room(id: roomId) else {
             return .failed("Conversation unavailable")
         }
-        await timeline.loadTimeline()
-        guard client === owner, !Task.isCancelled else { return .failed("Session changed") }
-        let prior = Set(timeline.messages.map(\.id))
-        let started = Date.now
-        guard await timeline.send(text: text, reportsErrors: false) else {
-            return .failed("Could not queue reply")
-        }
-        let deadline = ContinuousClock.now + .seconds(15)
-        while client === owner, !Task.isCancelled, ContinuousClock.now < deadline {
-            let echoes = timeline.messages.filter {
-                !prior.contains($0.id) && $0.body == text && $0.senderID == self.userId() &&
-                abs($0.timestamp.timeIntervalSince(started)) <= 30
-            }
-            if echoes.count == 1, let echo = echoes.first {
-                switch ScheduledMessage.deliveryDecision(state: echo.sendState, serverEvent: echo.eventID.hasPrefix("$")) {
-                case .delivered: return .sent
-                case .failed(let reason): return .failed(reason)
-                case .waiting: break
-                }
-            }
-            do { try await Task.sleep(for: .milliseconds(200)) } catch { break }
-        }
-        return client === owner ? .queued : .failed("Session changed")
+        do {
+            // Direct queue submission avoids loading an entire UI timeline in background.
+            let content = messageEventContentFromMarkdown(md: text)
+                .withMentions(mentions: Mentions(userIds: [], room: false))
+            _ = try await room.timeline().send(msg: content)
+            return client === owner ? .queued : .failed("Session changed")
+        } catch { return .failed(error.localizedDescription) }
     }
 
     /// Sends the call's ring notification (MSC4075) in a room of two, under

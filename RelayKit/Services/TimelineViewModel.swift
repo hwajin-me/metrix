@@ -522,8 +522,14 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
     }
 
+    private var uploadProgressByTransaction: [String: Double] = [:]
+
     func updateUploadProgress(transactionId: String, progress: Double?) {
-        guard let index = messages.firstIndex(where: { $0.id == transactionId }) else { return }
+        uploadProgressByTransaction[transactionId] = progress
+        guard let item = timelineItems.first(where: {
+            guard let event = $0.asEvent(), case .transactionId(let id) = event.eventOrTransactionId else { return false }
+            return id == transactionId
+        }), let index = messages.firstIndex(where: { $0.id == Self.extractItemID(item) }) else { return }
         messages[index].uploadProgress = progress
         messagesVersion &+= 1
     }
@@ -2000,6 +2006,15 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         if changed {
             lastChangedMessageIDs = mapping.changedIDs
             messages = mapping.messages
+            var activeTransactions: Set<String> = []
+            for item in timelineItems {
+                guard let event = item.asEvent(), case .transactionId(let id) = event.eventOrTransactionId else { continue }
+                activeTransactions.insert(id)
+                if let index = messages.firstIndex(where: { $0.id == Self.extractItemID(item) }) {
+                    messages[index].uploadProgress = uploadProgressByTransaction[id]
+                }
+            }
+            uploadProgressByTransaction = uploadProgressByTransaction.filter { activeTransactions.contains($0.key) }
             messagesVersion &+= 1
             activityLog?.log(
                 category: .timeline, severity: .debug, source: "TimelineViewModel",

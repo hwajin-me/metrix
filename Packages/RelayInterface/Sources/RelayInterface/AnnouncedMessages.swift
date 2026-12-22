@@ -4,6 +4,7 @@ import Foundation
 public struct AnnouncedMessages: Sendable {
     private var eventIDs: Set<String> = []
     private var arrivalOrder: [String] = []
+    private var undecryptedOrder: [String] = []
     private var undecrypted: [String: [String]] = [:]
 
     nonisolated public init() {}
@@ -21,8 +22,13 @@ public struct AnnouncedMessages: Sendable {
     nonisolated public mutating func noteUndecrypted(eventID: String, timestamp: UInt64, sender: String) {
         guard !eventIDs.contains(eventID) else { return }
         let key = "\(timestamp)|\(sender)"
+        if undecrypted[key] == nil {
+            undecryptedOrder.append(key)
+            if undecryptedOrder.count > 2_000 { undecrypted.removeValue(forKey: undecryptedOrder.removeFirst()) }
+        }
         if !undecrypted[key, default: []].contains(eventID) {
             undecrypted[key, default: []].append(eventID)
+            if undecrypted[key, default: []].count > 16 { undecrypted[key]?.removeFirst() }
         }
     }
 

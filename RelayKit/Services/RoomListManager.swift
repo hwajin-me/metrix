@@ -752,6 +752,8 @@ private final class RoomEntry: Identifiable {
     /// one may carry it, and an earlier of them shows again as the latest
     /// when a later one is removed.
     @ObservationIgnored private var eventKeysAtLastTimestamp: Set<String> = []
+    private var catchUpKeys: Set<String> = []
+    private var catchUpOrder: [String] = []
 
     func stop() {
         roomGeneration &+= 1
@@ -1167,12 +1169,12 @@ private final class RoomEntry: Identifiable {
             return
         }
 
-        // Live messages are the sync's to announce, by event ID; the latest
-        // event only adds one the sync brought before it could be decrypted.
-        if !isCatchUp {
-            guard announced.admitDecrypted(timestamp: eventInfo.timestamp, sender: eventInfo.senderId ?? "")
-            else { return }
-        }
+        // Live delivery and decryption upgrades belong to the event-ID sync path.
+        guard isCatchUp else { return }
+        let catchUpKey = "\(eventInfo.timestamp)|\(eventKey)"
+        guard catchUpKeys.insert(catchUpKey).inserted else { return }
+        catchUpOrder.append(catchUpKey)
+        if catchUpOrder.count > 2_000 { catchUpKeys.remove(catchUpOrder.removeFirst()) }
 
         // Catch-up mentions are emitted only by announce(_:) after push-rule
         // evaluation and event-ID deduplication. Latest snapshots only feed the digest.
