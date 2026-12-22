@@ -415,9 +415,12 @@ struct ComposeTextView: NSViewRepresentable {
                     key: "\r", shift: flags.contains(.shift), option: flags.contains(.option),
                     command: flags.contains(.command), setting: setting,
                     hasMarkedText: false, mentionOpen: parent.mentionQuery != nil)
-                if decision == .newline {
+                if parent.mentionQuery != nil {
+                    _ = parent.onMentionConfirm?()
+                    parent.mentionQuery = nil
+                } else if decision == .newline {
                     textView.insertNewlineIgnoringFieldEditor(nil)
-                } else if parent.mentionQuery == nil || parent.onMentionConfirm?() != true {
+                } else {
                     parent.onSubmit()
                 }
                 return true

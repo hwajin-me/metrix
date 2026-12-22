@@ -725,6 +725,14 @@ final class CallViewModel: CallViewModelProtocol {
         heartbeatTask?.cancel()
         heartbeatTask = nil
 
+        // Capture stops before anything slower: a sign-out that stops waiting
+        // for this teardown must not leave the microphone or camera live.
+        let localParticipant = room.localParticipant
+        await Self.runWithTimeout(seconds: 1) {
+            _ = try? await localParticipant.setMicrophone(enabled: false)
+            _ = try? await localParticipant.setCamera(enabled: false)
+        }
+
         // Stop all captions before LiveKit unsubscribes the audio tracks
         // from under us — the renderers must be removed first.
         await stopAllCaptionTranscribers()

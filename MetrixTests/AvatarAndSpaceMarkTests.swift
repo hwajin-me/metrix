@@ -54,10 +54,12 @@ import Testing
         #expect(marks.space(of: RoomSummary(id: "!3", name: "3")) == nil)
     }
 
-    @Test func noneWhenOffOrInsideOneSpace() {
+    @Test func noneOnlyWhenOff() {
         let room = RoomSummary(id: "!1", name: "1", parentSpaceIds: ["!a"])
         #expect(SpaceMarks(spaces, mark: .off, selected: nil).space(of: room) == nil)
-        #expect(SpaceMarks(spaces, mark: .label, selected: "!a").space(of: room) == nil)
+        #expect(SpaceMarks(spaces, mark: .label, selected: "!a").space(of: room)?.id == "!a")
+        let both = RoomSummary(id: "!2", name: "2", parentSpaceIds: ["!a", "!b"])
+        #expect(SpaceMarks(spaces, mark: .badge, selected: "!b").space(of: both)?.id == "!b")
     }
 
     @Test func settingsAreSynced() {

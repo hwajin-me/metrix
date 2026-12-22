@@ -41,10 +41,7 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         self.url = url ?? URL.applicationSupportDirectory.appending(path: "ScheduledMessages/messages.json")
         do {
             if FileManager.default.fileExists(atPath: self.url.path) {
-                let loaded = try JSONDecoder().decode([ScheduledMessage].self, from: Data(contentsOf: self.url))
-                guard loaded.count <= 200, loaded.allSatisfy({ $0.text.utf8.count <= 65536 }) else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
+                let loaded = try Self.load(from: self.url)
                 items = loaded
             }
         } catch { problem = error.localizedDescription }
@@ -53,14 +50,58 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
     private func reloadIfNeeded() {
         guard problem != nil else { return }
         do {
-            let loaded = try JSONDecoder().decode([ScheduledMessage].self, from: Data(contentsOf: url))
-            guard loaded.count <= 200, loaded.allSatisfy({ $0.text.utf8.count <= 65536 }) else { return }
+            let loaded = try Self.load(from: url)
             items = loaded
             problem = nil
         } catch { problem = error.localizedDescription }
     }
+    private static func valid(_ item: ScheduledMessage) -> Bool {
+        func identifier(_ value: String, prefix: Character) -> Bool {
+            value.first == prefix && value.utf8.count <= 255 && value.contains(":") &&
+                !value.unicodeScalars.contains { CharacterSet.whitespacesAndNewlines.contains($0) }
+        }
+        return identifier(item.accountUserId, prefix: "@") && identifier(item.roomId, prefix: "!") &&
+            !item.text.isEmpty && item.text.utf8.count <= 65536 &&
+            (item.inReplyTo.map { $0.hasPrefix("$") && $0.utf8.count <= 255 } ?? true) &&
+            (item.mentionedUserIds ?? []).count <= 200 &&
+            (item.mentionedUserIds ?? []).allSatisfy { identifier($0, prefix: "@") }
+    }
+    private static func load(from url: URL) throws -> [ScheduledMessage] {
+        do {
+            return try readValidated(from: url)
+        } catch {
+            if error is DecodingError || (error as NSError).domain == NSCocoaErrorDomain &&
+                (error as NSError).code == CocoaError.fileReadCorruptFile.rawValue {
+                // Preserve rejected data for recovery, without loading or overwriting it.
+                var directory = url.deletingLastPathComponent()
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try? directory.setResourceValues(values)
+                let quarantine = directory.appendingPathComponent("rejected-" + UUID().uuidString + ".json")
+                try? FileManager.default.moveItem(at: url, to: quarantine)
+            }
+            throw error
+        }
+    }
+    private static func readValidated(from url: URL) throws -> [ScheduledMessage] {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let limit = 16 * 1024 * 1024
+        guard try handle.seekToEnd() <= UInt64(limit) else { throw CocoaError(.fileReadCorruptFile) }
+        try handle.seek(toOffset: 0)
+        let data = try handle.read(upToCount: limit + 1) ?? Data()
+        guard data.count <= limit else { throw CocoaError(.fileReadCorruptFile) }
+        let loaded = try JSONDecoder().decode([ScheduledMessage].self, from: data)
+        guard loaded.count <= 200, loaded.allSatisfy(valid) else { throw CocoaError(.fileReadCorruptFile) }
+        return loaded
+    }
     private func save(_ next: [ScheduledMessage]) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var directory = url.deletingLastPathComponent()
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+        guard next.count <= 200, next.allSatisfy(Self.valid) else { throw CocoaError(.fileWriteInvalidFileName) }
         let data = try JSONEncoder().encode(next)
         #if os(iOS)
         try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])

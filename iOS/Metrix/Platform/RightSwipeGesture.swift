@@ -65,13 +65,35 @@ struct RightSwipeGesture: UIGestureRecognizerRepresentable {
             return start > edgeWidth
         }
 
+        /// A touch on a list still moving belongs to the list: it stops the
+        /// scroll at once, as everywhere in iOS, instead of waiting for this
+        /// recognizer to decide.
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            !Self.isMoving(Self.scrollView(containing: recognizer.view))
+        }
+
         /// The scroll view waits for this recognizer to decide, which it
-        /// does on the first movement.
+        /// does on the first movement, unless the list is already moving.
         func gestureRecognizer(
             _ recognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy other: UIGestureRecognizer
         ) -> Bool {
-            other.view is UIScrollView
+            guard let scrollView = other.view as? UIScrollView else { return false }
+            return !Self.isMoving(scrollView)
+        }
+
+        private static func isMoving(_ scrollView: UIScrollView?) -> Bool {
+            guard let scrollView else { return false }
+            return scrollView.isDecelerating || scrollView.isDragging
+        }
+
+        private static func scrollView(containing view: UIView?) -> UIScrollView? {
+            var node = view?.superview
+            while let current = node {
+                if let scrollView = current as? UIScrollView { return scrollView }
+                node = current.superview
+            }
+            return nil
         }
     }
 }

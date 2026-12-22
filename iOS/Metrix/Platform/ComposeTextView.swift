@@ -227,7 +227,11 @@ struct ComposeTextView: UIViewRepresentable {
 
         func composeTextViewDidPressReturn(_ textView: ComposeInputTextView) {
             guard textView.markedTextRange == nil else { return }
-            if parent.mentionQuery != nil, parent.onMentionConfirm?() == true { return }
+            if parent.mentionQuery != nil {
+                _ = parent.onMentionConfirm?()
+                parent.mentionQuery = nil
+                return
+            }
             parent.onSubmit()
         }
 

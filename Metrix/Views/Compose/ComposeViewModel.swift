@@ -206,9 +206,7 @@ final class ComposeViewModel {
     /// Confirms the currently highlighted mention suggestion.
     ///
     /// Returns `true` if a suggestion was selected, or `false` when the
-    /// suggestion list was empty (no match to confirm).  When returning
-    /// `false`, `mentionQuery` is cleared so the caller can fall through
-    /// to normal Return-to-send behaviour.
+    /// suggestion list was empty (no match to confirm).  The popup is closed even when empty; callers must consume Return.
     @discardableResult
     func confirmSelectedMention() -> Bool {
         let matches = filteredMentionMembers

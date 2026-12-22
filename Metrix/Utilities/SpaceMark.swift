@@ -80,16 +80,20 @@ nonisolated enum SpaceMarkCorner: String, CaseIterable, Identifiable {
 struct SpaceMarks {
     private let places: [String: Int]
     private let spaces: [RoomSummary]
+    private let selected: String?
 
-    /// None while one Space is selected: every row would show the same.
-    init(_ spaces: [RoomSummary], mark: SpaceMark, selected: String?) {
-        self.spaces = mark == .off || selected != nil ? [] : spaces
+    /// Shown in a single or combined Space too, so a row always says where it lives.
+    init(_ spaces: [RoomSummary], mark: SpaceMark, selected: String? = nil) {
+        self.spaces = mark == .off ? [] : spaces
+        self.selected = selected
         places = Dictionary(self.spaces.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// The first of the room's Spaces, in the order the Spaces are listed.
     func space(of room: RoomSummary) -> RoomSummary? {
         guard !places.isEmpty else { return nil }
+        // The Space being browsed first, when the room is in it.
+        if let selected, room.parentSpaceIds.contains(selected), let place = places[selected] { return spaces[place] }
         return room.parentSpaceIds.compactMap { places[$0] }.min().map { spaces[$0] }
     }
 }

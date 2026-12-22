@@ -22,9 +22,11 @@ import SwiftUI
 struct SyncStatusSection: View {
     @Environment(\.matrixService) private var matrixService
 
-    @State private var refreshing = false
-    @MainActor private static var refreshInFlight = false
-    @MainActor private static var lastRefresh = Date.distantPast
+    @State private var refreshingAccount: String?
+    @State private var refreshTask: Task<Void, Never>?
+    @MainActor private static var refreshInFlight: [String: UUID] = [:]
+    @MainActor private static var lastRefresh: [String: Date] = [:]
+    private var refreshing: Bool { refreshingAccount != nil && refreshingAccount == matrixService.userId() }
 
     var body: some View {
         Section {
@@ -38,17 +40,44 @@ struct SyncStatusSection: View {
             }
             LabeledContent("Last Synced", value: "Unavailable")
             Button(refreshing ? "Syncing…" : "Sync Now") {
-                guard !Self.refreshInFlight, Date.now.timeIntervalSince(Self.lastRefresh) >= 5 else { return }
-                Self.refreshInFlight = true
-                Self.lastRefresh = .now
-                refreshing = true
-                Task {
-                    await matrixService.refreshNow()
-                    Self.refreshInFlight = false
-                    refreshing = false
+                guard let account = matrixService.userId(), Self.refreshInFlight[account] == nil,
+                      Date.now.timeIntervalSince(Self.lastRefresh[account] ?? .distantPast) >= 5 else { return }
+                let token = UUID()
+                Self.refreshInFlight[account] = token
+                Self.lastRefresh[account] = .now
+                refreshingAccount = account
+                refreshTask = Task { @MainActor in
+                    let work = Task { await matrixService.refreshNow() }
+                    let timeout = Task { @MainActor in
+                        do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                        work.cancel()
+                        if Self.refreshInFlight[account] == token {
+                            Self.refreshInFlight[account] = nil
+                            if refreshingAccount == account { refreshingAccount = nil }
+                        }
+                    }
+                    await withTaskCancellationHandler {
+                        await work.value
+                    } onCancel: {
+                        work.cancel()
+                        timeout.cancel()
+                        Task { @MainActor in
+                            if Self.refreshInFlight[account] == token {
+                                Self.refreshInFlight[account] = nil
+                                if refreshingAccount == account { refreshingAccount = nil }
+                            }
+                        }
+                    }
+                    timeout.cancel()
+                    if Self.refreshInFlight[account] == token {
+                        Self.refreshInFlight[account] = nil
+                        if refreshingAccount == account { refreshingAccount = nil }
+                    }
                 }
             }
             .disabled(refreshing)
+            .onDisappear { refreshTask?.cancel() }
+            .onChange(of: matrixService.userId()) { _, _ in refreshTask?.cancel() }
             if let server = matrixService.homeserverAddress() {
                 LabeledContent("Server", value: server)
             }
