@@ -729,8 +729,11 @@ final class CallViewModel: CallViewModelProtocol {
         // for this teardown must not leave the microphone or camera live.
         let localParticipant = room.localParticipant
         await Self.runWithTimeout(seconds: 1) {
-            _ = try? await localParticipant.setMicrophone(enabled: false)
-            _ = try? await localParticipant.setCamera(enabled: false)
+            // Side by side: a stalled microphone must not keep the camera on.
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { _ = try? await localParticipant.setMicrophone(enabled: false) }
+                group.addTask { _ = try? await localParticipant.setCamera(enabled: false) }
+            }
         }
 
         // Stop all captions before LiveKit unsubscribes the audio tracks

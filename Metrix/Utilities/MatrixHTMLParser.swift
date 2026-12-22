@@ -179,8 +179,58 @@ extension NSAttributedString {
     /// and resolves all `InlinePresentationIntent` attributes into AppKit
     /// font traits and decorations, producing an `NSAttributedString` ready
     /// for rendering.
-    private static func resolveMarkdown(_ raw: String, depth: Int = 0) -> NSAttributedString {
+    private static func resolveMarkdown(_ raw: String, depth: Int = 0, parseBlocks: Bool = true) -> NSAttributedString {
         guard depth < 20 else { return NSAttributedString(string: raw) }
+        // Preserve line structure while applying block Markdown styles locally.
+        if parseBlocks, raw.range(of: #"(?m)^ {0,3}`{3,}"#, options: .regularExpression) == nil, !MathText.matches(in: raw).contains(where: { $0.range(at: 1).location != NSNotFound }), raw.contains("\n") || raw.hasPrefix("#") || raw.hasPrefix("> ") || raw.hasPrefix("- ") || raw.hasPrefix("* ") || raw.hasPrefix("+ ") || raw.range(of: #"^[ \t]*(?:[-*+] |\d+\. )"#, options: .regularExpression) != nil {
+            let output = NSMutableAttributedString(string: "")
+            for (number, line) in raw.components(separatedBy: "\n").enumerated() {
+                if number > 0 { output.append(NSAttributedString(string: "\n")) }
+                let text = NSMutableAttributedString(string: line)
+                let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+                let indent = line.count - trimmed.count
+                var content = String(trimmed)
+                var heading = 0
+                while heading < 6 && content.hasPrefix("#") { heading += 1; content.removeFirst() }
+                let paragraph = NSMutableParagraphStyle()
+                var prefix = ""
+                if heading > 0 && content.hasPrefix(" ") {
+                    content.removeFirst()
+                } else {
+                    heading = 0; content = String(trimmed)
+                    if content.hasPrefix("> ") { prefix = "│ "; content = String(content.dropFirst(2)); paragraph.headIndent = 12 }
+                    else if content.hasPrefix("- ") || content.hasPrefix("* ") || content.hasPrefix("+ ") {
+                        prefix = "• "; content = String(content.dropFirst(2)); paragraph.headIndent = CGFloat(indent * 6 + 18)
+                    } else if let range = content.range(of: #"^\d+\. "#, options: .regularExpression) {
+                        prefix = String(content[range]); content.removeSubrange(range); paragraph.headIndent = CGFloat(indent * 6 + 24)
+                    }
+                    if content.hasPrefix("[ ] ") { prefix = "☐ "; content = String(content.dropFirst(4)) }
+                    else if content.hasPrefix("[x] ") || content.hasPrefix("[X] ") { prefix = "☑ "; content = String(content.dropFirst(4)) }
+                }
+                if heading > 0 || !prefix.isEmpty {
+                    text.setAttributedString(NSAttributedString(string: prefix))
+                    text.append(resolveMarkdown(content, depth: depth + 1))
+                    let range = NSRange(location: 0, length: text.length)
+                    paragraph.firstLineHeadIndent = CGFloat(indent * 6)
+                    text.addAttribute(.paragraphStyle, value: paragraph, range: range)
+                    if heading > 0 {
+                        text.enumerateAttributes(in: range) { attributes, run, _ in
+                            guard attributes[.matrixMathSource] == nil else { return }
+                            if let font = attributes[.font] as? NSFont, font.fontName.lowercased().contains("mono") { return }
+                            let size = MessageTextScale.baseFontSize * (1.7 - Double(heading) * 0.1)
+                            let font = (attributes[.font] as? NSFont) ?? NSFont.systemFont(ofSize: MessageTextScale.baseFontSize)
+                            text.addAttribute(.font, value: font.adding(font.fontDescriptor.symbolicTraits.union(.bold), size: size), range: run)
+                        }
+                    }
+                    if prefix == "│ " { text.addAttribute(.foregroundColor, value: PlatformColor.label.withAlphaComponent(0.65), range: range) }
+                } else {
+                    // Single unmarked lines take the inline parser below.
+                    text.setAttributedString(resolveMarkdown(line, depth: depth + 1, parseBlocks: false))
+                }
+                output.append(text)
+            }
+            return output
+        }
         // Tokenize complete delimiter runs once; siblings never consume nesting depth.
         let runs = try! NSRegularExpression(pattern: "`+")
         let input = raw as NSString
@@ -196,6 +246,13 @@ extension NSAttributedString {
         var i = 0
         while i < delimiters.count {
             let run = delimiters[i].range
+            var backslashes = 0
+            var preceding = run.location
+            while preceding > 0 && input.character(at: preceding - 1) == 92 {
+                backslashes += 1
+                preceding -= 1
+            }
+            if backslashes % 2 == 1 { i += 1; continue }
             let lineStart = input.lineRange(for: NSRange(location: run.location, length: 0)).location
             let prefix = input.substring(with: NSRange(location: lineStart, length: run.location - lineStart))
             let openingLineEnd = NSMaxRange(input.lineRange(for: run))
@@ -243,56 +300,6 @@ extension NSAttributedString {
                 cursor = NSMaxRange(range)
             }
             output.append(resolveMarkdown(input.substring(from: cursor), depth: depth))
-            return output
-        }
-        // Preserve line structure while applying block Markdown styles locally.
-        if !MathText.matches(in: raw).contains(where: { $0.range(at: 1).location != NSNotFound }), raw.contains("\n") || raw.hasPrefix("#") || raw.hasPrefix("> ") || raw.hasPrefix("- ") || raw.hasPrefix("* ") || raw.hasPrefix("+ ") || raw.range(of: #"^[ \t]*(?:[-*+] |\d+\. )"#, options: .regularExpression) != nil {
-            let output = NSMutableAttributedString(string: "")
-            for (number, line) in raw.components(separatedBy: "\n").enumerated() {
-                if number > 0 { output.append(NSAttributedString(string: "\n")) }
-                let text = NSMutableAttributedString(string: line)
-                let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-                let indent = line.count - trimmed.count
-                var content = String(trimmed)
-                var heading = 0
-                while heading < 6 && content.hasPrefix("#") { heading += 1; content.removeFirst() }
-                let paragraph = NSMutableParagraphStyle()
-                var prefix = ""
-                if heading > 0 && content.hasPrefix(" ") {
-                    content.removeFirst()
-                } else {
-                    heading = 0; content = String(trimmed)
-                    if content.hasPrefix("> ") { prefix = "│ "; content = String(content.dropFirst(2)); paragraph.headIndent = 12 }
-                    else if content.hasPrefix("- ") || content.hasPrefix("* ") || content.hasPrefix("+ ") {
-                        prefix = "• "; content = String(content.dropFirst(2)); paragraph.headIndent = CGFloat(indent * 6 + 18)
-                    } else if let range = content.range(of: #"^\d+\. "#, options: .regularExpression) {
-                        prefix = String(content[range]); content.removeSubrange(range); paragraph.headIndent = CGFloat(indent * 6 + 24)
-                    }
-                    if content.hasPrefix("[ ] ") { prefix = "☐ "; content = String(content.dropFirst(4)) }
-                    else if content.hasPrefix("[x] ") || content.hasPrefix("[X] ") { prefix = "☑ "; content = String(content.dropFirst(4)) }
-                }
-                if heading > 0 || !prefix.isEmpty {
-                    text.setAttributedString(NSAttributedString(string: prefix))
-                    text.append(resolveMarkdown(content, depth: depth + 1))
-                    let range = NSRange(location: 0, length: text.length)
-                    paragraph.firstLineHeadIndent = CGFloat(indent * 6)
-                    text.addAttribute(.paragraphStyle, value: paragraph, range: range)
-                    if heading > 0 {
-                        text.enumerateAttributes(in: range) { attributes, run, _ in
-                            guard attributes[.matrixMathSource] == nil else { return }
-                            if let font = attributes[.font] as? NSFont, font.fontName.lowercased().contains("mono") { return }
-                            let size = MessageTextScale.baseFontSize * (1.7 - Double(heading) * 0.1)
-                            let font = (attributes[.font] as? NSFont) ?? NSFont.systemFont(ofSize: MessageTextScale.baseFontSize)
-                            text.addAttribute(.font, value: font.adding(font.fontDescriptor.symbolicTraits.union(.bold), size: size), range: run)
-                        }
-                    }
-                    if prefix == "│ " { text.addAttribute(.foregroundColor, value: PlatformColor.label.withAlphaComponent(0.65), range: range) }
-                } else {
-                    // Single unmarked lines take the inline parser below.
-                    text.setAttributedString(resolveMarkdownLine(line, depth: depth))
-                }
-                output.append(text)
-            }
             return output
         }
         return resolveMarkdownLine(raw, depth: depth)

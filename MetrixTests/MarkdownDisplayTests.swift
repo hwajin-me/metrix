@@ -41,6 +41,32 @@ struct MarkdownDisplayTests {
         }
     }
 
+    @Test func escapedOpenersAndLiteralCodeBackslashes() {
+        let escaped = NSAttributedString(matrixMarkdown: #"\`plain`"#)
+        #expect(escaped.string == "`plain`")
+        #expect(escaped.attribute(.backgroundColor, at: 1, effectiveRange: nil) == nil)
+        #expect(NSAttributedString(matrixMarkdown: #"`a\b\`"#).string == #"a\b\"#)
+        let even = NSAttributedString(matrixMarkdown: #"\\`code`"#)
+        #expect(even.string == #"\code"#)
+        #expect(even.attribute(.backgroundColor, at: even.length - 1, effectiveRange: nil) != nil)
+    }
+
+    @Test func blocksKeepStylingAfterCode() {
+        for marker in ["# ", "> ", "- ", "* ", "+ ", "1. "] {
+            let result = NSAttributedString(matrixMarkdown: marker + "before `code` after")
+            let after = (result.string as NSString).range(of: "after").location
+            let code = (result.string as NSString).range(of: "code").location
+            #expect(result.attribute(.paragraphStyle, at: after, effectiveRange: nil) != nil)
+            #expect(result.attribute(.backgroundColor, at: code, effectiveRange: nil) != nil)
+            if marker == "# " {
+                let firstFont = result.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+                let lastFont = result.attribute(.font, at: after, effectiveRange: nil) as? NSFont
+                #expect(firstFont?.pointSize == lastFont?.pointSize)
+                #expect(lastFont?.fontDescriptor.symbolicTraits.contains(.bold) == true)
+            }
+        }
+    }
+
     @Test func manySiblingSpans() {
         let result = NSAttributedString(matrixMarkdown: String(repeating: "`a` ", count: 30) + "**bold**")
         #expect(result.string == String(repeating: "a ", count: 30) + "bold")

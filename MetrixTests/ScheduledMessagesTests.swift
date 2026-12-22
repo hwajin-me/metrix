@@ -58,6 +58,22 @@ import Testing
         try store.cancel(store.items[0].id)
         #expect(store.items.count == 199)
     }
+    @Test func quarantineAllowsSchedulingWithoutRestart() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appending(path: "items.json")
+        try Data("invalid".utf8).write(to: url)
+        let store = ScheduledMessages(url: url)
+        #expect(store.problem != nil)
+        try store.add(item())
+        #expect(store.items.count == 1)
+        #expect(store.problem != nil)
+        store.dismissProblem()
+        #expect(store.problem == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).contains { $0.hasPrefix("rejected-") })
+    }
+
     @Test func backupExclusionAndInvalidQueue() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

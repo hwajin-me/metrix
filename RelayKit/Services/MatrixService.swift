@@ -34,6 +34,7 @@ import Synchronization
 public final class MatrixService: MatrixServiceProtocol {
 
     public internal(set) var authState: AuthState = .unknown
+    public var lastSyncedAt: Date? { syncManager.lastSyncedAt }
     public var syncState: SyncState { syncManager.syncState }
     public var rooms: [RelayInterface.RoomSummary] { roomListManager.rooms }
     /// Event IDs the sync has brought, by room, for the icon badge.

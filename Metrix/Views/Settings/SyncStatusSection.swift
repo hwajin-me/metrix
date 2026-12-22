@@ -38,7 +38,21 @@ struct SyncStatusSection: View {
                     Image(systemName: connection.symbol).foregroundStyle(connection.tint)
                 }
             }
-            LabeledContent("Last Synced", value: "Unavailable")
+            LabeledContent("Last Synced") {
+                if let date = (matrixService as? MatrixService)?.lastSyncedAt {
+                    Text(date, style: .relative) + Text(" ago")
+                } else {
+                    Text("Not yet")
+                }
+            }
+            if let note = ScheduledMessages.shared.problem {
+                Text(note).font(.caption).foregroundStyle(.secondary)
+                if ScheduledMessages.shared.canDismissProblem {
+                    Button("Dismiss Scheduled Messages Notice") {
+                        ScheduledMessages.shared.dismissProblem()
+                    }
+                }
+            }
             Button(refreshing ? "Syncing…" : "Sync Now") {
                 guard let account = matrixService.userId(), Self.refreshInFlight[account] == nil,
                       Date.now.timeIntervalSince(Self.lastRefresh[account] ?? .distantPast) >= 5 else { return }

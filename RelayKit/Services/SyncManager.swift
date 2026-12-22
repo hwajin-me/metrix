@@ -129,6 +129,7 @@ final class SyncManager {
     /// perform equality checks on its own, so without this guard every SDK
     /// state emission (even repeated `.running`) would invalidate the
     /// entire view tree.
+    private(set) var lastSyncedAt: Date?
     @ObservationIgnored private var _syncState: SyncState = .idle
     private(set) var syncState: SyncState {
         get {
@@ -136,6 +137,7 @@ final class SyncManager {
             return _syncState
         }
         set {
+            if newValue == .running { lastSyncedAt = .now }
             guard newValue != _syncState else { return }
             withMutation(keyPath: \.syncState) {
                 _syncState = newValue
@@ -391,6 +393,7 @@ final class SyncManager {
         onAuthenticationFailure = nil
         transitionPhase(to: .idle)
         syncState = .idle
+        lastSyncedAt = nil
     }
 
     // MARK: - Event Loop

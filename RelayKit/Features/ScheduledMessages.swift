@@ -26,6 +26,16 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
     public static let shared = ScheduledMessages()
     public private(set) var items: [ScheduledMessage] = []
     public private(set) var problem: String?
+    private var quarantined = false
+    public var canDismissProblem: Bool { quarantined && problem != nil }
+    private struct QuarantinedQueue: LocalizedError {
+        let url: URL
+        var errorDescription: String? { "Rejected scheduled messages preserved in " + url.lastPathComponent }
+    }
+    public func dismissProblem() {
+        guard quarantined else { return }
+        problem = nil
+    }
     private let url: URL
     private var inFlight: Set<UUID> = []
     public var onQueueChange: (() -> Void)?
@@ -44,16 +54,24 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
                 let loaded = try Self.load(from: self.url)
                 items = loaded
             }
-        } catch { problem = error.localizedDescription }
+        } catch {
+            quarantined = error is QuarantinedQueue
+            if quarantined { items = [] }
+            problem = error.localizedDescription
+        }
     }
     /// Retry protected storage after the device has been unlocked.
     private func reloadIfNeeded() {
-        guard problem != nil else { return }
+        guard problem != nil, !quarantined else { return }
         do {
             let loaded = try Self.load(from: url)
             items = loaded
             problem = nil
-        } catch { problem = error.localizedDescription }
+        } catch {
+            quarantined = error is QuarantinedQueue
+            if quarantined { items = [] }
+            problem = error.localizedDescription
+        }
     }
     private static func valid(_ item: ScheduledMessage) -> Bool {
         func identifier(_ value: String, prefix: Character) -> Bool {
@@ -78,7 +96,8 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
                 values.isExcludedFromBackup = true
                 try? directory.setResourceValues(values)
                 let quarantine = directory.appendingPathComponent("rejected-" + UUID().uuidString + ".json")
-                try? FileManager.default.moveItem(at: url, to: quarantine)
+                try FileManager.default.moveItem(at: url, to: quarantine)
+                throw QuarantinedQueue(url: quarantine)
             }
             throw error
         }
@@ -113,7 +132,7 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
     }
     public func add(_ item: ScheduledMessage) throws {
         reloadIfNeeded()
-        guard problem == nil else { throw CocoaError(.fileReadUnknown) }
+        guard (problem == nil || quarantined) else { throw CocoaError(.fileReadUnknown) }
         guard items.count < 200, items.filter({ $0.accountUserId == item.accountUserId }).count < 100 else {
             throw NSError(domain: "ScheduledMessages", code: 1, userInfo: [NSLocalizedDescriptionKey: "Scheduled message limit reached (100 per account, 200 per device). Cancel an item first."])
         }
@@ -129,23 +148,24 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
     }
     public func cancel(_ id: UUID) throws {
         reloadIfNeeded()
-        guard problem == nil else { throw CocoaError(.fileReadUnknown) }
+        guard (problem == nil || quarantined) else { throw CocoaError(.fileReadUnknown) }
         try save(items.filter { $0.id != id })
     }
     public func removeAccount(_ account: String) {
         // Independent tombstone survives unreadable/protected queue storage.
         blockedAccounts.insert(account)
         reloadIfNeeded()
-        guard problem == nil else { return }
+        guard (problem == nil || quarantined) else { return }
         do { try save(items.filter { $0.accountUserId != account }) }
-        catch { problem = error.localizedDescription }
+        catch { quarantined = false; problem = error.localizedDescription }
     }
     public func due(account: String, now: Date = .now) -> [ScheduledMessage] {
         items.filter { $0.accountUserId == account && !blockedAccounts.contains(account) && $0.deliveryUncertain != true && ($0.attempts ?? 0) < 5 && $0.sendAt <= now && ($0.retryAt ?? .distantPast) <= now }.sorted { $0.sendAt < $1.sendAt }
     }
     public func sendDue(service: MatrixService, now: Date = .now, only id: UUID? = nil) async {
         reloadIfNeeded()
-        guard problem == nil, case let .loggedIn(userId: account) = service.authState else { return }
+        guard service.hasLoadedRooms else { return }
+        guard (problem == nil || quarantined), case let .loggedIn(userId: account) = service.authState else { return }
         let selected = id.map { id in items.filter { $0.id == id && $0.accountUserId == account } } ?? due(account: account, now: now)
         for item in selected {
             guard !Task.isCancelled, service.authState == .loggedIn(userId: account) else { break }
@@ -157,20 +177,20 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
             guard let timeline = service.makeTimelineViewModel(roomId: item.roomId) else {
                 var next = items
                 next[index].attempts = 5
-                do { try save(next) } catch { problem = error.localizedDescription }
+                do { try save(next) } catch { quarantined = false; problem = error.localizedDescription }
                 continue
             }
             var next = items
             next[index].deliveryUncertain = true
             next[index].attempts = (next[index].attempts ?? 0) + 1
-            do { try save(next) } catch { problem = error.localizedDescription; break }
+            do { try save(next) } catch { quarantined = false; problem = error.localizedDescription; break }
             if await timeline.send(text: item.text, inReplyTo: item.inReplyTo, mentionedUserIds: item.mentionedUserIds ?? []) {
-                do { try cancel(item.id) } catch { problem = error.localizedDescription; break }
+                do { try cancel(item.id) } catch { quarantined = false; problem = error.localizedDescription; break }
             } else if let current = items.firstIndex(where: { $0.id == item.id }) {
                 var failed = items
                 failed[current].deliveryUncertain = false
                 failed[current].retryAt = now.addingTimeInterval(60 * pow(2, Double(failed[current].attempts ?? 1)))
-                do { try save(failed) } catch { problem = error.localizedDescription; break }
+                do { try save(failed) } catch { quarantined = false; problem = error.localizedDescription; break }
             }
         }
     }

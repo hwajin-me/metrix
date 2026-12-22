@@ -204,7 +204,9 @@ struct MetrixApp: App {
                 }
                 .task {
                     while !Task.isCancelled {
-                        await ScheduledMessages.shared.sendDue(service: matrixService)
+                        if matrixService.hasLoadedRooms {
+                            await ScheduledMessages.shared.sendDue(service: matrixService)
+                        }
                         try? await Task.sleep(for: .seconds(30))
                     }
                 }
