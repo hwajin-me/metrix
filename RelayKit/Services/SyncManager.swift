@@ -314,7 +314,11 @@ final class SyncManager {
     private func invalidateObserver() {
         observerGeneration &+= 1
         healthTask?.cancel()
-        health = SyncHealth()
+        healthTask = nil
+        offlineGraceTask?.cancel()
+        // Drops are kept: a new service on the same bad server is not
+        // healthy because it is new.
+        health.serviceReplaced()
         syncStateHandle = nil
         firstState = nil
     }
@@ -1235,7 +1239,11 @@ nonisolated struct SyncHealth {
         offlineDates.removeAll { now.timeIntervalSince($0) > 60 }
         if offline && !wasOffline { offlineDates.append(now) }
         wasOffline = offline
-        return offlineDates.count >= 3
+        return offline && offlineDates.count >= 3
+    }
+    nonisolated mutating func serviceReplaced() {
+        runningSince = nil
+        wasOffline = false
     }
     nonisolated var hasDropped: Bool { !offlineDates.isEmpty }
     nonisolated func isStable(at now: Date) -> Bool {

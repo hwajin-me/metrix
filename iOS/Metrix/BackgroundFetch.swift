@@ -142,12 +142,14 @@ final class BackgroundFetch {
         let id = UUID()
         let deadline = ContinuousClock.now + duration
         let fetchGeneration = service.backgroundFetchGeneration
+        // Taken before the second part, whose own success is what counts then.
+        var historyGeneration = fetchGeneration
         let work = Task { @MainActor in
             await service.withStores {
                 // Restore and settle the room list before looking up delivery targets.
                 await service.fetchInBackground(until: min(deadline, .now + .seconds(20)), history: false)
                 await ScheduledMessages.shared.sendDue(service: service)
-                if history { await service.fetchInBackground(until: deadline, history: true) }
+                if history { historyGeneration = service.backgroundFetchGeneration; await service.fetchInBackground(until: deadline, history: true) }
             }
         }
         backgroundWork[id] = work
@@ -160,7 +162,7 @@ final class BackgroundFetch {
         Task { @MainActor in
             await work.value
             self.backgroundWork[id] = nil
-            let succeeded = !work.isCancelled && service.backgroundFetchGeneration != fetchGeneration
+            let succeeded = !work.isCancelled && service.backgroundFetchGeneration != (history ? historyGeneration : fetchGeneration)
             if succeeded { self.noteRun() }
             done.finish(success: succeeded)
         }

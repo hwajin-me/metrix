@@ -44,7 +44,7 @@ struct PendingRoomLeavesTests {
     @Test func undoKeepsTheRoomForGood() async throws {
         let service = Service(); let leaves = attached(service)
         try leaves.leave(roomId: "!a", name: "A", account: account)
-        let undone = leaves.undo(roomId: "!a")
+        let undone = leaves.undo(roomId: "!a", account: account)
         await leaves.leaveDue(now: later)
         #expect(undone && service.left.isEmpty && leaves.hiddenRooms(account: account).isEmpty)
         #expect(PendingRoomLeaves(url: file).items.isEmpty)
@@ -124,12 +124,22 @@ struct PendingRoomLeavesTests {
         #expect(service.left.isEmpty && leaves.items.count == 1)
     }
 
+    @Test func twoAccountsInOneRoomAreApart() async throws {
+        let service = Service(); let leaves = attached(service)
+        try leaves.leave(roomId: "!a", name: "A", account: account)
+        try leaves.leave(roomId: "!a", name: "A", account: "@other:x")
+        leaves.undo(roomId: "!a", account: account)
+        #expect(leaves.items.map(\.accountUserId) == ["@other:x"])
+        await leaves.finish()
+        #expect(leaves.items.count == 1 && service.left.isEmpty)
+    }
+
     @Test func tooLateToUndoOnceSentAndSentOnlyOnce() async throws {
         let service = Service(); let leaves = attached(service)
         try leaves.leave(roomId: "!a", name: "A", account: account)
         var undone = true
         service.beforeAnswer = {
-            undone = leaves.undo(roomId: "!a")
+            undone = leaves.undo(roomId: "!a", account: account)
             await leaves.leaveDue(now: .distantFuture)
         }
         await leaves.leaveDue(now: later)
@@ -173,7 +183,7 @@ struct PendingRoomLeavesTests {
         let count = service.rooms.count
         try PendingRoomLeaves.shared.leave(roomId: room.id, name: room.name, account: account)
         let hidden = !service.rooms.contains { $0.id == room.id }
-        PendingRoomLeaves.shared.undo(roomId: room.id)
+        PendingRoomLeaves.shared.undo(roomId: room.id, account: account)
         #expect(hidden && service.rooms.count == count)
     }
 }

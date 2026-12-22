@@ -27,6 +27,14 @@ struct AnnouncedMessagesTests {
         #expect(!answer8)
     }
 
+    @Test func theTextOfAnotherMessageAtTheSameTimeLeavesThePlaceholder() {
+        var messages = AnnouncedMessages()
+        _ = messages.noteUndecrypted(eventID: "locked", timestamp: 1, sender: "sender")
+        let other = messages.admitDecrypted(eventID: "open")
+        let own = messages.admitDecrypted(eventID: "locked")
+        #expect(!other && own)
+    }
+
     @Test func oldPlaceholdersAreEvicted() {
         var messages = AnnouncedMessages()
         for index in 0...2_000 {

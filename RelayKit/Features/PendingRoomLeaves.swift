@@ -59,9 +59,10 @@ public nonisolated struct PendingRoomLeave: Codable, Identifiable, Equatable, Se
 
     /// Keeps the conversation. False when it is already being left.
     @discardableResult
-    public func undo(roomId: String) -> Bool {
-        guard !leaving.contains(roomId), items.contains(where: { $0.roomId == roomId }) else { return false }
-        remove(roomId)
+    public func undo(roomId: String, account: String?) -> Bool {
+        guard !leaving.contains(roomId),
+              let item = items.first(where: { $0.roomId == roomId && $0.accountUserId == account }) else { return false }
+        remove(item)
         return true
     }
 
@@ -128,7 +129,7 @@ public nonisolated struct PendingRoomLeave: Codable, Identifiable, Equatable, Se
             timeout.cancel()
             work.cancel()
         }
-        try? update([])
+        try? update(items.filter { account != nil && $0.accountUserId != account })
     }
 
     private func send(_ item: PendingRoomLeave, through service: any MatrixServiceProtocol) async {
@@ -136,12 +137,12 @@ public nonisolated struct PendingRoomLeave: Codable, Identifiable, Equatable, Se
         defer { leaving.remove(item.roomId); schedule() }
         do {
             try await service.leaveRoom(id: item.roomId)
-            remove(item.roomId)
+            remove(item)
         } catch {
-            guard let index = items.firstIndex(where: { $0.roomId == item.roomId }) else { return }
+            guard let index = items.firstIndex(where: { $0.roomId == item.roomId && $0.accountUserId == item.accountUserId }) else { return }
             if Self.isUnknownRoom(error), item.attempts + 1 >= Self.maxAttempts {
                 // Not among the account's rooms after all this time: left elsewhere.
-                remove(item.roomId)
+                remove(item)
             } else if Self.mayRetry(error) || Self.isUnknownRoom(error), item.attempts + 1 < Self.maxAttempts {
                 var next = items
                 next[index].attempts += 1
@@ -149,7 +150,7 @@ public nonisolated struct PendingRoomLeave: Codable, Identifiable, Equatable, Se
                 try? update(next)
             } else {
                 // Still a member: the conversation comes back.
-                remove(item.roomId)
+                remove(item)
                 onFailure?(item, error)
             }
         }
@@ -193,8 +194,8 @@ public nonisolated struct PendingRoomLeave: Codable, Identifiable, Equatable, Se
 
     // MARK: - Storage
 
-    private func remove(_ roomId: String) {
-        let next = items.filter { $0.roomId != roomId }
+    private func remove(_ item: PendingRoomLeave) {
+        let next = items.filter { $0.roomId != item.roomId || $0.accountUserId != item.accountUserId }
         do { try update(next) } catch {
             // Left in the file it would be left after a relaunch, though the
             // user kept it. Better to forget them all: those come back.

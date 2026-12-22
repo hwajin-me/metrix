@@ -404,9 +404,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         // so this is the only gate that prevents an empty flash.
         let focusedGeneration = setupGeneration
         await waitForInitialDiffs()
-        guard focusedGeneration == setupGeneration, !Task.isCancelled else { return }
+        guard focusedGeneration == setupGeneration else { return }
         await rebuildMessages()
-        guard focusedGeneration == setupGeneration, !Task.isCancelled else { return }
+        guard focusedGeneration == setupGeneration else { return }
         isLoading = false
     }
 
@@ -1007,6 +1007,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
     func suspend() {
         paginationPermanentlyFailed = false
+        isLoading = false
         // Put away on purpose: a resume that failed tries no more.
         resumeRetry?.cancel()
         resumeRetry = nil
@@ -1040,7 +1041,6 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
         // Clear raw SDK items but keep the mapped messages for instant display.
         timelineItems = []
-        bridgeDelivery = BridgeDeliveryStatus()
         timelineItemIDs = []
         patchState = .init()
         pendingPatches = []
@@ -1158,7 +1158,6 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         setupGeneration &+= 1
         // Retain the latest fully-read intent until a replacement timeline can send it.
         timelineItems = []
-        bridgeDelivery = BridgeDeliveryStatus()
         timelineItemIDs = []
         patchState = .init()
         pendingPatches = []

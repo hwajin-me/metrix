@@ -35,6 +35,13 @@ public struct AnnouncedMessages: Sendable {
         return true
     }
 
+    /// The text of the very event a placeholder was shown for.
+    nonisolated public mutating func admitDecrypted(eventID: String) -> Bool {
+        guard undecrypted.values.contains(where: { $0.contains(eventID) }) else { return false }
+        return admitSynced(eventID: eventID)
+    }
+
+    /// As above, where only the time and the sender are known.
     nonisolated public mutating func admitDecrypted(timestamp: UInt64, sender: String) -> Bool {
         let key = "\(timestamp)|\(sender)"
         guard let eventID = undecrypted[key]?.first else { return false }

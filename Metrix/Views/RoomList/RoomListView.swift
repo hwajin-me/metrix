@@ -560,7 +560,7 @@ extension RoomListView {
     }
 
     private func undoLeave(_ roomId: String) {
-        guard PendingRoomLeaves.shared.undo(roomId: roomId) else { return }
+        guard PendingRoomLeaves.shared.undo(roomId: roomId, account: matrixService.userId()) else { return }
         // Back to the conversation, unless another was opened.
         guard selectionBeforeLeaving == roomId else { return }
         if selectedRoomId == nil { selectedRoomId = roomId }

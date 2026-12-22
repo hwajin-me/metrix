@@ -355,12 +355,14 @@ public final class MatrixService: MatrixServiceProtocol {
         report: @escaping (HistoryFetcher.Progress) -> Void = { _ in }
     ) async {
         let rebuild = syncManager.completedRebuildGeneration
-        let needsWake = syncManager.isSleeping || syncManager.suspended
-        let needsRebuild = needsWake || syncManager.isRebuilding
+        let wasAsleep = syncManager.isSleeping || syncManager.suspended || syncManager.isRebuilding
         await withStores {
             // Started for this, or deferred earlier while data was locked.
             if authState == .unknown || authState == .keychainUnavailable { await restoreSession() }
             guard case .loggedIn = authState, !errorReporter.needsSignIn else { return }
+            // Asked again: it may have been put to sleep while waiting.
+            let needsWake = syncManager.isSleeping || syncManager.suspended
+            let needsRebuild = wasAsleep || needsWake || syncManager.isRebuilding
             if needsWake { syncManager.wake() }
             startSyncIfNeeded()
             // Not for ever: offline, iOS would see a task that does nothing.
@@ -376,8 +378,7 @@ public final class MatrixService: MatrixServiceProtocol {
             } else {
                 // What came while away arrives with the first answers: a few
                 // seconds once running, not the whole time iOS allows.
-                let settled = ContinuousClock.now + .seconds(5)
-                guard settled <= deadline else { return }
+                let settled = min(deadline, ContinuousClock.now + .seconds(5))
                 while !Task.isCancelled, ContinuousClock.now < settled { try? await Task.sleep(for: .seconds(1)) }
             }
             guard !Task.isCancelled, syncState == .running else { return }
@@ -1445,12 +1446,13 @@ public final class MatrixService: MatrixServiceProtocol {
     /// Not waited for when signing in: a slow server would hold up showing
     /// the conversations already on this device.
     private func loadProfile(of client: ClientProxy) {
+        profileTask?.cancel()
         profileTask = Task { await client.loadProfile() }
     }
 
     public func userDisplayName() async -> String? {
         guard let client = currentClient else { return nil }
-        await profileTask?.value
+        if client.displayName == nil { await profileTask?.value }
         return client.displayName
     }
 
@@ -1461,7 +1463,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func userAvatarURL() async -> String? {
         guard let client = currentClient else { return nil }
-        await profileTask?.value
+        if client.avatarURL == nil { await profileTask?.value }
         return client.avatarURL?.absoluteString
     }
 
@@ -2013,9 +2015,10 @@ public final class MatrixService: MatrixServiceProtocol {
                     do {
                         let timeline = try await room.timeline()
                         guard self.client === owner, self.canSendReadMarkers,
+                              // A newer one has taken its place: that is sent next time.
                               self.receiptEvents[roomId] == eventID,
-                              self.pendingReadReceipts[roomId] != nil,
-                              self.rooms.first(where: { $0.id == roomId })?.isMarkedUnread != true else {
+                              self.pendingReadReceipts[roomId] != nil else { continue }
+                        guard self.rooms.first(where: { $0.id == roomId })?.isMarkedUnread != true else {
                             self.clearReadReceipt(roomId: roomId)
                             continue
                         }

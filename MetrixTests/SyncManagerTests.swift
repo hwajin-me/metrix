@@ -218,6 +218,22 @@ struct RoomRefreshGateTests {
 }
 
 extension SyncManagerTests {
+    @Test func aNewServiceIsNotTakenDownForEarlierDrops() {
+        var health = SyncHealth()
+        let start = Date.now
+        for second in 0..<3 {
+            _ = health.observe(running: false, offline: true, now: start.addingTimeInterval(Double(second * 2)))
+            _ = health.observe(running: true, offline: false, now: start.addingTimeInterval(Double(second * 2 + 1)))
+        }
+        health.serviceReplaced()
+        let atStart = health.observe(running: true, offline: false, now: start.addingTimeInterval(10))
+        #expect(!atStart && health.hasDropped)
+        #expect(!health.isStable(at: start.addingTimeInterval(39)))
+        #expect(health.isStable(at: start.addingTimeInterval(41)))
+        let next = health.observe(running: false, offline: true, now: start.addingTimeInterval(11))
+        #expect(next)
+    }
+
     @Test func flapDetectionAndStableRecovery() {
         var health = SyncHealth()
         let start = Date(timeIntervalSince1970: 0)
