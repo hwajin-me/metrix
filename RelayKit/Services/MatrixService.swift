@@ -164,6 +164,16 @@ public final class MatrixService: MatrixServiceProtocol {
             guard let owner else { return }
             for await (roomId, update) in owner.sendQueueUpdates {
                 guard !Task.isCancelled, let self, self.client === owner else { return }
+                let uploadKey = roomId + "/"
+                switch update {
+                case .mediaUpload(let id, _, _, let progress):
+                    UploadTracker.shared.media(room: roomId, transaction: id, current: progress.current, total: progress.total)
+                case .sentEvent(let id, _): UploadTracker.shared.setState(uploadKey + id, .done)
+                case .cancelledLocalEvent(let id): UploadTracker.shared.setState(uploadKey + id, .cancelled)
+                case .sendError(let id, _, let recoverable):
+                    UploadTracker.shared.setState(uploadKey + id, recoverable ? .waiting : .failed)
+                default: break
+                }
                 self.replyWaits.note(update, roomId: roomId)
                 switch update {
                 case .newLocalEvent(let id), .replacedLocalEvent(let id):
@@ -670,6 +680,7 @@ public final class MatrixService: MatrixServiceProtocol {
         if case let .loggedIn(userId: account) = authState {
             ScheduledMessages.shared.removeAccount(account)
         }
+        UploadTracker.shared.reset()
         sessionGeneration = UUID()
         cancelTokenCheck()
         // Queued, not dropped: a reset asked for during a sign-out still resets.

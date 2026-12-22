@@ -82,6 +82,7 @@ final class BackgroundFetch {
         self.service = service
         guard !isRegistered else { return }
         isRegistered = true
+        UploadActivity.shared.start()
         endLeftoverActivities()
         let scheduler = BGTaskScheduler.shared
         scheduler.register(forTaskWithIdentifier: Self.refreshIdentifier, using: .main) { task in

@@ -69,11 +69,14 @@ final class SettingsSync {
     private(set) var isAvailable = true
     /// iCloud took no more: what is changed here does not reach the others.
     private(set) var isFull = false
+    @ObservationIgnored private var quotaTotal: Int?
+    @ObservationIgnored private var lastRound: [String: [NSObject]] = [:]
 
     @ObservationIgnored private let cloud: any SettingsCloud
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var account: KnownAccount?
     /// What both sides had when they last agreed, by key.
+    @ObservationIgnored private var times: [String: SettingsMerge.Times] = [:]
     @ObservationIgnored private var agreed: [String: NSObject] = [:]
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
     @ObservationIgnored private var pending: Task<Void, Never>?
@@ -101,6 +104,7 @@ final class SettingsSync {
         pending = nil
         account = nil
         agreed = [:]
+        times = [:]
         defaults.removeObject(forKey: Self.agreedKey)
     }
 
@@ -112,6 +116,7 @@ final class SettingsSync {
             agree()
         } else {
             agreed = [:]
+            times = [:]
             defaults.removeObject(forKey: Self.agreedKey)
         }
     }
@@ -145,42 +150,28 @@ final class SettingsSync {
         cloud.flush()
         let kept = defaults.dictionary(forKey: Self.agreedKey) ?? [:]
         let before = kept["account"] as? String == account?.userId ? kept["values"] as? [String: NSObject] ?? [:] : [:]
-        var changedHere = Set<String>()
-        for (local, remote) in mapped {
-            guard let old = before[local], cloud.value(remote) as? NSObject == old,
-                  let value = defaults.object(forKey: local) as? NSObject, value != old else { continue }
-            agreed[local] = old
-            changedHere.insert(remote)
-        }
-        pull(except: changedHere)
+        agreed = before
+        lastRound = [:]
+        times = (kept["account"] as? String == account?.userId ? kept["times"] as? Data : nil).flatMap { try? JSONDecoder().decode([String: SettingsMerge.Times].self, from: $0) } ?? [:]
         push()
     }
 
     private func keepAgreed() {
         guard let account else { return }
-        let new: [String: Any] = ["account": account.userId, "values": agreed]
+        let new: [String: Any] = ["account": account.userId, "values": agreed, "times": (try? JSONEncoder().encode(times)) ?? Data()]
         // Writing says that the defaults changed, which leads back here.
         guard defaults.dictionary(forKey: Self.agreedKey) as NSDictionary? != new as NSDictionary else { return }
         defaults.set(new, forKey: Self.agreedKey)
     }
 
     /// - Parameter keys: The changed keys of the store, or nil for all.
-    func pull(_ keys: Set<String>? = nil, except skipped: Set<String> = []) {
+    func pull() {
         guard isOn, account != nil else { return }
         defer { keepAgreed() }
         // Links to contacts may come with what another device wrote.
         defer { ContactLinks.reload() }
-        for (local, remote) in mapped where (keys?.contains(remote) ?? true) && !skipped.contains(remote) {
-            guard let value = cloud.value(remote) as? NSObject, Self.isSetting(value) else { continue }
-            agreed[local] = value
-            guard defaults.object(forKey: local) as? NSObject != value else { continue }
-            defaults.set(value, forKey: local)
-            InterfaceStyle.migrateAppearance(in: defaults)
-            if local == RoomBehaviorStore.storageKey, defaults === UserDefaults.standard { RoomBehaviorStore.shared.reload() }
-            if local == AlertChoices.key, defaults === UserDefaults.standard { AlertStore.shared.reload() }
-        }
-        if let remote = cloudKey(Self.spacesKey), keys?.contains(remote) ?? true { pullSpaces(from: remote) }
-        if let remote = cloudKey(Self.moreSpacesKey), keys?.contains(remote) ?? true { pullMoreSpaces(from: remote) }
+        if reconcile() { cloud.flush() }
+        if let remote = cloudKey(Self.spacesKey) { pullSpaces(from: remote) }
     }
 
     // MARK: - Spaces shown together
@@ -195,25 +186,6 @@ final class SettingsSync {
     }
 
     static let moreSpacesKey = "combinedSpaces.more"
-
-    private func pullMoreSpaces(from remote: String) {
-        guard let account, defaults === UserDefaults.standard, let text = cloud.value(remote) as? String,
-              let theirs = try? JSONDecoder().decode(CombinedSpaces.Extra.self, from: Data(text.utf8)) else { return }
-        CombinedSpaces.shared.adopt(theirs, account: account.userId)
-    }
-
-    /// - Returns: Whether iCloud was changed.
-    private func pushMoreSpaces() -> Bool {
-        guard let account, defaults === UserDefaults.standard, let remote = cloudKey(Self.moreSpacesKey),
-              let local = CombinedSpaces.shared.storedExtra(account: account.userId) else { return false }
-        let held = (cloud.value(remote) as? String).flatMap { try? JSONDecoder().decode(CombinedSpaces.Extra.self, from: Data($0.utf8)) }
-        // As above: one dated far ahead gives way.
-        let heldTime = held.map { $0.time > Date.now.timeIntervalSince1970 + ActivityEntry.leeway ? 0 : $0.time } ?? 0
-        guard local.time > heldTime, let data = try? JSONEncoder().encode(local),
-              data.count < Self.largestValue, let text = String(data: data, encoding: .utf8) else { return false }
-        cloud.put(text, remote)
-        return true
-    }
 
     private func pullSpaces(from remote: String) {
         guard let account, defaults === UserDefaults.standard, let text = cloud.value(remote) as? String,
@@ -239,16 +211,8 @@ final class SettingsSync {
         guard isOn, let account else { return }
         defer { keepAgreed() }
         var didChange = false
-        for (local, remote) in mapped {
-            // A setting never touched here has nothing to say.
-            guard let value = defaults.object(forKey: local) as? NSObject, value != agreed[local],
-                  Self.isSetting(value), Self.size(value) < Self.largestValue else { continue }
-            agreed[local] = value
-            cloud.put(value, remote)
-            didChange = true
-        }
+        if reconcile() { didChange = true }
         if pushSpaces() { didChange = true }
-        if pushMoreSpaces() { didChange = true }
         let known = ["userId": account.userId, "homeserver": account.homeserver]
         if cloud.value(Self.accountKey) as? [String: String] != known {
             cloud.put(known, Self.accountKey)
@@ -257,8 +221,190 @@ final class SettingsSync {
         if didChange { cloud.flush() }
     }
 
+    private var storedTotal: Int {
+        cloud.keys.reduce(0) { total, key in
+            guard let value = cloud.value(key),
+                  let data = try? PropertyListSerialization.data(fromPropertyList: [value], format: .binary, options: 0) else { return total }
+            return total + data.count
+        }
+    }
+
+    @discardableResult
+    private func reconcile() -> Bool {
+        let now = Date.now.timeIntervalSince1970
+        var wrote = false
+        var blocked = false
+        let metadataKeys = ["settingsSync.times.v2", cloudKey("settingsSync.times.v2")].compactMap { $0 }
+        for metadataKey in metadataKeys {
+            let held = cloud.value(metadataKey) as? Data
+            let decoded = held.flatMap { try? JSONDecoder().decode([String: SettingsMerge.Times].self, from: $0) } ?? [:]
+            var metadata = decoded
+            var apply: [() -> Void] = []
+            var completed: [String] = []
+            for (local, remote) in mapped where (Self.general.contains(local) ? metadataKey == metadataKeys[0] : metadataKey != metadataKeys[0]) {
+                let rawLocal = defaults.object(forKey: local) as? NSObject
+                let rawCloud = cloud.value(remote) as? NSObject
+                let snapshot: [NSObject] = [rawLocal ?? NSNull(), rawCloud ?? NSNull(), held as NSObject? ?? NSNull()]
+                if lastRound[local] == snapshot { continue }
+                guard let ours = entries(rawLocal, key: local),
+                      let theirs = entries(rawCloud, key: local),
+                      let before = entries(agreed[local], key: local) else { continue }
+                var result = SettingsMerge.merge(local: ours, baseline: before, known: times[local],
+                                                 cloud: theirs, remote: decoded[remote] ?? [:], now: now)
+                if local.hasPrefix(Self.moreSpacesKey + ".") {
+                    let groups = result.values.keys.filter { $0.hasPrefix("group/") }.sorted {
+                        let a = result.times[$0]?.time ?? 0, b = result.times[$1]?.time ?? 0
+                        return a == b ? $0 < $1 : a > b
+                    }
+                    if groups.count > CombinedSpaces.mostGroups {
+                        let time = (result.times.values.map(\.time).max() ?? 0) + 0.001
+                        for key in groups.dropFirst(CombinedSpaces.mostGroups) {
+                            result.values[key] = nil
+                            result.publishable[key] = nil
+                            let stamp = SettingsMerge.Stamp(time: time, deleted: true)
+                            result.times[key] = stamp
+                            result.remote[key] = stamp
+                        }
+                    }
+                    // Stamped as it is written: every group once, those the
+                    // order does not name last. Else its hash never matches.
+                    let present = Set(result.values.keys.filter { $0.hasPrefix("group/") }.map { String($0.dropFirst(6)) })
+                    let old = result.values["order"] as? [String]
+                    var seen = Set<String>()
+                    var order = (old ?? []).filter { present.contains($0) && seen.insert($0).inserted }
+                    order += present.subtracting(order).sorted()
+                    if order != old ?? [] {
+                        let value = order.isEmpty ? nil : order as NSArray
+                        result.values["order"] = value
+                        result.publishable["order"] = value
+                        let stamp = SettingsMerge.Stamp(time: (result.times["order"]?.time ?? 0) + 0.001, deleted: value == nil,
+                                                        hash: value.map(SettingsMerge.valueHash))
+                        result.times["order"] = stamp
+                        result.remote["order"] = stamp
+                    }
+                }
+                guard let merged = packed(result.values, key: local),
+                      let published = packed(result.publishable, key: local) else { continue }
+                guard Self.size(merged) < Self.largestValue, Self.size(published) < Self.largestValue else {
+                    blocked = true
+                    continue
+                }
+                metadata[remote] = SettingsMerge.prune(result.remote, now: now)
+                let accepted = result
+                apply.append { [self] in
+                    times[local] = SettingsMerge.prune(accepted.times, now: now)
+                    if ours != accepted.values {
+                        if accepted.values.isEmpty && !isMap(local) { defaults.removeObject(forKey: local) }
+                        else { defaults.set(merged, forKey: local) }
+                        if defaults === UserDefaults.standard {
+                            if local == RoomBehaviorStore.storageKey { RoomBehaviorStore.shared.reload() }
+                            if local == AlertChoices.key { AlertStore.shared.reload() }
+                            if local.hasPrefix(Self.moreSpacesKey), let account { CombinedSpaces.shared.reloadExtra(account: account.userId) }
+                            InterfaceStyle.migrateAppearance(in: defaults)
+                        }
+                    }
+                    if theirs != accepted.publishable || accepted.remote != (decoded[remote] ?? [:]) {
+                        if accepted.publishable.isEmpty && !isMap(local) { cloud.delete(remote) }
+                        else if local.hasPrefix(Self.moreSpacesKey + "."), let data = published as? Data, let text = String(data: data, encoding: .utf8) { cloud.put(text, remote) }
+                        else { cloud.put(published, remote) }
+                        wrote = true
+                    }
+                    agreed[local] = accepted.values.isEmpty && !isMap(local) ? nil : merged
+                }
+                completed.append(local)
+            }
+            guard let data = try? JSONEncoder().encode(metadata), data.count < Self.largestValue else {
+                blocked = true
+                continue
+            }
+            for action in apply { action() }
+            if metadata != decoded { cloud.put(data, metadataKey); wrote = true }
+            for (local, remote) in mapped where completed.contains(local) {
+                lastRound[local] = [defaults.object(forKey: local) as? NSObject ?? NSNull(),
+                                    cloud.value(remote) as? NSObject ?? NSNull(),
+                                    cloud.value(metadataKey) as? NSObject ?? NSNull()]
+            }
+        }
+        if let total = quotaTotal, storedTotal < total { quotaTotal = nil }
+        isFull = blocked || quotaTotal != nil
+        return wrote
+    }
+
+    private func isMap(_ key: String) -> Bool {
+        key == RoomBehaviorStore.storageKey || key == AlertChoices.key || key.hasPrefix(Self.moreSpacesKey + ".")
+    }
+
+    func entries(_ value: NSObject?, key: String) -> [String: NSObject]? {
+        guard let value else { return [:] }
+        guard isMap(key) else { return Self.isSetting(value) ? ["value": value] : nil }
+        let data = (value as? Data) ?? (value as? String).map { Data($0.utf8) }
+        guard let data, let object = try? JSONSerialization.jsonObject(with: data) as? [String: NSObject] else { return nil }
+        if key == RoomBehaviorStore.storageKey {
+            guard (try? JSONDecoder().decode([String: RoomBehaviorOverrides].self, from: data)) != nil else { return nil }
+            return object
+        }
+        var flat: [String: NSObject] = [:]
+        if key == AlertChoices.key {
+            guard (try? JSONDecoder().decode(AlertChoices.self, from: data)) != nil else { return nil }
+            for (section, value) in object {
+                if section == "everything" {
+                    if let choice = value as? [String: NSObject], !choice.isEmpty { flat[section] = value }
+                    continue
+                }
+                guard let map = value as? [String: NSObject] else { return nil }
+                for (id, choice) in map { flat[section + "/" + id] = choice }
+            }
+        } else {
+            guard let extra = try? JSONDecoder().decode(CombinedSpaces.Extra.self, from: data) else { return nil }
+            if let name = extra.firstName { flat["firstName"] = name as NSString }
+            if !extra.groups.isEmpty { flat["order"] = extra.groups.map(\.id) as NSArray }
+            guard CombinedSpaces.valid(extra) else { return nil }
+            for (key, value) in object where !["time", "groups", "firstName"].contains(key) {
+                flat["extra/" + key] = value
+            }
+            guard let groups = object["groups"] as? [[String: NSObject]] else { return nil }
+            for (group, original) in zip(extra.groups, groups) {
+                var preserved = original
+                preserved["spaces"] = group.spaces.sorted() as NSArray
+                flat["group/" + group.id] = preserved as NSDictionary
+            }
+        }
+        return flat
+    }
+
+    func packed(_ entries: [String: NSObject], key: String) -> NSObject? {
+        guard isMap(key) else { return entries["value"] ?? NSNull() }
+        var object = entries
+        if key == AlertChoices.key {
+            object = ["everything": [:] as NSDictionary, "rooms": [:] as NSDictionary, "spaces": [:] as NSDictionary,
+                      "people": [:] as NSDictionary, "spaceRooms": [:] as NSDictionary]
+            for (path, value) in entries {
+                guard let slash = path.firstIndex(of: "/") else { object[path] = value; continue }
+                let section = String(path[..<slash]), id = String(path[path.index(after: slash)...])
+                var map = object[section] as? [String: NSObject] ?? [:]
+                map[id] = value
+                object[section] = map as NSDictionary
+            }
+        } else if key.hasPrefix(Self.moreSpacesKey + ".") {
+            let order = entries["order"] as? [String] ?? []
+            let ids = order + entries.keys.filter { $0.hasPrefix("group/") }.map { String($0.dropFirst(6)) }.filter { !order.contains($0) }.sorted()
+            object = ["time": Date.now.timeIntervalSince1970 as NSNumber, "groups": ids.compactMap { entries["group/" + $0] } as NSArray]
+            object["firstName"] = entries["firstName"]
+            for (key, value) in entries where key.hasPrefix("extra/") {
+                object[String(key.dropFirst(6))] = value
+            }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return nil }
+        if key.hasPrefix(Self.moreSpacesKey + ".") {
+            guard let extra = try? JSONDecoder().decode(CombinedSpaces.Extra.self, from: data),
+                  CombinedSpaces.valid(extra) else { return nil }
+        }
+        return data as NSData
+    }
+
     private var mapped: [(local: String, remote: String)] {
         Self.general.map { ($0, $0) } + Self.perAccount.compactMap { key in cloudKey(key).map { (key, $0) } }
+            + (account.flatMap { account in cloudKey(Self.moreSpacesKey).map { [(CombinedSpaces.extraKey(account.userId), $0)] } } ?? [])
     }
 
     /// A key of iCloud's store has 64 bytes at most, and a user ID up to 255.
@@ -269,7 +415,10 @@ final class SettingsSync {
     }
 
     /// Only the kinds of value a setting has.
-    private static func isSetting(_ value: NSObject) -> Bool { value is NSString || value is NSNumber || value is NSData }
+    private static func isSetting(_ value: NSObject) -> Bool {
+        if let number = value as? NSNumber { return number.doubleValue.isFinite }
+        return value is NSString || value is NSData
+    }
 
     private static func size(_ value: NSObject) -> Int {
         (value as? String)?.utf8.count ?? (value as? Data)?.count ?? 8
@@ -300,18 +449,20 @@ final class SettingsSync {
             turn(on: false)
         case NSUbiquitousKeyValueStoreQuotaViolationChange:
             // What was refused is not agreed, and goes again with the next change.
+            quotaTotal = storedTotal
             isFull = true
-            agreed = [:]
-            defaults.removeObject(forKey: Self.agreedKey)
         case NSUbiquitousKeyValueStoreInitialSyncChange:
             // The first download on this device. What was written before it has
             // been thrown away, so what iCloud lacks has to be sent again.
             agreed = [:]
+            times = [:]
+            lastRound = [:]
+            quotaTotal = nil
             pull()
             push()
         default:
-            isFull = false
-            pull(keys.map(Set.init))
+            if reason == NSUbiquitousKeyValueStoreServerChange { quotaTotal = nil }
+            pull()
         }
     }
 

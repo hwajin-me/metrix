@@ -71,6 +71,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         let center = UNUserNotificationCenter.current()
         center.delegate = self
 
+        observeOpenRoom()
         observeAuthentication()
         registerCategories()
 
@@ -79,6 +80,24 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         }
         matrixService.onCallStarted = { [weak self] room in
             Task { @MainActor in self?.announceCall(in: room) }
+        }
+    }
+
+    private func observeOpenRoom() {
+        withObservationTracking {
+            if let room = focus?.roomId, isWatching(room) {
+                Task { @MainActor in
+                    let center = UNUserNotificationCenter.current()
+                    let delivered = await center.deliveredNotifications()
+                    guard self.isWatching(room) else { return }
+                    center.removeDeliveredNotifications(withIdentifiers: delivered.filter {
+                        $0.request.content.threadIdentifier == room &&
+                        $0.request.identifier.hasPrefix("missed-call-")
+                    }.map(\.request.identifier))
+                }
+            }
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeOpenRoom() }
         }
     }
 
@@ -189,26 +208,49 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     /// A banner for a call that just started, and a ring for a direct one,
     /// unless the user is already on a call or has the room in front of them.
     private func announceCall(in room: RoomSummary) {
-        guard callManager?.hasActiveCall != true, let matrixService,
+        guard let matrixService,
               matrixService.effectiveNotificationMode(room.notificationMode, isDirect: room.isDirect) != .mute
         else { return }
         // Out of sight, the push rings for it; ringing from here too would
         // announce the call twice.
         if push?.isDelivering == true, UIApplication.shared.applicationState != .active { return }
         let watching = isWatching(room.id)
-        if room.isDirect, !watching { CallRinger.shared.start() }
+        switch SystemCallState.ringNotice(room: room.id, currentRoom: callManager?.callRoomId,
+                                         busy: callManager?.isBusy == true) {
+        case .none: return
+        case .silent:
+            postCallNotice(in: room, watching: watching, silent: true)
+            return
+        case .ring: break
+        }
+        if room.isDirect, !watching {
+            CallCenter.shared.receive(room: room, missed: { [weak self] in
+                self?.postCallNotice(in: room, watching: watching, silent: true, missed: true)
+            }, busy: { [weak self] in
+                self?.postCallNotice(in: room, watching: watching, silent: true)
+            }) { [weak self] in
+                self?.postCallNotice(in: room, watching: watching)
+            }
+            return
+        }
+        postCallNotice(in: room, watching: watching)
+    }
+
+    private func postCallNotice(in room: RoomSummary, watching: Bool, silent: Bool = false, missed: Bool = false) {
+        guard let matrixService else { return }
+        if room.isDirect, !watching, !silent { CallRinger.shared.start() }
 
         let content = UNMutableNotificationContent()
         content.title = NotificationPreview.current.callTitle(roomName: room.name, isDirect: room.isDirect)
-        content.body = "Open the room to join."
-        content.sound = room.isDirect ? nil : .default
+        content.body = missed ? "Missed call." : "Open the room to join."
+        content.sound = silent || room.isDirect ? nil : .default
         content.threadIdentifier = room.id
         content.userInfo = ["roomId": room.id, "userId": matrixService.userId() ?? ""]
         content.categoryIdentifier = Self.roomMessageCategory
-        content.interruptionLevel = watching ? .passive : .timeSensitive
+        content.interruptionLevel = silent || watching ? .passive : .timeSensitive
 
         UNUserNotificationCenter.current().add(UNNotificationRequest(
-            identifier: "call-\(room.id)-\(Date.now.timeIntervalSince1970)",
+            identifier: "\(missed ? "missed-call" : "call")-\(room.id)-\(Date.now.timeIntervalSince1970)",
             content: content, trigger: nil
         ))
     }

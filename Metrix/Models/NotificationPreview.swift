@@ -50,6 +50,10 @@ enum NotificationPreview: String, CaseIterable, Identifiable {
         }
     }
 
+    func callName(roomName: String) -> String {
+        self == .nothing ? "Metrix Call" : roomName
+    }
+
     /// The setting as it is stored now.
     static var current: NotificationPreview {
         UserDefaults.standard.string(forKey: key).flatMap(NotificationPreview.init(rawValue:)) ?? .standard

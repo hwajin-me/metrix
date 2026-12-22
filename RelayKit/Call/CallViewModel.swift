@@ -2032,3 +2032,25 @@ enum CallViewModelError: LocalizedError {
         }
     }
 }
+
+#if os(iOS)
+/// CallKit owns activation; LiveKit retains ownership of the media engine.
+@MainActor
+public enum SystemCallAudio {
+    public static func prepare() throws {
+        AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
+        try AudioManager.shared.setEngineAvailability(.none)
+        try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat,
+                                                       options: [.allowBluetoothHFP])
+    }
+
+    public static func activate(_ active: Bool) throws {
+        try AudioManager.shared.setEngineAvailability(active ? .default : .none)
+    }
+
+    public static func restore() throws {
+        AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = true
+        try AudioManager.shared.setEngineAvailability(.default)
+    }
+}
+#endif

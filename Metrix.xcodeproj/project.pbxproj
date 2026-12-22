@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		7F00000000000000000000F3 /* UploadActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F00000000000000000000F2; };
 		3B3B82C42FC69A9F008DCEDC /* MetrixShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 3B3B82B82FC69A9F008DCEDC /* MetrixShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		3B3B82D52FC69C2F008DCEDC /* Intents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3B3B82D42FC69C2F008DCEDC /* Intents.framework */; };
 		3BMRST012FB10001001F0EA1 /* MatrixRustSDK in Frameworks */ = {isa = PBXBuildFile; productRef = 3BMRST022FB10002001F0EA1 /* MatrixRustSDK */; };
@@ -133,6 +134,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		7F00000000000000000000F2 /* UploadActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOS/Metrix/Uploads/UploadActivityAttributes.swift; sourceTree = SOURCE_ROOT; };
 		3B11E0882F9A3F600051F7B3 /* MetrixTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MetrixTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		3B3B82B82FC69A9F008DCEDC /* MetrixShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MetrixShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		3B3B82D42FC69C2F008DCEDC /* Intents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Intents.framework; path = System/Library/Frameworks/Intents.framework; sourceTree = SDKROOT; };
@@ -861,6 +863,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				7F00000000000000000000F1 /* FetchActivity.swift in Sources */,
+				7F00000000000000000000F3 /* UploadActivityAttributes.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -25,6 +25,8 @@ import SwiftUI
 @Observable
 @MainActor
 final class CallManager {
+    @ObservationIgnored var onBeginCall: ((String) -> Void)?
+    @ObservationIgnored var onEndCall: (() -> Void)?
     var activeCallViewModel: (any CallViewModelProtocol)?
     var isPreparingCredentials: Bool = false
     var callRoomId: String?
@@ -53,6 +55,7 @@ final class CallManager {
         attempt += 1
         isPreparingCredentials = true
         callRoomId = roomId
+        onBeginCall?(roomId)
         return attempt
     }
 
@@ -61,11 +64,23 @@ final class CallManager {
         self.attempt == attempt
     }
 
+    var callAttempt: Int { attempt }
+
+    func endCall(ifCurrent expected: Int) async {
+        if let endingCall {
+            await endingCall.value
+            return
+        }
+        guard SystemCallState.mayTearDown(expected: expected, current: attempt) else { return }
+        await endCall()
+    }
+
     func endCall() async {
         if let endingCall {
             await endingCall.value
             return
         }
+        onEndCall?()
         attempt += 1
         isPreparingCredentials = false
         let viewModel = activeCallViewModel

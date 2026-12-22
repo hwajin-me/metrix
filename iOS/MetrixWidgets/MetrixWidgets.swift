@@ -4,7 +4,10 @@ import WidgetKit
 
 @main
 struct MetrixWidgets: WidgetBundle {
-    var body: some Widget { FetchProgressWidget() }
+    var body: some Widget {
+        FetchProgressWidget()
+        UploadProgressWidget()
+    }
 }
 
 /// A sync or a history fetch the person started, on the Lock Screen and in
@@ -70,6 +73,53 @@ private struct ProgressRow: View {
                 Text("\(state.roomsDone) of \(state.roomsTotal) rooms · \(state.messages) messages")
                     .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
+        }
+    }
+}
+
+struct UploadProgressWidget: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: UploadActivityAttributes.self) { context in
+            VStack(alignment: .leading, spacing: 8) {
+                Label(countLabel(context.state.count), systemImage: "arrow.up.circle")
+                Text(context.isStale ? "No Update" : label(context.state.state))
+                if !context.isStale, let fraction = context.state.fraction {
+                    ProgressView(value: fraction)
+                }
+            }.padding()
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.center) {
+                    Text(countLabel(context.state.count))
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    Text(context.isStale ? "No Update" : label(context.state.state))
+                    if !context.isStale, let fraction = context.state.fraction {
+                        ProgressView(value: fraction)
+                    }
+                }
+            } compactLeading: {
+                Image(systemName: context.isStale ? "pause.circle" : "arrow.up.circle")
+                    .accessibilityLabel(context.isStale ? "No Update" : label(context.state.state))
+            } compactTrailing: {
+                Text("\(context.state.count)").accessibilityLabel(countLabel(context.state.count))
+            } minimal: {
+                Image(systemName: context.isStale ? "pause.circle" : "arrow.up.circle")
+                    .accessibilityLabel(context.isStale ? "No Update" : label(context.state.state))
+            }
+        }
+    }
+    private func countLabel(_ count: Int) -> String {
+        "\(count) " + (count == 1 ? "attachment" : "attachments")
+    }
+    private func label(_ state: String) -> String {
+        switch state {
+        case "paused": "Paused. Open Metrix to continue."
+        case "waiting": "Waiting for a connection"
+        case "done": "Done"
+        case "failed": "Failed"
+        case "cancelled": "Cancelled"
+        default: "Sending"
         }
     }
 }

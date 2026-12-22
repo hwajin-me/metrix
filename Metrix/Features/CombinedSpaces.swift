@@ -75,23 +75,31 @@ final class CombinedSpaces {
         UserDefaults.standard.data(forKey: Self.extraKey(account)).flatMap { try? JSONDecoder().decode(Extra.self, from: $0) }
     }
 
+    func reloadExtra(account: String) {
+        if account == self.account { extra = storedExtra(account: account) ?? Extra() }
+    }
+
     private func store(_ value: Extra, account: String) {
         guard let data = try? JSONEncoder().encode(value) else { return }
         UserDefaults.standard.set(data, forKey: Self.extraKey(account))
+    }
+
+    static func valid(_ theirs: Extra) -> Bool {
+        theirs.groups.count <= Self.mostGroups && (theirs.firstName?.count ?? 0) <= Self.longestName &&
+              Set(theirs.groups.map(\.id)).count == theirs.groups.count &&
+              theirs.groups.allSatisfy({ group in
+                  group.id.hasPrefix(Self.selectionID + ".") && group.id.utf8.count <= 100
+                      && (group.name?.count ?? 0) <= Self.longestName
+                      && !group.spaces.isEmpty && group.spaces.count <= Self.mostSpaces
+                      && group.spaces.allSatisfy { $0.hasPrefix("!") && $0.utf8.count <= ActivityEntry.longestName }
+              })
     }
 
     /// Takes another device's groups when they were chosen after this one's.
     func adopt(_ theirs: Extra, account: String) {
         guard theirs.time.isFinite, theirs.time > (storedExtra(account: account)?.time ?? 0),
               theirs.time <= Date.now.timeIntervalSince1970 + ActivityEntry.leeway,
-              theirs.groups.count <= Self.mostGroups, (theirs.firstName?.count ?? 0) <= Self.longestName,
-              Set(theirs.groups.map(\.id)).count == theirs.groups.count,
-              theirs.groups.allSatisfy({ group in
-                  group.id.hasPrefix(Self.selectionID + ".") && group.id.utf8.count <= 100
-                      && (group.name?.count ?? 0) <= Self.longestName
-                      && !group.spaces.isEmpty && group.spaces.count <= Self.mostSpaces
-                      && group.spaces.allSatisfy { $0.hasPrefix("!") && $0.utf8.count <= ActivityEntry.longestName }
-              }) else { return }
+              Self.valid(theirs) else { return }
         store(theirs, account: account)
         if account == self.account { extra = theirs }
     }
