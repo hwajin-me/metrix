@@ -112,6 +112,8 @@ public final class MatrixService: MatrixServiceProtocol {
             if client !== oldValue {
                 typingRequests.removeAll()
                 pendingReadReceipts.removeAll()
+                receiptEvents.removeAll()
+                receiptAttempts.removeAll()
                 receiptRetryTask?.cancel()
                 receiptRetryTask = nil
             }
@@ -160,6 +162,7 @@ public final class MatrixService: MatrixServiceProtocol {
             guard let owner else { return }
             for await (roomId, update) in owner.sendQueueUpdates {
                 guard !Task.isCancelled, let self, self.client === owner else { return }
+                self.replyWaits.note(update, roomId: roomId)
                 switch update {
                 case .newLocalEvent(let id), .replacedLocalEvent(let id):
                     self.pendingQueueItems.insert(roomId + "/" + id)
@@ -174,10 +177,6 @@ public final class MatrixService: MatrixServiceProtocol {
                     self.pendingQueueItems.insert(roomId + "/" + id)
                     self.failedQueueItems.insert(roomId + "/" + id)
                     self.roomsWithFailedSends.insert(roomId)
-                    if case .genericApiError(let message) = error,
-                       let delay = SyncManager.retryAfter(header: nil, body: message.data(using: .utf8)) {
-                        self.syncManager.deferReconnect(seconds: delay)
-                    }
                     if case .genericApiError(let message) = error, ErrorReporter.rejectedToken(message) {
                         self.tokenRejected()
                     }
@@ -204,6 +203,8 @@ public final class MatrixService: MatrixServiceProtocol {
         guard queueRecoveryTasks[roomId] == nil else { return }
         // One retry loop per room. Suspension and connectivity gate every attempt.
         queueRecoveryTasks[roomId] = Task { [weak self, weak owner] in
+            // Never given up: an outage may outlast any number of tries, and
+            // nothing else would turn the room's queue on again.
             var delay = 2.0
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(delay * Double.random(in: 0.8...1.0))) }
@@ -212,7 +213,7 @@ public final class MatrixService: MatrixServiceProtocol {
                 if self.networkMonitor.isConnected, self.syncState == .running, !self.errorReporter.needsSignIn, self.syncManager.reconnectDelay == 0 {
                     (try? owner.getRoom(roomId: roomId))?.enableSendQueue(enable: true)
                 }
-                delay = min(60, delay * 2)
+                delay = min(180, delay * 2)
                 if !self.pendingQueueItems.contains(where: { $0.hasPrefix(roomId + "/") }) {
                     self.queueRecoveryTasks[roomId] = nil
                     return
@@ -1934,11 +1935,30 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     @ObservationIgnored private var pendingReadReceipts: [String: Bool] = [:]
+    @ObservationIgnored private var receiptEvents: [String: String] = [:]
+    @ObservationIgnored private var receiptAttempts: [String: Int] = [:]
+    @ObservationIgnored private var receiptCursor = 0
     @ObservationIgnored private var receiptRetryGeneration = UUID()
     @ObservationIgnored private var receiptRetryTask: Task<Void, Never>?
 
+    func clearReadReceipt(roomId: String) {
+        pendingReadReceipts.removeValue(forKey: roomId)
+        receiptEvents.removeValue(forKey: roomId)
+        receiptAttempts.removeValue(forKey: roomId)
+    }
+
+    nonisolated static func receiptBatch(keys: [String], cursor: Int) -> [String] {
+        guard !keys.isEmpty else { return [] }
+        let offset = max(0, cursor) % keys.count
+        return Array((Array(keys[offset...]) + Array(keys[..<offset])).prefix(16))
+    }
+
     private func rememberReadReceipt(roomId: String, publicReceipt: Bool) {
+        receiptEvents = receiptEvents.filter { pendingReadReceipts[$0.key] != nil }
+        receiptAttempts = receiptAttempts.filter { pendingReadReceipts[$0.key] != nil }
         if pendingReadReceipts.count >= 256, pendingReadReceipts[roomId] == nil { return }
+        guard let eventID = timelineViewModels[roomId]?.messages.last(where: { $0.eventID.hasPrefix("$") })?.eventID else { return }
+        receiptEvents[roomId] = eventID
         pendingReadReceipts[roomId] = publicReceipt
         guard receiptRetryTask == nil, let owner = client else { return }
         let generation = UUID()
@@ -1952,9 +1972,38 @@ public final class MatrixService: MatrixServiceProtocol {
                 guard let self, let owner, self.client === owner else { return }
                 if self.pendingReadReceipts.isEmpty { return }
                 guard self.syncState == .running, self.canSendReadMarkers else { continue }
-                for (roomId, publicReceipt) in self.pendingReadReceipts.prefix(16) {
+                let keys = self.pendingReadReceipts.keys.sorted()
+                let batch = Self.receiptBatch(keys: keys, cursor: self.receiptCursor)
+                self.receiptCursor = keys.isEmpty ? 0 : (self.receiptCursor + batch.count) % keys.count
+                for roomId in batch {
+                    guard self.pendingReadReceipts[roomId] != nil else { continue }
+                    guard self.room(id: roomId) != nil,
+                          self.rooms.first(where: { $0.id == roomId })?.isMarkedUnread != true,
+                          (self.receiptAttempts[roomId] ?? 0) < 5 else {
+                        self.clearReadReceipt(roomId: roomId)
+                        continue
+                    }
+                    self.receiptAttempts[roomId, default: 0] += 1
                     guard !Task.isCancelled, self.client === owner else { return }
-                    _ = await self.markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: publicReceipt)
+                    guard let room = self.room(id: roomId), let eventID = self.receiptEvents[roomId] else {
+                        self.clearReadReceipt(roomId: roomId)
+                        continue
+                    }
+                    do {
+                        let timeline = try await room.timeline()
+                        guard self.client === owner, self.canSendReadMarkers,
+                              self.receiptEvents[roomId] == eventID,
+                              self.pendingReadReceipts[roomId] != nil,
+                              self.rooms.first(where: { $0.id == roomId })?.isMarkedUnread != true else {
+                            self.clearReadReceipt(roomId: roomId)
+                            continue
+                        }
+                        let isPublic = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
+                        try await timeline.sendReadReceipt(receiptType: isPublic ? .read : .readPrivate, eventId: eventID)
+                        if self.receiptEvents[roomId] == eventID { self.clearReadReceipt(roomId: roomId) }
+                    } catch {
+                        if Self.permanentReceiptFailure(String(describing: error)) { self.clearReadReceipt(roomId: roomId) }
+                    }
                 }
             }
         }
@@ -2004,11 +2053,14 @@ public final class MatrixService: MatrixServiceProtocol {
         let receiptType: ReceiptType = sendPublicReceipt ? .read : .readPrivate
         do {
             try await room.markAsRead(receiptType: receiptType)
-            if owner === client, pendingReadReceipts[roomId] == sendPublicReceipt {
-                pendingReadReceipts.removeValue(forKey: roomId)
+            if owner === client {
+                clearReadReceipt(roomId: roomId)
             }
             return canSendReadMarkers && owner === client && !Task.isCancelled
         } catch {
+            if Self.permanentReceiptFailure(String(describing: error)) {
+                clearReadReceipt(roomId: roomId)
+            }
             // Do not undo a newer receipt or a fresh notification.
             guard let summary, summary.optimisticClearedAt == started, summary.isOptimisticallyCleared else { return false }
             summary.notificationCount = max(summary.notificationCount, before.0)
@@ -2017,6 +2069,10 @@ public final class MatrixService: MatrixServiceProtocol {
             summary.optimisticClearedAt = nil
             return false
         }
+    }
+
+    nonisolated static func permanentReceiptFailure(_ error: String) -> Bool {
+        ["M_FORBIDDEN", "M_NOT_FOUND", "M_UNKNOWN_TOKEN"].contains { error.contains($0) }
     }
 
     public func fullyReadEventId(roomId: String) async -> String? {
@@ -2124,12 +2180,19 @@ public final class MatrixService: MatrixServiceProtocol {
         _ = try await room.timeline().send(msg: content)
     }
 
+    @ObservationIgnored private let replyWaits = QuickReplyWaits()
+
     public enum QuickReplyResult: Equatable, Sendable {
         case sent, queued, failed(String)
     }
 
+    nonisolated static func replyOwnerMatches(expected: String?, current: String?) -> Bool {
+        guard let current, !current.isEmpty else { return false }
+        return expected == nil || expected == current
+    }
+
     /// Queue once; only claim delivery after observing the local echo as sent.
-    public func sendTextNow(roomId: String, text: String) async -> QuickReplyResult {
+    public func sendTextNow(roomId: String, text: String, expectedOwner: String? = nil) async -> QuickReplyResult {
         guard let owner = client, let room = room(id: roomId) else {
             return .failed("Conversation unavailable")
         }
@@ -2137,8 +2200,16 @@ public final class MatrixService: MatrixServiceProtocol {
             // Direct queue submission avoids loading an entire UI timeline in background.
             let content = messageEventContentFromMarkdown(md: text)
                 .withMentions(mentions: Mentions(userIds: [], room: false))
-            _ = try await room.timeline().send(msg: content)
-            return client === owner ? .queued : .failed("Session changed")
+            let timeline = try await room.timeline()
+            guard client === owner, Self.replyOwnerMatches(expected: expectedOwner, current: userId()) else {
+                return .failed("Session changed")
+            }
+            let wait = replyWaits.begin(roomId: roomId)
+            defer { replyWaits.end(wait) }
+            _ = try await timeline.send(msg: content)
+            guard client === owner else { return .failed("Session changed") }
+            // In the background the app may be suspended once this returns.
+            return await replyWaits.result(of: wait, limit: .seconds(15))
         } catch { return .failed(error.localizedDescription) }
     }
 

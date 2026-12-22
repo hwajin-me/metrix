@@ -24,6 +24,8 @@ extension MatrixService {
         let summary = rooms.first(where: { $0.id == roomId })
         let previous = summary?.isMarkedUnread
         summary?.isMarkedUnread = isMarkedUnread
+        // A receipt still waiting to be sent would mark it read again.
+        if isMarkedUnread { clearReadReceipt(roomId: roomId) }
         let generation = (Self.markedUnreadGeneration[roomId] ?? 0) + 1
         Self.markedUnreadGeneration[roomId] = generation
         do {

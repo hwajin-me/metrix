@@ -23,14 +23,14 @@ import Foundation
 /// how long it waits before trying again.
 struct SyncManagerTests {
     @Test func retryAfterParsing() {
-        #expect(SyncManager.retryAfter(header: nil, body: Data("Rust error retry_after_ms: 4500".utf8)) == 4.5)
-        #expect(SyncManager.retryAfter(header: nil, body: Data("HTTP Retry-After: 12".utf8)) == 12)
+        #expect(SyncManager.retryAfter(header: nil, body: Data("Rust error retry_after_ms: 4500".utf8)) == nil)
+        #expect(SyncManager.retryAfter(header: nil, body: Data("HTTP Retry-After: 12".utf8)) == nil)
         #expect(SyncManager.retryAfter(header: nil, body: Data("request 413 failed".utf8)) == nil)
         #expect(SyncManager.retryAfter(header: "45") == 45)
-        #expect(SyncManager.retryAfter(header: "900") == 600)
+        #expect(SyncManager.retryAfter(header: "900") == 60)
         #expect(SyncManager.retryAfter(header: "-2") == 0)
         #expect(SyncManager.retryAfter(header: "invalid") == nil)
-        #expect(SyncManager.retryAfter(header: "2", body: Data(#"{"retry_after_ms":5000}"#.utf8)) == 5)
+        #expect(SyncManager.retryAfter(header: "2", body: Data(#"{"errcode":"M_LIMIT_EXCEEDED","retry_after_ms":5000}"#.utf8)) == 5)
         #expect(SyncManager.retryAfter(header: "Thu, 01 Jan 1970 00:01:00 GMT", now: Date(timeIntervalSince1970: 0)) == 60)
     }
 

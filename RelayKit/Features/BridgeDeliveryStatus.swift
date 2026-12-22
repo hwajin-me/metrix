@@ -13,6 +13,15 @@ struct BridgeDeliveryStatus: Sendable {
         let network: String?
     }
 
+    nonisolated static func safeLabel(_ value: String) -> String {
+        String(String.UnicodeScalarView(value.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0) &&
+            ![0x061C, 0x200E, 0x200F, 0x2028, 0x2029, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069].contains(Int($0.value))
+        })).prefix(160).description
+    }
+
+    nonisolated static func boundedTimestamp(_ value: Int64, now: Int64) -> Int64 { min(value, now) }
+
     static func parse(_ json: String, trustedSenders: Set<String> = []) -> Update? {
         guard json.utf8.count <= 65_536, let data = json.data(using: .utf8),
               let event = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -26,7 +35,7 @@ struct BridgeDeliveryStatus: Sendable {
             guard relation?["rel_type"] as? String == "m.reference",
                   let referenced = relation?["event_id"] as? String else { return nil }
             target = referenced
-            let reason = content["message"] as? String ?? content["reason"] as? String ?? "Bridge delivery failed"
+            let reason = safeLabel(content["message"] as? String ?? content["reason"] as? String ?? "Bridge delivery failed")
             switch content["status"] as? String {
             case "SUCCESS": status = .delivered
             case "PENDING": status = .pending
@@ -39,15 +48,52 @@ struct BridgeDeliveryStatus: Sendable {
                   content["msgtype"] as? String == "m.notice",
                   let sender = event["sender"] as? String,
                   trustedSenders.contains(sender), let body = content["body"] as? String,
-                  ["bridge delivery failed:", "failed to bridge", "failed to send", "unable to bridge", "not delivered:"].contains(where: body.lowercased().hasPrefix),
+                  isFailureNotice(body),
                   let reply = relation?["m.in_reply_to"] as? [String: Any],
                   let referenced = reply["event_id"] as? String else { return nil }
             target = referenced
-            status = .failedPermanent(body)
+            status = .failedPermanent(safeLabel(noticeReason(body)))
         }
         return Update(id: id, target: target,
-                      timestamp: (event["origin_server_ts"] as? NSNumber)?.int64Value ?? 0,
-                      status: status, network: content["network"] as? String)
+                      timestamp: boundedTimestamp((event["origin_server_ts"] as? NSNumber)?.int64Value ?? 0, now: Int64(Date.now.timeIntervalSince1970 * 1000)),
+                      status: status, network: (content["network"] as? String).flatMap(knownNetwork))
+    }
+
+    /// Bridges that are not set to send status events, the default of the
+    /// mautrix ones, answer the message with a notice instead:
+    /// "⚠️ Your message was not bridged: reason", or "may not have been".
+    static func isFailureNotice(_ body: String) -> Bool {
+        let text = noticeText(body).lowercased()
+        return ["your message was not bridged", "your message may not have been bridged",
+                "bridge delivery failed:", "failed to bridge", "failed to send",
+                "unable to bridge", "not delivered:"].contains(where: text.hasPrefix)
+    }
+
+    /// The part after the fixed words, which the row says itself.
+    static func noticeReason(_ body: String) -> String {
+        let text = noticeText(body)
+        guard text.lowercased().hasPrefix("your message "), let colon = text.firstIndex(of: ":") else { return text }
+        let reason = text[text.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return reason.isEmpty ? text : reason
+    }
+
+    private static func noticeText(_ body: String) -> String {
+        String(body.drop { !$0.isLetter })
+    }
+
+    /// Only names known here, as the sender's own text would be shown as fact.
+    static func knownNetwork(_ name: String) -> String? {
+        ["Signal", "WhatsApp", "Telegram", "SMS", "RCS", "iMessage", "Discord", "Slack", "Messenger",
+         "Instagram", "Google Messages", "Google Chat", "KakaoTalk", "LINE", "LinkedIn", "Twitter", "Bluesky", "IRC"]
+            .first { $0.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    /// Whether a sender not named as a service member may still be the room's
+    /// bridge bot: it runs the room, from the user's own server.
+    static func mayBeBridgeBot(_ sender: String, user: String?) -> Bool {
+        guard let user, let server = user.firstIndex(of: ":"), let other = sender.firstIndex(of: ":"),
+              sender[other...] == user[server...] else { return false }
+        return sender[..<other].lowercased().contains("bot")
     }
 
     private(set) var latest: [String: Update] = [:]

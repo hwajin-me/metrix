@@ -247,11 +247,12 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
                     next[index].failureReason = nil
                     next[index].attempts = (next[index].attempts ?? 0) + 1
                     try save(next)
-                    let accepted = await timeline.send(text: item.text, inReplyTo: item.inReplyTo, mentionedUserIds: item.mentionedUserIds ?? [], reportsErrors: false)
+                    var submissionError: String?
+                    let accepted = await timeline.send(text: item.text, inReplyTo: item.inReplyTo, mentionedUserIds: item.mentionedUserIds ?? [], reportsErrors: false, onFailure: { submissionError = $0 })
                     guard service.authState == .loggedIn(userId: account), !blockedAccounts.contains(account) else { continue }
                     if !accepted {
                         let reason: String
-                        if let error = service.errorReporter.currentError, case .messageSendFailed(let detail) = error {
+                        if let detail = submissionError {
                             reason = detail
                         } else {
                             reason = "The message could not be submitted. Retry when the conversation is available."

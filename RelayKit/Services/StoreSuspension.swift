@@ -40,6 +40,7 @@ final class StoreSuspension {
     /// goes on after leaving: closed only once it has stopped.
     private static var grace: Duration { .seconds(max(15, SyncManager.syncAfterLeaving + 3)) }
 
+    private var remainingSendGrace: Duration = .seconds(20)
     private var isBackground = false
     /// Work in the background that needs the databases, such as a reply
     /// typed into a notification.
@@ -108,10 +109,13 @@ final class StoreSuspension {
             try? await Task.sleep(for: Self.grace)
             // Let uploads drain within the background allowance. Expiration
             // still closes the databases when the OS withdraws that allowance.
-            let sendDeadline = ContinuousClock.now + .seconds(20)
+            let sendStarted = ContinuousClock.now
+            let sendDeadline = sendStarted + remainingSendGrace
             while !Task.isCancelled, hasPendingSends(), ContinuousClock.now < sendDeadline {
                 try? await Task.sleep(for: .seconds(1))
             }
+            remainingSendGrace = max(.zero, remainingSendGrace - (ContinuousClock.now - sendStarted))
+            if !hasPendingSends() { remainingSendGrace = .seconds(20) }
             while !Task.isCancelled, keepsRunning() { try? await Task.sleep(for: .seconds(1)) }
             guard !Task.isCancelled else { return }
             await pause()

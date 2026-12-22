@@ -275,7 +275,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             if let roomId { await markRead(roomId) }
             return
         }
-        await respond(category: category, roomId: roomId, replyText: replyText)
+        await respond(category: category, roomId: roomId, replyText: replyText, expectedOwner: owner)
     }
 
     /// Marks the conversation read from its banner, without opening the app,
@@ -334,7 +334,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             .map(\.request.identifier))
     }
 
-    private func respond(category: String, roomId: String?, replyText: String?) async {
+    private func respond(category: String, roomId: String?, replyText: String?, expectedOwner: String) async {
         switch category {
         case Self.verificationCategory:
             matrixService?.shouldPresentVerificationSheet = true
@@ -344,7 +344,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
                 // Typed into the banner: sent without opening the app. Not
                 // while Metrix is locked, whatever an older category offered.
                 guard !replyText.isEmpty, !UserDefaults.standard.bool(forKey: AppLock.key) else { return }
-                await sendReply(replyText, to: roomId)
+                await sendReply(replyText, to: roomId, expectedOwner: expectedOwner)
             } else {
                 appActions?.pendingRoomId = roomId
             }
@@ -357,22 +357,22 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     /// reached the server: iOS keeps the app running until then and no
     /// longer. With the app closed, iOS starts it without a window, so the
     /// session is restored here. A reply that cannot go out says so.
-    private func sendReply(_ text: String, to roomId: String) async {
+    private func sendReply(_ text: String, to roomId: String, expectedOwner: String) async {
         guard let matrixService else { return }
-        await matrixService.withStores { await sendReply(text, to: roomId, with: matrixService) }
+        await matrixService.withStores { await sendReply(text, to: roomId, with: matrixService, expectedOwner: expectedOwner) }
     }
 
-    private func sendReply(_ text: String, to roomId: String, with matrixService: MatrixService) async {
+    private func sendReply(_ text: String, to roomId: String, with matrixService: MatrixService, expectedOwner: String) async {
         if matrixService.authState == .unknown {
             await matrixService.restoreSession()
         }
-        guard let owner = matrixService.userId(), !owner.isEmpty else { return }
+        guard let owner = matrixService.userId(), owner == expectedOwner, !owner.isEmpty else { return }
         var queued = false
         do {
             // From a banner that was there before the lock was turned on.
             guard !UserDefaults.standard.bool(forKey: AppLock.key) else { throw RelayError.notLoggedIn }
             guard case .loggedIn = matrixService.authState else { throw RelayError.notLoggedIn }
-            switch await matrixService.sendTextNow(roomId: roomId, text: text) {
+            switch await matrixService.sendTextNow(roomId: roomId, text: text, expectedOwner: expectedOwner) {
             case .sent: return
             case .queued: queued = true
             case .failed(let reason): throw RelayError.messageSendFailed(reason)

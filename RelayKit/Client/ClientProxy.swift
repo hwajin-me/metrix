@@ -104,7 +104,11 @@ public final class ClientProxy: ClientProxyProtocol, @unchecked Sendable {
         self.sendQueueContinuation = continuation
 
         // Use a dedicated listener for the two-parameter callback
+        let progress = UploadProgressThrottle()
         self._sendQueueListener = SendQueueUpdateListenerAdapter { roomId, update in
+            // Only progress is thinned out. Every other update is needed.
+            if case .mediaUpload(let id, _, _, let done) = update,
+               !progress.admits(id, isLast: done.current >= done.total) { return }
             continuation.yield((roomId: roomId, update: update))
         }
     }

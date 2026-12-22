@@ -224,13 +224,13 @@ struct MessageView: View {
                     Text("Delivered to \(network)")
                         .accessibilityLabel("Delivered to \(network)")
                 case .failedRetriable(let reason):
-                    Text("Not delivered to \(network): \(reason)")
+                    Text("Not delivered to \(network): \(reason)").lineLimit(3)
                     if message.kind == .text {
                         Button("Try Again") { actions.retrySend(message.id) }
                             .accessibilityLabel("Try sending this text again to \(network)")
                     }
                 case .failedPermanent(let reason):
-                    Text("Not delivered to \(network): \(reason)")
+                    Text("Not delivered to \(network): \(reason)").lineLimit(3)
                     HStack {
                         Button("Delete") { actions.contextAction(.delete(message)) }
                             .accessibilityLabel("Delete undelivered message")

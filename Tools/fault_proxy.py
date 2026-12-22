@@ -49,6 +49,14 @@ class Proxy:
         self.upstream = urlsplit(upstream)
         if self.upstream.scheme not in ('http', 'https') or not self.upstream.hostname:
             raise ValueError('upstream must be http(s)')
+        if self.upstream.scheme == 'http':
+            import ipaddress
+            try:
+                loopback = ipaddress.ip_address(self.upstream.hostname).is_loopback
+            except ValueError:
+                loopback = self.upstream.hostname.lower() == 'localhost'
+            if not loopback:
+                raise ValueError('plaintext upstream must be loopback')
         self.rules = scenario.get('rules', [])
         self.counts = [0] * len(self.rules)
         self.pending = []
@@ -142,6 +150,15 @@ class Proxy:
             await writer.wait_closed()
 
 async def selftest():
+    for url in ('http://192.0.2.1', 'http://example.invalid', 'http://[2001:db8::1]'):
+        try:
+            Proxy(url, {})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('non-loopback plaintext accepted')
+    for url in ('http://127.0.0.1', 'http://[::1]', 'http://localhost', 'https://example.invalid'):
+        Proxy(url, {})
     async def upstream(r, w):
         await message(r)
         body = b'{"event_id":"$sent","rooms":{"join":{}}}'

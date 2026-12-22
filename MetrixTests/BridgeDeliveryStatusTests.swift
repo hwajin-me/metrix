@@ -4,6 +4,39 @@ import Testing
 @testable import RelayKit
 
 struct BridgeDeliveryStatusTests {
+    @Test func untrustedLabelsAndFutureTime() {
+        #expect(BridgeDeliveryStatus.safeLabel("ok\n\u{202E}text\u{0000}") == "oktext")
+        #expect(BridgeDeliveryStatus.safeLabel(String(repeating: "x", count: 200)).count == 160)
+        #expect(BridgeDeliveryStatus.boundedTimestamp(Int64.max, now: 100) == 100)
+    }
+
+    @Test func noticesOfTheMautrixBridges() {
+        let certain = "\u{26A0}\u{FE0F} Your message was not bridged: not logged in"
+        #expect(BridgeDeliveryStatus.isFailureNotice(certain))
+        #expect(BridgeDeliveryStatus.noticeReason(certain) == "not logged in")
+        #expect(BridgeDeliveryStatus.isFailureNotice("\u{26A0}\u{FE0F} Your message may not have been bridged: timed out"))
+        #expect(!BridgeDeliveryStatus.isFailureNotice("Your message was bridged"))
+        #expect(!BridgeDeliveryStatus.isFailureNotice("The build failed to send"))
+        #expect(BridgeDeliveryStatus.noticeReason("Failed to bridge: x") == "Failed to bridge: x")
+    }
+
+    @Test func onlyABotOfTheUsersOwnServerIsConsidered() {
+        let user = "@me:example.org"
+        #expect(BridgeDeliveryStatus.mayBeBridgeBot("@signalbot:example.org", user: user))
+        #expect(!BridgeDeliveryStatus.mayBeBridgeBot("@signalbot:evil.org", user: user))
+        #expect(!BridgeDeliveryStatus.mayBeBridgeBot("@alice:example.org", user: user))
+        #expect(!BridgeDeliveryStatus.mayBeBridgeBot("@signalbot:example.org", user: nil))
+        #expect(BridgeDeliveryStatus.knownNetwork("whatsapp") == "WhatsApp")
+        #expect(BridgeDeliveryStatus.knownNetwork("Your bank") == nil)
+    }
+
+    @Test func permanentReceipts() {
+        for code in ["M_FORBIDDEN", "M_NOT_FOUND", "M_UNKNOWN_TOKEN"] {
+            #expect(MatrixService.permanentReceiptFailure(code))
+        }
+        #expect(!MatrixService.permanentReceiptFailure("M_LIMIT_EXCEEDED"))
+    }
+
     private func parse(_ json: String) -> BridgeDeliveryStatus.Update? {
         BridgeDeliveryStatus.parse(json, trustedSenders: ["@bridgebot:localhost"])
     }

@@ -423,8 +423,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     @discardableResult
-    func send(text: String, inReplyTo eventId: String? = nil, mentionedUserIds: [String] = [], reportsErrors: Bool) async -> Bool {
+    func send(text: String, inReplyTo eventId: String? = nil, mentionedUserIds: [String] = [], reportsErrors: Bool, onFailure: ((String) -> Void)? = nil) async -> Bool {
         guard let sdkTimeline = await timelineForSubmission() else {
+            onFailure?(Self.notLoadedReason)
             if reportsErrors { errorReporter.report(.messageSendFailed(Self.notLoadedReason)) }
             return false
         }
@@ -435,6 +436,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         case .notACommand: break
         case .done: return true
         case .failed(let reason):
+            onFailure?(reason)
             if reportsErrors { errorReporter.report(.messageSendFailed(reason)) }
             return false
         }
@@ -453,6 +455,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 summary: "Failed to send message in \(roomLabel)",
                 detail: error.localizedDescription, roomId: roomId
             )
+            onFailure?(error.localizedDescription)
             if reportsErrors { errorReporter.report(.messageSendFailed(error.localizedDescription)) }
             return false
         }
@@ -1947,7 +1950,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             return
         }
 
-        let serviceMembers = (try? await room.roomInfo())?.serviceMembers ?? []
+        let bridgeSenders = await trustedBridgeSenders(in: patches)
         guard generation == rebuildGeneration else { return }
         patchState = nextState
         pendingPatches.removeFirst(patches.count)
@@ -1962,9 +1965,11 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             }
             for item in items {
                 guard let event = item.asEvent(),
+                      bridgeSenders.contains(event.sender),
                       event.eventTypeRaw == BridgeDeliveryStatus.eventType || event.eventTypeRaw == "m.room.message",
                       let json = event.lazyProvider.debugInfo().originalJson,
-                      let update = BridgeDeliveryStatus.parse(json, trustedSenders: Set(serviceMembers + [currentUserId].compactMap { $0 })) else { continue }
+                      let update = BridgeDeliveryStatus.parse(json, trustedSenders: bridgeSenders) else { continue }
+                // Its message may not be loaded yet, as when scrolling back.
                 bridgeDelivery.ingest(update)
             }
         }
@@ -1974,6 +1979,28 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             rebuildState,
             "\(mapping.messages.count) messages"
         )
+    }
+
+    /// Who may say that a message did not reach the other network: the room's
+    /// service members, and a bot of the user's own server that runs the room.
+    private func trustedBridgeSenders(in patches: [TimelineMessageMapper.ItemPatch]) async -> Set<String> {
+        var trusted = Set((try? await room.roomInfo())?.serviceMembers ?? [])
+        var asked: Set<String> = []
+        for patch in patches {
+            let items: [TimelineItem] = switch patch {
+            case .append(let values), .reset(let values): values
+            case .insert(_, let item), .set(_, let item): [item]
+            case .remove: []
+            }
+            for item in items {
+                guard let sender = item.asEvent()?.sender, !trusted.contains(sender),
+                      BridgeDeliveryStatus.mayBeBridgeBot(sender, user: currentUserId),
+                      asked.insert(sender).inserted else { continue }
+                let role = try? await room.suggestedRoleForUser(userId: sender)
+                if role == .administrator || role == .creator { trusted.insert(sender) }
+            }
+        }
+        return trusted
     }
 
     /// Applies a mapping result to the view model's published state.

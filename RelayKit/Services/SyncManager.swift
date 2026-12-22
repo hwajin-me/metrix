@@ -61,10 +61,14 @@ final class SyncManager {
     var reconnectDelay: TimeInterval { max(0, retryNotBefore.timeIntervalSinceNow) }
 
     func deferReconnect(seconds: TimeInterval) {
-        retryNotBefore = max(retryNotBefore, Date.now.addingTimeInterval(min(600, max(0, seconds))))
+        retryNotBefore = max(retryNotBefore, Date.now.addingTimeInterval(min(60, max(0, seconds))))
     }
 
     nonisolated static func retryAfter(header: String?, body: Data? = nil, now: Date = .now) -> TimeInterval? {
+        if let body {
+            guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  json["errcode"] as? String == "M_LIMIT_EXCEEDED" else { return nil }
+        }
         var delays: [TimeInterval] = []
         if let header {
             if let seconds = Double(header), seconds.isFinite { delays.append(seconds) }
@@ -80,17 +84,7 @@ final class SyncManager {
            let milliseconds = json["retry_after_ms"] as? Double, milliseconds.isFinite {
             delays.append(milliseconds / 1000)
         }
-        if let body, let text = String(data: body, encoding: .utf8) {
-            for (pattern, divisor) in [(#"(?i)retry_after_ms[\s\":=]+([0-9]+(?:\.[0-9]+)?)"#, 1000.0),
-                                       (#"(?i)Retry-After[\s\":=]+([0-9]+(?:\.[0-9]+)?)"#, 1.0)] {
-                if let regex = try? NSRegularExpression(pattern: pattern),
-                   let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-                   let range = Range(match.range(at: 1), in: text), let value = Double(text[range]), value.isFinite {
-                    delays.append(value / divisor)
-                }
-            }
-        }
-        return delays.max().map { min(600, max(0, $0)) }
+        return delays.max().map { min(60, max(0, $0)) }
     }
 
     private var rebuildGeneration: UInt = 0
