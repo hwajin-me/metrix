@@ -31,6 +31,7 @@ struct SettingsEncryptionTab: View {
     @State private var isWorking = false
     @State private var newRecoveryKey: RecoveryKeyPresentation?
     @State private var isEnteringRecoveryKey = false
+    @State private var confirmingKeyReset = false
 
     var body: some View {
         Form {
@@ -118,13 +119,18 @@ struct SettingsEncryptionTab: View {
             Button("Enter Recovery Key…") { isEnteringRecoveryKey = true }
                 .disabled(isWorking)
         case .enabled:
-            Button("Reset Recovery Key…") {
-                perform {
-                    let key = try await matrixService.resetRecoveryKey()
-                    newRecoveryKey = RecoveryKeyPresentation(value: key)
+            Button("Reset Recovery Key…") { confirmingKeyReset = true }
+                .disabled(isWorking)
+                .confirmationDialog("Reset recovery key?", isPresented: $confirmingKeyReset, titleVisibility: .visible) {
+                    Button("Reset Recovery Key", role: .destructive) {
+                        perform {
+                            let key = try await matrixService.resetRecoveryKey()
+                            newRecoveryKey = RecoveryKeyPresentation(value: key)
+                        }
+                    }
+                } message: {
+                    Text("Your current recovery key stops working. Save the new one when it is shown.")
                 }
-            }
-            .disabled(isWorking)
         case .unknown:
             ProgressView()
                 .controlSize(.small)

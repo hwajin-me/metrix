@@ -34,16 +34,15 @@ final class RoomDirectoryViewModel: RoomDirectoryViewModelProtocol {
     private(set) var rooms: [DirectoryRoom] = []
     private(set) var isSearching = false
     private(set) var isAtEnd = false
+    private(set) var failure: String?
     private let client: any ClientProxyProtocol
     private var searchProxy: RoomDirectorySearchProxy?
-    private let errorReporter: ErrorReporter
 
     /// Creates a room directory view model.
     ///
     /// - Parameter client: The authenticated client proxy.
-    init(client: any ClientProxyProtocol, errorReporter: ErrorReporter) {
+    init(client: any ClientProxyProtocol) {
         self.client = client
-        self.errorReporter = errorReporter
     }
 
     /// Counts searches. The wait for results does not end when its task is
@@ -56,6 +55,7 @@ final class RoomDirectoryViewModel: RoomDirectoryViewModelProtocol {
         isSearching = true
         rooms = []
         isAtEnd = false
+        failure = nil
 
         do {
             let proxy = RoomDirectorySearchProxy(search: client.roomDirectorySearch())
@@ -83,7 +83,7 @@ final class RoomDirectoryViewModel: RoomDirectoryViewModelProtocol {
         } catch {
             guard search == searches else { return }
             logger.error("Directory search failed: \(error)")
-            errorReporter.report(.roomJoinFailed(error.localizedDescription))
+            failure = error.readableDescription
         }
 
         if search == searches { isSearching = false }
@@ -93,6 +93,7 @@ final class RoomDirectoryViewModel: RoomDirectoryViewModelProtocol {
         guard let proxy = searchProxy, !isAtEnd, !isSearching else { return }
         let search = searches
         isSearching = true
+        failure = nil
 
         do {
             let counterBefore = proxy.updateCounter
@@ -110,7 +111,7 @@ final class RoomDirectoryViewModel: RoomDirectoryViewModelProtocol {
         } catch {
             guard search == searches else { return }
             logger.error("Directory load more failed: \(error)")
-            errorReporter.report(.roomJoinFailed(error.localizedDescription))
+            failure = error.readableDescription
         }
 
         if search == searches { isSearching = false }

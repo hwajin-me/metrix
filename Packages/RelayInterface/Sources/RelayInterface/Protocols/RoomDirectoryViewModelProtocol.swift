@@ -31,6 +31,9 @@ public protocol RoomDirectoryViewModelProtocol: AnyObject, Observable {
     /// Whether all available pages of results have been loaded.
     var isAtEnd: Bool { get }
 
+    /// Why the last search or page did not load, until the next attempt.
+    var failure: String? { get }
+
     /// Searches the room directory with the given query.
     ///
     /// Pass `nil` or an empty string to load the default popular rooms listing.

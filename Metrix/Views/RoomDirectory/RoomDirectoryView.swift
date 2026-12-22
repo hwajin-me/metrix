@@ -33,6 +33,7 @@ struct RoomDirectoryView: View {
     @State private var searchTask: Task<Void, Never>?
     @State private var isJoining = false
     @State private var joiningRoomId: String?
+    @State private var joinTask: Task<Void, Never>?
 
     var body: some View {
         #if os(macOS)
@@ -60,6 +61,9 @@ struct RoomDirectoryView: View {
             .onChange(of: query) { _, newValue in
                 debounceSearch(newValue)
             }
+            // Closed while joining: the room still joins, but does not take
+            // over the conversation that is open by then.
+            .onDisappear { joinTask?.cancel() }
             .onAppear {
                 // Once: coming back from a result keeps the search there was.
                 guard viewModel == nil else { return }
@@ -78,6 +82,14 @@ struct RoomDirectoryView: View {
         if let viewModel {
             if viewModel.rooms.isEmpty && viewModel.isSearching {
                 ProgressView("Searching public rooms\u{2026}")
+            } else if viewModel.rooms.isEmpty, let failure = viewModel.failure {
+                ContentUnavailableView {
+                    Label("Couldn\u{2019}t Load Public Rooms", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(failure)
+                } actions: {
+                    Button("Try Again", action: performSearch)
+                }
             } else if viewModel.rooms.isEmpty && !viewModel.isSearching {
                 if query.isEmpty {
                     ContentUnavailableView(
@@ -113,7 +125,12 @@ struct RoomDirectoryView: View {
                     )
                 }
 
-                if !viewModel.rooms.isEmpty, !viewModel.isAtEnd, !viewModel.isSearching {
+                if viewModel.failure != nil {
+                    // By hand: the row below asks again as soon as it shows.
+                    Button("Couldn\u{2019}t load more. Try Again") {
+                        Task { await viewModel.loadMore() }
+                    }
+                } else if !viewModel.rooms.isEmpty, !viewModel.isAtEnd, !viewModel.isSearching {
                     HStack {
                         Spacer()
                         ProgressView()
@@ -162,7 +179,7 @@ struct RoomDirectoryView: View {
         isJoining = true
         joiningRoomId = room.roomId
 
-        Task {
+        joinTask = Task {
             do {
                 let idOrAlias = room.alias ?? room.roomId
                 try await matrixService.joinRoom(idOrAlias: idOrAlias)
@@ -184,6 +201,8 @@ struct RoomDirectoryView: View {
                     try await Task.sleep(for: .milliseconds(250))
                 }
                 dismiss()
+            } catch is CancellationError {
+                // The directory was closed.
             } catch {
                 errorReporter.report(.roomJoinFailed(error.readableDescription))
             }

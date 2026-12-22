@@ -1782,7 +1782,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func makeRoomDirectoryViewModel() -> (any RoomDirectoryViewModelProtocol)? {
         guard let client = currentClient else { return nil }
-        return RoomDirectoryViewModel(client: client, errorReporter: errorReporter)
+        return RoomDirectoryViewModel(client: client)
     }
 
     private var indexRebuildRequested = false

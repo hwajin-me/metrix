@@ -92,6 +92,15 @@ struct ActivityLogView: View {
                 contentType: .json,
                 defaultFilename: "Metrix Activity Log"
             ) { _ in }
+            // Not on the toolbar button: on macOS 27 it could not be dismissed there.
+            .confirmationDialog("Clear all events?", isPresented: $confirmingClear) {
+                Button("Clear", role: .destructive) {
+                    activityLog.clear()
+                    selectedEventIds = []
+                }
+            } message: {
+                Text("This can\u{2019}t be undone.")
+            }
             .toolbar {
                 toolbarContent
             }
@@ -267,14 +276,6 @@ struct ActivityLogView: View {
             Button("Clear", systemImage: "trash", role: .destructive) { confirmingClear = true }
                 .disabled(activityLog.events.isEmpty)
                 .help("Clear all events")
-                .confirmationDialog("Clear all events?", isPresented: $confirmingClear) {
-                    Button("Clear", role: .destructive) {
-                        activityLog.clear()
-                        selectedEventIds = []
-                    }
-                } message: {
-                    Text("This can\u{2019}t be undone.")
-                }
         }
 
         ToolbarSpacer(.fixed)

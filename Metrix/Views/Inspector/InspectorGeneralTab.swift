@@ -43,6 +43,7 @@ struct InspectorGeneralTab: View {
     @State private var isSaving = false
     @State private var saveFailure: String?
     @State private var showImagePicker = false
+    @State private var confirmingPictureRemoval = false
 
     private var permissions: RoomPermissions? { viewModel.permissions }
     private var canEditName: Bool { permissions?.canEditName ?? false }
@@ -74,6 +75,11 @@ struct InspectorGeneralTab: View {
             }
         }
         .disabled(isSaving)
+        .confirmationDialog("Remove picture?", isPresented: $confirmingPictureRemoval, titleVisibility: .visible) {
+            Button("Remove Picture", role: .destructive) {
+                performUpdate { try await viewModel.removeRoomAvatar() }
+            }
+        }
         .alert(
             "Couldn't Save",
             isPresented: Binding(get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } })
@@ -149,7 +155,7 @@ struct InspectorGeneralTab: View {
                     Button("Change Picture") { showImagePicker = true }
                     if details.avatarURL != nil {
                         Button("Remove Picture", role: .destructive) {
-                            performUpdate { try await viewModel.removeRoomAvatar() }
+                            confirmingPictureRemoval = true
                         }
                     }
                 }
@@ -180,7 +186,7 @@ struct InspectorGeneralTab: View {
                         Button("Change Picture") { showImagePicker = true }
                         if details.avatarURL != nil {
                             Button("Remove", role: .destructive) {
-                                performUpdate { try await viewModel.removeRoomAvatar() }
+                                confirmingPictureRemoval = true
                             }
                         }
                     }

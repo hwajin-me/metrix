@@ -32,7 +32,12 @@ private struct ConversationHeader: ViewModifier {
     @ScaledMetric(relativeTo: .footnote) private var initialHeight: CGFloat = 32
     /// The picture reaches below the bar, as in Messages, and the name sits
     /// just under it on a capsule of glass that touches it.
-    private var avatarSize: CGFloat { AppearanceLayout.shared[.headerPicture] }
+    private var avatarSize: CGFloat {
+        let size = AppearanceLayout.shared[LayoutValue.headerPicture]
+        // A phone on its side has a low bar and little room under it.
+        return verticalSizeClass == .compact ? min(size, LayoutValue.headerPicture.standard) : size
+    }
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     private static let avatarDrop: CGFloat = 5
     /// What a picture larger than the usual one takes below it.
     private var extraDrop: CGFloat {
@@ -54,8 +59,8 @@ private struct ConversationHeader: ViewModifier {
                                                  .init(color: .clear, location: 1)],
                                          startPoint: .top, endPoint: .bottom))
                     // In this order it reaches up under the bar and the
-                    // status bar too.
-                    .ignoresSafeArea(edges: .top)
+                    // status bar too, and to the sides of a phone on its side.
+                    .ignoresSafeArea(edges: verticalSizeClass == .compact ? [.top, .horizontal] : .top)
                     .frame(height: nameHeight + Self.avatarDrop + extraDrop)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -93,6 +98,8 @@ private struct ConversationHeader: ViewModifier {
                         // Solid behind: messages pass under it.
                         ContactAvatarView(room: room, size: avatarSize)
                             .background(Color(uiColor: .systemBackground), in: .circle)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(.circle)
                     }
                         .buttonStyle(.plain)
                         .offset(y: Self.avatarDrop)

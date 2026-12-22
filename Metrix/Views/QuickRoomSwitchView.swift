@@ -56,9 +56,10 @@ struct QuickRoomSwitchView: View {
                 roomList
             }
         }
-        .frame(width: 560)
+        .frame(maxWidth: 560)
         .glassEffect(.regular, in: .rect(cornerRadius: 28))
         .shadow(color: .black.opacity(0.2), radius: 30, y: 12)
+        .padding(.horizontal, 16)
         .onAppear {
             highlightedIndex = initialIndex
             isTextFieldFocused = true

@@ -584,3 +584,27 @@ extension Flow {
         capture("demoPerformance")
     }
 }
+extension Flow {
+    /// The header picture at both ends of its setting, upright and sideways.
+    func testHeaderPictureSizes() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for size in ["28", "64"] {
+            start(["-metrix-ui-fixture", "-metrix-stream-fixture", "-appearance.layout.headerPicture", size])
+            hit(element("서울 디자인 회의"), "openStream")
+            let picture = app.buttons.matching(NSPredicate(format: "label IN {'Show profile', 'Conversation info'}")).firstMatch
+            XCTAssertTrue(picture.waitForExistence(timeout: 8))
+            XCTAssertGreaterThanOrEqual(picture.frame.height, 44)
+            capture("header\(size)")
+            XCUIDevice.shared.orientation = .landscapeLeft
+            sleep(2)
+            // The whole screen: the app's own picture is cut off sideways.
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = "header\(size)Landscape"
+            shot.lifetime = .keepAlways
+            add(shot)
+            XCTAssertTrue(picture.isHittable)
+            XCUIDevice.shared.orientation = .portrait
+            sleep(1)
+        }
+    }
+}

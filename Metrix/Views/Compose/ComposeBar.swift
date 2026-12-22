@@ -241,7 +241,7 @@ struct ComposeBar: View {
                 try? FileManager.default.removeItem(at: recording.url)
                 unsentVoice = nil
             }
-            .labelStyle(.iconOnly)
+            .labelStyle(VoiceIconLabelStyle())
             .buttonStyle(.plain)
             .foregroundStyle(.red)
             .help("Discard recording")
@@ -264,15 +264,16 @@ struct ComposeBar: View {
                 Button("Send Again", systemImage: "arrow.clockwise.circle.fill") {
                     Task { await sendVoice(recording) }
                 }
-                .labelStyle(.iconOnly)
+                .labelStyle(VoiceIconLabelStyle())
                 .font(.system(size: 26))
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.accentColor)
                 .help("Send again")
+                .accessibilityLabel("Send Again")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, VoiceStrip.inset)
+        .padding(.vertical, VoiceStrip.verticalInset)
         .glassEffect(in: .rect(cornerRadius: Radius.large, style: .continuous))
     }
 
@@ -327,7 +328,7 @@ struct ComposeBar: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 14, weight: .medium))
                     .frame(width: 32, height: 32)
-                    .contentShape(Circle())
+                    .voiceTouchTarget()
             }
             .buttonStyle(.plain)
             .help("Discard recording")
@@ -360,15 +361,43 @@ struct ComposeBar: View {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 26))
                     .foregroundStyle(Color.accentColor)
-                    .contentShape(Circle())
+                    .voiceTouchTarget()
             }
             .buttonStyle(.plain)
             .help("Send voice message")
             .accessibilityLabel("Send Voice Message")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, VoiceStrip.inset)
+        .padding(.vertical, VoiceStrip.verticalInset)
         .glassEffect(in: .rect(cornerRadius: Radius.large, style: .continuous))
+    }
+}
+
+/// Margins of the voice strips: smaller on iOS, where the buttons bring
+/// their own room for a finger, so the strips stay as tall as they were.
+private enum VoiceStrip {
+    #if os(iOS)
+    static let inset: CGFloat = 6
+    static let verticalInset: CGFloat = 2
+    #else
+    static let inset: CGFloat = 12
+    static let verticalInset: CGFloat = 8
+    #endif
+}
+
+private extension View {
+    func voiceTouchTarget() -> some View {
+        #if os(iOS)
+        frame(minWidth: 44, minHeight: 44).contentShape(Circle())
+        #else
+        contentShape(Circle())
+        #endif
+    }
+}
+
+private struct VoiceIconLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.icon.voiceTouchTarget()
     }
 }
 

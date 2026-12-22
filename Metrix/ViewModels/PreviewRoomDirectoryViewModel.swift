@@ -23,6 +23,7 @@ final class PreviewRoomDirectoryViewModel: RoomDirectoryViewModelProtocol {
     var rooms: [DirectoryRoom] = PreviewRoomDirectoryViewModel.sampleRooms
     var isSearching = false
     var isAtEnd = true
+    var failure: String?
 
     func search(query: String?) async {
         isSearching = true
