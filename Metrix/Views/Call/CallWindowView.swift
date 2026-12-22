@@ -32,6 +32,7 @@ final class CallManager {
     /// Counts calls begun and ended, so work that waited can tell whether the
     /// call it was for is still the one wanted.
     @ObservationIgnored private var attempt = 0
+    @ObservationIgnored private var endingCall: Task<Void, Never>?
 
     /// Whether there is a call to show.
     var hasActiveCall: Bool {
@@ -48,7 +49,7 @@ final class CallManager {
     /// - Returns: A number to pass to ``isCurrent(_:)``, or `nil` when there
     ///   is a call already.
     func begin(roomId: String) -> Int? {
-        guard !isBusy else { return nil }
+        guard !isBusy, endingCall == nil else { return nil }
         attempt += 1
         isPreparingCredentials = true
         callRoomId = roomId
@@ -61,20 +62,25 @@ final class CallManager {
     }
 
     func endCall() async {
-        attempt += 1
-        let ending = attempt
-        await activeCallViewModel?.disconnect()
-        // Defer observable state teardown to the next run-loop iteration.
-        // Setting activeCallViewModel = nil swaps the entire CallWindowView
-        // body (CallView → Color.black). If that fires during an active
-        // AppKit layout pass it triggers a recursive constraint update crash
-        // on the main window.
-        DispatchQueue.main.async { [self] in
-            guard isCurrent(ending) else { return }
-            activeCallViewModel = nil
-            isPreparingCredentials = false
-            callRoomId = nil
+        if let endingCall {
+            await endingCall.value
+            return
         }
+        attempt += 1
+        isPreparingCredentials = false
+        let viewModel = activeCallViewModel
+        let task = Task { @MainActor in
+            await viewModel?.disconnect()
+            // Let an active AppKit layout pass finish before removing its view.
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            self.activeCallViewModel = nil
+            self.callRoomId = nil
+        }
+        endingCall = task
+        await task.value
+        endingCall = nil
     }
 }
 

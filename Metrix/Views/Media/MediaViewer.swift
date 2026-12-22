@@ -214,7 +214,7 @@ final class ViewerWindow: NSWindow {
 
 /// An image in a scroll view that zooms with the trackpad, keyboard or menu,
 /// centred while it is smaller than the window.
-private final class ZoomingImageView: NSScrollView {
+class ZoomingImageView: NSScrollView {
     let imageSize: NSSize
     private let imageView: NSImageView
 
@@ -239,6 +239,7 @@ private final class ZoomingImageView: NSScrollView {
 
         super.init(frame: NSRect(origin: .zero, size: image.size))
         contentView = CenteringClipView()
+        contentView.drawsBackground = false
         documentView = imageView
         allowsMagnification = true
         minMagnification = 0.05
@@ -255,12 +256,11 @@ private final class ZoomingImageView: NSScrollView {
     /// Shrinks the image to fit, never enlarging one that already fits: a
     /// small image blown up past 100% only shows its pixels.
     func fitToWindow() {
-        let visible = contentView.bounds.size
-        if imageSize.width > visible.width || imageSize.height > visible.height {
-            magnify(toFit: imageView.frame)
-        } else {
-            magnification = 1
-        }
+        let visible = contentSize
+        guard visible.width > 0, visible.height > 0,
+              imageSize.width > 0, imageSize.height > 0 else { return }
+        magnification = max(minMagnification, min(1,
+            visible.width / imageSize.width, visible.height / imageSize.height))
     }
 }
 

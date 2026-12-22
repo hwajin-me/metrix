@@ -103,7 +103,16 @@ private struct HomeFeedKey: Equatable {
 }
 
 /// The bounded sections and counts computed in one pass.
-struct HomeDigest {
+struct HomeDigest: Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.inviteCount == rhs.inviteCount && lhs.mentionCount == rhs.mentionCount
+            && lhs.unreadCount == rhs.unreadCount && lhs.joinedCount == rhs.joinedCount
+            && lhs.invites.elementsEqual(rhs.invites, by: { $0 === $1 })
+            && lhs.mentions.elementsEqual(rhs.mentions, by: { $0 === $1 })
+            && lhs.unread.elementsEqual(rhs.unread, by: { $0 === $1 })
+            && lhs.recent.elementsEqual(rhs.recent, by: { $0 === $1 })
+    }
+
     private(set) var invites: [RoomSummary] = []
     private(set) var mentions: [RoomSummary] = []
     /// Waiting, and not among the mentions.
@@ -163,7 +172,8 @@ final class HomeDashboardModel {
         stop()
         refreshTask = Task { [weak self] in
             while !Task.isCancelled {
-                self?.snapshot = make()
+                let next = make()
+                if self?.snapshot != next { self?.snapshot = next }
                 do {
                     try await Task.sleep(for: .seconds(1))
                 } catch {

@@ -15,6 +15,19 @@
 import RelayInterface
 import SwiftUI
 
+#if os(macOS)
+private struct MainWindowSearchAvailableKey: FocusedValueKey {
+    typealias Value = Bool
+}
+
+extension FocusedValues {
+    var mainWindowSearchAvailable: Bool? {
+        get { self[MainWindowSearchAvailableKey.self] }
+        set { self[MainWindowSearchAvailableKey.self] = newValue }
+    }
+}
+#endif
+
 /// The primary navigation view shown after login, with a room list sidebar and detail area.
 ///
 /// ``MainView`` uses a `NavigationSplitView` with the room list in the sidebar and the
@@ -98,6 +111,20 @@ struct MainView: View { // swiftlint:disable:this type_body_length
             if showQuickSwitch {
                 quickSwitchOverlay
             }
+        }
+        #if os(macOS)
+        .focusedSceneValue(\.mainWindowSearchAvailable, true)
+        #endif
+        .onAppear {
+            appActions.showQuickSwitch = false
+            appActions.showRecentRooms = false
+            appActions.focusSearch = false
+            appActions.showNewMessage = false
+            appActions.showCreateRoom = false
+            appActions.showCreateSpace = false
+            appActions.showJoinRoom = false
+            appActions.showRoomDirectory = false
+            appActions.showCreatePoll = false
         }
         .onChange(of: appActions.showQuickSwitch) { _, shouldShow in
             if shouldShow {

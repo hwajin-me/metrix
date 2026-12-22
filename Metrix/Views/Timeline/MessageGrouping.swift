@@ -361,8 +361,11 @@ final class TimelineRowCache {
 
     static func shared(for timeline: AnyObject) -> TimelineRowCache {
         let id = ObjectIdentifier(timeline)
-        if let owned = byTimeline[id], owned.timeline === timeline { return owned.cache }
         byTimeline = byTimeline.filter { $0.value.timeline != nil }
+        if let owned = byTimeline[id], owned.timeline === timeline { return owned.cache }
+        if byTimeline.count >= 8, let victim = byTimeline.keys.first {
+            byTimeline.removeValue(forKey: victim)
+        }
         let cache = TimelineRowCache()
         byTimeline[id] = Owned(timeline: timeline, cache: cache)
         return cache

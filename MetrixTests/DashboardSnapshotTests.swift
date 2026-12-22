@@ -7,6 +7,16 @@ import Testing
 
 @MainActor
 struct DashboardSnapshotTests {
+    @Test func digestEqualityTracksCountsAndRoomReplacement() {
+        let room = RoomSummary(id: "room", name: "Room", notificationCount: 1)
+        let initial = HomeDigest.compute([room], hidden: [])
+        #expect(initial == HomeDigest.compute([room], hidden: []))
+        room.notificationCount = 0
+        #expect(initial != HomeDigest.compute([room], hidden: []))
+        let replacement = RoomSummary(id: "room", name: "Replacement", notificationCount: 1)
+        #expect(initial != HomeDigest.compute([replacement], hidden: []))
+    }
+
     @Test func excludesHiddenRoomsAndSpaces() {
         let hidden = RoomSummary(id: "hidden", name: "Hidden", notificationCount: 2)
         let space = RoomSummary(id: "space", name: "Space", isSpace: true)

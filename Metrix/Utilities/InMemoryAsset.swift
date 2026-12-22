@@ -24,7 +24,7 @@ import UniformTypeIdentifiers
 /// the asset is in use: the resource loader holds its delegate weakly.
 nonisolated final class InMemoryAsset: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendable {
     let asset: AVURLAsset
-    private let data: Data
+    let data: Data
     private let contentType: String
     /// The resource loader calls back on a dispatch queue of the caller's
     /// choosing — its API, not a preference for GCD.

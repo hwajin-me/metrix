@@ -30,6 +30,8 @@ import SwiftUI
 /// ``NSAttributedString/init(matrixMarkdown:)``). Color overrides for the
 /// current bubble style are applied at render time.
 struct MessageTextView: NSViewRepresentable {
+    @Environment(\.messageHasReaders) private var hasReaders
+    @Environment(\.timelineActions) private var actions
     let attributedString: NSAttributedString
     let isOutgoing: Bool
 
@@ -142,6 +144,8 @@ struct MessageTextView: NSViewRepresentable {
         view.onPresentReactionPicker = onPresentReactionPicker
         view.permissions = permissions
         view.inThread = inThread
+        view.hasReaders = hasReaders
+        view.showReaders = { if let message = contextMessage { actions.showReaders(message) } }
 
         // Populate text immediately so sizeThatFits (which SwiftUI may
         // call before updateNSView) has content to measure. Without this,
@@ -198,6 +202,8 @@ struct MessageTextView: NSViewRepresentable {
         view.onPresentReactionPicker = onPresentReactionPicker
         view.permissions = permissions
         view.inThread = inThread
+        view.hasReaders = hasReaders
+        view.showReaders = { if let message = contextMessage { actions.showReaders(message) } }
 
         let coordinator = context.coordinator
 
@@ -752,3 +758,15 @@ private struct HTMLBubblePreview: View {
     .padding()
     .frame(width: 500)
 }
+
+#if os(macOS)
+private struct MessageHasReadersKey: EnvironmentKey {
+    static let defaultValue = false
+}
+extension EnvironmentValues {
+    var messageHasReaders: Bool {
+        get { self[MessageHasReadersKey.self] }
+        set { self[MessageHasReadersKey.self] = newValue }
+    }
+}
+#endif

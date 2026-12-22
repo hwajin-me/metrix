@@ -172,12 +172,18 @@ final class BackgroundFetch {
 
     // MARK: - Continued History Fetch
 
+    /// Cancel account-owned work and wait for its activity and BG completion.
+    func cancelForAccountChange() async {
+        work?.cancel()
+        await work?.value
+    }
+
     /// Starts fetching every room's history, going on when the person leaves
     /// the app, with its progress on the Lock Screen and in the Dynamic Island.
     func startContinuedFetch() {
         guard !isContinuing else { return }
         problem = nil
-        guard isRegistered, let service else {
+        guard isRegistered, let service, case let .loggedIn(userId: account) = service.authState else {
             problem = "History fetch is not ready. Try again after signing in."
             return
         }
@@ -202,10 +208,21 @@ final class BackgroundFetch {
             } catch { problem = "Live Activity could not start: \(error.localizedDescription)" }
         }
         work = Task { @MainActor in
+            let accountWatch = Task { @MainActor in
+                while !Task.isCancelled {
+                    guard service.authState == .loggedIn(userId: account) else {
+                        self.work?.cancel()
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+            }
+            defer { accountWatch.cancel() }
             var lastUpdate = Date.distantPast
             var latest = initial
             var update: Task<Void, Never>?
             await service.fetchInBackground(until: ContinuousClock.now + Self.longestContinued, history: true) { state in
+                guard service.authState == .loggedIn(userId: account), !Task.isCancelled else { return }
                 self.progressText = "\(state.roomsComplete)/\(state.rooms) rooms · \(state.eventsFetched) messages"
                 latest = .init(roomsDone: state.roomsComplete, roomsTotal: state.rooms,
                                messages: state.eventsFetched, state: "Fetching")
@@ -223,7 +240,7 @@ final class BackgroundFetch {
                 }
             }
             await update?.value
-            let cancelled = Task.isCancelled
+            let cancelled = Task.isCancelled || service.authState != .loggedIn(userId: account)
             let complete = latest.roomsTotal > 0 && latest.roomsDone >= latest.roomsTotal
             latest.state = cancelled ? "Stopped" : complete ? "Complete" : "Paused"
             if !complete && !cancelled {

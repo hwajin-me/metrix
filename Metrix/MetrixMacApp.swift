@@ -64,17 +64,22 @@ struct MetrixMacApp: App {
     @State private var catchUpDigest = CatchUpDigest()
     @AppStorage(NotificationPreview.key) private var notificationPreview = NotificationPreview.standard
 
+    private var mainCommandsEnabled: Bool {
+        if case .loggedIn = shownService.authState { return true }
+        return false
+    }
+
     var body: some Scene {
         WindowGroup(id: "main") {
             contentView
         }
         .defaultSize(width: 880, height: 560)
         .commands {
-            FileMenuCommands(appActions: appActions)
+            FileMenuCommands(appActions: appActions, isLoggedIn: mainCommandsEnabled)
             EditLastMessageCommand()
-            SearchCommand(appActions: appActions)
-            QuickSwitchCommand(appActions: appActions)
-            ConversationCommands(appActions: appActions)
+            SearchCommand(appActions: appActions, isLoggedIn: mainCommandsEnabled)
+            QuickSwitchCommand(appActions: appActions, isLoggedIn: mainCommandsEnabled)
+            ConversationCommands(appActions: appActions, isLoggedIn: mainCommandsEnabled)
             // Grouped: the builder of older SDKs takes at most ten.
             Group {
                 SidebarCommands()
@@ -201,6 +206,19 @@ struct MetrixMacApp: App {
                     CallRinger.shared.stop()
                 }
                 .background { DockBadgeObserver(matrixService: matrixService) }
+                .task {
+                    matrixService.willSignOut = { [callManager] in
+                        await callManager.endCall()
+                    }
+                }
+                .onChange(of: matrixService.authState) { old, state in
+                    // A session that ended without a sign-out (revoked elsewhere).
+                    if case .loggedIn = old, old != state {
+                        Task { @MainActor in
+                            await callManager.endCall()
+                        }
+                    }
+                }
                 .onChange(of: matrixService.authState, initial: true) { _, state in
                     if case .loggedIn = state {
                         MacBackground.shared.signedIn(true)
@@ -475,6 +493,7 @@ struct MetrixMacApp: App {
 /// The standard "New Window" item is removed since Relay supports only a single window.
 struct FileMenuCommands: Commands {
     let appActions: AppActions
+    let isLoggedIn: Bool
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -484,16 +503,19 @@ struct FileMenuCommands: Commands {
                 appActions.showNewMessage = true
             }
             .keyboardShortcut("n", modifiers: .command)
+            .disabled(!isLoggedIn)
 
             Button("Create Room…") {
                 appActions.showCreateRoom = true
             }
             .keyboardShortcut("n", modifiers: [.command, .option])
+            .disabled(!isLoggedIn)
 
             Button("Create Space…") {
                 appActions.showCreateSpace = true
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
+            .disabled(!isLoggedIn)
 
             Divider()
 
@@ -501,11 +523,13 @@ struct FileMenuCommands: Commands {
                 appActions.showJoinRoom = true
             }
             .keyboardShortcut("j", modifiers: .command)
+            .disabled(!isLoggedIn)
 
             Button("Public Rooms") {
                 appActions.showRoomDirectory = true
             }
             .keyboardShortcut("d", modifiers: [.command, .shift])
+            .disabled(!isLoggedIn)
         }
     }
 }
@@ -541,15 +565,20 @@ struct EditLastMessageCommand: Commands {
 /// toolbar search field.
 struct SearchCommand: Commands {
     let appActions: AppActions
+    let isLoggedIn: Bool
+
+    @FocusedValue(\.mainWindowSearchAvailable) private var mainWindowSearchAvailable
 
     var body: some Commands {
         CommandGroup(after: .pasteboard) {
             Divider()
             Button("Search\u{2026}") {
+                guard isLoggedIn, mainWindowSearchAvailable == true else { return }
                 appActions.focusSearch = true
             }
             // ⌘F, as in Messages and Mail; ⌘G is "Find Next" everywhere else.
             .keyboardShortcut("f", modifiers: .command)
+            .disabled(!isLoggedIn || mainWindowSearchAvailable != true)
         }
     }
 }
@@ -560,6 +589,7 @@ struct SearchCommand: Commands {
 /// conversation in the sidebar's current order, on Messages' own keys.
 struct ConversationCommands: Commands {
     let appActions: AppActions
+    let isLoggedIn: Bool
 
     var body: some Commands {
         CommandMenu("Conversation") {
@@ -567,17 +597,20 @@ struct ConversationCommands: Commands {
                 appActions.roomStep += 1
             }
             .keyboardShortcut(.tab, modifiers: .control)
+            .disabled(!isLoggedIn)
 
             Button("Previous Conversation") {
                 appActions.roomStep -= 1
             }
             .keyboardShortcut(.tab, modifiers: [.control, .shift])
+            .disabled(!isLoggedIn)
 
             Divider()
 
             Button("New Poll…") {
                 appActions.showCreatePoll = true
             }
+            .disabled(!isLoggedIn)
         }
     }
 }
@@ -590,6 +623,7 @@ struct ConversationCommands: Commands {
 /// ``MainView`` observes this flag and presents the quick room switch overlay.
 struct QuickSwitchCommand: Commands {
     let appActions: AppActions
+    let isLoggedIn: Bool
 
     var body: some Commands {
         CommandGroup(after: .pasteboard) {
@@ -597,11 +631,13 @@ struct QuickSwitchCommand: Commands {
                 appActions.showQuickSwitch = true
             }
             .keyboardShortcut("k", modifiers: .command)
+            .disabled(!isLoggedIn)
             // ⌘E, which macOS otherwise gives to "Use Selection for Find".
             Button("Recent Conversations") {
                 appActions.showRecentRooms = true
             }
             .keyboardShortcut("e", modifiers: .command)
+            .disabled(!isLoggedIn)
         }
     }
 }
@@ -620,7 +656,7 @@ struct TextSizeCommands: Commands {
             Button("Increase Text Size") {
                 MessageTextScale.increase()
             }
-            .keyboardShortcut("+", modifiers: .command)
+            .keyboardShortcut("=", modifiers: .command)
 
             Button("Reset Text Size") {
                 MessageTextScale.reset()

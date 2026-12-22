@@ -47,6 +47,8 @@ final class MessageTextContent: NSTextView {
     var permissions: RoomPermissions?
     /// Whether the message sits in a thread panel.
     var inThread = false
+    var hasReaders = false
+    var showReaders: (() -> Void)?
 
     // MARK: - Reuse
 
@@ -76,6 +78,8 @@ final class MessageTextContent: NSTextView {
         onMessageContextAction = nil
         onPresentReactionPicker = nil
         permissions = nil
+        hasReaders = false
+        showReaders = nil
         resetHoverState()
         setSelectedRange(NSRange(location: 0, length: 0))
         textStorage?.setAttributedString(NSAttributedString())
@@ -259,6 +263,10 @@ final class MessageTextContent: NSTextView {
 
         let entries = TimelineMessageContextMenu.entries(for: message, permissions: permissions, inThread: inThread)
         var insertIndex = 0
+        if hasReaders {
+            baseMenu.insertItem(menuItem(title: "Read by", symbol: "person.2", action: #selector(contextShowReaders)), at: insertIndex)
+            insertIndex += 1
+        }
         for entry in entries {
             switch entry {
             case .reply:
@@ -423,6 +431,8 @@ final class MessageTextContent: NSTextView {
         guard let message = contextMessage else { return }
         onMessageContextAction?(.selectText(message.body))
     }
+
+    @objc private func contextShowReaders() { showReaders?() }
 
     @objc private func contextCopyMessage() {
         guard let message = contextMessage else { return }

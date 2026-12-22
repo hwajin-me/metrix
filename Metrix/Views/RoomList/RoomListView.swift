@@ -20,6 +20,7 @@ import SwiftUI
 ///
 /// Pending invite rows appear at the top of the list, above joined rooms.
 struct RoomListView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.matrixService) private var matrixService
     @Environment(\.errorReporter) private var errorReporter
     @Environment(AppActions.self) private var appActions
@@ -65,7 +66,7 @@ struct RoomListView: View {
 
         let allRows = RoomListSections.rows(unpinned, folded: folded, expanded: expandedPeople, selection: selectedRoomId)
         let rows = RoomListSections.window(allRows, limit: rowLimit, selection: selectedRoomId)
-        let movesAnimated = pace.animates(rows.map(\.id))
+        let _ = pace.animates(rows.map(\.id))
         let spaces = SpaceMarks(matrixService.spaces, mark: spaceMark, selected: selectedSpaceId)
 
         List(selection: $selectedRoomId) {
@@ -119,11 +120,7 @@ struct RoomListView: View {
                 }
         }
         #endif
-        #if os(macOS)
-        .animation(.default, value: pinned.map(\.id))
-        .animation(movesAnimated ? .default : nil, value: rows.map(\.id))
-        .animation(.default, value: invites.map(\.id))
-        #endif
+        // Sync snapshots do not animate the entire list.
         .focusSectionOnMac()
         .syncsSettings()
         .toolbar {
@@ -351,7 +348,7 @@ struct RoomListView: View {
                         get: { sortOrder == order },
                         set: { isOn in
                             if isOn {
-                                withAnimation { sortOrder = order }
+                                withAnimation(reduceMotion ? nil : .default) { sortOrder = order }
                             }
                         }
                     )) {
@@ -363,14 +360,14 @@ struct RoomListView: View {
             Section("Order") {
                 Toggle(isOn: Binding(
                     get: { sortDirection == .ascending },
-                    set: { _ in withAnimation { sortDirection = .ascending } }
+                    set: { _ in withAnimation(reduceMotion ? nil : .default) { sortDirection = .ascending } }
                 )) {
                     Label("Ascending", systemImage: "arrow.up")
                 }
 
                 Toggle(isOn: Binding(
                     get: { sortDirection == .descending },
-                    set: { _ in withAnimation { sortDirection = .descending } }
+                    set: { _ in withAnimation(reduceMotion ? nil : .default) { sortDirection = .descending } }
                 )) {
                     Label("Descending", systemImage: "arrow.down")
                 }
@@ -382,7 +379,7 @@ struct RoomListView: View {
                         get: { typeFilter == filter },
                         set: { isOn in
                             if isOn {
-                                withAnimation { typeFilter = filter }
+                                withAnimation(reduceMotion ? nil : .default) { typeFilter = filter }
                             }
                         }
                     )) {
@@ -398,10 +395,10 @@ struct RoomListView: View {
             }
 
             Section {
-                Toggle(isOn: $showArchivedRooms.animation()) {
+                Toggle(isOn: $showArchivedRooms.animation(reduceMotion ? nil : .default)) {
                     Label("Archived Rooms", systemImage: "archivebox")
                 }
-                Toggle(isOn: $showsHiddenRooms.animation()) {
+                Toggle(isOn: $showsHiddenRooms.animation(reduceMotion ? nil : .default)) {
                     Label("Hidden Conversations", systemImage: "eye.slash")
                 }
             }
@@ -426,7 +423,7 @@ extension RoomListView {
         #endif
         let isHidden = HiddenRooms.shared.isHidden(room.id, account: matrixService.userId())
         Button(isHidden ? "Unhide" : "Hide", systemImage: isHidden ? "eye" : "eye.slash") {
-            withAnimation {
+            withAnimation(reduceMotion ? nil : .default) {
                 HiddenRooms.shared.set(room.id, hidden: !isHidden, account: matrixService.userId())
                 if !isHidden, selectedRoomId == room.id { selectedRoomId = nil }
             }
@@ -459,7 +456,7 @@ extension RoomListView {
     private func unpinnedRow(_ row: RoomListSections.Row, folded: [RoomSummary], space: RoomSummary?) -> some View {
         let room = row.room
         return RoomListItem(room: room, foldedCount: folded.count, space: space, isChild: row.isChild) {
-            withAnimation {
+            withAnimation(reduceMotion ? nil : .default) {
                 if expandedPeople.remove(room.id) == nil { expandedPeople.insert(room.id) }
             }
         } menu: {
@@ -633,7 +630,7 @@ extension RoomListView {
         }
         let isHidden = HiddenRooms.shared.isHidden(room.id, account: matrixService.userId())
         Button(isHidden ? "Unhide Conversation" : "Hide Conversation", systemImage: isHidden ? "eye" : "eye.slash") {
-            withAnimation {
+            withAnimation(reduceMotion ? nil : .default) {
                 HiddenRooms.shared.set(room.id, hidden: !isHidden, account: matrixService.userId())
                 if !isHidden, selectedRoomId == room.id { selectedRoomId = nil }
             }

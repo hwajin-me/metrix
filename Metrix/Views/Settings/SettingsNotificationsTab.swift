@@ -73,12 +73,13 @@ final class NotificationSettingsViewModel {
     }
 
     @MainActor
-    func update(_ block: @escaping (any MatrixServiceProtocol) async throws -> Void) {
-        guard let matrixService else { return }
+    func update(onFailure: @escaping @MainActor () -> Void = {}, _ block: @escaping (any MatrixServiceProtocol) async throws -> Void) {
+        guard let matrixService else { onFailure(); return }
         Task {
             do {
                 try await block(matrixService)
             } catch {
+                onFailure()
                 errorReporter?.report(.notificationSettingsFailed(error.readableDescription))
             }
         }
@@ -295,8 +296,9 @@ struct SettingsNotificationsTab: View {
         Binding(
             get: { viewModel.directMessagesMode },
             set: { newValue in
+                let previousValue = viewModel.directMessagesMode
                 viewModel.directMessagesMode = newValue
-                viewModel.update { try await $0.setDefaultNotificationMode(isOneToOne: true, mode: newValue) }
+                viewModel.update(onFailure: { viewModel.directMessagesMode = previousValue }) { try await $0.setDefaultNotificationMode(isOneToOne: true, mode: newValue) }
             }
         )
     }
@@ -305,8 +307,9 @@ struct SettingsNotificationsTab: View {
         Binding(
             get: { viewModel.groupRoomsMode },
             set: { newValue in
+                let previousValue = viewModel.groupRoomsMode
                 viewModel.groupRoomsMode = newValue
-                viewModel.update { try await $0.setDefaultNotificationMode(isOneToOne: false, mode: newValue) }
+                viewModel.update(onFailure: { viewModel.groupRoomsMode = previousValue }) { try await $0.setDefaultNotificationMode(isOneToOne: false, mode: newValue) }
             }
         )
     }
@@ -315,8 +318,9 @@ struct SettingsNotificationsTab: View {
         Binding(
             get: { viewModel.callsEnabled },
             set: { newValue in
+                let previousValue = viewModel.callsEnabled
                 viewModel.callsEnabled = newValue
-                viewModel.update { try await $0.setCallNotificationEnabled(newValue) }
+                viewModel.update(onFailure: { viewModel.callsEnabled = previousValue }) { try await $0.setCallNotificationEnabled(newValue) }
             }
         )
     }
@@ -325,8 +329,9 @@ struct SettingsNotificationsTab: View {
         Binding(
             get: { viewModel.invitesEnabled },
             set: { newValue in
+                let previousValue = viewModel.invitesEnabled
                 viewModel.invitesEnabled = newValue
-                viewModel.update { try await $0.setInviteNotificationEnabled(newValue) }
+                viewModel.update(onFailure: { viewModel.invitesEnabled = previousValue }) { try await $0.setInviteNotificationEnabled(newValue) }
             }
         )
     }
@@ -335,8 +340,9 @@ struct SettingsNotificationsTab: View {
         Binding(
             get: { viewModel.roomMentionsEnabled },
             set: { newValue in
+                let previousValue = viewModel.roomMentionsEnabled
                 viewModel.roomMentionsEnabled = newValue
-                viewModel.update { try await $0.setRoomMentionEnabled(newValue) }
+                viewModel.update(onFailure: { viewModel.roomMentionsEnabled = previousValue }) { try await $0.setRoomMentionEnabled(newValue) }
             }
         )
     }
@@ -345,8 +351,9 @@ struct SettingsNotificationsTab: View {
         Binding(
             get: { viewModel.userMentionsEnabled },
             set: { newValue in
+                let previousValue = viewModel.userMentionsEnabled
                 viewModel.userMentionsEnabled = newValue
-                viewModel.update { try await $0.setUserMentionEnabled(newValue) }
+                viewModel.update(onFailure: { viewModel.userMentionsEnabled = previousValue }) { try await $0.setUserMentionEnabled(newValue) }
             }
         )
     }

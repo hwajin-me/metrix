@@ -30,6 +30,10 @@ final class TimelineTableProxy {
         controller?.scrollToRow(id: id, animated: animated)
     }
 
+    func restoreTopAnchor(id: String) -> Bool {
+        controller?.restoreTopAnchor(id: id) ?? false
+    }
+
     /// The space the bars take over the conversation: `top` above it,
     /// `bottom` below it, the safe area aside.
     func setContentInsets(_ insets: UIEdgeInsets) {
@@ -265,10 +269,15 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         }
         let previous = presentation
         presentation = nextPresentation
-        guard newRows.map(\.id) != rows.ids || previous != nextPresentation || (changedIDs.map { !$0.isEmpty } ?? (newRows != rows.source)) else { return }
+        let sameSource = rows.source.count == newRows.count
+            && rows.source.withUnsafeBufferPointer { old in
+                newRows.withUnsafeBufferPointer { old.baseAddress == $0.baseAddress }
+            }
+        if sameSource, previous == nextPresentation { return }
+        guard sameSource || previous != nextPresentation || newRows != rows.source else { return }
         let refreshAll = previous?.previews != nextPresentation.previews
             || previous?.autoReveal != nextPresentation.autoReveal
-        let next = TimelineRowOrder(newRows)
+        let next = sameSource ? rows : TimelineRowOrder(newRows)
         let ids = next.ids
         let candidates = previous == nextPresentation && ids == rows.ids ? changedIDs.map(Array.init) ?? ids : ids
         let changed = candidates.filter { id in
@@ -571,6 +580,16 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         heldAnchor = nil
         followsLatest = false
         tableView.scrollToRow(at: indexPath, at: .middle, animated: animated)
+    }
+
+    func restoreTopAnchor(id: String) -> Bool {
+        guard !scrolling, !tableView.isTracking, let indexPath = dataSource?.indexPath(for: id),
+              indexPath.section < tableView.numberOfSections,
+              indexPath.row < tableView.numberOfRows(inSection: indexPath.section) else { return false }
+        heldAnchor = nil
+        followsLatest = false
+        tableView.scrollToRow(at: indexPath, at: .top, animated: false)
+        return true
     }
 
     func topVisibleEventId() -> String? {

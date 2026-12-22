@@ -68,7 +68,7 @@ struct MetrixCommands: Commands {
         CommandGroup(after: .toolbar) {
             Group {
                 Button("Increase Text Size") { MessageTextScale.increase() }
-                    .keyboardShortcut("+", modifiers: .command)
+                    .keyboardShortcut("=", modifiers: .command)
                 Button("Reset Text Size") { MessageTextScale.reset() }
                     .keyboardShortcut("0", modifiers: [.option, .command])
                 Button("Decrease Text Size") { MessageTextScale.decrease() }

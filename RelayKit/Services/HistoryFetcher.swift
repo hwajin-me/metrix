@@ -82,6 +82,7 @@ public final class HistoryFetcher {
     /// Rooms of the current account whose start was reached.
     @ObservationIgnored private var complete: Set<String> = []
     @ObservationIgnored private var account: String?
+    @ObservationIgnored private var accountGeneration = UUID()
     /// Rooms with new activity, and when they last had it.
     @ObservationIgnored private var active: [String: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var lastSaveTime = ContinuousClock.now
@@ -145,6 +146,7 @@ public final class HistoryFetcher {
     }
 
     func stop() {
+        accountGeneration = UUID()
         pause()
         account = nil
         active = [:]
@@ -167,16 +169,17 @@ public final class HistoryFetcher {
     /// cancelled, as in time iOS gave the app in the background. `report`
     /// hears of the progress about once a second.
     public func fetchBoosted(until deadline: ContinuousClock.Instant, report: (Progress) -> Void = { _ in }) async {
-        guard account != nil else { return }
+        guard let boostedAccount = account else { return }
+        let boostedGeneration = accountGeneration
         boosts += 1
         isBoosted = true
         defer {
             boosts -= 1
             if boosts == 0 {
                 isBoosted = false
-                persist()
+                if accountGeneration == boostedGeneration { persist() }
                 #if os(iOS)
-                if !isForeground { pause() }
+                if accountGeneration == boostedGeneration, !isForeground { pause() }
                 #endif
             }
         }
@@ -188,7 +191,7 @@ public final class HistoryFetcher {
         resume()
         fetchNow()
         let started = ContinuousClock.now
-        while !Task.isCancelled, ContinuousClock.now < deadline {
+        while !Task.isCancelled, account == boostedAccount, accountGeneration == boostedGeneration, ContinuousClock.now < deadline {
             report(progress)
             if progress.rooms > 0, progress.roomsRemaining == 0 {
                 // Rooms still busy are caught up later, not waited for long.
@@ -198,7 +201,7 @@ public final class HistoryFetcher {
             }
             try? await Task.sleep(for: .seconds(1))
         }
-        report(progress)
+        if account == boostedAccount, accountGeneration == boostedGeneration, !Task.isCancelled { report(progress) }
     }
 
     /// Stops fetching, a fetch under way included, and keeps the account.

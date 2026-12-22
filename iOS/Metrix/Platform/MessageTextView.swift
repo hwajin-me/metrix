@@ -83,7 +83,8 @@ struct MessageTextView: UIViewRepresentable {
 
         var cachedSizeProposedWidth: CGFloat?
         var cachedSizeResult: CGSize?
-        var cachedSizeTextHash: Int?
+        var contentRevision: UInt = 0
+        var cachedSizeContentRevision: UInt?
         var cachedSizeGeneration = -1
 
         /// An offscreen TextKit 2 stack used only for measuring, laid out
@@ -194,6 +195,7 @@ struct MessageTextView: UIViewRepresentable {
         coordinator.lastHighlightKeywords = highlightKeywords
         coordinator.lastMentionNamesRevision = mentionNames.revision
         coordinator.cachedResolved = resolved
+        coordinator.contentRevision &+= 1
         coordinator.cachedSizeResult = nil
         view.linkTextAttributes = [.foregroundColor: linkColor, .underlineStyle: NSUnderlineStyle.single.rawValue]
         view.attributedText = resolved
@@ -219,10 +221,9 @@ struct MessageTextView: UIViewRepresentable {
         guard let text = uiView.attributedText, text.length > 0 else { return .zero }
         let coordinator = context.coordinator
         let proposedWidth = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-        let textHash = text.string.hashValue
         if let cached = coordinator.cachedSizeResult,
            coordinator.cachedSizeGeneration == Self.sizeCacheGeneration,
-           coordinator.cachedSizeTextHash == textHash,
+           coordinator.cachedSizeContentRevision == coordinator.contentRevision,
            coordinator.cachedSizeProposedWidth == proposedWidth {
             return cached
         }
@@ -270,7 +271,7 @@ struct MessageTextView: UIViewRepresentable {
 
         coordinator.cachedSizeProposedWidth = proposedWidth
         coordinator.cachedSizeResult = result
-        coordinator.cachedSizeTextHash = textHash
+        coordinator.cachedSizeContentRevision = coordinator.contentRevision
         coordinator.cachedSizeGeneration = Self.sizeCacheGeneration
         return result
     }

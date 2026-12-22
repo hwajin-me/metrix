@@ -135,9 +135,22 @@ private struct ShareButton: View {
             if let data = document.dataRepresentation() {
                 ShareLink(item: SharedPDF(data: data), preview: SharePreview(title))
             }
-        case .video:
-            EmptyView()
+        case .video(let source):
+            if source.asset.url.isFileURL {
+                ShareLink(item: source.asset.url, preview: SharePreview(title))
+            } else {
+                ShareLink(item: SharedVideo(source: source), preview: SharePreview(title))
+            }
         }
+    }
+}
+
+/// Exports the original video bytes for sharing or saving.
+private struct SharedVideo: Transferable {
+    let source: InMemoryAsset
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .movie) { $0.source.data }
     }
 }
 

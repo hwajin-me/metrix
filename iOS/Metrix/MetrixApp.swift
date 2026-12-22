@@ -146,6 +146,21 @@ struct MetrixApp: App {
                 .onOpenURL { url in
                     if let uri = MatrixURI(url: url) { matrixService.pendingDeepLink = uri }
                 }
+                .task {
+                    matrixService.willSignOut = { [callManager] in
+                        await callManager.endCall()
+                        await BackgroundFetch.shared.cancelForAccountChange()
+                    }
+                }
+                .onChange(of: matrixService.authState) { old, state in
+                    // A session that ended without a sign-out (revoked elsewhere).
+                    if case .loggedIn = old, old != state {
+                        Task { @MainActor in
+                            await callManager.endCall()
+                            await BackgroundFetch.shared.cancelForAccountChange()
+                        }
+                    }
+                }
                 .onChange(of: matrixService.authState, initial: true) { _, state in
                     if case .loggedIn = state {
                         Task { await notifications.requestAuthorization() }
@@ -332,7 +347,7 @@ struct MetrixApp: App {
     /// Shows the number of unread messages on the icon, and leaves them
     /// where the notification service extension counts from.
     private func showBadge(_ counts: [String: UInt]) {
-        UnreadBadge.store(counts)
+        UnreadBadge.store(counts, countedEventIDs: matrixService.syncedEventIDs)
         UNUserNotificationCenter.current().setBadgeCount(Int(counts.values.reduce(0, +)))
     }
 

@@ -326,7 +326,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             }
             if count > 0 { counts[room.id] = count }
         }
-        UnreadBadge.store(counts)
+        UnreadBadge.store(counts, countedEventIDs: matrixService.syncedEventIDs)
         try? await center.setBadgeCount(Int(counts.values.reduce(0, +)))
         let delivered = await center.deliveredNotifications()
         center.removeDeliveredNotifications(withIdentifiers: delivered

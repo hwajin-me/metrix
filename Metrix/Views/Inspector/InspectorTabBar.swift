@@ -19,6 +19,7 @@ import SwiftUI
 /// Displays icon-only buttons inside a rounded capsule container. The selected
 /// tab is highlighted with an animated blue capsule behind the icon.
 struct InspectorTabBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var selection: InspectorTab
     var tabs: [InspectorTab] = InspectorTab.allCases
     @Namespace private var tabNamespace
@@ -37,7 +38,7 @@ struct InspectorTabBar: View {
     private func tabButton(_ tab: InspectorTab) -> some View {
         let isSelected = selection == tab
         return Button {
-            withAnimation(.snappy(duration: 0.25)) { selection = tab }
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { selection = tab }
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: tab.icon)
@@ -55,9 +56,13 @@ struct InspectorTabBar: View {
                 if isSelected {
                     // Not `.background`: in a dark window that is black, and shows
                     // as a black flash while the capsule moves to the next tab.
-                    Capsule()
-                        .fill(.primary.opacity(0.14))
-                        .matchedGeometryEffect(id: "activeTab", in: tabNamespace)
+                    if reduceMotion {
+                        Capsule().fill(.primary.opacity(0.14))
+                    } else {
+                        Capsule()
+                            .fill(.primary.opacity(0.14))
+                            .matchedGeometryEffect(id: "activeTab", in: tabNamespace)
+                    }
                 }
             }
             .contentShape(.capsule)

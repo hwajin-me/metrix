@@ -26,6 +26,7 @@ import UniformTypeIdentifiers
 /// attachment staging, reply/edit banners, and action buttons (attach, emoji).
 /// All compose state lives in a ``ComposeViewModel`` passed via `@Bindable`.
 struct ComposeBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var compose: ComposeViewModel
 
     /// Called when the user submits a message.
@@ -86,11 +87,11 @@ struct ComposeBar: View {
             radius: ConversationGround.BarShadow.radius,
             y: ConversationGround.BarShadow.yOffset
         )
-        .animation(.easeOut(duration: 0.15), value: recorder.isRecording)
-        .animation(.easeOut(duration: 0.15), value: recorder.isEncoding)
-        .animation(.easeOut(duration: 0.15), value: compose.mentionQuery != nil)
-        .animation(.spring(duration: 0.35, bounce: 0.15), value: compose.replyingTo != nil)
-        .animation(.spring(duration: 0.35, bounce: 0.15), value: compose.editingMessage != nil)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: recorder.isRecording)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: recorder.isEncoding)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: compose.mentionQuery != nil)
+        .animation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.15), value: compose.replyingTo != nil)
+        .animation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.15), value: compose.editingMessage != nil)
         // A recording is a plaintext file: not left behind with the room.
         .onAppear { voiceOwner.isGone = false }
         .onDisappear {
@@ -153,7 +154,7 @@ struct ComposeBar: View {
             isTargeted: Binding(
                 get: { compose.isDropTargeted },
                 set: { targeted in
-                    withAnimation(.easeOut(duration: 0.15)) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                         compose.isDropTargeted = targeted
                     }
                 }
@@ -241,6 +242,7 @@ struct ComposeBar: View {
             .buttonStyle(.plain)
             .foregroundStyle(.red)
             .help("Discard recording")
+            .accessibilityLabel("Discard Recording")
             .disabled(isSendingVoice)
 
             Label("Voice message not sent", systemImage: "exclamationmark.circle")
@@ -326,6 +328,7 @@ struct ComposeBar: View {
             }
             .buttonStyle(.plain)
             .help("Discard recording")
+            .accessibilityLabel("Discard Recording")
             .disabled(isSendingVoice)
 
             // All bars accent-coloured: during capture there is no played and
@@ -358,6 +361,7 @@ struct ComposeBar: View {
             }
             .buttonStyle(.plain)
             .help("Send voice message")
+            .accessibilityLabel("Send Voice Message")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -367,6 +371,7 @@ struct ComposeBar: View {
 
 /// The main content area of the compose bar (text field, banners, attachments, mention suggestions).
 private struct ComposeBarContent<Accessory: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var compose: ComposeViewModel
     @Binding var mentionSuggestionsHeight: CGFloat
     var onAttach: ([URL]) -> Void
@@ -389,7 +394,7 @@ private struct ComposeBarContent<Accessory: View>: View {
                     systemImage: "arrowshape.turn.up.left",
                     excerpt: String(replyMessage.body.prefix(160))
                 ) {
-                    withAnimation(.spring(duration: 0.35, bounce: 0.15)) {
+                    withAnimation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.15)) {
                         compose.cancelReply()
                     }
                 }
@@ -400,7 +405,7 @@ private struct ComposeBarContent<Accessory: View>: View {
                     label: "Editing Message",
                     systemImage: "pencil"
                 ) {
-                    withAnimation(.spring(duration: 0.35, bounce: 0.15)) {
+                    withAnimation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.15)) {
                         compose.cancelEdit()
                     }
                 }
@@ -419,7 +424,7 @@ private struct ComposeBarContent<Accessory: View>: View {
                         }
                     },
                     onCancel: compose.editingMessage != nil || compose.replyingTo != nil ? {
-                        withAnimation(.spring(duration: 0.35, bounce: 0.15)) {
+                        withAnimation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.15)) {
                             if compose.editingMessage != nil {
                                 compose.cancelEdit()
                             } else {
@@ -458,7 +463,7 @@ private struct ComposeBarContent<Accessory: View>: View {
             // Snapping between line counts reads as a glitch. A spring with no
             // bounce settles quickly without drawing attention to itself —
             // Signal animates the same transition with the same shape.
-            .animation(.spring(response: 0.25, dampingFraction: 1), value: textViewHeight)
+            .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 1), value: textViewHeight)
         }
         // Tints the field on top of the glass rather than replacing it: at zero
         // the material shows through untouched, and above zero the fill takes
@@ -520,6 +525,7 @@ private struct ComposeBarContent<Accessory: View>: View {
 /// record and emoji; on iOS the send button, or the microphone while there
 /// is nothing to send.
 private struct ComposeBarActions: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var compose: ComposeViewModel
 
     /// Sends the draft. The Mac sends on Return; a touch keyboard's Return
@@ -567,7 +573,7 @@ private struct ComposeBarActions: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Send")
-            .transition(.scale.combined(with: .opacity))
+            .transition(reduceMotion ? .opacity : .scale.combined(with: .opacity))
         } else {
             recordButton
         }
@@ -670,6 +676,7 @@ private struct ComposeEmojiButton: View {
         .buttonStyle(.plain)
         .glassEffect(in: .circle)
         .help("Emoji")
+            .accessibilityLabel("Emoji")
         // Anchored to the button rather than calling orderFrontCharacterPalette
         // directly: the system palette places itself near the insertion point,
         // which puts it beside the text field instead of above the button that

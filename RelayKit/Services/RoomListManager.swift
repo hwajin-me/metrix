@@ -257,6 +257,7 @@ final class RoomListManager {
 
     /// Stops listening and clears state.
     func reset() {
+        syncedEventIDs = [:]
         publicationTask?.cancel()
         publicationTask = nil
         for entry in roomEntries { entry.stop() }
@@ -294,11 +295,28 @@ final class RoomListManager {
 
     // MARK: - Room Lookup
 
+    /// Event IDs the sync has brought, by room, so the notification
+    /// extension does not count a late push for a message already counted.
+    @ObservationIgnored private(set) var syncedEventIDs: [String: [String]] = [:]
+
+    private func noteSynced(eventID: String, roomId: String) {
+        var ids = syncedEventIDs[roomId, default: []]
+        guard !ids.contains(eventID) else { return }
+        ids.append(eventID)
+        if ids.count > 64 { ids.removeFirst(ids.count - 64) }
+        syncedEventIDs[roomId] = ids
+        if syncedEventIDs.count > 600,
+           let drop = syncedEventIDs.keys.first(where: { $0 != roomId }) {
+            syncedEventIDs[drop] = nil
+        }
+    }
+
     @ObservationIgnored private var pendingAnnouncements: [(roomID: String, item: NotificationItem, received: Date)] = []
 
     /// Passes on a message of the sync to the room it is in.
     func announce(_ item: NotificationItem, roomId: String) {
         let now = Date.now
+        if case .timeline(let event) = item.event { noteSynced(eventID: event.eventId(), roomId: roomId) }
         pendingAnnouncements.removeAll { now.timeIntervalSince($0.received) >= 120 }
         if let entry = entriesByID[roomId] {
             entry.announce(item)
@@ -802,6 +820,7 @@ private final class RoomEntry: Identifiable {
         latestEventGeneration &+= 1
         room = newRoom
         listenerTask?.cancel()
+        roomInfoHandle?.cancel()
         roomInfoHandle = nil
         // An earlier refresh still under way is for a reference now replaced.
         refreshTask?.cancel()

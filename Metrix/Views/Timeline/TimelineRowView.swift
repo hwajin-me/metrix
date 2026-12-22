@@ -162,6 +162,9 @@ struct TimelineRowView: View, Equatable {
                 groupID: message.id,
                 expandedGroups: actions.expandedGroups
             )
+            #if os(macOS)
+            .environment(\.messageHasReaders, !info.readerPreview.isEmpty)
+            #endif
             .id(message.id)
             .onAppear { onAppear(row) }
         } else if message.isSystemEvent {

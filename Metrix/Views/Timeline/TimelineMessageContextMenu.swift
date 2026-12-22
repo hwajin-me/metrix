@@ -46,7 +46,10 @@ enum TimelineMessageContextMenu {
     ) -> [TimelineMessageContextMenuEntry] {
         let canSend = permissions?.canSendMessages ?? true
 
-        var result: [TimelineMessageContextMenuEntry] = [.copyMessage]
+        var result: [TimelineMessageContextMenuEntry] = []
+        if message.kind != .redacted, !message.body.isEmpty {
+            result.append(.copyMessage)
+        }
         if message.kind != .redacted, !message.isSystemEvent, !message.body.isEmpty {
             result.insert(.selectText, at: 0)
         }

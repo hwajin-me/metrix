@@ -111,6 +111,8 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
     ///
     /// - Parameter eventId: The event ID to mark as the furthest-read position.
     func sendFullyReadReceipt(upTo eventId: String) async
+    /// The last fully-read marker the server accepted, if any.
+    var acknowledgedFullyReadEventID: String? { get }
 
     /// Sends a text message to the room, optionally as a reply to another message.
     ///
@@ -234,4 +236,8 @@ public extension TimelineViewModelProtocol {
     func respondToPoll(pollStartEventId: String, answerIds: [String]) async {}
     func endPoll(pollStartEventId: String) async {}
     func createPoll(question: String, answers: [String], maxSelections: Int, isDisclosed: Bool) async -> Bool { false }
+}
+
+public extension TimelineViewModelProtocol {
+    var acknowledgedFullyReadEventID: String? { nil }
 }

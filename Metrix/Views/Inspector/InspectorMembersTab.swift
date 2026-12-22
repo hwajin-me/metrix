@@ -53,6 +53,7 @@ extension UTType {
 /// can drag and drop members between role sections to promote or demote them. In space
 /// context, an invite section is shown at the top for inviting users by Matrix ID.
 struct InspectorMembersTab: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.matrixService) private var matrixService
     @Environment(\.errorReporter) private var errorReporter
 
@@ -204,12 +205,12 @@ struct InspectorMembersTab: View {
                 { handler(profile.userId) }
             },
             onBack: {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                     displayedProfile = nil
                 }
             },
             onModerationAction: {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                     displayedProfile = nil
                 }
                 Task { await viewModel.loadAllMembers(service: matrixService) }
@@ -304,7 +305,7 @@ struct InspectorMembersTab: View {
                 Section(title) { memberRows(members) }
             }
         #else
-            if !members.isEmpty || canEditRoles {
+            if !members.isEmpty || (canEditRoles && searchText.isEmpty) {
                 Section {
                     if members.isEmpty {
                         dropPlaceholder(color: color)
@@ -349,7 +350,7 @@ struct InspectorMembersTab: View {
             members.enumerated(), id: \.element.id
         ) { index, member in
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                     displayedProfile = UserProfile(member: member)
                 }
             } label: {

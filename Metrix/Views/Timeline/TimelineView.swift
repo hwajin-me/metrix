@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#if os(macOS)
+import AppKit
+#endif
+
 import OSLog
 import RelayInterface
 import SwiftUI
@@ -400,7 +404,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                             // keeps the scroll position stable.
                             if changed, height > previous, shouldFollowLatest {
                                 if timelineUseLazyVStack {
-                                    withAnimation(.easeInOut(duration: 0.3)) {
+                                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
                                         lazyVStackScrollPosition.scrollTo(edge: .bottom)
                                     }
                                 } else {
@@ -427,7 +431,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 // Scroll to keep the bottom visible when the typing
                 // indicator changes the content margin.
                 if shouldShow, isNearBottom, timelineUseLazyVStack {
-                    withAnimation(.easeInOut(duration: 0.3)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
                         lazyVStackScrollPosition.scrollTo(edge: .bottom)
                     }
                 }
@@ -531,10 +535,19 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                     try? await Task.sleep(for: .milliseconds(50))
                     if !timelineUseLazyVStack {
                         if let message = viewModel.messages.first(where: { $0.eventID == savedAnchor.eventId }) {
-                            tableProxy.scrollToRow(id: message.id, animated: false)
+                            #if os(iOS)
+                            if tableProxy.restoreTopAnchor(id: message.id) {
+                                isNearBottom = false
+                            }
+                            #else
+                            if let controller = tableProxy.controller,
+                               controller.rows.index(for: message.id) != nil {
+                                tableProxy.scrollToRow(id: message.id, animated: false)
+                                isNearBottom = false
+                            }
+                            #endif
                         }
                     }
-                    isNearBottom = false
                 } else if timelineUseLazyVStack, isNearBottom {
                     // Let the onChange(of: messagesVersion) handler perform
                     // the scroll reactively once fresh diffs arrive, instead
@@ -580,6 +593,18 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             unreadMarkerDismissTask?.cancel()
             viewModel.firstUnreadMessageId = nil
         }
+        .onChange(of: typingScenePhase) { _, phase in
+            if phase != .active, !readOnly, threadRootEventId == nil {
+                compose.persistDraft(roomId: roomId, matrixService: matrixService)
+            }
+        }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            if !readOnly, threadRootEventId == nil {
+                compose.persistDraft(roomId: roomId, matrixService: matrixService)
+            }
+        }
+        #endif
         .onChange(of: matrixService.rooms.first(where: { $0.id == roomId })?.successorRoomId) { _, newValue in
             successorRoomId = newValue
         }
@@ -618,7 +643,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             get: { isTimelineDropTargeted },
             set: { targeted in
                 guard !readOnly else { return }
-                withAnimation(.easeOut(duration: 0.15)) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                     isTimelineDropTargeted = targeted
                 }
             }
@@ -697,7 +722,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                             }
                         },
                         onDismiss: {
-                            withAnimation(.easeOut(duration: 0.15)) {
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                                 reactionPickerMessageId = nil
                             }
                         }
@@ -765,7 +790,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             // `bubbleFrame` is in global coordinates; the overlay converts it.
             self.reactionPickerBubbleFrame = bubbleFrame
             self.reactionPickerIsOutgoing = isOutgoing
-            withAnimation(.easeOut(duration: 0.15)) {
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
                 self.reactionPickerMessageId = messageId
             }
         }
@@ -912,7 +937,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             .accessibilityLabel(viewModel.timelineFocus != .live ? "Return to Latest Messages" : "Scroll to Latest Messages")
             .padding(.bottom, max(56, composeBarHeight + 16))
             .padding(.trailing, 16)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
     }
 
@@ -964,7 +989,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     private func scrollToBottom(animated: Bool = true) {
         if timelineUseLazyVStack {
             if animated {
-                withAnimation(.easeOut(duration: 0.2)) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
                     lazyVStackScrollPosition.scrollTo(edge: .bottom)
                 }
             } else {
@@ -980,7 +1005,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     private func scrollToRow(id: String, animated: Bool = true) {
         if timelineUseLazyVStack {
             if animated {
-                withAnimation(.easeOut(duration: 0.3)) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.3)) {
                     lazyVStackScrollPosition.scrollTo(id: id, anchor: .center)
                 }
             } else {
@@ -1061,8 +1086,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 return
             }
             await viewModel.sendFullyReadReceipt(upTo: eventId)
-            let acknowledged = await matrixService.fullyReadEventId(roomId: roomId)
-            if !Task.isCancelled, acknowledged == eventId {
+            if !Task.isCancelled, viewModel.acknowledgedFullyReadEventID == eventId {
                 lastFullyReadEventId = eventId
                 if offlineFullyReadEventId == eventId { offlineFullyReadEventId = nil }
             }

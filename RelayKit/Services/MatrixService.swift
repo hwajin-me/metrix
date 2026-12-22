@@ -36,6 +36,8 @@ public final class MatrixService: MatrixServiceProtocol {
     public internal(set) var authState: AuthState = .unknown
     public var syncState: SyncState { syncManager.syncState }
     public var rooms: [RelayInterface.RoomSummary] { roomListManager.rooms }
+    /// Event IDs the sync has brought, by room, for the icon badge.
+    public var syncedEventIDs: [String: [String]] { roomListManager.syncedEventIDs }
     public var spaces: [RelayInterface.RoomSummary] { spaceListManager.spaces }
 
     public var isSyncing: Bool { syncState == .syncing || syncState == .running }
@@ -529,6 +531,9 @@ public final class MatrixService: MatrixServiceProtocol {
     /// Shows the login screen while `work` still runs on the old client. A
     /// sign-in waits for it (``finishSignOut()``), or it would lose its
     /// session and stores to the rest of this sign-out.
+    /// Runs before a sign-out tears the client down.
+    @ObservationIgnored public var willSignOut: (@MainActor () async -> Void)?
+
     private func signingOut(_ work: @escaping @MainActor () async -> Void) async {
         sessionGeneration = UUID()
         cancelTokenCheck()
@@ -536,6 +541,8 @@ public final class MatrixService: MatrixServiceProtocol {
         let previous = logoutInFlight
         let task = Task {
             await previous?.value
+            // Calls and fetches tied to the account end before the client goes.
+            await self.willSignOut?()
             await work()
         }
         logoutInFlight = task

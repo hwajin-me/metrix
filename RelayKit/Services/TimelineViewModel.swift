@@ -304,6 +304,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
     }
 
+    private(set) var acknowledgedFullyReadEventID: String?
+
     func sendFullyReadReceipt(upTo eventId: String) async {
         guard sdkTimeline != nil, eventId.hasPrefix("$") else { return }
         // The view advances monotonically. Keep the newest marker if another
@@ -316,6 +318,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             pendingFullyReadEventID = nil
             do {
                 try await timeline.sendReadReceipt(receiptType: .fullyRead, eventId: next)
+                acknowledgedFullyReadEventID = next
             } catch {
                 activityLog?.log(
                     category: .timeline, severity: .error, source: "TimelineViewModel",

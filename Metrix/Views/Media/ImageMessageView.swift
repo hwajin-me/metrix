@@ -405,6 +405,8 @@ struct MediaPagingViewer: View {
                         let picture = Image(uiImage: image)
                         #endif
                         ShareLink(item: picture, preview: SharePreview(title, image: picture))
+                    } else if let source = pages[index]?.source {
+                        ShareLink(item: source.url, preview: SharePreview(title))
                     }
                 }
             }
@@ -526,27 +528,20 @@ private struct MediaPageVideo: View {
 }
 
 #if os(macOS)
-private final class FittingMediaScrollView: NSScrollView {
-    private var fitted = false
+private final class PagingImageScrollView: ZoomingImageView {
+    private var viewportSize = NSSize.zero
     override func layout() {
         super.layout()
-        guard !fitted, bounds.width > 0, bounds.height > 0, let documentView else { return }
-        fitted = true
-        magnify(toFit: documentView.frame)
+        guard bounds.size != viewportSize, bounds.width > 0, bounds.height > 0 else { return }
+        viewportSize = bounds.size
+        fitToWindow()
     }
 }
 
 private struct MediaMacImage: NSViewRepresentable {
     let image: NSImage
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = FittingMediaScrollView()
-        let view = NSImageView(frame: NSRect(origin: .zero, size: image.size))
-        view.image = image
-        view.imageScaling = .scaleProportionallyUpOrDown
-        scroll.documentView = view
-        scroll.allowsMagnification = true
-        scroll.minMagnification = 0.05
-        scroll.maxMagnification = 8
+        let scroll = PagingImageScrollView(image: image)
         return scroll
     }
     func updateNSView(_ view: NSScrollView, context: Context) {
