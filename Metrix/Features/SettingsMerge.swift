@@ -9,6 +9,7 @@ enum SettingsMerge {
         var hash: String? = nil
         var awaitedHash: String? = nil
         var awaitedSince: Double? = nil
+        var awaitedTime: Double? = nil
     }
     static func valueHash(_ value: NSObject) -> String {
         // JSON normalizes numeric representations; data uses its portable base64 form.
@@ -27,6 +28,10 @@ enum SettingsMerge {
         var times: Times
         var remote: Times
         var awaitingValues: Bool
+        var awaitedKeys: Set<String>
+        func needsValueWrite(cloud: [String: NSObject]) -> Bool {
+            publishable != cloud.filter { !awaitedKeys.contains($0.key) }
+        }
         var publishable: [String: NSObject]
     }
     static func merge(local: [String: NSObject], baseline: [String: NSObject],
@@ -57,28 +62,26 @@ enum SettingsMerge {
                 if r?.deleted == true {
                     values[key] = nil
                     times[key] = r
-                } else if let value = cloud[key] {
-                    if r?.hash == nil || r?.hash == valueHash(value) {
-                        values[key] = value
-                        times[key] = r
-                    } else if l?.awaitedHash == r?.hash, let since = l?.awaitedSince,
-                              now - since > 86400 {
+                } else if let value = cloud[key], r?.hash == nil || r?.hash == valueHash(value) {
+                    values[key] = value
+                    times[key] = r
+                } else {
+                    var pending = l ?? Stamp(time: 0, deleted: false)
+                    if pending.awaitedTime != rt || pending.awaitedHash != r?.hash || pending.awaitedSince == nil {
+                        pending.awaitedTime = rt
+                        pending.awaitedHash = r?.hash
+                        pending.awaitedSince = now
+                    }
+                    if let since = pending.awaitedSince, now - since > 86400,
+                       let value = cloud[key] ?? local[key] {
                         let stamp = Stamp(time: rt + 0.001, deleted: false, hash: valueHash(value))
                         values[key] = value
                         times[key] = stamp
                         uploaded[key] = stamp
                     } else {
-                        // A holder at rt repairs legacy writes. If none remains, a patient peer does.
-                        var pending = l ?? Stamp(time: 0, deleted: false)
-                        if pending.awaitedHash != r?.hash {
-                            pending.awaitedHash = r?.hash
-                            pending.awaitedSince = now
-                        }
                         times[key] = pending
                         awaited.insert(key)
                     }
-                } else {
-                    awaited.insert(key)
                 }
             } else if r?.deleted == true || l?.deleted == true {
                 values[key] = nil
@@ -88,7 +91,7 @@ enum SettingsMerge {
                 if let stamp = r ?? l { times[key] = stamp; uploaded[key] = stamp }
                 if let value = cloud[key] {
                     values[key] = value
-                    if value != local[key], let stamp = r ?? l,
+                    if let stamp = r ?? l,
                        let hash = stamp.hash, hash != valueHash(value) {
                         let replacement = Stamp(time: lt + 0.001, deleted: false, hash: valueHash(value))
                         times[key] = replacement
@@ -97,7 +100,7 @@ enum SettingsMerge {
                 }
             }
         }
-        return Result(values: values, times: times, remote: uploaded, awaitingValues: !awaited.isEmpty,
+        return Result(values: values, times: times, remote: uploaded, awaitingValues: !awaited.isEmpty, awaitedKeys: awaited,
                       publishable: values.filter { !awaited.contains($0.key) })
     }
     static func prune(_ times: Times, now: Double, cap: Int = 300) -> Times {

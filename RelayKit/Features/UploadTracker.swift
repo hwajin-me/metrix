@@ -1,7 +1,8 @@
 import Foundation
+import Observation
 
 /// Upload lifetime is independent of the visible timeline.
-@MainActor
+@Observable @MainActor
 public final class UploadTracker {
     public static let shared = UploadTracker()
     public enum State: String, Sendable { case sending, waiting, done, failed, cancelled }
@@ -21,11 +22,11 @@ public final class UploadTracker {
     private var finished: Set<String> = []
     private var finishedBytes = 0.0
     private var finishedCompleted = 0.0
-    private var finishedKnown = true
+    private var unknownFailed: Set<String> = []
     private var doneCount = 0
     /// What each failed upload added to the totals: it may be sent again.
     private var failed: [String: (bytes: Double, completed: Double)] = [:]
-    public var onChange: (() -> Void)?
+    @ObservationIgnored public var onChange: (() -> Void)?
     private var batchFraction: Double = 0
     private var lastEmission: Date?
     private var lastSnapshot: Snapshot?
@@ -45,11 +46,38 @@ public final class UploadTracker {
         if !entries.values.contains(where: { $0.state == .sending || $0.state == .waiting }) {
             clearBatch()
         }
+        unknownFailed.remove(id)
         if let old = failed.removeValue(forKey: id) {
             finishedBytes -= old.bytes
             finishedCompleted -= old.completed
         }
         entries[id] = Entry(started: now, bytes: bytes)
+        onChange?()
+    }
+    public struct Running: Identifiable, Sendable {
+        public let id: String
+        public let fraction: Double?
+    }
+    public var running: [Running] {
+        entries.map { Running(id: $0.key, fraction: $0.value.fraction) }.sorted { $0.id < $1.id }
+    }
+    public private(set) var cancelling: Set<String> = []
+    public private(set) var errors: [String: String] = [:]
+    private var generation = UUID()
+    public func cancel(_ id: String, abort: @MainActor () async throws -> Bool) async {
+        guard entries[id] != nil, cancelling.insert(id).inserted else { return }
+        let token = generation
+        errors[id] = nil
+        onChange?()
+        do {
+            let aborted = try await abort()
+            guard generation == token else { return }
+            if entries[id] != nil { setState(id, aborted ? .cancelled : .done) }
+        } catch {
+            guard generation == token else { return }
+            if entries[id] != nil { errors[id] = "Could not cancel. Upload is still running." }
+        }
+        cancelling.remove(id)
         onChange?()
     }
     public func contains(_ id: String) -> Bool { entries[id] != nil }
@@ -72,7 +100,7 @@ public final class UploadTracker {
             entries[id] = nil
             if state == .done { doneCount += 1 }
             if state != .cancelled {
-                finishedKnown = finishedKnown && entry.bytes > 0 && (state == .done || entry.fraction != nil)
+                if state == .failed && (entry.bytes == 0 || entry.fraction == nil) { unknownFailed.insert(id) }
                 finishedBytes += Double(entry.bytes)
                 let completed = Double(entry.bytes) * (state == .done ? 1 : (entry.fraction ?? 0))
                 finishedCompleted += completed
@@ -89,18 +117,18 @@ public final class UploadTracker {
         entries.removeAll()
         finishedBytes = 0
         finishedCompleted = 0
-        finishedKnown = true
+        unknownFailed.removeAll()
         doneCount = 0
         failed.removeAll()
     }
-    public func reset() { clearBatch(); finished.removeAll(); lastEmission = nil; lastSnapshot = nil; onChange?() }
+    public func reset() { generation = UUID(); cancelling.removeAll(); errors.removeAll(); clearBatch(); finished.removeAll(); lastEmission = nil; lastSnapshot = nil; onChange?() }
     public func snapshot(now: Date = .now) -> Snapshot {
         let active = entries.values.filter { $0.state == .sending || $0.state == .waiting }
         let state: State = active.isEmpty
             ? (!failed.isEmpty ? .failed : doneCount > 0 ? .done : .cancelled)
             : (active.allSatisfy { $0.state == .waiting } ? .waiting : .sending)
         let batch = entries.values.filter { $0.state != .cancelled }
-        let known = finishedKnown && batch.allSatisfy { $0.bytes > 0 && ($0.state == .done || $0.fraction != nil) }
+        let known = unknownFailed.isEmpty && batch.allSatisfy { $0.bytes > 0 && ($0.state == .done || $0.fraction != nil) }
         let bytes = batch.reduce(finishedBytes) { $0 + Double($1.bytes) }
         var fraction: Double?
         if known, bytes > 0 {

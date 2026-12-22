@@ -32,6 +32,9 @@ public struct RoomNotificationEvent: Sendable {
     public let isDirect: Bool
     /// The room's per-room notification mode override, or `nil` if using the default.
     public let notificationMode: RelayInterface.RoomNotificationMode?
+    public var callEventId: String? = nil
+    public var callExpiresAt: Date? = nil
+    public var callIsVideo: Bool = false
     public var isCatchUp: Bool = false
     /// Who sent it, for the banner's picture.
     public var senderId: String?
@@ -1066,6 +1069,8 @@ private final class RoomEntry: Identifiable {
         if Self.shouldAnnounceCall(hasCall: info.hasRoomCall, hadCall: summary.hasRoomCall, hasReceivedLiveInfo: hasReceivedLiveInfo, isInitialFetch: isInitialFetch && !(roomGeneration > 0 && callsAreNews), sessionAge: Date.now.timeIntervalSince(sessionStarted)) {
             onCallStarted?(id)
         }
+        let ownInCall = highlightContextProvider?().userId.map { info.activeRoomCallParticipants.contains($0) } ?? false
+        if summary.ownUserInRoomCall != ownInCall { summary.ownUserInRoomCall = ownInCall }
         if summary.hasRoomCall != info.hasRoomCall { summary.hasRoomCall = info.hasRoomCall }
         if !isInitialFetch { hasReceivedLiveInfo = true }
 
@@ -1446,6 +1451,15 @@ private final class RoomEntry: Identifiable {
         let context = highlightContextProvider?()
         guard sender != context?.userId else { return }
         let content = try? event.content()
+        if case .messageLike(.rtcNotification(let type, let expiry, let intent)) = content,
+           type == .ring, Date(timeIntervalSince1970: Double(expiry) / 1000) > .now {
+            onNotificationEvent?(RoomNotificationEvent(
+                roomId: id, roomName: summary.name, messageAuthor: item.senderInfo.displayName,
+                messageBody: nil, isMention: false, isDirect: summary.isDirect,
+                notificationMode: summary.notificationMode, callEventId: event.eventId(),
+                callExpiresAt: Date(timeIntervalSince1970: Double(expiry) / 1000), callIsVideo: intent == .video))
+            return
+        }
         if case .messageLike(.roomEncrypted) = content {
             guard !isCatchUp || item.hasMention == true,
                   announced.noteUndecrypted(eventID: event.eventId(), timestamp: timestamp, sender: sender) else { return }

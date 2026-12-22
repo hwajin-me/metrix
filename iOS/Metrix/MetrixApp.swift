@@ -66,7 +66,7 @@ struct MetrixApp: App {
             callManager: callManager,
             push: PushRegistration.shared
         )
-        matrixService.keepStoresOpen { [weak callManager] in callManager?.hasActiveCall ?? false }
+        matrixService.keepStoresOpen { [weak callManager] in (callManager?.hasActiveCall ?? false) || CallCenter.shared.hasSystemCall }
         // Before launch ends, as iOS asks for the handlers by then.
         BackgroundFetch.shared.register(service: matrixService)
         ScheduledMessages.shared.onQueueChange = { BackgroundFetch.shared.schedule() }
@@ -171,6 +171,7 @@ struct MetrixApp: App {
                 .environment(appActions)
                 .environment(conversationFocus)
                 .onOpenURL { url in
+                    if UploadsRequest.shared.open(url) { return }
                     if let uri = MatrixURI(url: url) { matrixService.pendingDeepLink = uri }
                 }
                 .task {
@@ -354,7 +355,7 @@ struct MetrixApp: App {
               let deviceToken = push.deviceToken else { return nil }
         return PusherRequest(
             userId: userId, deviceToken: deviceToken,
-            gatewayURL: PushServer.url(chosen: pushServer, builtIn: PushRegistration.gatewayURL)
+            gatewayURL: PushServer.isInUse ? PushServer.url(chosen: pushServer, builtIn: PushRegistration.gatewayURL) : nil
         )
     }
 

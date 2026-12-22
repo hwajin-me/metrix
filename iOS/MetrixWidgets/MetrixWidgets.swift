@@ -1,4 +1,5 @@
 import ActivityKit
+import AppIntents
 import SwiftUI
 import WidgetKit
 
@@ -86,13 +87,16 @@ struct UploadProgressWidget: Widget {
                 if !context.isStale, let fraction = context.state.fraction {
                     ProgressView(value: fraction)
                 }
+                cancelButton(context.state)
             }.padding()
+            .widgetURL(URL(string: "metrix://uploads"))
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.center) {
                     Text(countLabel(context.state.count))
                 }
                 DynamicIslandExpandedRegion(.bottom) {
+                    cancelButton(context.state)
                     Text(context.isStale ? "No Update" : label(context.state.state))
                     if !context.isStale, let fraction = context.state.fraction {
                         ProgressView(value: fraction)
@@ -107,6 +111,14 @@ struct UploadProgressWidget: Widget {
                 Image(systemName: context.isStale ? "pause.circle" : "arrow.up.circle")
                     .accessibilityLabel(context.isStale ? "No Update" : label(context.state.state))
             }
+            .widgetURL(URL(string: "metrix://uploads"))
+        }
+    }
+    @ViewBuilder
+    private func cancelButton(_ state: UploadActivityAttributes.ContentState) -> some View {
+        if state.canCancel {
+            Button("Cancel uploads", intent: CancelUploadsIntent())
+                .accessibilityLabel("Cancel all uploads")
         }
     }
     private func countLabel(_ count: Int) -> String {
@@ -114,6 +126,7 @@ struct UploadProgressWidget: Widget {
     }
     private func label(_ state: String) -> String {
         switch state {
+        case "cancelling": "Cancelling…"
         case "paused": "Paused. Open Metrix to continue."
         case "waiting": "Waiting for a connection"
         case "done": "Done"

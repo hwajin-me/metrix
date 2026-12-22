@@ -74,6 +74,7 @@ final class SettingsSync {
 
     @ObservationIgnored private let cloud: any SettingsCloud
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let currentTime: () -> Double
     @ObservationIgnored private var account: KnownAccount?
     /// What both sides had when they last agreed, by key.
     @ObservationIgnored private var times: [String: SettingsMerge.Times] = [:]
@@ -81,9 +82,11 @@ final class SettingsSync {
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
     @ObservationIgnored private var pending: Task<Void, Never>?
 
-    init(cloud: any SettingsCloud = NSUbiquitousKeyValueStore.default, defaults: UserDefaults = .standard) {
+    init(cloud: any SettingsCloud = NSUbiquitousKeyValueStore.default, defaults: UserDefaults = .standard,
+         currentTime: @escaping () -> Double = { Date.now.timeIntervalSince1970 }) {
         self.cloud = cloud
         self.defaults = defaults
+        self.currentTime = currentTime
         isOn = defaults.bool(forKey: Self.enabledKey)
         isAvailable = cloud.flush()
     }
@@ -231,7 +234,7 @@ final class SettingsSync {
 
     @discardableResult
     private func reconcile() -> Bool {
-        let now = Date.now.timeIntervalSince1970
+        let now = currentTime()
         var wrote = false
         var blocked = false
         let metadataKeys = ["settingsSync.times.v2", cloudKey("settingsSync.times.v2")].compactMap { $0 }
@@ -303,7 +306,7 @@ final class SettingsSync {
                             InterfaceStyle.migrateAppearance(in: defaults)
                         }
                     }
-                    if theirs != accepted.publishable || accepted.remote != (decoded[remote] ?? [:]) {
+                    if accepted.needsValueWrite(cloud: theirs) {
                         if accepted.publishable.isEmpty && !isMap(local) { cloud.delete(remote) }
                         else if local.hasPrefix(Self.moreSpacesKey + "."), let data = published as? Data, let text = String(data: data, encoding: .utf8) { cloud.put(text, remote) }
                         else { cloud.put(published, remote) }
@@ -311,7 +314,11 @@ final class SettingsSync {
                     }
                     agreed[local] = accepted.values.isEmpty && !isMap(local) ? nil : merged
                 }
-                completed.append(local)
+                if result.awaitingValues {
+                    lastRound[local] = nil
+                } else {
+                    completed.append(local)
+                }
             }
             guard let data = try? JSONEncoder().encode(metadata), data.count < Self.largestValue else {
                 blocked = true

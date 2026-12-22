@@ -14,6 +14,7 @@
 
 import SwiftUI
 import UIKit
+import PushKit
 
 /// Where the homeserver sends this device's notifications, and the token
 /// Apple gave the device to receive them.
@@ -46,6 +47,18 @@ final class PushRegistration {
 
 /// Receives the device token, which only an application delegate is told.
 final class MetrixAppDelegate: NSObject, UIApplicationDelegate {
+    private var voip: PKPushRegistry?
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        guard CallPush.ringsClosedApp else { return true }
+        let registry = PKPushRegistry(queue: .main)
+        registry.delegate = self
+        voip = registry
+        registry.desiredPushTypes = [.voIP]
+        return true
+    }
+
     private var push: PushRegistration { .shared }
 
     func application(
@@ -65,5 +78,21 @@ final class MetrixAppDelegate: NSObject, UIApplicationDelegate {
         // Messages still arrive while the app runs; with it closed, nothing
         // does until a later launch registers.
         push.deviceToken = nil
+    }
+}
+
+// This token has no gateway pusher: only the decrypting extension forwards calls.
+extension MetrixAppDelegate: @preconcurrency PKPushRegistryDelegate {
+    func pushRegistry(_ registry: PKPushRegistry, didUpdate pushCredentials: PKPushCredentials, for type: PKPushType) {}
+
+    func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload,
+                      for type: PKPushType, completion: @escaping () -> Void) {
+        CallCenter.shared.receivePush(payload.dictionaryPayload, mustReport: true, completion: completion)
+    }
+
+    @available(iOS 26.4, *)
+    func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingVoIPPushWith payload: PKPushPayload,
+                      metadata: PKVoIPPushMetadata, withCompletionHandler completion: @escaping () -> Void) {
+        CallCenter.shared.receivePush(payload.dictionaryPayload, mustReport: metadata.mustReport, completion: completion)
     }
 }

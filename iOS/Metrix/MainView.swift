@@ -13,7 +13,9 @@
 // limitations under the License.
 
 import RelayInterface
+import RelayKit
 import SwiftUI
+import ActivityKit
 
 /// The iOS root after sign-in: the room list and the conversation, in a
 /// split view that is a navigation stack on iPhone and two columns on iPad.
@@ -32,6 +34,7 @@ struct MainView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var selectedRoomId: String?
+    @Bindable private var uploads = UploadsRequest.shared
     @State private var showingSpaces = false
     /// Opened by the grabber, the Spaces rise out of it.
     @State private var spacesFromGrabber = false
@@ -103,6 +106,21 @@ struct MainView: View {
             NavigationStack {
                 conversation
             }
+        }
+        .task {
+            UploadCancellationHook.cancel = { [weak service = matrixService as? MatrixService] in
+                guard let service, !UploadTracker.shared.running.isEmpty else {
+                    for activity in Activity<UploadActivityAttributes>.activities {
+                        await activity.end(nil, dismissalPolicy: .immediate)
+                    }
+                    return
+                }
+                await service.cancelUploads()
+            }
+        }
+        .sheet(isPresented: $uploads.isShown) {
+            UploadsSheet(service: matrixService as? MatrixService)
+                .presentationDetents([.medium, .large])
         }
         .sheet(isPresented: $showingSpaces, onDismiss: performSpaceAction) {
             SpacePickerSheet(selected: $selectedSpaceId) { action in
@@ -784,3 +802,60 @@ private struct SpacesSwipeZone: View {
     }
 }
 
+
+
+private struct UploadsSheet: View {
+    let service: MatrixService?
+    @Environment(\.dismiss) private var dismiss
+    private var tracker: UploadTracker { .shared }
+
+    /// The conversation an upload goes to; its ID begins with the room's.
+    private func roomName(of upload: String) -> String {
+        let name = service?.rooms.first { upload.hasPrefix($0.id + "/") }?.name
+        return name.map { String(localized: "Attachment to \($0)") } ?? String(localized: "Attachment")
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if tracker.running.isEmpty {
+                    Text("All uploads are over.")
+                } else {
+                    ForEach(tracker.running) { upload in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(roomName(of: upload.id)).lineLimit(1)
+                                Spacer(minLength: 8)
+                                if let fraction = upload.fraction {
+                                    Text(fraction, format: .percent.precision(.fractionLength(0)))
+                                        .monospacedDigit().foregroundStyle(.secondary)
+                                }
+                            }
+                            if let fraction = upload.fraction { ProgressView(value: fraction) }
+                            if let error = tracker.errors[upload.id] { Text(error).font(.caption) }
+                            Button(tracker.cancelling.contains(upload.id) ? "Cancelling…" : "Cancel") {
+                                Task { await service?.cancelUpload(upload.id) }
+                            }
+                            .frame(minWidth: 44, minHeight: 44)
+                            .accessibilityLabel("Cancel upload")
+                            .disabled(service == nil || tracker.cancelling.contains(upload.id))
+                        }
+                    }
+                    Button("Cancel All") {
+                        Task {
+                            await service?.cancelUploads()
+                        }
+                    }
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("Cancel all uploads")
+                    .disabled(service == nil || !tracker.cancelling.isEmpty)
+                }
+            }
+            .navigationTitle("Uploads")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+}

@@ -15,6 +15,7 @@ final class SystemCallState {
     private(set) var muted = false
     private let now: () -> Date
     private var deadline = Date.distantFuture
+    private var sawOwnAbsent = false
     private var sawRoomCall = false
     private var sawRemote = false
     private var absentSince: Date?
@@ -31,6 +32,10 @@ final class SystemCallState {
     static func mayTearDown(expected: Int, current: Int) -> Bool { expected == current }
 
     func timedOut(connected: Bool) -> Bool { !connected && now() >= deadline }
+    func answeredElsewhere(ownUserPresent: Bool, joinedHere: Bool) -> Bool {
+        if !ownUserPresent { sawOwnAbsent = true }
+        return sawOwnAbsent && ownUserPresent && !answered && !joinedHere
+    }
     func roomEnded(hasCall: Bool) -> Bool {
         if hasCall { sawRoomCall = true }
         return sawRoomCall && !hasCall
@@ -47,14 +52,14 @@ final class SystemCallState {
 
     weak var reporter: (any SystemCallReporting)?
 
-    func begin(incoming: Bool = true, busy: Bool = false) -> UUID? {
-        guard !busy, id == nil else { return nil }
-        let id = UUID()
+    func begin(incoming: Bool = true, busy: Bool = false, id: UUID = UUID()) -> UUID? {
+        guard !busy, self.id == nil else { return nil }
         self.id = id
         answered = false
         inApp = false
         muted = false
         pendingMute = false
+        sawOwnAbsent = false
         sawRoomCall = false
         sawRemote = false
         absentSince = nil

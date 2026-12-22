@@ -491,3 +491,49 @@ extension SettingsSyncTests {
         #expect(cloud.writes == writes)
     }
 }
+
+
+extension SettingsSyncTests {
+    @Test func waitingSimpleValueIsNotOverwritten() throws {
+        let (sync, defaults) = device()
+        defaults.set("dark", forKey: "appearance.mode")
+        sync.begin(account: alice)
+        var metadata = try JSONDecoder().decode([String: SettingsMerge.Times].self, from: #require(cloud.values["settingsSync.times.v2"] as? Data))
+        metadata["appearance.mode"] = ["value": .init(time: Date.now.timeIntervalSince1970 + 100, deleted: false, hash: SettingsMerge.valueHash("light" as NSString))]
+        cloud.values["settingsSync.times.v2"] = try JSONEncoder().encode(metadata)
+        sync.pull()
+        #expect(cloud.values["appearance.mode"] as? String == "dark")
+        sync.pull()
+        #expect(cloud.values["appearance.mode"] as? String == "dark")
+    }
+}
+
+
+extension SettingsSyncTests {
+    @Test func unchangedAwaitedKeyRetriesAfterDeadlineAndRestart() throws {
+        var now = 1000.0
+        let defaults = UserDefaults(suiteName: "sync-\(UUID().uuidString)")!
+        defaults.set(true, forKey: SettingsSync.enabledKey)
+        defaults.set("dark", forKey: "appearance.mode")
+        let sync = SettingsSync(cloud: cloud, defaults: defaults, currentTime: { now })
+        sync.begin(account: alice)
+        var metadata = try JSONDecoder().decode([String: SettingsMerge.Times].self, from: #require(cloud.values["settingsSync.times.v2"] as? Data))
+        metadata["appearance.mode"] = ["value": .init(time: 1100, deleted: false, hash: SettingsMerge.valueHash("light" as NSString))]
+        cloud.values["settingsSync.times.v2"] = try JSONEncoder().encode(metadata)
+        cloud.values["appearance.mode"] = nil
+        sync.pull()
+        let kept = try #require(defaults.dictionary(forKey: "settingsSync.agreed"))
+        let persisted = try JSONDecoder().decode([String: SettingsMerge.Times].self, from: #require(kept["times"] as? Data))
+        #expect(persisted["appearance.mode"]?["value"]?.awaitedSince == 1000)
+        let restarted = SettingsSync(cloud: cloud, defaults: defaults, currentTime: { now })
+        restarted.begin(account: alice)
+        now += 86401
+        restarted.pull()
+        #expect(cloud.values["appearance.mode"] as? String == "dark")
+        let recovered = try JSONDecoder().decode([String: SettingsMerge.Times].self, from: #require(cloud.values["settingsSync.times.v2"] as? Data))
+        #expect(recovered["appearance.mode"]?["value"]?.time == 1100.001)
+        let writes = cloud.writes
+        restarted.pull()
+        #expect(cloud.writes == writes)
+    }
+}

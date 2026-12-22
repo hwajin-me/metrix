@@ -270,6 +270,8 @@ struct MetrixMacApp: App {
                 .task {
                     await setupNotifications()
                     matrixService.onNotificationEvent = { event in
+                        // A call is announced below, when it is seen to begin.
+                        guard event.callEventId == nil else { return }
                         Task { @MainActor in
                             self.handleNotificationEvent(event)
                         }

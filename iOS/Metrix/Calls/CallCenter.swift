@@ -2,8 +2,9 @@ import AVFoundation
 import CallKit
 import RelayInterface
 import RelayKit
+import UserNotifications
 
-/// Only calls delivered to the running app are handled here. No VoIP push route exists.
+/// Serializes system calls from sync and extension-forwarded pushes.
 @MainActor
 final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCallReporting {
     static let shared = CallCenter()
@@ -13,6 +14,19 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
     private weak var manager: CallManager?
     private weak var service: MatrixService?
     private var roomId: String?
+    private var cancelDeclines: (() -> Void)?
+    private var pushCall: CallPush?
+    private var callGeneration: UUID?
+    private var callAccount: String?
+    private var lastSyncFailure: String?
+    var postMissed: ((String) -> Void)?
+    private var preparing: Task<Void, Never>?
+    private var ringHistory = CallRingHistory()
+    private var restoringAnswer: Task<Void, Never>?
+    var hasSystemCall: Bool { state.id != nil }
+    func noteRing(in roomId: String) { ringHistory.noteRoom(roomId) }
+    /// Whether a ring of this conversation was taken a moment ago.
+    func rangLately(in roomId: String) -> Bool { ringHistory.rangLately(in: roomId) }
     private var incoming = false
     private var connected = false
     private var monitor: Task<Void, Never>?
@@ -55,11 +69,22 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         }
     }
 
-    func receive(room: RoomSummary, missed: @escaping () -> Void, busy: () -> Void, fallback: @escaping () -> Void) {
-        guard let id = state.begin(busy: manager?.isBusy != false) else { busy(); return }
+    /// - Parameter ring: The event that rings; nil for a call only seen to have begun.
+    func receive(room: RoomSummary, ring: CallPush?, missed: @escaping () -> Void, busy: () -> Void, fallback: @escaping () -> Void) {
+        if let ring {
+            guard !ringHistory.contains(ring.eventId), ring.expiresAt > .now else { return }
+            ringHistory.remember(ring)
+        }
+        ringHistory.noteRoom(room.id)
+        if roomId == room.id, state.id != nil { return }
+        guard let id = state.begin(busy: manager?.isBusy != false, id: ring?.callUUID ?? UUID()) else { busy(); return }
+        pushCall = ring
+        callGeneration = service?.callSessionGeneration
+        callAccount = service?.userId()
         self.missed = missed
         startMonitor()
         roomId = room.id
+        lastSyncFailure = nil
         incoming = true
         connected = false
         self.fallback = fallback
@@ -83,6 +108,60 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
                     self.fallback = nil
                     CallRinger.shared.stop()
                 }
+            }
+        }
+    }
+
+    func receivePush(_ dictionary: [AnyHashable: Any], mustReport: Bool, completion: @escaping () -> Void) {
+        // PushKit calls on the main queue, and its handler is called there.
+        nonisolated(unsafe) let completion = completion
+        let payload = CallPush(dictionary: dictionary, allowExpired: true)
+        let usable = payload.map { $0.expiresAt > .now && !ringHistory.contains($0.eventId) && state.id == nil && manager?.isBusy != true } ?? false
+        guard usable, let payload, let id = state.begin(id: payload.callUUID) else {
+            // One that comes during another call leaves its trace, once.
+            if let payload, payload.expiresAt > .now, !ringHistory.contains(payload.eventId) {
+                ringHistory.remember(payload)
+                ringHistory.noteRoom(payload.roomId)
+                if payload.roomId != roomId, payload.roomId != manager?.callRoomId { postMissed?(payload.roomId) }
+            }
+            guard mustReport else { completion(); return }
+            let id = payload?.callUUID ?? UUID()
+            provider.reportNewIncomingCall(with: id, update: update(name: "Metrix")) { [weak self] error in
+                Task { @MainActor in
+                    if error == nil { self?.provider.reportCall(with: id, endedAt: .now, reason: .failed) }
+                    completion()
+                }
+            }
+            return
+        }
+        ringHistory.remember(payload)
+        ringHistory.noteRoom(payload.roomId)
+        pushCall = payload
+        callGeneration = service?.callSessionGeneration
+        callAccount = service?.userId()
+        preparing = Task { [weak self] in
+            await self?.service?.prepareIncomingCall()
+            guard let self, self.state.id == id else { return }
+            if self.callAccount == nil { self.callAccount = self.service?.userId() }
+        }
+        missed = { [weak self] in self?.postMissed?(payload.roomId) }
+        roomId = payload.roomId
+        lastSyncFailure = nil
+        incoming = true
+        connected = false
+        startMonitor()
+        let update = update(name: payload.callerName)
+        update.hasVideo = payload.isVideo
+        pendingReports.insert(id)
+        provider.reportNewIncomingCall(with: id, update: update) { [weak self] error in
+            Task { @MainActor in
+                if let self {
+                    self.pendingReports.remove(id)
+                    if let reason = self.deferredEnd.removeValue(forKey: id), error == nil {
+                        self.provider.reportCall(with: id, endedAt: .now, reason: reason)
+                    } else if error != nil, self.state.id == id { self.finish(reason: .failed) }
+                }
+                completion()
             }
         }
     }
@@ -135,8 +214,32 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
 
     private func refresh() {
         guard let id = state.id else { return }
-        guard service?.authState != .loggedOut else {
+        guard callGeneration == nil || callGeneration == service?.callSessionGeneration else { finish(); return }
+        guard callAccount == nil || (service?.authState != .loggedOut && service?.userId() == callAccount) else {
             finish(); return
+        }
+        if let pushCall, !state.answered, pushCall.expiresAt <= .now {
+            missed?()
+            finish(reason: .unanswered)
+            return
+        }
+        if let roomId, let room = service?.rooms.first(where: { $0.id == roomId }) {
+            if incoming, state.answeredElsewhere(ownUserPresent: room.ownUserInRoomCall,
+                joinedHere: manager?.callRoomId == roomId) {
+                finish(reason: .answeredElsewhere); return
+            }
+        }
+        if let pushCall {
+            if case .error(let failure) = service?.syncState, lastSyncFailure != failure {
+                lastSyncFailure = failure
+                service?.startSyncIfNeeded()
+            } else if service?.syncState == .running { lastSyncFailure = nil }
+            if cancelDeclines == nil {
+                cancelDeclines = service?.observeCallDeclines(roomId: pushCall.roomId, eventId: pushCall.eventId) { [weak self] in
+                    guard self?.state.id == id, self?.state.answered == false else { return }
+                    self?.finish(reason: .declinedElsewhere)
+                }
+            }
         }
         if state.timedOut(connected: connected) {
             if incoming, state.shouldPostMissed { missed?() }
@@ -166,7 +269,6 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
                 if state.pendingMute { applyMute(id: id, muted: state.muted) }
                 else { state.appMute(!vm.isLocalMicrophoneEnabled) }
             }
-        // Room summaries cannot identify answers on another device; those rings time out.
         } else if incoming, let roomId,
                   let room = service?.rooms.first(where: { $0.id == roomId }),
                   state.roomEnded(hasCall: room.hasRoomCall) {
@@ -186,6 +288,15 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         endReason = reason
         state.end(report: report)
         monitor?.cancel()
+        restoringAnswer?.cancel()
+        restoringAnswer = nil
+        preparing?.cancel()
+        preparing = nil
+        callGeneration = nil
+        callAccount = nil
+        pushCall = nil
+        cancelDeclines?()
+        cancelDeclines = nil
         fallback = nil
         missed = nil
         roomId = nil
@@ -223,23 +334,42 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
     }
 
     func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
-        guard state.answer(action.callUUID), let roomId, let manager, let service else {
-            action.fail(); return
-        }
+        guard state.answer(action.callUUID), let roomId else { action.fail(); return }
         do { try prepareAudio() }
-        catch { action.fail(); finish(reason: .failed); return }
+        catch { action.fail(); missed?(); finish(reason: .failed); return }
         action.fulfill()
-        if manager.isBusy, manager.callRoomId == roomId { return }
-        Task {
-            guard state.id == action.callUUID else { return }
-            let joined = await manager.join(roomId: roomId, video: false, matrixService: service,
+        let video = pushCall?.isVideo ?? false
+        restoringAnswer = Task { [weak self] in
+            guard let self else { return }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+            while !Task.isCancelled, state.id == action.callUUID,
+                  (service?.isCallSessionReady(roomId: roomId) != true || manager == nil), ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard !Task.isCancelled, state.id == action.callUUID else { return }
+            guard let manager, let service, service.isCallSessionReady(roomId: roomId) else {
+                 missed?(); finish(reason: .failed); return
+            }
+            if manager.isBusy, manager.callRoomId == roomId { return }
+            let joined = await manager.join(roomId: roomId, video: video, matrixService: service,
                                             errorReporter: service.errorReporter)
-            if !joined, state.id == action.callUUID { finish(reason: .failed) }
+            if !joined, state.id == action.callUUID { missed?(); finish(reason: .failed) }
         }
     }
 
     func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
         guard state.id == action.callUUID else { action.fail(); return }
+        if incoming, !state.answered, let payload = pushCall {
+            let generation = callGeneration
+            Task { [weak self] in
+                let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+                while self?.service?.isCallSessionReady(roomId: payload.roomId) != true, ContinuousClock.now < deadline, !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                guard let service = self?.service, service.callSessionGeneration == generation, service.isCallSessionReady(roomId: payload.roomId) else { return }
+                await service.declineIncomingCall(roomId: payload.roomId, eventId: payload.eventId)
+            }
+        }
         finish()
         action.fulfill()
         CallRinger.shared.stop()

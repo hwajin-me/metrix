@@ -213,6 +213,7 @@ public final class RoomSummary: Identifiable {
     ///
     /// Mirrors the SDK's `RoomInfo.hasRoomCall`, which is true whenever any
     /// non-expired `m.call.member` state event exists in the room.
+    public var ownUserInRoomCall: Bool = false
     public var hasRoomCall: Bool
 
     /// Creates a new ``RoomSummary`` instance.

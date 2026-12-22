@@ -78,8 +78,20 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         matrixService.onNotificationEvent = { [weak self] event in
             Task { @MainActor in self?.post(event) }
         }
+        // Not every call rings: one in a group, or from another app, is only
+        // seen to have begun. Its ring, if there is one, comes first.
         matrixService.onCallStarted = { [weak self] room in
-            Task { @MainActor in self?.announceCall(in: room) }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(2))
+                guard !CallCenter.shared.rangLately(in: room.id) else { return }
+                self?.announceCall(in: room, ring: nil)
+            }
+        }
+        CallCenter.shared.postMissed = { [weak self] roomId in
+            guard let self else { return }
+            let room = self.matrixService?.rooms.first(where: { $0.id == roomId })
+                ?? RoomSummary(id: roomId, name: "Metrix Call", isDirect: true)
+            self.postCallNotice(in: room, watching: self.isWatching(roomId), silent: true, missed: true)
         }
     }
 
@@ -153,6 +165,13 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     /// through. A room with no rule of its own follows the account's default
     /// for its kind, as the icon badge does.
     private func post(_ event: RoomNotificationEvent) {
+        if let eventId = event.callEventId, let expiry = event.callExpiresAt,
+           let room = matrixService?.rooms.first(where: { $0.id == event.roomId }) {
+            CallCenter.shared.noteRing(in: room.id)
+            announceCall(in: room, ring: CallPush(eventId: eventId, roomId: room.id, expiresAt: min(expiry, .now + CallPush.longestRing),
+                isVideo: event.callIsVideo, callerName: NotificationPreview.current.callName(roomName: room.name)))
+            return
+        }
         let mode = matrixService?.effectiveNotificationMode(event.notificationMode, isDirect: event.isDirect)
             ?? .mentionsAndKeywordsOnly
         guard mode != .mute else { return }
@@ -207,7 +226,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
 
     /// A banner for a call that just started, and a ring for a direct one,
     /// unless the user is already on a call or has the room in front of them.
-    private func announceCall(in room: RoomSummary) {
+    private func announceCall(in room: RoomSummary, ring: CallPush?) {
         guard let matrixService,
               matrixService.effectiveNotificationMode(room.notificationMode, isDirect: room.isDirect) != .mute
         else { return }
@@ -224,7 +243,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         case .ring: break
         }
         if room.isDirect, !watching {
-            CallCenter.shared.receive(room: room, missed: { [weak self] in
+            CallCenter.shared.receive(room: room, ring: ring, missed: { [weak self] in
                 self?.postCallNotice(in: room, watching: watching, silent: true, missed: true)
             }, busy: { [weak self] in
                 self?.postCallNotice(in: room, watching: watching, silent: true)

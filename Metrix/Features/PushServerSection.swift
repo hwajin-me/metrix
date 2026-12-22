@@ -13,6 +13,24 @@ struct PushServerSection: View {
     @State private var isInvalid = false
 
     var body: some View {
+        if PushServer.isInUse { server } else { notInUse }
+    }
+
+    /// What would work with the app closed, said rather than left out.
+    private var notInUse: some View {
+        Section {
+            LabeledContent("Push Server", value: String(localized: "Disabled"))
+            LabeledContent("Ring for Calls", value: String(localized: "Disabled"))
+        } header: {
+            Text("While Metrix Is Closed")
+        } footer: {
+            Text("Not used in this build. Without a push server, new messages show when iOS lets Metrix refresh in the background, and calls ring only while Metrix is running.")
+        }
+        .foregroundStyle(.secondary)
+        .disabled(true)
+    }
+
+    private var server: some View {
         Section {
             TextField("push.example.org", text: $text)
                 .textContentType(.URL)

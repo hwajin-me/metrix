@@ -6,6 +6,10 @@
 import Foundation
 
 public enum PushServer {
+    /// Whether this build uses a push gateway at all. Off until there is one:
+    /// a choice made before is kept, and the homeserver has no pusher.
+    public static let isInUse = false
+
     /// Where the chosen gateway is kept; empty for none.
     public static let storageKey = "overlay.pushGatewayURL"
 

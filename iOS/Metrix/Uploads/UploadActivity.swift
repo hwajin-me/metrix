@@ -100,7 +100,8 @@ final class UploadActivity {
             return
         }
         let state = UploadActivityAttributes.ContentState(
-            count: snapshot.count, fraction: snapshot.fraction, state: snapshot.state.rawValue)
+            count: snapshot.count, fraction: snapshot.fraction, state: UploadTracker.shared.cancelling.isEmpty ? snapshot.state.rawValue : "cancelling",
+            canCancel: !UploadTracker.shared.running.isEmpty && UploadTracker.shared.cancelling.isEmpty)
         let now = Date.now
         guard now.timeIntervalSince(lastUpdate) >= 1,
               state != lastContent || now.timeIntervalSince(lastUpdate) >= 10 else { return }

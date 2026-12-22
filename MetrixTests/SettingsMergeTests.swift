@@ -19,7 +19,7 @@ struct SettingsMergeTests {
     @Test func deliveryOrderAndOldWriter() {
         let stamp = M.Stamp(time: 10, deleted: false)
         let pending = M.merge(local: [:], baseline: [:], known: [:], cloud: [:], remote: ["a": stamp], now: 20)
-        #expect(pending.times["a"] == nil)
+        #expect(pending.times["a"]?.time == 0)
         let received = M.merge(local: [:], baseline: [:], known: pending.times, cloud: ["a": "new" as NSString], remote: ["a": stamp], now: 20)
         #expect(received.values["a"] == "new" as NSString)
         let legacy = M.merge(local: received.values, baseline: received.values, known: received.times, cloud: ["a": "legacy" as NSString], remote: received.remote, now: 20)
@@ -83,7 +83,7 @@ struct SettingsMergeTests {
         func round(_ device: Int, _ now: Double) {
             let result = M.merge(local: values[device], baseline: baseline[device], known: known[device], cloud: net.maps[device], remote: net.clocks[device], now: 20000 + now + [-7200.0, 0, 7200][device])
             values[device] = result.values; baseline[device] = result.values; known[device] = result.times
-            if result.publishable != net.maps[device] { net.server = result.publishable; net.maps[device] = result.publishable; writes += 1 }
+            if result.needsValueWrite(cloud: net.maps[device]) { net.server = result.publishable; net.maps[device] = result.publishable; writes += 1 }
             if result.remote != net.clocks[device] { net.metadata = result.remote; net.clocks[device] = result.remote; writes += 1 }
         }
         for step in 1...300 {
@@ -128,6 +128,36 @@ struct SettingsMergeTests {
         let settled = writes
         for device in 0..<3 { round(device, 350) }
         #expect(writes == settled)
+
+        // The author leaves after only its metadata arrives.
+        net.metadata["orphan"] = .init(time: 300000, deleted: false, hash: M.valueHash("unavailable" as NSString))
+        for device in 1...2 {
+            values[device]["orphan"] = NSNumber(value: random())
+            baseline[device] = values[device]
+            net.deliver(device, map: true); net.deliver(device, map: false)
+            round(device, 400000)
+            let data = try! JSONEncoder().encode(known[device])
+            known[device] = try! JSONDecoder().decode(M.Times.self, from: data)
+        }
+        // Both survivors recover independently, then receive split updates.
+        for device in 1...2 { round(device, 600000) }
+        for step in 1...80 {
+            let device = 1 + random() % 2
+            net.deliver(device, map: random() % 2 == 0)
+            round(device, 600000 + Double(step))
+        }
+        for step in 81...100 {
+            for device in 1...2 {
+                net.deliver(device, map: true); net.deliver(device, map: false)
+                round(device, 600000 + Double(step))
+            }
+        }
+        #expect(values[1] == values[2])
+        #expect(values[1]["orphan"] != nil)
+        #expect(known[1]["orphan"]?.hash == values[1]["orphan"].map(M.valueHash))
+        let recoveredWrites = writes
+        for device in 1...2 { round(device, 600101) }
+        #expect(writes == recoveredWrites)
     }
 }
 
@@ -201,5 +231,41 @@ extension SettingsMergeTests {
         #expect(M.valueHash(value) == M.valueHash(json))
         #expect(M.valueHash(value) == M.valueHash(plist))
         #expect(M.valueHash(Data([0, 1, 2]) as NSData) == M.valueHash("AAEC" as NSString))
+    }
+}
+
+
+extension SettingsMergeTests {
+    @Test func missingOrphanRecoversAfterRestart() throws {
+        let old: [String: NSObject] = ["a": "held" as NSString]
+        let remote: M.Times = ["a": .init(time: 100, deleted: false, hash: M.valueHash("lost" as NSString))]
+        let waiting = M.merge(local: old, baseline: old, known: [:], cloud: [:], remote: remote, now: 101)
+        #expect(waiting.times["a"]?.awaitedSince == 101)
+        let persisted = try JSONDecoder().decode(M.Times.self, from: JSONEncoder().encode(waiting.times))
+        let recovered = M.merge(local: old, baseline: old, known: persisted, cloud: [:], remote: remote, now: 86502)
+        #expect(!recovered.awaitingValues)
+        #expect(recovered.publishable == old)
+        #expect(recovered.remote["a"]?.time == 100.001)
+        #expect(recovered.remote["a"]?.hash == M.valueHash(old["a"]!))
+    }
+    @Test func equalTimeRepairsHashEvenWhenValueIsUnchanged() {
+        let value: [String: NSObject] = ["a": "held" as NSString]
+        let remote: M.Times = ["a": .init(time: 100, deleted: false, hash: M.valueHash("lost" as NSString))]
+        let repaired = M.merge(local: value, baseline: value, known: remote, cloud: value, remote: remote, now: 101)
+        #expect(repaired.remote["a"]?.time == 100.001)
+        let repeated = M.merge(local: value, baseline: value, known: repaired.times, cloud: value, remote: repaired.remote, now: 200)
+        #expect(repeated.remote == repaired.remote)
+    }
+}
+
+extension SettingsMergeTests {
+    @Test func awaitingAloneDoesNotPublish() {
+        let old: [String: NSObject] = ["a": "held" as NSString]
+        let remote: M.Times = ["a": .init(time: 100, deleted: false, hash: M.valueHash("lost" as NSString))]
+        let waiting = M.merge(local: old, baseline: old, known: [:], cloud: old, remote: remote, now: 101)
+        #expect(!waiting.needsValueWrite(cloud: old))
+        let edited = M.merge(local: old.merging(["b": "edit" as NSString]) { a, _ in a }, baseline: old, known: waiting.times, cloud: old, remote: remote, now: 102)
+        #expect(edited.needsValueWrite(cloud: old))
+        #expect(edited.publishable["a"] == nil)
     }
 }

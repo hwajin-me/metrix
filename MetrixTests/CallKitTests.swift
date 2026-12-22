@@ -23,6 +23,15 @@ struct CallKitTests {
         #expect(manager.isBusy)
     }
 
+    @Test func ownMembershipMustDisappearBeforeAnsweringElsewhere() {
+        let state = SystemCallState()
+        _ = state.begin()
+        #expect(!state.answeredElsewhere(ownUserPresent: true, joinedHere: false))
+        #expect(!state.answeredElsewhere(ownUserPresent: false, joinedHere: false))
+        #expect(!state.answeredElsewhere(ownUserPresent: true, joinedHere: true))
+        #expect(state.answeredElsewhere(ownUserPresent: true, joinedHere: false))
+    }
+
     @Test func busyRingPolicy() {
         #expect(SystemCallState.ringNotice(room: "a", currentRoom: "a", busy: true) == .none)
         #expect(SystemCallState.ringNotice(room: "b", currentRoom: "a", busy: true) == .silent)

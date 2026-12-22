@@ -226,6 +226,7 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Models/AlertChoice.swift,
+				Models/CallPush.swift,
 				Models/NotificationPreview.swift,
 				Utilities/BannerSupport.swift,
 			);

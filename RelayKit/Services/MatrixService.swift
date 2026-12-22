@@ -2953,6 +2953,35 @@ public final class MatrixService: MatrixServiceProtocol {
         return viewModel
     }
 
+    public var callSessionGeneration: UUID { sessionGeneration }
+
+    public func isCallSessionReady(roomId: String) -> Bool {
+        guard case .loggedIn = authState else { return false }
+        return rooms.contains { $0.id == roomId && $0.membership == .joined } && room(id: roomId) != nil
+    }
+
+    public func prepareIncomingCall() async {
+        if restoreInFlight != nil || authState == .unknown || authState == .keychainUnavailable { await restoreSession() }
+        guard case .loggedIn = authState else { return }
+        syncManager.wake()
+        startSyncIfNeeded()
+    }
+
+    public func declineIncomingCall(roomId: String, eventId: String) async {
+        try? await room(id: roomId)?.declineCall(rtcNotificationEventId: eventId)
+    }
+
+    public func observeCallDeclines(roomId: String, eventId: String,
+                                   onOwnDecline: @escaping @MainActor @Sendable () -> Void) -> (() -> Void)? {
+        guard let room = room(id: roomId), let ownUser = userId() else { return nil }
+        let listener = IncomingCallDeclineListener { user in
+            guard user == ownUser else { return }
+            Task { @MainActor in onOwnDecline() }
+        }
+        guard let handle = try? room.subscribeToCallDeclineEvents(rtcNotificationEventId: eventId, listener: listener) else { return nil }
+        return { handle.cancel() }
+    }
+
     public func makeCallViewModel(roomId: String) async -> (any CallViewModelProtocol)? {
         guard let client = currentClient else { return nil }
         do {
@@ -3230,4 +3259,10 @@ nonisolated private final class OneShotContinuation<T: Sendable>: Sendable {
         }
         continuation?.resume(returning: value)
     }
+}
+
+private final class IncomingCallDeclineListener: CallDeclineListener, Sendable {
+    let callback: @Sendable (String) -> Void
+    init(_ callback: @escaping @Sendable (String) -> Void) { self.callback = callback }
+    func call(declinerUserId: String) { callback(declinerUserId) }
 }

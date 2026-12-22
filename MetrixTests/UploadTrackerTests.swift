@@ -4,6 +4,57 @@ import Testing
 
 @MainActor
 struct UploadTrackerTests {
+    @Test func retryDropsUnknownFailure() {
+        let tracker = UploadTracker()
+        tracker.begin("a", bytes: 100)
+        tracker.begin("b", bytes: 100)
+        tracker.progress("b", current: 20, total: 100)
+        tracker.setState("a", .failed)
+        #expect(tracker.snapshot().fraction == nil)
+        tracker.begin("a", bytes: 100)
+        tracker.progress("a", current: 40, total: 100)
+        #expect(tracker.snapshot().fraction == 0.3)
+    }
+    @Test func abortOutcomes() async {
+        let tracker = UploadTracker()
+        tracker.begin("sent", bytes: 100)
+        await tracker.cancel("sent") { false }
+        #expect(tracker.snapshot().state == .done)
+        tracker.reset()
+        tracker.begin("cancelled", bytes: 100)
+        await tracker.cancel("cancelled") { true }
+        #expect(tracker.snapshot().state == .cancelled)
+        tracker.begin("error", bytes: 100)
+        await tracker.cancel("error") { throw CancellationError() }
+        #expect(tracker.contains("error"))
+        #expect(tracker.errors["error"] != nil)
+        #expect(tracker.cancelling.isEmpty)
+    }
+    @Test func duplicateFinishAndSignOut() async {
+        let tracker = UploadTracker()
+        tracker.begin("a", bytes: 100)
+        await tracker.cancel("a") {
+            await tracker.cancel("a") { Issue.record("Duplicate abort"); return true }
+            tracker.setState("a", .done)
+            return true
+        }
+        #expect(tracker.snapshot().state == .done)
+        tracker.reset()
+        tracker.begin("a", bytes: 100)
+        await tracker.cancel("a") {
+            tracker.reset()
+            tracker.begin("a", bytes: 100)
+            return true
+        }
+        #expect(tracker.contains("a"))
+        #expect(tracker.cancelling.isEmpty)
+    }
+    @Test func unknownUploadsNeverAbort() async {
+        let tracker = UploadTracker()
+        await tracker.cancel("missing") { Issue.record("Unknown upload aborted"); return true }
+        #expect(tracker.running.isEmpty)
+        #expect(tracker.cancelling.isEmpty)
+    }
     @Test func batchProgressIncludesCompletedBytes() {
         let tracker = UploadTracker()
         tracker.begin("a", bytes: 100)
@@ -147,3 +198,13 @@ struct UploadBatchOutcomeTests {
         #expect(tracker.snapshot().state == .done)
     }
 }
+
+#if UPLOAD_TRACKER_STANDALONE
+@main
+struct UploadTrackerTestRunner {
+    static func main() async {
+        let result: CInt = await Testing.__swiftPMEntryPoint()
+        exit(result)
+    }
+}
+#endif
