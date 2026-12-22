@@ -13,7 +13,30 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
     public var retryAt: Date?
     /// Persisted before SDK submission. Recovery holds uncertain sends for manual review.
     public var deliveryUncertain: Bool?
+    public var queuedAt: Date?
+    public var echoID: String?
+    public var priorMessageIDs: [String]?
+    public var failureReason: String?
+    public var nonRetryable: Bool?
     public var sendAt: Date
+
+    public var canRetry: Bool { nonRetryable != true && deliveryUncertain != true && queuedAt == nil }
+
+    /// Queue acceptance is not delivery. Only an observed sent echo can remove an item.
+    static func deliveryDecision(state: TimelineMessage.SendState?, serverEvent: Bool) -> DeliveryDecision {
+        switch state {
+        case .sent: return .delivered
+        case .sendingFailed(let reason): return .failed(reason)
+        case .notSentYet: return .waiting
+        case nil: return serverEvent ? .delivered : .waiting
+        }
+    }
+    enum DeliveryDecision: Equatable { case waiting, delivered, failed(String) }
+
+    static func isPermanentFailure(_ reason: String) -> Bool {
+        let lower = reason.lowercased()
+        return lower.contains("m_forbidden") || lower.contains("not joined") || lower.contains("banned")
+    }
 
     public init(accountUserId: String, roomId: String, text: String, inReplyTo: String?, sendAt: Date, mentionedUserIds: [String] = []) {
         self.accountUserId = accountUserId; self.roomId = roomId; self.text = text
@@ -44,7 +67,7 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         set { UserDefaults.standard.set(Array(newValue), forKey: "ScheduledMessages.blocked." + url.path) }
     }
     public var nextDue: Date? {
-        items.filter { !blockedAccounts.contains($0.accountUserId) && $0.deliveryUncertain != true && ($0.attempts ?? 0) < 5 }
+        items.filter { !blockedAccounts.contains($0.accountUserId) && $0.nonRetryable != true && ($0.queuedAt != nil || ($0.deliveryUncertain != true && ($0.attempts ?? 0) < 5)) }
             .map { max($0.sendAt, $0.retryAt ?? .distantPast) }.min()
     }
     public init(url: URL? = nil) {
@@ -114,7 +137,7 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         guard loaded.count <= 200, loaded.allSatisfy(valid) else { throw CocoaError(.fileReadCorruptFile) }
         return loaded
     }
-    private func save(_ next: [ScheduledMessage]) throws {
+    private func save(_ next: [ScheduledMessage], notify: Bool = true) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         var directory = url.deletingLastPathComponent()
         var values = URLResourceValues()
@@ -128,7 +151,7 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         try data.write(to: url, options: .atomic)
         #endif
         items = next
-        onQueueChange?()
+        if notify { onQueueChange?() }
     }
     public func add(_ item: ScheduledMessage) throws {
         reloadIfNeeded()
@@ -143,8 +166,9 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         guard !blockedAccounts.contains(item.accountUserId) || !items.contains(where: { $0.accountUserId == item.accountUserId }) else {
             throw CocoaError(.fileReadUnknown)
         }
-        try save(items + [item])
+        try save(items + [item], notify: false)
         blockedAccounts.remove(item.accountUserId)
+        onQueueChange?()
     }
     public func cancel(_ id: UUID) throws {
         reloadIfNeeded()
@@ -160,8 +184,44 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         catch { quarantined = false; problem = error.localizedDescription }
     }
     public func due(account: String, now: Date = .now) -> [ScheduledMessage] {
-        items.filter { $0.accountUserId == account && !blockedAccounts.contains(account) && $0.deliveryUncertain != true && ($0.attempts ?? 0) < 5 && $0.sendAt <= now && ($0.retryAt ?? .distantPast) <= now }.sorted { $0.sendAt < $1.sendAt }
+        items.filter { $0.accountUserId == account && !blockedAccounts.contains(account) && $0.nonRetryable != true && ($0.queuedAt != nil || ($0.deliveryUncertain != true && ($0.attempts ?? 0) < 5)) && $0.sendAt <= now && ($0.retryAt ?? .distantPast) <= now }.sorted { $0.sendAt < $1.sendAt }
     }
+    private func fail(_ id: UUID, reason: String, permanent: Bool = false) throws {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        var next = items
+        next[index].failureReason = reason
+        next[index].nonRetryable = permanent
+        next[index].deliveryUncertain = false
+        next[index].queuedAt = nil
+        next[index].echoID = nil
+        // Failed echoes require an explicit Retry, avoiding automatic duplicate submissions.
+        next[index].attempts = 5
+        try save(next)
+    }
+
+    /// The public send API supplies no transaction ID. Match a unique outgoing echo
+    /// by account, body and a narrow submission window, then retain its stable ID.
+    /// Ambiguous/missing echoes remain held for review, never automatically resubmitted.
+    private func reconcile(_ id: UUID, messages: [TimelineMessage]) throws {
+        guard let item = items.first(where: { $0.id == id }), let queued = item.queuedAt else { return }
+        let candidates = messages.filter {
+            !(item.priorMessageIDs ?? []).contains($0.id) &&
+            $0.senderID == item.accountUserId && $0.body == item.text &&
+            abs($0.timestamp.timeIntervalSince(queued)) <= 30 &&
+            (item.echoID == nil || $0.id == item.echoID || $0.eventID == item.echoID)
+        }
+        guard candidates.count == 1, let echo = candidates.first else { return }
+        switch ScheduledMessage.deliveryDecision(state: echo.sendState, serverEvent: echo.eventID.hasPrefix("$")) {
+        case .delivered: try cancel(id)
+        case .failed(let reason): try fail(id, reason: reason, permanent: ScheduledMessage.isPermanentFailure(reason))
+        case .waiting:
+            guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+            var next = items
+            next[index].echoID = echo.id
+            try save(next)
+        }
+    }
+
     public func sendDue(service: MatrixService, now: Date = .now, only id: UUID? = nil) async {
         reloadIfNeeded()
         guard service.hasLoadedRooms else { return }
@@ -170,28 +230,63 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         for item in selected {
             guard !Task.isCancelled, service.authState == .loggedIn(userId: account) else { break }
             guard !blockedAccounts.contains(account), !inFlight.contains(item.id),
-                  let index = items.firstIndex(where: { $0.id == item.id }),
-                  items[index].deliveryUncertain != true else { continue }
+                  items.contains(where: { $0.id == item.id }), item.nonRetryable != true,
+                  item.queuedAt != nil || item.deliveryUncertain != true else { continue }
             inFlight.insert(item.id)
             defer { inFlight.remove(item.id) }
-            guard let timeline = service.makeTimelineViewModel(roomId: item.roomId) else {
-                var next = items
-                next[index].attempts = 5
-                do { try save(next) } catch { quarantined = false; problem = error.localizedDescription }
-                continue
-            }
-            var next = items
-            next[index].deliveryUncertain = true
-            next[index].attempts = (next[index].attempts ?? 0) + 1
-            do { try save(next) } catch { quarantined = false; problem = error.localizedDescription; break }
-            if await timeline.send(text: item.text, inReplyTo: item.inReplyTo, mentionedUserIds: item.mentionedUserIds ?? []) {
-                do { try cancel(item.id) } catch { quarantined = false; problem = error.localizedDescription; break }
-            } else if let current = items.firstIndex(where: { $0.id == item.id }) {
-                var failed = items
-                failed[current].deliveryUncertain = false
-                failed[current].retryAt = now.addingTimeInterval(60 * pow(2, Double(failed[current].attempts ?? 1)))
-                do { try save(failed) } catch { quarantined = false; problem = error.localizedDescription; break }
-            }
+            do {
+                guard service.rooms.contains(where: { $0.id == item.roomId && $0.membership == .joined }),
+                      let timeline = service.makeTimelineViewModel(roomId: item.roomId) else {
+                    try fail(item.id, reason: "This account is no longer joined to the room or cannot access it.", permanent: true)
+                    continue
+                }
+                // This is a service-owned cached VM. Release our reference at scope exit;
+                // suspending it would also suspend an open conversation owned by the UI.
+                await timeline.loadTimeline()
+                guard !Task.isCancelled, service.authState == .loggedIn(userId: account),
+                      !blockedAccounts.contains(account),
+                      let index = items.firstIndex(where: { $0.id == item.id }) else { continue }
+                if item.queuedAt == nil {
+                    // The fallback cannot disambiguate identical concurrent submissions.
+                    guard !items.contains(where: {
+                        $0.id != item.id && $0.accountUserId == account && $0.roomId == item.roomId &&
+                        $0.text == item.text && $0.queuedAt != nil
+                    }) else { continue }
+                    var next = items
+                    next[index].deliveryUncertain = true
+                    next[index].queuedAt = .now
+                    next[index].retryAt = Date.now.addingTimeInterval(60)
+                    next[index].priorMessageIDs = timeline.messages.filter { $0.body == item.text }.map(\.id)
+                    next[index].failureReason = nil
+                    next[index].attempts = (next[index].attempts ?? 0) + 1
+                    try save(next)
+                    let accepted = await timeline.send(text: item.text, inReplyTo: item.inReplyTo, mentionedUserIds: item.mentionedUserIds ?? [])
+                    guard service.authState == .loggedIn(userId: account), !blockedAccounts.contains(account) else { continue }
+                    if !accepted {
+                        let reason: String
+                        if let error = service.errorReporter.currentError, case .messageSendFailed(let detail) = error {
+                            reason = detail
+                        } else {
+                            reason = "The message could not be submitted. Retry when the conversation is available."
+                        }
+                        try fail(item.id, reason: reason, permanent: ScheduledMessage.isPermanentFailure(reason))
+                        continue
+                    }
+                }
+                // Bound background work. Future queue passes reconcile without resending.
+                for _ in 0..<10 {
+                    guard !Task.isCancelled, service.authState == .loggedIn(userId: account), !blockedAccounts.contains(account) else { break }
+                    try reconcile(item.id, messages: timeline.messages)
+                    guard items.contains(where: { $0.id == item.id && $0.queuedAt != nil }) else { break }
+                    try await Task.sleep(for: .milliseconds(500))
+                }
+                if let current = items.firstIndex(where: { $0.id == item.id && $0.queuedAt != nil }) {
+                    var next = items
+                    next[current].retryAt = Date.now.addingTimeInterval(60)
+                    try save(next)
+                }
+            } catch is CancellationError { break }
+            catch { quarantined = false; problem = error.localizedDescription; break }
         }
     }
 }

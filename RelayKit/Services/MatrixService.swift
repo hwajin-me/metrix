@@ -107,6 +107,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     var client: ClientProxy? {
         didSet {
+            if client !== oldValue { observeClientSending() }
             indexRebuildRequested = false
             if client !== oldValue { typingRequests.removeAll() }
             // History is fetched for the account signed in, and only then.
@@ -117,6 +118,73 @@ public final class MatrixService: MatrixServiceProtocol {
             }
         }
     }
+    private var sendUpdatesTask: Task<Void, Never>?
+    private var queueRecoveryTasks: [String: Task<Void, Never>] = [:]
+    private var pendingQueueItems: Set<String> = []
+    private var authDelegate: SessionAuthDelegate?
+    private var authDelegateHandle: TaskHandle?
+
+    private func observeClientSending() {
+        authDelegateHandle?.cancel()
+        authDelegateHandle = nil
+        sendUpdatesTask?.cancel()
+        queueRecoveryTasks.values.forEach { $0.cancel() }
+        queueRecoveryTasks.removeAll()
+        pendingQueueItems.removeAll()
+        guard let owner = client else { authDelegate = nil; return }
+        let delegate = SessionAuthDelegate { [weak self, weak owner] _ in
+            Task { @MainActor in
+                guard let self, let owner, self.client === owner else { return }
+                self.tokenRejected()
+            }
+        }
+        authDelegate = delegate
+        authDelegateHandle = try? owner.client.setDelegate(delegate: delegate)
+        owner.client.enableSendQueueUploadProgress(enable: true)
+        sendUpdatesTask = Task { [weak self, weak owner] in
+            guard let owner else { return }
+            for await (roomId, update) in owner.sendQueueUpdates {
+                guard !Task.isCancelled, let self, self.client === owner else { return }
+                switch update {
+                case .newLocalEvent(let id): self.pendingQueueItems.insert(roomId + "/" + id)
+                case .sentEvent(let id, _), .cancelledLocalEvent(let id):
+                    self.pendingQueueItems.remove(roomId + "/" + id)
+                case .sendError(let id, let error, let recoverable):
+                    if case .genericApiError(let message) = error, ErrorReporter.rejectedToken(message) {
+                        self.tokenRejected()
+                    }
+                    if recoverable { self.recoverQueue(roomId: roomId, owner: owner) }
+                    else { self.pendingQueueItems.remove(roomId + "/" + id) }
+                case .mediaUpload(let id, _, _, let progress):
+                    self.timelineViewModels[roomId]?.updateUploadProgress(transactionId: id,
+                        progress: progress.total == 0 ? nil : min(1, Double(progress.current) / Double(progress.total)))
+                default: break
+                }
+            }
+        }
+    }
+
+    private func recoverQueue(roomId: String, owner: ClientProxy) {
+        guard queueRecoveryTasks[roomId] == nil else { return }
+        // One retry loop per room. Suspension and connectivity gate every attempt.
+        queueRecoveryTasks[roomId] = Task { [weak self, weak owner] in
+            var delay = 2.0
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(delay * Double.random(in: 0.8...1.0))) }
+                catch { return }
+                guard let self, let owner, self.client === owner else { return }
+                if self.networkMonitor.isConnected, self.syncState == .running, !self.errorReporter.needsSignIn {
+                    (try? owner.getRoom(roomId: roomId))?.enableSendQueue(enable: true)
+                }
+                delay = min(60, delay * 2)
+                if !self.pendingQueueItems.contains(where: { $0.hasPrefix(roomId + "/") }) {
+                    self.queueRecoveryTasks[roomId] = nil
+                    return
+                }
+            }
+        }
+    }
+
     private var syncTask: Task<Void, Never>?
     /// Which start ``syncTask`` is: an ended start clears only its own.
     private var syncGeneration: UInt = 0
@@ -196,6 +264,7 @@ public final class MatrixService: MatrixServiceProtocol {
         }
         #if os(iOS)
         storeSuspension.client = { [weak self] in self?.client }
+        storeSuspension.hasPendingSends = { [weak self] in !(self?.pendingQueueItems.isEmpty ?? true) }
         storeSuspension.stopSync = { [weak self] in self?.syncManager.sleep() }
         storeSuspension.willPause = { [weak self] in
             guard let self else { return }
@@ -746,7 +815,10 @@ public final class MatrixService: MatrixServiceProtocol {
                 switch await self.whoAmI(checked) {
                 case .valid: break
                 case .refused: throw RelayError.sessionExpired
-                case .unknown: return
+                case .unknown:
+                    // No proof of revocation: preserve the queued work for recovery.
+                    await checked.enableAllSendQueues(enable: true)
+                    return
                 }
                 // Signed out or replaced while asking: not this client's queues.
                 guard checked === self.client, !Task.isCancelled, !self.isTearingDown, case .loggedIn = self.authState else { return }
@@ -881,6 +953,7 @@ public final class MatrixService: MatrixServiceProtocol {
     public func startSyncIfNeeded() {
         // Not with a session the server turned away, nor while signing out.
         guard !errorReporter.needsSignIn, !isTearingDown else { return }
+        if syncManager.isSleeping { syncManager.wake(); return }
         if syncManager.syncState == .offline {
             syncManager.retryNow()
             return

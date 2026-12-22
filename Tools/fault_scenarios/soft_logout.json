@@ -1,0 +1,17 @@
+{
+  "rules": [
+    {
+      "match": {
+        "path": ".*"
+      },
+      "action": {
+        "status": 401,
+        "body": {
+          "errcode": "M_UNKNOWN_TOKEN",
+          "error": "Session expired",
+          "soft_logout": true
+        }
+      }
+    }
+  ]
+}

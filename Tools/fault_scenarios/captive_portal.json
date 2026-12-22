@@ -1,0 +1,12 @@
+{
+  "rules": [
+    {
+      "match": {
+        "path": ".*"
+      },
+      "action": {
+        "html": true
+      }
+    }
+  ]
+}

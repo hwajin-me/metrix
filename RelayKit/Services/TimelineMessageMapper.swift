@@ -545,7 +545,9 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
                 threadSummary: context.threadSummary,
                 location: content.location,
                 poll: content.poll,
-                readByUserIds: readers(of: event)
+                readByUserIds: readers(of: event),
+                sendFailureKind: Self.failureKind(event.localSendState),
+                isSendFailureRecoverable: Self.failureRecoverable(event.localSendState)
             ))
         }
 
@@ -591,7 +593,9 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
             threadSummary: context.threadSummary,
             location: content.location,
             poll: content.poll,
-            readByUserIds: readers(of: event)
+            readByUserIds: readers(of: event),
+                sendFailureKind: Self.failureKind(event.localSendState),
+                isSendFailureRecoverable: Self.failureRecoverable(event.localSendState)
         )
         message.hasUnresolvedReply = context.hasUnresolvedReply
         return SingleItemResult(message: message, hasUnresolvedReply: context.hasUnresolvedReply)
@@ -731,7 +735,9 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
             sendState: Self.mapSendState(event.localSendState),
             location: content.location,
             poll: content.poll,
-            readByUserIds: readers(of: event)
+            readByUserIds: readers(of: event),
+                sendFailureKind: Self.failureKind(event.localSendState),
+                isSendFailureRecoverable: Self.failureRecoverable(event.localSendState)
         )
     }
 
@@ -753,6 +759,21 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
         }
     }
 
+    nonisolated private static func failureRecoverable(_ state: EventSendState?) -> Bool? {
+        guard case .sendingFailed(_, let recoverable) = state else { return nil }
+        return recoverable
+    }
+
+    nonisolated private static func failureKind(_ state: EventSendState?) -> TimelineMessage.SendFailureKind? {
+        guard case .sendingFailed(let error, let recoverable) = state else { return nil }
+        if case .genericApiError(let message) = error {
+            if ErrorReporter.rejectedToken(message) { return .auth }
+            if message.contains("M_FORBIDDEN") { return .forbidden }
+            if message.contains("M_TOO_LARGE") || message.contains("413") { return .tooLarge }
+        }
+        return recoverable ? .transient : .unknown
+    }
+
     /// Returns a human-readable description for a send queue wedge error.
     nonisolated private static func sendFailureDescription(_ error: QueueWedgeError) -> String {
         switch error {
@@ -769,7 +790,7 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
         case .genericApiError(let msg):
             // Mostly an expired token the SDK renews: the session is checked
             // apart, and a sign-in asked for there if it is really gone.
-            ErrorReporter.rejectedToken(msg) ? "Not sent. Try again." : ErrorText.readable(msg)
+            ErrorReporter.rejectedToken(msg) ? "Session needs checking before sending." : ErrorText.readable(msg)
         }
     }
 

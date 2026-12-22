@@ -474,7 +474,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     func toggleReaction(messageId: String, key: String) async {
-        guard let sdkTimeline else { return }
+        guard let sdkTimeline else {
+            errorReporter.report(.messageSendFailed("Timeline is temporarily unavailable. Try again shortly."))
+            return
+        }
         let itemId = eventOrTransactionId(from: messageId)
         do {
             _ = try await sdkTimeline.toggleReaction(itemId: itemId, key: key)
@@ -489,7 +492,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     func redact(messageId: String, reason: String? = nil) async {
-        guard let sdkTimeline else { return }
+        guard let sdkTimeline else {
+            errorReporter.report(.messageSendFailed("Timeline is temporarily unavailable. Try again shortly."))
+            return
+        }
         let itemId = eventOrTransactionId(from: messageId)
         do {
             try await sdkTimeline.redactEvent(eventOrTransactionId: itemId, reason: reason)
@@ -501,6 +507,12 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             )
             errorReporter.report(.redactFailed(error.localizedDescription))
         }
+    }
+
+    func updateUploadProgress(transactionId: String, progress: Double?) {
+        guard let index = messages.firstIndex(where: { $0.id == transactionId }) else { return }
+        messages[index].uploadProgress = progress
+        messagesVersion &+= 1
     }
 
     // MARK: - Failed Sends
@@ -529,9 +541,11 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 summary: "No send handle for the message to retry in \(roomLabel)",
                 roomId: roomId
             )
+            errorReporter.report(.messageSendFailed("Message is temporarily unavailable. Try again shortly."))
             return
         }
         do {
+            room.enableSendQueue(enable: true)
             try await handle.tryResend()
             activityLog?.log(
                 category: .timeline, severity: .info, source: "TimelineViewModel",
@@ -554,9 +568,13 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// place is then correct: it is real, and removing it from view would hide
     /// something the recipient can see.
     func cancelSend(messageId: String) async {
-        guard let handle = sendHandle(for: messageId) else { return }
+        guard let handle = sendHandle(for: messageId) else {
+            errorReporter.report(.messageSendFailed("Message is temporarily unavailable. Try again shortly."))
+            return
+        }
         do {
             let aborted = try await handle.abort()
+            if !aborted { errorReporter.report(.messageSendFailed("This message has already been sent.")) }
             activityLog?.log(
                 category: .timeline, severity: .info, source: "TimelineViewModel",
                 summary: aborted
@@ -570,6 +588,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 summary: "Failed to discard an unsent message in \(roomLabel)",
                 detail: error.localizedDescription, roomId: roomId
             )
+            errorReporter.report(.messageSendFailed(error.localizedDescription))
         }
     }
 
@@ -946,7 +965,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         identityHandle = nil
         sdkTimeline = nil
         setupGeneration &+= 1
-        pendingFullyReadEventID = nil
+        // Keep the fully-read marker across a temporary store suspension.
 
         // Clear raw SDK items but keep the mapped messages for instant display.
         timelineItems = []
@@ -1064,7 +1083,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         identityHandle = nil
         sdkTimeline = nil
         setupGeneration &+= 1
-        pendingFullyReadEventID = nil
+        // Retain the latest fully-read intent until a replacement timeline can send it.
         timelineItems = []
         timelineItemIDs = []
         patchState = .init()

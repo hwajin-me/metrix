@@ -1,0 +1,61 @@
+{
+  "rules": [
+    {
+      "match": {
+        "path": "/send/",
+        "method": "PUT"
+      },
+      "action": {
+        "room_id": "!fault-lab:localhost",
+        "queue_events": [
+          {
+            "type": "com.beeper.message_send_status",
+            "sender": "@bridgebot:localhost",
+            "event_id": "$mss-fail_retriable",
+            "origin_server_ts": 1700000000000,
+            "content": {
+              "status": "FAIL_RETRIABLE",
+              "m.relates_to": {
+                "rel_type": "m.reference",
+                "event_id": "$SENT_EVENT"
+              },
+              "reason": "m.event_not_handled",
+              "message": "Injected bridge status"
+            }
+          },
+          {
+            "type": "com.beeper.message_send_status",
+            "sender": "@bridgebot:localhost",
+            "event_id": "$mss-fail_permanent",
+            "origin_server_ts": 1700000000000,
+            "content": {
+              "status": "FAIL_PERMANENT",
+              "m.relates_to": {
+                "rel_type": "m.reference",
+                "event_id": "$SENT_EVENT"
+              },
+              "reason": "m.event_not_handled",
+              "message": "Injected bridge status"
+            }
+          },
+          {
+            "type": "com.beeper.message_send_status",
+            "sender": "@bridgebot:localhost",
+            "event_id": "$mss-success",
+            "origin_server_ts": 1700000000000,
+            "content": {
+              "status": "SUCCESS",
+              "m.relates_to": {
+                "rel_type": "m.reference",
+                "event_id": "$SENT_EVENT"
+              },
+              "reason": "m.event_not_handled",
+              "message": "Injected bridge status"
+            }
+          }
+        ],
+        "echo_delay_ms": 3000
+      }
+    }
+  ]
+}

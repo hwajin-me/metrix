@@ -28,6 +28,7 @@ final class StoreSuspension {
     /// A call keeps the app running in the background, and its keys arrive
     /// through the databases.
     var keepsRunning: () -> Bool = { false }
+    var hasPendingSends: () -> Bool = { false }
     /// Stops the sync that such work started.
     var stopSync: () -> Void = {}
     /// Told before the databases close.
@@ -105,6 +106,12 @@ final class StoreSuspension {
         countdown?.cancel()
         countdown = Task {
             try? await Task.sleep(for: Self.grace)
+            // Let uploads drain within the background allowance. Expiration
+            // still closes the databases when the OS withdraws that allowance.
+            let sendDeadline = ContinuousClock.now + .seconds(20)
+            while !Task.isCancelled, hasPendingSends(), ContinuousClock.now < sendDeadline {
+                try? await Task.sleep(for: .seconds(1))
+            }
             while !Task.isCancelled, keepsRunning() { try? await Task.sleep(for: .seconds(1)) }
             guard !Task.isCancelled else { return }
             await pause()

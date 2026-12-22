@@ -765,7 +765,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
             // A banner left from an account signed out since opens nothing here.
             let owner = content.userInfo["userId"] as? String ?? ""
             let currentUser = await MainActor.run { matrixService?.userId() }
-            guard owner.isEmpty || owner == currentUser else { return }
+            guard NotificationOwnerPolicy.matches(owner, currentUser: currentUser) else { return }
             let roomId = content.userInfo["roomId"] as? String
 
             // Typed into the banner: sent without bringing the window up.

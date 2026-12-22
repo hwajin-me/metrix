@@ -31,13 +31,13 @@ public enum UnreadBadge: Sendable {
         var counts: [String: Int]?
         var events: [String: [String]] = [:]
         mutating func add(_ roomId: String, eventId: String, serverUnread: Int?) -> Int {
+            guard !eventId.isEmpty else { return max(0, (counts ?? [:]).values.reduce(0, &+)) }
             var counts = self.counts ?? [:]
             if events[roomId, default: []].contains(eventId) {
                 return max(0, counts.values.reduce(0, &+))
             }
             events[roomId, default: []].append(eventId)
             events[roomId] = Array(events[roomId, default: []].suffix(256))
-            if serverUnread == 1 { counts = counts.filter { $0.key == roomId } }
             counts[roomId] = min(counts[roomId] ?? 0, Int.max - 1) + 1
             self.counts = counts
             return max(0, counts.values.reduce(0, &+))

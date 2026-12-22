@@ -20,4 +20,10 @@ struct UnreadBadgeTests {
         var restored = try PropertyListDecoder().decode(UnreadBadge.State.self, from: data)
         #expect(restored.add("room", eventId: "299", serverUnread: nil) == 300)
     }
+    @Test func serverTotalCannotEraseOtherRooms() {
+        var state = UnreadBadge.State()
+        _ = state.add("first", eventId: "one", serverUnread: nil)
+        #expect(state.add("second", eventId: "two", serverUnread: 1) == 2)
+        #expect(state.add("second", eventId: "", serverUnread: 1) == 2)
+    }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import RelayInterface
 @testable import RelayKit
 
 @MainActor struct ScheduledMessagesTests {
@@ -88,6 +89,74 @@ import Testing
         #expect(rejected.problem != nil)
         try Data(repeating: 0, count: 16 * 1024 * 1024 + 1).write(to: url)
         #expect(ScheduledMessages(url: url).problem != nil)
+    }
+
+    @Test func queueAcceptanceNeedsSentEcho() {
+        #expect(ScheduledMessage.deliveryDecision(state: .notSentYet, serverEvent: false) == .waiting)
+        #expect(ScheduledMessage.deliveryDecision(state: nil, serverEvent: false) == .waiting)
+        #expect(ScheduledMessage.deliveryDecision(state: .sent, serverEvent: true) == .delivered)
+        #expect(ScheduledMessage.deliveryDecision(state: nil, serverEvent: true) == .delivered)
+        #expect(ScheduledMessage.deliveryDecision(state: .sendingFailed("offline"), serverEvent: false) == .failed("offline"))
+    }
+
+    @Test func retryAvailabilityAndPermanentFailures() {
+        var message = item()
+        #expect(message.canRetry)
+        message.queuedAt = .now
+        #expect(!message.canRetry)
+        message.queuedAt = nil
+        message.deliveryUncertain = true
+        #expect(!message.canRetry)
+        message.deliveryUncertain = false
+        message.nonRetryable = true
+        #expect(!message.canRetry)
+        #expect(ScheduledMessage.isPermanentFailure("M_FORBIDDEN: cannot send"))
+        #expect(ScheduledMessage.isPermanentFailure("User is not joined"))
+        #expect(!ScheduledMessage.isPermanentFailure("offline"))
+    }
+
+    @Test func pendingQueueSurvivesRestartWithoutBecomingRetryable() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "items.json")
+        var message = item()
+        message.queuedAt = .now
+        message.deliveryUncertain = true
+        let store = ScheduledMessages(url: url)
+        try store.add(message)
+        let restored = ScheduledMessages(url: url)
+        #expect(restored.items == [message])
+        #expect(!restored.items[0].canRetry)
+        // Due means reconcile only for queued items, never submit again.
+        #expect(restored.due(account: message.accountUserId) == [message])
+    }
+
+    @Test func accountIsUnblockedBeforeQueueNotification() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ScheduledMessages(url: directory.appending(path: "items.json"))
+        let message = item()
+        store.removeAccount(message.accountUserId)
+        var visibleDue: [ScheduledMessage] = []
+        store.onQueueChange = { visibleDue = store.due(account: message.accountUserId) }
+        try store.add(message)
+        #expect(visibleDue == [message])
+    }
+
+    @Test func terminalFailureIsPersistedAndExcludedFromDue() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "items.json")
+        var message = item()
+        message.attempts = 5
+        message.nonRetryable = true
+        message.failureReason = "M_FORBIDDEN: room access denied"
+        let store = ScheduledMessages(url: url)
+        try store.add(message)
+        let restored = ScheduledMessages(url: url)
+        #expect(restored.items.first?.failureReason == message.failureReason)
+        #expect(restored.nextDue == nil)
+        #expect(restored.due(account: message.accountUserId).isEmpty)
     }
 
 }

@@ -67,3 +67,11 @@ final class SyncNotificationListenerAdapter: SyncNotificationListener, @unchecke
         closure(notification, roomId)
     }
 }
+
+/// SDK callbacks hop to the service actor before changing session state.
+final class SessionAuthDelegate: ClientDelegate, @unchecked Sendable {
+    let callback: @Sendable (Bool) -> Void
+    init(_ callback: @escaping @Sendable (Bool) -> Void) { self.callback = callback }
+    func didReceiveAuthError(isSoftLogout: Bool) { callback(isSoftLogout) }
+    func onBackgroundTaskErrorReport(taskName: String, error: BackgroundTaskFailureReason) {}
+}

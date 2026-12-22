@@ -265,7 +265,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         guard case .loggedIn = matrixService.authState else { return }
         // A banner left from an account signed out since opens nothing here.
         let owner = content.userInfo["userId"] as? String ?? ""
-        let isOwnAccount = owner.isEmpty || owner == matrixService.userId()
+        let isOwnAccount = NotificationOwnerPolicy.matches(owner, currentUser: matrixService.userId())
         let roomId = isOwnAccount ? content.userInfo["roomId"] as? String : nil
         let replyText = (response as? UNTextInputNotificationResponse)
             .flatMap { response.actionIdentifier == Self.replyAction ? $0.userText : nil }?
@@ -366,10 +366,12 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         if matrixService.authState == .unknown {
             await matrixService.restoreSession()
         }
+        guard let owner = matrixService.userId(), !owner.isEmpty else { return }
         do {
             // From a banner that was there before the lock was turned on.
             guard !UserDefaults.standard.bool(forKey: AppLock.key) else { throw RelayError.notLoggedIn }
             guard case .loggedIn = matrixService.authState else { throw RelayError.notLoggedIn }
+            guard matrixService.canSendReadMarkers else { throw RelayError.notLoggedIn }
             try await matrixService.sendTextNow(roomId: roomId, text: text)
         } catch {
             let content = UNMutableNotificationContent()
@@ -377,7 +379,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             content.body = "Open the conversation to send it again."
             content.sound = .default
             content.threadIdentifier = roomId
-            content.userInfo = ["roomId": roomId]
+            content.userInfo = ["roomId": roomId, "userId": owner]
             content.categoryIdentifier = Self.roomMessageCategory
             try? await UNUserNotificationCenter.current().add(UNNotificationRequest(
                 identifier: "reply-failed-\(roomId)-\(Date.now.timeIntervalSince1970)",

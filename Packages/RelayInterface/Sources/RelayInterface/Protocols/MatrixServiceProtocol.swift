@@ -392,6 +392,8 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     ///   - roomId: The Matrix room identifier.
     ///   - sendPublicReceipt: Whether to send a public read receipt (visible to other users).
     func markAsRead(roomId: String, sendPublicReceipt: Bool) async
+    /// Marks the room read and says whether the server took the receipt.
+    func markAsReadSuccessfully(roomId: String, sendPublicReceipt: Bool) async -> Bool
 
     /// Returns the event ID of the user's fully-read marker (`m.fully_read`) in a room.
     ///
@@ -952,6 +954,11 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
 }
 
 public extension MatrixServiceProtocol {
+    /// Services that cannot tell whether a receipt arrived count it as sent.
+    func markAsReadSuccessfully(roomId: String, sendPublicReceipt: Bool) async -> Bool {
+        await markAsRead(roomId: roomId, sendPublicReceipt: sendPublicReceipt)
+        return true
+    }
     func refreshNow() async {}
     var canSendReadMarkers: Bool { true }
     var searchIndexStatus: String { "Unavailable" }
@@ -1057,6 +1064,10 @@ private final class PlaceholderMatrixService: MatrixServiceProtocol {
     func confirmLeaveSpace(spaceId: String, roomIds: [String]) async throws {}
     func setFavourite(roomId: String, isFavourite: Bool) async throws {}
     func markAsRead(roomId: String, sendPublicReceipt: Bool) async {}
+    func markAsReadSuccessfully(roomId: String, sendPublicReceipt: Bool) async -> Bool {
+        await markAsRead(roomId: roomId, sendPublicReceipt: sendPublicReceipt)
+        return true
+    }
     func fullyReadEventId(roomId: String) async -> String? { nil }
     func sendTypingNotice(roomId: String, isTyping: Bool) async {}
     var defaultDirectNotificationMode: DefaultNotificationMode { .allMessages }

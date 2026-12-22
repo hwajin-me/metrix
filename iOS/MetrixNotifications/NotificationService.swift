@@ -98,8 +98,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 // With previews off, the banner shows nothing of the message. A
                 // call still rings, without saying whose it is.
                 let reveals = NotificationMessage.preview != .nothing
-                guard reveals || message.call != nil else { break }
                 countInBadge()
+                guard reveals || message.call != nil else { break }
                 // A copy to style: the original may be handed over meanwhile,
                 // as time runs out.
                 let content = pending.withLock { pending -> UNMutableNotificationContent? in
@@ -115,7 +115,6 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                     return
                 }
             }
-            countInBadge()
             finish()
         }
         work.withLock { $0 = task }
@@ -123,7 +122,6 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
 
     override func serviceExtensionTimeWillExpire() {
         work.withLock { $0?.cancel() }
-        countInBadge()
         finish()
     }
 

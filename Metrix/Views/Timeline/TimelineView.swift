@@ -811,8 +811,10 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         // the conversation, and this marks all of it.
         guard !readOnly, threadRootEventId == nil, isNearBottom, viewModel.timelineFocus == .live, PlatformActions.isAppActive,
               matrixService.canSendReadMarkers else { return }
-        Task { await matrixService.markAsRead(roomId: roomId, sendPublicReceipt: sendReadReceipts) }
-        DeliveredNotifications.remove(forRoom: roomId)
+        Task {
+            guard await matrixService.markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: sendReadReceipts) else { return }
+            DeliveredNotifications.remove(forRoom: roomId)
+        }
     }
 
     /// Called while scrolling close to the last message.

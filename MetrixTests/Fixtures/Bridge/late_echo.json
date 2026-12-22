@@ -1,0 +1,14 @@
+{
+  "type": "m.room.message",
+  "sender": "@bridgebot:localhost",
+  "event_id": "$late-echo",
+  "origin_server_ts": 1700000000000,
+  "content": {
+    "msgtype": "m.text",
+    "body": "Late bridged echo",
+    "m.relates_to": {
+      "rel_type": "m.reference",
+      "event_id": "$SENT_EVENT"
+    }
+  }
+}

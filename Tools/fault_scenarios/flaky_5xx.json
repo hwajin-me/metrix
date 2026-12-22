@@ -1,0 +1,56 @@
+{
+  "rules": [
+    {
+      "match": {
+        "path": ".*",
+        "occurrence": 1
+      },
+      "action": {
+        "status": 500,
+        "body": {
+          "errcode": "M_UNKNOWN",
+          "error": "Injected outage"
+        }
+      }
+    },
+    {
+      "match": {
+        "path": ".*",
+        "occurrence": 2
+      },
+      "action": {
+        "status": 502,
+        "body": {
+          "errcode": "M_UNKNOWN",
+          "error": "Injected outage"
+        }
+      }
+    },
+    {
+      "match": {
+        "path": ".*",
+        "occurrence": 3
+      },
+      "action": {
+        "status": 503,
+        "body": {
+          "errcode": "M_UNKNOWN",
+          "error": "Injected outage"
+        }
+      }
+    },
+    {
+      "match": {
+        "path": ".*",
+        "occurrence": 4
+      },
+      "action": {
+        "status": 504,
+        "body": {
+          "errcode": "M_UNKNOWN",
+          "error": "Injected outage"
+        }
+      }
+    }
+  ]
+}

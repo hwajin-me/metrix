@@ -1,0 +1,10 @@
+{
+  "type": "m.room.message",
+  "sender": "@bridgebot:localhost",
+  "event_id": "$bridge-error",
+  "origin_server_ts": 1700000000000,
+  "content": {
+    "msgtype": "m.notice",
+    "body": "Bridge delivery failed: remote service unavailable."
+  }
+}

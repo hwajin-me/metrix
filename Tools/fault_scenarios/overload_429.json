@@ -1,0 +1,21 @@
+{
+  "rules": [
+    {
+      "match": {
+        "path": ".*"
+      },
+      "action": {
+        "status": 429,
+        "headers": {
+          "Retry-After": "3",
+          "Content-Type": "application/json"
+        },
+        "body": {
+          "errcode": "M_LIMIT_EXCEEDED",
+          "error": "Injected overload",
+          "retry_after_ms": 3000
+        }
+      }
+    }
+  ]
+}

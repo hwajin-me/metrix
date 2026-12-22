@@ -911,16 +911,14 @@ private final class RoomEntry: Identifiable {
         let sdkHighlights = UInt(info.numUnreadMentions)
         if summary.lastKnownUnreadCount != sdkNotifications { summary.lastKnownUnreadCount = sdkNotifications }
         if summary.isOptimisticallyCleared {
-            let cooldownElapsed = summary.optimisticClearedAt
-                .map { Date.now.timeIntervalSince($0) >= 3 } ?? true
             // Zeros may come within the cooldown, and then not again: what is
             // counted after them is new, however little it is. And a receipt
             // that never arrived must not hide the count for good.
             if sdkNotifications == 0 && sdkHighlights == 0 { confirmedClearing = summary.optimisticClearedAt }
             let isConfirmed = confirmedClearing != nil && confirmedClearing == summary.optimisticClearedAt
             let hasExpired = summary.optimisticClearedAt.map { Date.now.timeIntervalSince($0) >= 60 } ?? true
-            if sdkNotifications == 0 && sdkHighlights == 0 && cooldownElapsed {
-                // Server confirmed and cooldown elapsed — safe to clear the guard.
+            if sdkNotifications == 0 && sdkHighlights == 0 {
+                // A confirmed zero ends suppression immediately; no later update is required.
                 if summary.isOptimisticallyCleared != false { summary.isOptimisticallyCleared = false }
                 if summary.optimisticClearedAt != nil { summary.optimisticClearedAt = nil }
                 if summary.highlightCount != 0 { summary.highlightCount = 0 }
@@ -1116,7 +1114,8 @@ private final class RoomEntry: Identifiable {
         }
         if summary.lastSenderId != sender { summary.lastSenderId = sender }
         if summary.lastMessage != preview.text { summary.lastMessage = preview.text }
-        if summary.lastMessageTimestamp != preview.date { summary.lastMessageTimestamp = preview.date }
+        let orderingDate = preview.date.map { min($0, Date.now) }
+        if summary.lastMessageTimestamp != orderingDate { summary.lastMessageTimestamp = orderingDate }
         if summary.lastAuthor != author { summary.lastAuthor = author }
         onInfoUpdated?()
 
@@ -1144,22 +1143,14 @@ private final class RoomEntry: Identifiable {
         )
         let isCatchUp = timing == .catchUp
         guard checkNotification, timing != .baseline else {
-            lastNotifiedEventTimestamp = eventInfo.timestamp
+            lastNotifiedEventTimestamp = min(eventInfo.timestamp, UInt64(Date.now.timeIntervalSince1970 * 1000))
             eventKeysAtLastTimestamp = eventInfo.body == nil ? [] : [eventKey]
             return
         }
 
-        // Only process events we haven't seen before. One with an earlier
-        // timestamp is not taken for new: it is what shows again when the
-        // latest message is removed.
-        guard eventInfo.timestamp > lastNotifiedEventTimestamp
-            || (eventInfo.timestamp == lastNotifiedEventTimestamp && !eventKeysAtLastTimestamp.contains(eventKey))
-        else { return }
-        // A bodyless event must remain eligible after decryption.
+        // Sender timestamps cannot gate receipt: a future-dated event must
+        // not suppress later arrivals. Live deduplication below uses event IDs.
         guard eventInfo.body != nil else { return }
-        if eventInfo.timestamp > lastNotifiedEventTimestamp { eventKeysAtLastTimestamp = [] }
-        lastNotifiedEventTimestamp = eventInfo.timestamp
-        eventKeysAtLastTimestamp.insert(eventKey)
 
         // An edit changes a message already shown; it is not a new one.
         guard !eventInfo.isEdit else { return }
@@ -1315,8 +1306,17 @@ private final class RoomEntry: Identifiable {
         guard sender != context?.userId else { return }
         let content = try? event.content()
         if case .messageLike(.roomEncrypted) = content {
-            // Announced once readable, when it shows as the latest event.
-            announced.noteUndecrypted(eventID: event.eventId(), timestamp: timestamp, sender: sender)
+            guard announced.admitSynced(eventID: event.eventId()),
+                  !isCatchUp || item.hasMention == true else { return }
+            onNotificationEvent?(RoomNotificationEvent(
+                roomId: id, roomName: summary.name,
+                messageAuthor: item.senderInfo.displayName ?? sender,
+                messageBody: "New encrypted message", isMention: item.hasMention == true,
+                isDirect: summary.isDirect, notificationMode: summary.notificationMode,
+                isCatchUp: isCatchUp, senderId: sender,
+                senderAvatarURL: item.senderInfo.avatarUrl,
+                roomAvatarURL: item.roomInfo.avatarUrl ?? summary.avatarURL, photo: nil
+            ))
             return
         }
         guard case .messageLike(.roomMessage(let type, _)) = content,

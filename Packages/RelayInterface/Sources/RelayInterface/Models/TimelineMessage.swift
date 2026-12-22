@@ -20,6 +20,15 @@ import Foundation
 /// supports text, emote, media, and special event types, and carries associated metadata
 /// such as reactions, reply context, and highlight state.
 public struct TimelineMessage: Identifiable, Sendable, Equatable {
+    /// Why a send failed, as far as the app can tell.
+    public enum SendFailureKind: String, Sendable, Equatable { case transient, forbidden, tooLarge, auth, unknown }
+    /// Set while the message's send failed.
+    public var sendFailureKind: SendFailureKind? = nil
+    /// Whether the SDK may still deliver it after a retry.
+    public var isSendFailureRecoverable: Bool? = nil
+    /// Upload progress of an attachment being sent, 0...1.
+    public var uploadProgress: Double? = nil
+
     /// The delivery state of an outgoing message.
     public enum SendState: Sendable, Equatable {
         /// The message has not been sent to the server yet (local echo).
@@ -480,10 +489,16 @@ public struct TimelineMessage: Identifiable, Sendable, Equatable {
         threadSummary: ThreadSummary? = nil,
         location: Location? = nil,
         poll: Poll? = nil,
-        readByUserIds: [String] = []
+        readByUserIds: [String] = [],
+        sendFailureKind: SendFailureKind? = nil,
+        isSendFailureRecoverable: Bool? = nil,
+        uploadProgress: Double? = nil
     ) {
         self.id = id
         self.eventID = eventID ?? id
+        self.sendFailureKind = sendFailureKind
+        self.isSendFailureRecoverable = isSendFailureRecoverable
+        self.uploadProgress = uploadProgress
         self.senderID = senderID
         self.senderDisplayName = senderDisplayName
         self.senderAvatarURL = senderAvatarURL

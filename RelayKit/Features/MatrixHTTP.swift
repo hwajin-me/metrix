@@ -39,6 +39,9 @@ public nonisolated struct AuthChallenge: Sendable {
 }
 
 nonisolated struct MatrixHTTP: Sendable {
+    enum Failure: Error { case invalidResponse }
+    private let injectedSession: URLSession?
+    private let configuration: URLSessionConfiguration?
     let homeserver: URL
     let token: String?
     var root = "/_matrix/client/"
@@ -50,11 +53,13 @@ nonisolated struct MatrixHTTP: Sendable {
 
     /// - Throws: When the address is not one Metrix signs in to either: a token
     ///   or a password never leaves over plain HTTP.
-    @MainActor init(homeserver: String, token: String?) throws {
+    @MainActor init(homeserver: String, token: String?, session: URLSession? = nil, configuration: URLSessionConfiguration? = nil) throws {
         try AuthenticationService.requireSecureHomeserver(homeserver)
         guard let url = URL(string: homeserver) else { throw RoomToolError.unavailable }
         self.homeserver = url
         self.token = token
+        self.injectedSession = session
+        self.configuration = configuration?.copy() as? URLSessionConfiguration
     }
 
     /// Characters that may stand in one path segment. An ID's `/`, `?` and
@@ -81,7 +86,12 @@ nonisolated struct MatrixHTTP: Sendable {
         let status: Int
         (data, status) = try await raw(method, path, query: query, body: body)
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-        if (200..<300).contains(status) { return .ok(json) }
+        if (200..<300).contains(status) {
+            if data.isEmpty, status == 204 || status == 205 { return .ok([:]) }
+            guard let object = try? JSONSerialization.jsonObject(with: data),
+                  let dictionary = object as? [String: Any] else { throw Failure.invalidResponse }
+            return .ok(dictionary)
+        }
         if status == 401, let challenge = Self.challenge(from: json) { return .challenge(challenge) }
         throw Self.error(status, json)
     }
@@ -98,6 +108,7 @@ nonisolated struct MatrixHTTP: Sendable {
     func list(_ path: [String]) async throws -> [[String: Any]] {
         let (data, status) = try await raw("GET", path, query: [], body: nil)
         let json = try? JSONSerialization.jsonObject(with: data)
+        if (200..<300).contains(status), !(json is [[String: Any]]) { throw Failure.invalidResponse }
         guard (200..<300).contains(status), let list = json as? [[String: Any]] else {
             throw Self.error(status, json as? [String: Any] ?? [:])
         }
@@ -116,8 +127,8 @@ nonisolated struct MatrixHTTP: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         // Ephemeral: no cookies, no cache, nothing on disk.
-        let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
+        let session = injectedSession ?? URLSession(configuration: configuration ?? .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+        defer { if injectedSession == nil { session.finishTasksAndInvalidate() } }
         let (data, response) = try await session.boundedData(for: request)
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }

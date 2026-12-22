@@ -68,13 +68,14 @@ struct TimelineBottomBar: View {
                     ForEach(items) { item in
                         Menu {
                             Text(String(item.text.prefix(60)))
-                            if item.deliveryUncertain == true { Text("Delivery uncertain. Check the room before scheduling again.") }
-                            else if (item.attempts ?? 0) >= 5 { Text("Delivery failed") }
+                            if item.queuedAt != nil { Text("Handed to send queue. Waiting for delivery confirmation.") }
+                            else if item.deliveryUncertain == true { Text("Delivery uncertain. Check the room before scheduling again.") }
+                            else if (item.attempts ?? 0) >= 5 { Text(item.failureReason ?? "Delivery failed") }
                             Button((item.attempts ?? 0) >= 5 ? "Retry" : "Send Now") {
                                 guard let service = matrixService as? MatrixService else { return }
                                 Task { await ScheduledMessages.shared.sendDue(service: service, only: item.id) }
                             }
-                            .disabled(item.deliveryUncertain == true)
+                            .disabled(!item.canRetry)
                             Button("Cancel", role: .destructive) {
                                 do { try ScheduledMessages.shared.cancel(item.id) } catch { scheduleError = error.localizedDescription }
                             }

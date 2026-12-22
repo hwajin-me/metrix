@@ -1,0 +1,13 @@
+{
+  "rules": [
+    {
+      "match": {
+        "path": ".*"
+      },
+      "action": {
+        "delay_ms": 3000,
+        "throttle_bytes_per_sec": 16384
+      }
+    }
+  ]
+}

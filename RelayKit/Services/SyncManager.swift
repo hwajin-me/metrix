@@ -267,6 +267,7 @@ final class SyncManager {
 
     /// The pending reconnect timer task.
     private var reconnectTask: Task<Void, Never>?
+    private var offlineGraceTask: Task<Void, Never>?
 
     // MARK: - Reconnect backoff (truncated binary exponential)
     //
@@ -279,9 +280,8 @@ final class SyncManager {
     // outage.
     private var reconnectAttempt: Int = 0
     private let baseSlotSeconds: Double = 1
-    // Up to 8 s: a dropped long poll with the network up is the usual cause,
-    // and messages wait for as long as sync does.
-    nonisolated static let maxBackoffExponent = 3
+    // Bound repeated server failures to a jittered window of up to 64 seconds.
+    nonisolated static let maxBackoffExponent = 6
     private var maxBackoffExponent: Int { Self.maxBackoffExponent }
 
     // MARK: - Initialization
@@ -626,6 +626,7 @@ final class SyncManager {
             await tearDownSyncForSleep()
 
         case .publishRunning:
+            await client?.enableAllSendQueues(enable: true)
             syncState = .running
             activityLog.log(
                 category: .sync, severity: .info, source: "SyncManager",
@@ -637,10 +638,8 @@ final class SyncManager {
                 category: .sync, severity: .error, source: "SyncManager",
                 summary: backToActive ? "Sync service terminated during rebuild" : "Sync service terminated"
             )
-            syncState = .error("The sync service was terminated.")
-            if backToActive {
-                transitionPhase(to: .active) // Terminal — no recovery
-            }
+            await tearDownSyncForOffline()
+            scheduleReconnect()
 
         case .goOffline:
             transitionPhase(to: .offline)
@@ -708,6 +707,8 @@ final class SyncManager {
     #endif
 
     /// Stops the sync service, for an app started in the background.
+    var isSleeping: Bool { phase == .sleeping }
+
     func sleep() {
         inputContinuation?.yield(.systemWillSleep)
     }
@@ -883,7 +884,7 @@ final class SyncManager {
                 await tearDownSyncForOffline()
                 guard session == stops else { return }
                 await onAuthenticationFailure?()
-            } else if NetworkErrorClassifier.isOfflineShaped(error) {
+            } else {
                 activityLog.log(
                     category: .sync, severity: .warning, source: "SyncManager",
                     summary: "Rebuild failed (server unreachable)",
@@ -892,14 +893,7 @@ final class SyncManager {
                 await tearDownSyncForOffline()
                 guard session == stops else { return }
                 scheduleReconnect()
-            } else {
-                activityLog.log(
-                    category: .sync, severity: .error, source: "SyncManager",
-                    summary: "Rebuild failed",
-                    detail: error.localizedDescription
-                )
-                transitionPhase(to: .active) // Terminal — no recovery
-                syncState = .error("Failed to restart sync: \(error.readableDescription)")
+
             }
         }
     }
@@ -962,6 +956,18 @@ final class SyncManager {
             Task { @MainActor [weak self] in
                 guard let self, generation == self.observerGeneration else { return }
                 self.firstState = state
+                self.offlineGraceTask?.cancel()
+                // Offline mode retries inside the SDK. Give it a grace period
+                // before replacing its service; never block the event consumer.
+                if state == .offline, self.phase == .active {
+                    self.offlineGraceTask = Task { [weak self] in
+                        do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                        guard let self, generation == self.observerGeneration,
+                              self.firstState == .offline, self.phase == .active else { return }
+                        self.inputContinuation?.yield(.observedSDK(generation, state))
+                    }
+                    return
+                }
                 if self.phase == .active {
                     self.inputContinuation?.yield(.observedSDK(generation, state))
                 }

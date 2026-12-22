@@ -1,0 +1,13 @@
+{
+  "rules": [
+    {
+      "match": {
+        "path": "/_matrix/media/.*/upload",
+        "method": "POST"
+      },
+      "action": {
+        "reset": true
+      }
+    }
+  ]
+}

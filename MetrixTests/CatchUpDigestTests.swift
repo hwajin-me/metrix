@@ -112,4 +112,29 @@ struct CatchUpDigestTests {
         let duplicate = room.admitSynced(eventID: "$catch-up")
         #expect(!duplicate)
     }
+    @Test func encryptedEventsAtSameTimeRemainDistinct() {
+        var room = AnnouncedMessages()
+        room.noteUndecrypted(eventID: "$one", timestamp: 300, sender: "@a:x")
+        room.noteUndecrypted(eventID: "$two", timestamp: 300, sender: "@a:x")
+        let first = room.admitDecrypted(timestamp: 300, sender: "@a:x")
+        let second = room.admitDecrypted(timestamp: 300, sender: "@a:x")
+        let third = room.admitDecrypted(timestamp: 300, sender: "@a:x")
+        #expect(first && second && !third)
+    }
+
+    @Test func futureEventCannotSuppressLaterArrival() {
+        var room = AnnouncedMessages()
+        room.noteUndecrypted(eventID: "$future", timestamp: UInt64.max, sender: "@a:x")
+        room.noteUndecrypted(eventID: "$now", timestamp: 300, sender: "@a:x")
+        let future = room.admitDecrypted(timestamp: UInt64.max, sender: "@a:x")
+        let now = room.admitDecrypted(timestamp: 300, sender: "@a:x")
+        #expect(future && now)
+    }
+
+    @Test func trimmingRetainsRecentDeduplication() {
+        var room = AnnouncedMessages()
+        for index in 0..<2_005 { _ = room.admitSynced(eventID: "$\(index)") }
+        let repeated = room.admitSynced(eventID: "$2000")
+        #expect(!repeated)
+    }
 }

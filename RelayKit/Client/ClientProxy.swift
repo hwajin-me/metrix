@@ -97,7 +97,8 @@ public final class ClientProxy: ClientProxyProtocol, @unchecked Sendable {
         self.homeserver = client.homeserver()
 
         let (stream, continuation) = AsyncStream<(roomId: String, update: RoomSendQueueUpdate)>.makeStream(
-            bufferingPolicy: .bufferingNewest(10)
+            // Queue lifecycle events must not be dropped: recovery tracks pending transactions.
+            bufferingPolicy: .unbounded
         )
         self.sendQueueUpdates = stream
         self.sendQueueContinuation = continuation

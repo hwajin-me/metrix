@@ -1,0 +1,32 @@
+{
+  "rules": [
+    {
+      "match": {
+        "path": "/rooms/%21fault-lab%3Alocalhost/send/",
+        "method": "PUT"
+      },
+      "action": {
+        "delay_ms": 5000,
+        "hold_response_ms": 1000,
+        "room_id": "!fault-lab:localhost",
+        "queue_events": [
+          {
+            "type": "m.room.message",
+            "sender": "@bridgebot:localhost",
+            "event_id": "$late-echo",
+            "origin_server_ts": 1700000000000,
+            "content": {
+              "msgtype": "m.text",
+              "body": "Late bridged echo",
+              "m.relates_to": {
+                "rel_type": "m.reference",
+                "event_id": "$SENT_EVENT"
+              }
+            }
+          }
+        ],
+        "echo_delay_ms": 10000
+      }
+    }
+  ]
+}

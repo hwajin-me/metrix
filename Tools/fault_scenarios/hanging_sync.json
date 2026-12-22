@@ -1,0 +1,13 @@
+{
+  "rules": [
+    {
+      "match": {
+        "path": "/sync(?:\\?|$)",
+        "method": "GET"
+      },
+      "action": {
+        "hang": true
+      }
+    }
+  ]
+}
