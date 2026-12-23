@@ -27,11 +27,11 @@ struct MessageSearchRow: View {
 
     var body: some View {
         Button(action: onSelect) {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .top, spacing: UIArea.search.gap(10)) {
                 AvatarView(
                     name: sender,
                     mxcURL: result.senderAvatarURL,
-                    size: 32,
+                    size: UIArea.search.size(32),
                     colorID: result.sender
                 )
 
@@ -51,7 +51,7 @@ struct MessageSearchRow: View {
                         .lineLimit(2)
                 }
             }
-            .padding(.vertical, 3)
+            .padding(.vertical, UIArea.search.gap(3))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

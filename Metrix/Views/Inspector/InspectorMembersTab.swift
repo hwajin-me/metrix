@@ -274,7 +274,7 @@ struct InspectorMembersTab: View {
     // MARK: - Search
 
     private var searchField: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: UIArea.info.gap(6)) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
@@ -337,7 +337,7 @@ struct InspectorMembersTab: View {
     private func dropPlaceholder(color: Color) -> some View {
         RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
             .strokeBorder(color.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [6, 3]))
-            .frame(height: 36)
+            .frame(height: UIArea.info.size(36))
             .overlay {
                 Text("Drag someone here")
                     .font(.caption)
@@ -376,7 +376,7 @@ struct InspectorMembersTab: View {
                     if canEditRoles, !isSelfMember(member), !member.isCreator {
                         InspectorMemberRow(member: member)
                         .padding(.horizontal)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, UIArea.info.gap(6))
                         .frame(width: 240)
                         .background(.regularMaterial, in: .rect(cornerRadius: Radius.medium, style: .continuous))
                     } else {

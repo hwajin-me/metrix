@@ -90,13 +90,40 @@ final class SyncManager {
     @ObservationIgnored private var pathDebounce: Task<Void, Never>?
     private var lastInterface: String?
 
+    /// The least time between two restarts for a changed network: one that
+    /// keeps changing must not keep the sync from running.
+    nonisolated static let leastPathRestart: Duration = .seconds(20)
+    @ObservationIgnored private var lastPathRestart: ContinuousClock.Instant?
+
+    private var pathWait: Duration {
+        Self.pathWait(
+            sinceLast: lastPathRestart.map { ContinuousClock.now - $0 },
+            offlineWindow: phase == .offline ? Self.reconnectWindow(attempt: reconnectAttempt, maxExponent: maxBackoffExponent) : nil)
+    }
+
+    /// How long a changed network waits. The first is followed at once;
+    /// further ones while the server is out of reach no sooner than the tries
+    /// without a change would come.
+    nonisolated static func pathWait(sinceLast: Duration?, offlineWindow: Int?) -> Duration {
+        guard let sinceLast else { return .seconds(2) }
+        let least = max(leastPathRestart, .seconds(offlineWindow ?? 0))
+        return max(.seconds(2), least - sinceLast)
+    }
+
+    /// Watches for another network while there always is one: from Wi-Fi to
+    /// cellular, or to another Wi-Fi. A request waiting for the server on the
+    /// old one would only end at its time limit, and nothing new come till then.
     private func startPathObservation() {
-        guard pathMonitor == nil else { return }
+        guard networkMonitor.monitorsPath, pathMonitor == nil else { return }
         let monitor = NWPathMonitor()
         pathMonitor = monitor
         monitor.pathUpdateHandler = { [weak self] path in
-            let kind = [NWInterface.InterfaceType.wiredEthernet, .wifi, .cellular, .other, .loopback]
-                .first(where: { path.usesInterfaceType($0) }).map { String(describing: $0) } ?? "none"
+            // IPv4 routers where there are any: IPv6 ones come and go on one
+            // network.
+            let all = path.gateways.map { "\($0)" }.sorted()
+            let four = all.filter { $0.contains(".") && !$0.contains("::") }
+            let routers = four.isEmpty ? all : four
+            let kind = ([path.availableInterfaces.first?.name ?? "none"] + routers).joined(separator: " ")
             let online = path.status == .satisfied
             Task { @MainActor [weak self] in
                 guard let self, self.pathMonitor != nil, online else { return }
@@ -105,9 +132,9 @@ final class SyncManager {
                 guard let previous, previous != kind else { return }
                 self.pathDebounce?.cancel()
                 self.pathDebounce = Task { [weak self] in
-                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                    guard let self, self.syncState != .running || (self.lastSyncedAt?.timeIntervalSinceNow ?? 0) < -90 else { return }
-                    self.inputContinuation?.yield(.sdkState(.error))
+                    guard let wait = self?.pathWait else { return }
+                    do { try await Task.sleep(for: wait) } catch { return }
+                    self?.inputContinuation?.yield(.networkChanged)
                 }
             }
         }
@@ -134,6 +161,8 @@ final class SyncManager {
     enum ConnectivityInput: CustomStringConvertible {
         case networkOnline
         case networkOffline
+        /// Online all along, but through another network.
+        case networkChanged
         case systemWillSleep
         case systemDidWake
         case sdkState(SyncServiceState)
@@ -147,6 +176,7 @@ final class SyncManager {
             case .scheduledRetry: "scheduledRetry"
             case .networkOnline: "networkOnline"
             case .networkOffline: "networkOffline"
+            case .networkChanged: "networkChanged"
             case .systemWillSleep: "systemWillSleep"
             case .systemDidWake: "systemDidWake"
             case .sdkState(let s): "sdkState(\(s))"
@@ -406,6 +436,7 @@ final class SyncManager {
         )
 
         cancelRetry()
+        startPathObservation()
         do {
             try await buildAndStartSyncService(client: client)
             try Task.checkCancellation()
@@ -478,6 +509,7 @@ final class SyncManager {
         pathMonitor?.cancel()
         pathMonitor = nil
         lastInterface = nil
+        lastPathRestart = nil
         retryNotBefore = .distantPast
         stops += 1
         eventLoopTask?.cancel()
@@ -631,6 +663,8 @@ final class SyncManager {
         case goOffline
         case rebuildAfterWake
         case rebuildAfterOnline
+        /// Stop and build again at once, without publishing `.offline`.
+        case restartOnNewNetwork
         /// An SDK error or offline report while rebuilding; the rebuild handles it.
         case suppressDuringRebuild
         case retryPendingRestore
@@ -652,6 +686,7 @@ final class SyncManager {
         // until the app was opened again.
         case (.active, .sdkState(.terminated)): .tearDownForOfflineAndReconnect
         case (.active, .networkOnline), (.active, .reconnectTimerFired): .ignore
+        case (.active, .networkChanged): .restartOnNewNetwork
 
         // ── Sleeping ────────────────────────────────────────────────
 
@@ -662,7 +697,8 @@ final class SyncManager {
 
         // ── Offline ─────────────────────────────────────────────────
 
-        case (.offline, .networkOnline), (.offline, .systemDidWake), (.offline, .reconnectTimerFired): .rebuildAfterOnline
+        case (.offline, .networkOnline), (.offline, .systemDidWake), (.offline, .reconnectTimerFired),
+             (.offline, .networkChanged): .rebuildAfterOnline
         case (.offline, .networkOffline), (.offline, .sdkState),
              (.offline, .systemWillSleep): .ignore
 
@@ -714,6 +750,11 @@ final class SyncManager {
         case .networkOffline:
             cancelRetry()
             input = event
+        case .networkChanged:
+            // Offline too: a server out of reach is not asked again at each
+            // change, past the wait between tries.
+            lastPathRestart = .now
+            input = event
         default: input = event
         }
         guard !requiresSignIn else { return }
@@ -760,6 +801,11 @@ final class SyncManager {
 
         case .rebuildAfterOnline:
             launchRebuild(wake: false)
+
+        case .restartOnNewNetwork:
+            await tearDownSyncForSleep(reason: "Network changed — restarting sync service")
+            guard phase == .sleeping, !suspended else { return }
+            launchRebuild(wake: true)
 
         case .suppressDuringRebuild:
             activityLog.log(
@@ -857,7 +903,7 @@ final class SyncManager {
     /// Tears down the sync service before sleep **without** publishing
     /// `.offline`, so the UI doesn't flash a banner during routine
     /// sleep/wake cycles.
-    private func tearDownSyncForSleep() async {
+    private func tearDownSyncForSleep(reason: String = "System sleep — tearing down sync service") async {
         rebuildGeneration &+= 1
         rebuildTask?.cancel()
         rebuildTask = nil
@@ -870,7 +916,7 @@ final class SyncManager {
 
         activityLog.log(
             category: .sync, severity: .info, source: "SyncManager",
-            summary: "System sleep — tearing down sync service"
+            summary: reason
         )
     }
 
@@ -1239,14 +1285,17 @@ final class SyncManager {
     }
 
     private func waitForFirstSync() async -> Bool {
-        for _ in 0..<60 {
+        let started = ContinuousClock.now
+        while ContinuousClock.now - started < .seconds(15) {
             guard !Task.isCancelled, networkMonitor.isConnected else { return false }
             switch firstState {
             case .running: return true
             case .error, .terminated: return false
             case .idle, .offline, nil: break
             }
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return false }
+            // Usually there within a moment: looked at more often at first.
+            let pause: Duration = ContinuousClock.now - started < .seconds(1) ? .milliseconds(40) : .milliseconds(250)
+            do { try await Task.sleep(for: pause) } catch { return false }
         }
         return firstState == .running
     }

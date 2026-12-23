@@ -192,7 +192,7 @@ struct SpaceUnreadBadge: View {
             if badge == .dot {
                 UnreadDot(unread: unread, size: isCompact ? 8 : 10)
             } else if case let counts = badge.counts(of: unread), !counts.isEmpty {
-                HStack(spacing: 4) {
+                HStack(spacing: UIArea.spaces.gap(4)) {
                     ForEach(Array((isCompact ? Array(counts.prefix(1)) : counts).enumerated()), id: \.offset) { _, count in
                         capsule(count)
                     }
@@ -205,7 +205,7 @@ struct SpaceUnreadBadge: View {
     private func capsule(_ count: SpaceBadge.Count) -> some View {
         let number = count.number > 99 ? "99+" : "\(count.number)"
         return Text(count.isMention ? "@\(number)" : number)
-            .font(isCompact ? .system(size: 9, weight: .bold).monospacedDigit() : .caption2.weight(.semibold).monospacedDigit())
+            .font(isCompact ? .system(size: UIArea.spaces.size(9), weight: .bold).monospacedDigit() : .caption2.weight(.semibold).monospacedDigit())
             .foregroundStyle(.white)
             .padding(.horizontal, isCompact ? 4 : 6)
             .frame(minWidth: isCompact ? 15 : 20, minHeight: isCompact ? 15 : 20)

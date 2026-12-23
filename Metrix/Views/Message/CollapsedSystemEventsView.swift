@@ -32,7 +32,7 @@ struct CollapsedSystemEventsView: View {
                     expandedGroups.toggle(groupID)
                 }
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: UIArea.message.gap(4)) {
                     Image(systemName: "chevron.right")
                         .imageScale(.small)
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
@@ -55,8 +55,8 @@ struct CollapsedSystemEventsView: View {
                                 .font(.caption2)
                                 .fontWeight(.medium)
                                 .foregroundStyle(.secondary)
-                                .padding(.top, 8)
-                                .padding(.bottom, 4)
+                                .padding(.top, UIArea.message.gap(8))
+                                .padding(.bottom, UIArea.message.gap(4))
                         }
                         SystemEventView(message: message)
                     }

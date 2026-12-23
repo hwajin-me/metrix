@@ -3,7 +3,25 @@ import SwiftUI
 /// Numeric layout choices share one store so rows observe only the values they use.
 enum LayoutValue: String, CaseIterable {
     case radius, horizontal, vertical, width, messageGap, senderGap, picture, pictureGap, margin
-    case listPicture, listPadding, previewLines, headerPicture, listGap, fieldRadius, outline
+    case listPicture, listPadding, previewLines, headerPicture, rowSpacing, fieldRadius, outline
+    /// Corners of cards, fields and panels, as a share of the usual.
+    case corners
+    // Every other part of the app: its elements and the space between them, as
+    // a share of the usual. See ``UIArea``.
+    case listSize, listGap
+    case pinsSize, pinsGap
+    case searchSize, searchGap
+    case headerSize, headerGap
+    case composeSize, composeGap
+    case sendMenuSize, sendMenuGap
+    case messageDetailSize, messageDetailGap
+    case reactionsSize, reactionsGap
+    case mediaSize, mediaGap
+    case infoSize, infoGap
+    case spacesSize, spacesGap
+    case callsSize, callsGap
+    case bannersSize, bannersGap
+    case pagesSize, pagesGap
 
     var key: String { "appearance.layout." + rawValue }
     var range: ClosedRange<Double> {
@@ -21,12 +39,17 @@ enum LayoutValue: String, CaseIterable {
         case .listPadding: 0...16
         case .previewLines: 0...3
         case .headerPicture: 28...64
-        case .listGap: 2...24
+        case .rowSpacing: 2...24
         case .fieldRadius: 4...24
         case .outline: 0...3
+        case .corners: 0...1.6
+        default: isGap ? 0.4...1.8 : 0.8...1.4
         }
     }
-    var step: Double { self == .width ? 0.05 : 1 }
+    var step: Double { self == .width || isShare ? 0.05 : 1 }
+    private var isGap: Bool { UIArea.allCases.contains { $0.gapSetting == self } }
+    /// A share of the usual size, where the others are points.
+    var isShare: Bool { self == .corners || UIArea.allCases.contains { $0.gapSetting == self || $0.sizeSetting == self } }
     var standard: Double {
         switch self {
         case .radius: 17
@@ -47,7 +70,7 @@ enum LayoutValue: String, CaseIterable {
             1
             #endif
         case .headerPicture: 46
-        case .listGap:
+        case .rowSpacing:
             #if os(iOS)
             12
             #else
@@ -55,6 +78,7 @@ enum LayoutValue: String, CaseIterable {
             #endif
         case .fieldRadius: 20
         case .outline: 0
+        default: 1
         }
     }
     func read(_ defaults: UserDefaults) -> Double {
@@ -140,4 +164,62 @@ enum LayoutFlag: String, CaseIterable {
         copy("listSize", Dictionary(uniqueKeysWithValues: ListLayoutPreset.allCases.map { ($0.rawValue.lowercased(), $0.values) }))
         defaults.set(true, forKey: "appearance.layout.migrated")
     }
+}
+
+/// A part of the app with a size and a spacing of its own in Settings. Views
+/// pass their usual numbers through it, which come back as they are until
+/// someone changes the setting.
+enum UIArea: String, CaseIterable, Identifiable {
+    case list, pins, search, header, compose, sendMenu, message, reactions, media, info, spaces, calls, banners, pages
+
+    var id: Self { self }
+    var sizeSetting: LayoutValue {
+        switch self {
+        case .list: .listSize
+        case .pins: .pinsSize
+        case .search: .searchSize
+        case .header: .headerSize
+        case .compose: .composeSize
+        case .sendMenu: .sendMenuSize
+        case .message: .messageDetailSize
+        case .reactions: .reactionsSize
+        case .media: .mediaSize
+        case .info: .infoSize
+        case .spaces: .spacesSize
+        case .calls: .callsSize
+        case .banners: .bannersSize
+        case .pages: .pagesSize
+        }
+    }
+    var gapSetting: LayoutValue {
+        switch self {
+        case .list: .listGap
+        case .pins: .pinsGap
+        case .search: .searchGap
+        case .header: .headerGap
+        case .compose: .composeGap
+        case .sendMenu: .sendMenuGap
+        case .message: .messageDetailGap
+        case .reactions: .reactionsGap
+        case .media: .mediaGap
+        case .info: .infoGap
+        case .spaces: .spacesGap
+        case .calls: .callsGap
+        case .banners: .bannersGap
+        case .pages: .pagesGap
+        }
+    }
+
+    /// The side of an icon, a picture or a control. What was large enough for
+    /// a finger stays so.
+    @MainActor func size(_ usual: CGFloat) -> CGFloat {
+        let size = usual * AppearanceLayout.shared[sizeSetting]
+        #if os(iOS)
+        return usual >= 44 ? max(44, size) : size
+        #else
+        return size
+        #endif
+    }
+
+    @MainActor func gap(_ usual: CGFloat) -> CGFloat { usual * AppearanceLayout.shared[gapSetting] }
 }

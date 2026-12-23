@@ -383,7 +383,7 @@ private struct SeverityLabelStyle: LabelStyle {
     let color: Color
 
     func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: UIArea.pages.gap(6)) {
             configuration.icon
                 .font(.system(size: 7))
                 .foregroundStyle(color)

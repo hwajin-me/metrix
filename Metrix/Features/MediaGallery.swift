@@ -59,15 +59,15 @@ struct MediaGallery: View {
         } content: {
             ScrollView {
                 if kind == .photos {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 4)], spacing: 4) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: UIArea.media.gap(4))], spacing: UIArea.media.gap(4)) {
                         ForEach(messages) { GalleryTile(message: $0) }
                     }
                     .clipShape(.rect(cornerRadius: Radius.medium, style: .continuous))
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, UIArea.media.gap(12))
                 } else {
-                    LazyVStack(alignment: .leading, spacing: 16) {
+                    LazyVStack(alignment: .leading, spacing: UIArea.media.gap(16)) {
                         ForEach(messages) { message in
-                            VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: UIArea.media.gap(6)) {
                                 switch message.kind {
                                 case .video: VideoMessageView(message: message)
                                 case .audio: AudioMessageView(message: message)
@@ -80,7 +80,7 @@ struct MediaGallery: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, UIArea.media.gap(16))
                 }
                 older
             }
@@ -97,8 +97,8 @@ struct MediaGallery: View {
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 kindPicker
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, UIArea.media.gap(16))
+                    .padding(.vertical, UIArea.media.gap(10))
                     #if os(iOS)
                     .background(.background)
                     #endif

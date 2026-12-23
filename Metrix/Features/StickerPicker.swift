@@ -32,10 +32,10 @@ struct StickerPicker: View {
     var body: some View {
         SheetStack(title: "Stickers") {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: UIArea.compose.gap(16)) {
                     if let failure { Text(failure).foregroundStyle(.red) }
                     ForEach(packs ?? []) { pack in
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: UIArea.compose.gap(8)) {
                             HStack {
                                 Text(pack.name).font(.headline)
                                 Spacer()
@@ -50,7 +50,7 @@ struct StickerPicker: View {
                             if pack.stickers.isEmpty {
                                 Text("Add a picture to make your first sticker.").foregroundStyle(.secondary)
                             }
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 8)], spacing: 8) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: UIArea.compose.gap(8))], spacing: UIArea.compose.gap(8)) {
                                 ForEach(pack.stickers) { sticker in
                                     Button { send(sticker) } label: { StickerImage(sticker: sticker) }
                                         .buttonStyle(.plain)
@@ -65,7 +65,7 @@ struct StickerPicker: View {
                         }
                     }
                 }
-                .padding(20)
+                .padding(UIArea.compose.gap(20))
             }
             .overlay { if packs == nil, failure == nil || isWorking { ProgressView() } }
             .disabled(isWorking)

@@ -118,6 +118,8 @@ public final class MatrixService: MatrixServiceProtocol {
                 retiredPushers.removeAll()
                 typingRequests.removeAll()
                 pendingReadReceipts.removeAll()
+                receiptMarks.removeAll()
+                receiptTokens.removeAll()
                 receiptEvents.removeAll()
                 receiptAttempts.removeAll()
                 receiptRetryTask?.cancel()
@@ -1239,6 +1241,10 @@ public final class MatrixService: MatrixServiceProtocol {
             await client.observeNotifications { [weak self] item, roomId in
                 self?.roomListManager.announce(item, roomId: roomId)
             }
+            // Signed out while that was set up: a start now would leave the
+            // sync waiting for a client that is gone.
+            try checkStillSignedIn()
+            guard syncGeneration == generation else { throw CancellationError() }
             try await syncManager.startSync(client: client)
             try checkStillSignedIn()
             _activityLog.log(
@@ -2089,6 +2095,11 @@ public final class MatrixService: MatrixServiceProtocol {
     @ObservationIgnored private var pendingReadReceipts: [String: Bool] = [:]
     @ObservationIgnored private var receiptEvents: [String: String] = [:]
     @ObservationIgnored private var receiptAttempts: [String: Int] = [:]
+    /// The newest message when a room was marked as read without its event known.
+    @ObservationIgnored private var receiptMarks: [String: Date] = [:]
+    /// Which request each pending receipt is of: an older one that is
+    /// answered late must not clear a newer.
+    @ObservationIgnored private var receiptTokens: [String: UUID] = [:]
     @ObservationIgnored private var receiptCursor = 0
     @ObservationIgnored private var receiptRetryGeneration = UUID()
     @ObservationIgnored private var receiptRetryTask: Task<Void, Never>?
@@ -2097,6 +2108,19 @@ public final class MatrixService: MatrixServiceProtocol {
         pendingReadReceipts.removeValue(forKey: roomId)
         receiptEvents.removeValue(forKey: roomId)
         receiptAttempts.removeValue(forKey: roomId)
+        receiptMarks.removeValue(forKey: roomId)
+        receiptTokens.removeValue(forKey: roomId)
+    }
+
+    /// Whether a receipt that waited may be sent publicly: only if it was
+    /// meant so, and still is.
+    nonisolated static func sendsPublicly(asked: Bool, allowed: Bool) -> Bool { asked && allowed }
+
+    /// Whether messages came since the room was marked: sent now, a mark for
+    /// the whole room would take those for read too.
+    nonisolated static func isOutdated(mark: Date?, newest: Date?) -> Bool {
+        guard let newest else { return false }
+        return mark.map { newest > $0 } ?? true
     }
 
     nonisolated static func receiptBatch(keys: [String], cursor: Int) -> [String] {
@@ -2105,15 +2129,19 @@ public final class MatrixService: MatrixServiceProtocol {
         return Array((Array(keys[offset...]) + Array(keys[..<offset])).prefix(16))
     }
 
-    private func rememberReadReceipt(roomId: String, publicReceipt: Bool) {
+    @discardableResult
+    private func rememberReadReceipt(roomId: String, publicReceipt: Bool) -> UUID {
+        let token = UUID()
         receiptEvents = receiptEvents.filter { pendingReadReceipts[$0.key] != nil }
         receiptAttempts = receiptAttempts.filter { pendingReadReceipts[$0.key] != nil }
-        if pendingReadReceipts.count >= 256, pendingReadReceipts[roomId] == nil { return }
+        if pendingReadReceipts.count >= 256, pendingReadReceipts[roomId] == nil { return token }
+        receiptTokens[roomId] = token
+        receiptMarks[roomId] = rooms.first(where: { $0.id == roomId })?.lastMessageTimestamp
         // Unknown for a room marked as read from the list, never opened: that
         // was asked for whatever is in it.
         receiptEvents[roomId] = timelineViewModels[roomId]?.messages.last(where: { $0.eventID.hasPrefix("$") })?.eventID
         pendingReadReceipts[roomId] = publicReceipt
-        guard receiptRetryTask == nil, let owner = client else { return }
+        guard receiptRetryTask == nil, let owner = client else { return token }
         let generation = UUID()
         receiptRetryGeneration = generation
         receiptRetryTask = Task { [weak self, weak owner] in
@@ -2139,8 +2167,15 @@ public final class MatrixService: MatrixServiceProtocol {
                     }
                     self.receiptAttempts[roomId, default: 0] += 1
                     guard !Task.isCancelled, self.client === owner else { return }
+                    let token = self.receiptTokens[roomId]
                     guard let room = self.room(id: roomId), let eventID = self.receiptEvents[roomId] else {
-                        _ = await self.markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: self.pendingReadReceipts[roomId] ?? true)
+                        let newest = self.rooms.first(where: { $0.id == roomId })?.lastMessageTimestamp
+                        if Self.isOutdated(mark: self.receiptMarks[roomId], newest: newest) {
+                            self.clearReadReceipt(roomId: roomId)
+                        } else {
+                            _ = await self.markWholeRoom(
+                                roomId: roomId, sendPublicReceipt: self.maySendPublicly(roomId: roomId), isRetry: true)
+                        }
                         continue
                     }
                     do {
@@ -2149,31 +2184,48 @@ public final class MatrixService: MatrixServiceProtocol {
                               // A newer one has taken its place: that is sent next time.
                               self.receiptEvents[roomId] == eventID,
                               self.pendingReadReceipts[roomId] != nil else { continue }
-                        let isPublic = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
-                        try await timeline.sendReadReceipt(receiptType: isPublic ? .read : .readPrivate, eventId: eventID)
+                        // Asked for only now: the setting may have changed meanwhile.
+                        try await timeline.sendReadReceipt(
+                            receiptType: self.maySendPublicly(roomId: roomId) ? .read : .readPrivate, eventId: eventID)
                         if self.pendingReadReceipts[roomId] != nil, self.receiptEvents[roomId] == eventID,
                            self.rooms.first(where: { $0.id == roomId })?.isMarkedUnread == true {
                             try await room.setUnreadFlag(newValue: false)
                         }
-                        if self.receiptEvents[roomId] == eventID { self.clearReadReceipt(roomId: roomId) }
+                        if self.receiptTokens[roomId] == token { self.clearReadReceipt(roomId: roomId) }
                     } catch {
-                        if Self.permanentReceiptFailure(String(describing: error)) { self.clearReadReceipt(roomId: roomId) }
+                        if Self.permanentReceiptFailure(String(describing: error)), self.receiptTokens[roomId] == token {
+                            self.clearReadReceipt(roomId: roomId)
+                        }
                     }
                 }
             }
         }
+        return token
     }
 
     public func markAsRead(roomId: String, sendPublicReceipt: Bool) async {
         await markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: sendPublicReceipt)
     }
 
+    private func maySendPublicly(roomId: String) -> Bool {
+        Self.sendsPublicly(
+            asked: pendingReadReceipts[roomId] ?? true,
+            allowed: UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true)
+    }
+
     @discardableResult
     public func markAsReadSuccessfully(roomId: String, sendPublicReceipt: Bool) async -> Bool {
+        await markWholeRoom(roomId: roomId, sendPublicReceipt: sendPublicReceipt, isRetry: false)
+    }
+
+    private func markWholeRoom(roomId: String, sendPublicReceipt: Bool, isRetry: Bool) async -> Bool {
+        let mark = rooms.first(where: { $0.id == roomId })?.lastMessageTimestamp
         // Offline the conversation is only shown: no receipt, and the unread
         // count stays as it is, to be cleared once reading can be recorded.
         guard let room = room(id: roomId) else { return false }
-        rememberReadReceipt(roomId: roomId, publicReceipt: sendPublicReceipt)
+        // A new request has all its tries before it.
+        if !isRetry { receiptAttempts[roomId] = nil }
+        let token = rememberReadReceipt(roomId: roomId, publicReceipt: sendPublicReceipt)
         guard canSendReadMarkers else { return false }
         let owner = client
 
@@ -2187,6 +2239,14 @@ public final class MatrixService: MatrixServiceProtocol {
             }
             // Offline, signed out or another account by now: nothing is read.
             guard canSendReadMarkers, owner === client, !Task.isCancelled else { return false }
+            // Marked unread again, or asked anew, meanwhile: not this one's to send.
+            if isRetry, receiptTokens[roomId] != token { return false }
+            // Nobody is looking at a room marked again later: what came in
+            // the meantime stays unread.
+            if isRetry, Self.isOutdated(mark: mark, newest: rooms.first(where: { $0.id == roomId })?.lastMessageTimestamp) {
+                if receiptTokens[roomId] == token { clearReadReceipt(roomId: roomId) }
+                return false
+            }
         }
 
         // Optimistically clear unread indicators so the room list updates immediately
@@ -2205,15 +2265,17 @@ public final class MatrixService: MatrixServiceProtocol {
             summary.optimisticClearedAt = started
         }
 
-        let receiptType: ReceiptType = sendPublicReceipt ? .read : .readPrivate
+        // One that waited follows the setting as it is now.
+        let isPublic = isRetry ? maySendPublicly(roomId: roomId) : sendPublicReceipt
+        let receiptType: ReceiptType = isPublic ? .read : .readPrivate
         do {
             try await room.markAsRead(receiptType: receiptType)
-            if owner === client {
+            if owner === client, receiptTokens[roomId] == token {
                 clearReadReceipt(roomId: roomId)
             }
             return canSendReadMarkers && owner === client && !Task.isCancelled
         } catch {
-            if Self.permanentReceiptFailure(String(describing: error)) {
+            if Self.permanentReceiptFailure(String(describing: error)), receiptTokens[roomId] == token {
                 clearReadReceipt(roomId: roomId)
             }
             // Do not undo a newer receipt or a fresh notification.

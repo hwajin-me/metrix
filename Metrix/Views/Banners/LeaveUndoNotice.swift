@@ -20,7 +20,7 @@ struct LeaveUndoNotice: View {
             }
             let more = items.dropFirst(Self.shown)
             if !more.isEmpty {
-                HStack(spacing: 10) {
+                HStack(spacing: UIArea.banners.gap(10)) {
                     Text("\(more.count) more").font(.callout.weight(.medium))
                     Spacer(minLength: 2)
                     Button("Undo") { more.map(\.roomId).forEach(onUndo) }
@@ -43,7 +43,7 @@ struct LeaveUndoNotice: View {
     }
 
     private func row(_ item: PendingRoomLeave) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: UIArea.banners.gap(10)) {
             VStack(alignment: .leading, spacing: 1) {
                 Text("Leaving \(item.roomName)")
                     .font(.callout.weight(.medium))

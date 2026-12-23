@@ -133,7 +133,7 @@ struct ImageMessageView: View {
                         .fill(Color(.systemGray).opacity(0.15))
                         .frame(width: displaySize.width, height: displaySize.height)
                         .overlay {
-                            VStack(spacing: 6) {
+                            VStack(spacing: UIArea.media.gap(6)) {
                                 Image(systemName: "eye.slash")
                                     .font(.title2)
                                     .foregroundStyle(.secondary)
@@ -150,7 +150,7 @@ struct ImageMessageView: View {
         .overlay(alignment: .bottomTrailing) {
             if shouldShow, image != nil {
                 MediaSaveButton { Task { await saveImage() } }
-                    .padding(8)
+                    .padding(UIArea.media.gap(8))
                     .opacity(isHovering ? 1 : 0)
             }
         }
@@ -158,7 +158,7 @@ struct ImageMessageView: View {
             if shouldShow, let caption = mediaInfo.caption, !caption.isEmpty {
                 Text(caption)
                     .mediaLabel()
-                    .padding(8)
+                    .padding(UIArea.media.gap(8))
             }
         }
         .onTapGesture {

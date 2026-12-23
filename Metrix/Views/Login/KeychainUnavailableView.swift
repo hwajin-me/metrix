@@ -32,16 +32,16 @@ struct KeychainUnavailableView: View {
     @State private var isRetrying = false
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: UIArea.pages.gap(24)) {
             Spacer()
 
             Image(systemName: "lock.shield")
-                .font(.system(size: 56))
+                .font(.system(size: UIArea.pages.size(56)))
                 .foregroundStyle(.tint)
                 .symbolRenderingMode(.hierarchical)
                 .accessibilityHidden(true)
 
-            VStack(spacing: 10) {
+            VStack(spacing: UIArea.pages.gap(10)) {
                 Text("Metrix can’t reach your Keychain")
                     .font(.title2)
                     .bold()
@@ -53,7 +53,7 @@ struct KeychainUnavailableView: View {
                     .multilineTextAlignment(.center)
             }
 
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: UIArea.pages.gap(12)) {
                 ExplanationRow(
                     symbol: "key.horizontal",
                     text: "Metrix encrypts everything it keeps on this \(PlatformActions.deviceName) with a key held in your "
@@ -88,8 +88,8 @@ struct KeychainUnavailableView: View {
 
             Spacer()
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 28)
+        .padding(.horizontal, UIArea.pages.gap(24))
+        .padding(.vertical, UIArea.pages.gap(28))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .scrollableLoginPage()
         // Often only the first unlock, or the app started early by iOS: it
@@ -125,10 +125,10 @@ private struct ExplanationRow: View {
     let text: String
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: UIArea.pages.gap(10)) {
             Image(systemName: symbol)
                 .foregroundStyle(.secondary)
-                .frame(width: 20)
+                .frame(width: UIArea.pages.size(20))
                 .accessibilityHidden(true)
             Text(text)
                 .font(.callout)

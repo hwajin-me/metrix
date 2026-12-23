@@ -518,13 +518,13 @@ struct InAppBannerView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: UIArea.banners.gap(12)) {
             if showPicture {
                 AvatarView(name: message.pictureName, mxcURL: message.pictureURL, size: size.picture, colorID: message.pictureID)
                     .overlay(alignment: .bottomTrailing) {
                         if message.isMention {
                             Image(systemName: "at.circle.fill")
-                                .font(.system(size: 15))
+                                .font(.system(size: UIArea.banners.size(15)))
                                 .symbolRenderingMode(.palette)
                                 .foregroundStyle(.white, .tint)
                                 .offset(x: 3, y: 3)
@@ -533,7 +533,7 @@ struct InAppBannerView: View {
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: UIArea.banners.gap(6)) {
                     Text(message.title)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
@@ -541,7 +541,7 @@ struct InAppBannerView: View {
                     if showCount && message.count > 1 {
                         Text("+\(message.count - 1)")
                             .font(.caption2.weight(.semibold).monospacedDigit())
-                            .padding(.horizontal, 6)
+                            .padding(.horizontal, UIArea.banners.gap(6))
                             .padding(.vertical, 1)
                             .background(.tint.opacity(0.2), in: .capsule)
                     }
@@ -563,12 +563,12 @@ struct InAppBannerView: View {
                     .multilineTextAlignment(.leading)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, UIArea.banners.gap(14))
+        .padding(.vertical, UIArea.banners.gap(10))
         .frame(maxWidth: 420, alignment: .leading)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Radius.scaled(22)))
         .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
-        .contentShape(.rect(cornerRadius: 22))
+        .contentShape(.rect(cornerRadius: Radius.scaled(22)))
         .offset(y: min(drag, 8))
         .opacity(drag < 0 ? max(0.3, 1 + drag / 120) : 1)
         .onTapGesture(perform: onTap)
@@ -646,8 +646,8 @@ private struct InAppBannerHost: ViewModifier {
                         onDismiss: { banners.dismiss() },
                         onHold: { banners.hold($0) })
                         .id(message.id)
-                        .padding(.horizontal, 12)
-                        .padding(.top, 6)
+                        .padding(.horizontal, UIArea.banners.gap(12))
+                        .padding(.top, UIArea.banners.gap(6))
                 }
             }
             .onAppear {

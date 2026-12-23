@@ -90,8 +90,8 @@ private struct ThreadListRow: View {
     let thread: ThreadRow
 
     var body: some View {
-        HStack(spacing: 12) {
-            AvatarView(name: MatrixName.short(thread.sender), mxcURL: nil, size: 32)
+        HStack(spacing: UIArea.search.gap(12)) {
+            AvatarView(name: MatrixName.short(thread.sender), mxcURL: nil, size: UIArea.search.size(32))
             VStack(alignment: .leading, spacing: 2) {
                 Text(MatrixName.short(thread.sender))
                     .font(.body.weight(.medium))
@@ -109,7 +109,7 @@ private struct ThreadListRow: View {
                 .foregroundStyle(.tertiary)
                 .accessibilityHidden(true)
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, UIArea.search.gap(6))
         .contentShape(.rect)
     }
 }

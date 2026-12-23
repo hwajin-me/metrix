@@ -34,7 +34,7 @@ struct ContactLinksSection: View {
         Section {
             Button { managing = true } label: {
                 LabeledContent {
-                    HStack(spacing: 6) {
+                    HStack(spacing: UIArea.pages.gap(6)) {
                         Text(count.formatted())
                         Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                             .accessibilityHidden(true)
@@ -107,7 +107,7 @@ struct ContactLinksManager: View {
                     Section {
                         ForEach(declined) { room in
                             HStack {
-                                AvatarView(name: room.name, mxcURL: room.avatarURL, size: 32, symbol: room.avatarSymbol)
+                                AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.pages.size(32), symbol: room.avatarSymbol)
                                 Text(room.name).lineLimit(1)
                                 Spacer()
                                 Button("Allow Again") { ContactLinks.reset(roomID: room.id) }.buttonStyle(.borderless)
@@ -129,7 +129,7 @@ struct ContactLinksManager: View {
                 }
                 Section {
                     ForEach(cards, id: \.person.id) { card in
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: UIArea.pages.gap(6)) {
                             Text(card.person.name)
                             ForEach(card.fields) { field in
                                 HStack {
@@ -189,8 +189,8 @@ struct ContactLinksManager: View {
     }
 
     private func row(_ item: Linked) -> some View {
-        HStack(spacing: 10) {
-            ContactAvatarView(room: item.room, size: 32)
+        HStack(spacing: UIArea.pages.gap(10)) {
+            ContactAvatarView(room: item.room, size: UIArea.pages.size(32))
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.person.name).lineLimit(1)
                 Text(item.room.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)

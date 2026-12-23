@@ -138,7 +138,7 @@ struct RoomListView: View {
         // they do in Messages, rather than being cut off.
         .safeAreaBar(edge: .top, spacing: 0) {
             statusBanners
-                .padding(.horizontal, 4)
+                .padding(.horizontal, UIArea.list.gap(4))
                 .frame(maxWidth: .infinity)
                 .transaction { transaction in
                     transaction.animation = nil
@@ -162,7 +162,7 @@ struct RoomListView: View {
         .onChange(of: query) { rowLimit = RoomListSections.windowStep }
         .task(id: RoomFeedKey(service: ObjectIdentifier(matrixService), query: query, isLarge: isLarge)) {
             let service = matrixService
-            feed.interval = isLarge ? RoomFeedPace.interval(rooms: service.rooms.count) : .zero
+            feed.interval = isLarge ? RoomFeedPace.interval(rooms: service.rooms.count) : RoomFeedPace.burst
             feed.follow(query) { query.snapshot(of: service, ordering: ordering) }
         }
         .onChange(of: appActions.roomStep) { oldValue, newValue in
@@ -264,7 +264,8 @@ struct RoomListView: View {
                 #endif
                 Button("Leave", systemImage: "door.right.hand.open", role: .destructive) { confirmLeave(room) }
             }
-            .id(pinnedStyle.layoutID(count: pinned.count, width: pinnedWidth, mark: spaceMark))
+            .id(pinnedStyle.layoutID(count: pinned.count, width: pinnedWidth, mark: spaceMark,
+                                      scale: AppearanceLayout.shared[.pinsSize], gap: AppearanceLayout.shared[.pinsGap]))
         } else if !pinned.isEmpty {
             Section {
                 ForEach(pinned) { room in
@@ -879,6 +880,10 @@ enum RoomFeedPace {
     /// Rooms beyond which the list is ordered by a ``RoomFeed``.
     static let largeList = 300
     static let interval: Duration = .milliseconds(250)
+    /// For a shorter list. After a quiet moment a change shows at once; while
+    /// many come together the rows rest this long between moves, since one
+    /// that moves as it is tapped does not open.
+    static let burst: Duration = .milliseconds(500)
 
     /// How often a list of `rooms` is ordered again: a quarter of a second up
     /// to a few hundred rooms, then more slowly, up to a second. Each row shows
@@ -892,8 +897,8 @@ enum RoomFeedPace {
 /// second. Ordering thousands of rooms, and comparing the list made of them,
 /// costs tens of milliseconds, and a busy account changes its rooms many times
 /// a second. Worked out here rather than in a view's body, the view follows
-/// only the result, not every room read for it. A short list is worked out in
-/// its body and follows every change as it comes. Notifications do not go
+/// only the result, not every room read for it. A short list waits
+/// only while changes come in a burst. Notifications do not go
 /// through here.
 @Observable
 final class RoomFeed<Query: Equatable, Value> {

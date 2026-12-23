@@ -334,6 +334,7 @@ final class CloudActivity {
         checkIdentity()
         defer {
             runners -= 1
+            if runners == 0 { flushNews() }
             if loopOwner == me { loopOwner = nil }
             if runners == 0 { use(nil) }
         }
@@ -407,6 +408,19 @@ final class CloudActivity {
         }
         guard isDirty, Date.now.timeIntervalSince(lastWrite) >= Self.leastInterval else { return }
         push(name: name, seal: seal, userId: current, service: service)
+    }
+
+    /// The least time between writes when the app is left.
+    static let leastIntervalLeaving: TimeInterval = 20
+
+    /// On leaving the app: what came since the last write would otherwise
+    /// wait here until it is opened again.
+    func flushNews() {
+        guard isOn, Date.now.timeIntervalSince(lastWrite) >= Self.leastIntervalLeaving else { return }
+        let written = lastWrite
+        lastWrite = .distantPast
+        step()
+        if lastWrite == .distantPast { lastWrite = written }
     }
 
     private func currentSeal() -> CloudActivitySeal? {

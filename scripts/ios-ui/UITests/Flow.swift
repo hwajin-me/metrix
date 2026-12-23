@@ -413,6 +413,24 @@ extension Flow {
         hit(element("서울 디자인 회의"),"room")
         XCTAssertTrue(app.navigationBars["서울 디자인 회의"].waitForExistence(timeout: 15))
         capture("glassRoom")
+        app.terminate()
+        clearLayout()
+    }
+    /// What a test changed must not reach the next one on this simulator.
+    func clearLayout() {
+        fixture()
+        openAppearance()
+        let reset = app.buttons["layout.resetAll"]
+        for _ in 0..<10 where !reset.isHittable { app.swipeUp() }
+        hit(reset, "resetAll")
+        hit(app.buttons["Reset"].firstMatch, "confirmReset")
+        XCTAssertTrue(app.buttons["Reset"].waitForNonExistence(timeout: 5))
+    }
+    func openAppearance() {
+        hit(element("Account and Spaces"), "account")
+        hit(app.buttons["Settings"], "settings")
+        hit(element("Appearance"), "appearance")
+        XCTAssertTrue(app.navigationBars["Appearance"].waitForExistence(timeout: 8))
     }
 }
 
@@ -684,6 +702,47 @@ extension Flow {
             XCTAssertTrue(picture.isHittable)
             XCUIDevice.shared.orientation = .portrait
             sleep(1)
+        }
+    }
+}
+extension Flow {
+    private static let areas = ["list", "pins", "search", "header", "compose", "sendMenu", "message", "reactions", "media",
+                                "info", "spaces", "calls", "banners", "pages"]
+    private static func layout(size: String, gap: String) -> [String] {
+        areas.map { $0 == "message" ? "messageDetail" : $0 }.flatMap {
+            ["-appearance.layout.\($0)Size", size, "-appearance.layout.\($0)Gap", gap]
+        }
+    }
+    /// Every part of the app has a page with its preview and two sliders.
+    private func visitAreas(_ name: String, _ args: [String]) {
+        start(["-metrix-ui-fixture"] + args)
+        XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 25))
+        openAppearance()
+        for area in Self.areas {
+            let link = app.descendants(matching: .any)["appearance.area." + area].firstMatch
+            for _ in 0..<8 where !link.isHittable { app.swipeUp(velocity: .slow) }
+            hit(link, area)
+            let key = area == "message" ? "messageDetail" : area
+            XCTAssertTrue(app.sliders["layout.\(key)Size"].waitForExistence(timeout: 6), area)
+            XCTAssertTrue(app.sliders["layout.\(key)Gap"].isHittable, area)
+            Thread.sleep(forTimeInterval: 0.6)
+            capture("area-\(name)-\(area)")
+            app.navigationBars.buttons.firstMatch.tap()
+        }
+    }
+    func testAreaPages() { visitAreas("usual", []) }
+    func testAreaPagesLargest() { visitAreas("largest", Self.layout(size: "1.4", gap: "1.8")) }
+    /// The app itself at both ends.
+    func testAppAtLayoutLimits() {
+        for (name, size, gap) in [("smallest", "0.8", "0.4"), ("largest", "1.4", "1.8")] {
+            start(["-metrix-ui-fixture", "-metrix-stream-fixture"] + Self.layout(size: size, gap: gap))
+            XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 25))
+            capture("limit-\(name)-list")
+            hit(element("서울 디자인 회의"), "room")
+            let send = app.buttons["Send"]
+            XCTAssertTrue(send.waitForExistence(timeout: 8))
+            XCTAssertTrue(send.isHittable)
+            capture("limit-\(name)-room")
         }
     }
 }

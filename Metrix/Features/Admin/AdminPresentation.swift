@@ -7,8 +7,8 @@ struct AdminBadge: View {
     var body: some View {
         Text(title)
             .font(.caption2.weight(.medium))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
+            .padding(.horizontal, UIArea.pages.gap(7))
+            .padding(.vertical, UIArea.pages.gap(3))
             .background(.quaternary, in: Capsule())
             .foregroundStyle(.secondary)
     }
@@ -33,7 +33,7 @@ struct AdminAvatar: View {
             }
         }
         .foregroundStyle(.tint)
-        .frame(width: 40, height: 40)
+        .frame(width: UIArea.pages.size(40), height: UIArea.pages.size(40))
         .accessibilityHidden(true)
     }
 }

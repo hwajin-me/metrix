@@ -87,4 +87,46 @@ struct HistoryFetcherTests {
         // The first account's fetch ended after the switch: not counted for it.
         #expect(HistoryFetcher.stored(for: first).complete.isEmpty)
     }
+
+    @Test("A room that keeps failing is set aside after a few tries")
+    func failuresAreCounted() async throws {
+        let account = "@fail-\(UUID().uuidString):example.org"
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        let fetcher = HistoryFetcher(
+            rooms: { [room("!bad")] }, canFetch: { true },
+            paginate: { _, _ in asked.withLock { $0 += 1 }; return nil }
+        )
+        fetcher.isForeground = true
+        fetcher.begin(account: account)
+        defer { fetcher.stop(); HistoryFetcher.forget(account: account) }
+        for _ in 0..<200 where fetcher.progress.roomsComplete < 1 {
+            fetcher.requestPass()
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(fetcher.progress.roomsComplete == 1)
+        #expect(asked.withLock { $0 } == HistoryFetcher.mostFailures)
+        // Asked for by hand, it is tried again.
+        fetcher.fetchNow()
+        for _ in 0..<100 where asked.withLock({ $0 }) == HistoryFetcher.mostFailures { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(asked.withLock { $0 } > HistoryFetcher.mostFailures)
+    }
+
+    @Test("Rooms not loaded yet at a launch keep their progress")
+    func partialListKeepsProgress() async throws {
+        let account = "@part-\(UUID().uuidString):example.org"
+        let fetcher = HistoryFetcher(
+            rooms: { [room("!a"), room("!b")] }, canFetch: { true }, paginate: { _, _ in true })
+        fetcher.isForeground = true
+        fetcher.begin(account: account)
+        defer { HistoryFetcher.forget(account: account) }
+        for _ in 0..<200 where fetcher.progress.lastPass == nil { try await Task.sleep(for: .milliseconds(50)) }
+        fetcher.stop()
+        #expect(Set(HistoryFetcher.stored(for: account).complete) == ["!a", "!b"])
+        let next = HistoryFetcher(rooms: { [room("!a")] }, canFetch: { true }, paginate: { _, _ in true })
+        next.isForeground = true
+        next.begin(account: account)
+        for _ in 0..<200 where next.progress.lastPass == nil { try await Task.sleep(for: .milliseconds(50)) }
+        next.stop()
+        #expect(Set(HistoryFetcher.stored(for: account).complete) == ["!a", "!b"])
+    }
 }

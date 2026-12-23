@@ -68,10 +68,10 @@ struct SignInPage: View {
     }
 
     private var signInForm: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: UIArea.pages.gap(24)) {
             SignInHeader()
 
-            VStack(spacing: 12) {
+            VStack(spacing: UIArea.pages.gap(12)) {
                 MatrixIDField(
                     text: Binding(get: { matrixIDText }, set: { value in
                         editedLogin = true
@@ -107,7 +107,7 @@ struct SignInPage: View {
                         .loginField()
                         .textContentType(.URL)
                         .autocorrectionDisabled()
-                        .padding(.top, 8)
+                        .padding(.top, UIArea.pages.gap(8))
                 } label: {
                     Button("Advanced") {
                         withAnimation {
@@ -130,7 +130,7 @@ struct SignInPage: View {
                 }
             }
 
-            VStack(spacing: 10) {
+            VStack(spacing: UIArea.pages.gap(10)) {
                 if takesPassword {
                     Button(action: signIn) {
                         Text("Sign in")
@@ -262,7 +262,7 @@ struct SignInPage: View {
     private var serverStatus: some View {
         if let server, serverOptions == nil {
             if asking?.server == server {
-                HStack(spacing: 6) {
+                HStack(spacing: UIArea.pages.gap(6)) {
                     ProgressView().controlSize(.small)
                     Text("Checking \(server)…")
                 }
@@ -270,7 +270,7 @@ struct SignInPage: View {
                 .foregroundStyle(.secondary)
                 .accessibilityElement(children: .combine)
             } else if unreachableServer == server {
-                HStack(spacing: 6) {
+                HStack(spacing: UIArea.pages.gap(6)) {
                     Label("Couldn't reach \(server).", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary)
                     Button("Try Again") {
@@ -403,9 +403,9 @@ struct SignInPage: View {
 /// The heading and subheading for the sign-in form.
 private struct SignInHeader: View {
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: UIArea.pages.gap(8)) {
             Image(systemName: "person.crop.circle.fill")
-                .font(.system(size: 40))
+                .font(.system(size: UIArea.pages.size(40)))
                 .foregroundStyle(.tint)
                 .symbolRenderingMode(.hierarchical)
                 .accessibilityHidden(true)
@@ -453,7 +453,7 @@ private struct MatrixIDField: View {
                             .font(.callout)
                             .padding()
                     }
-                    .padding(.trailing, 6)
+                    .padding(.trailing, UIArea.pages.gap(6))
                 }
             }
     }

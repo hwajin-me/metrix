@@ -43,8 +43,8 @@ struct ForwardMessageSheet: View {
                 Button {
                     forward(to: room)
                 } label: {
-                    HStack(spacing: 10) {
-                        AvatarView(name: room.name, mxcURL: room.avatarURL, size: 28, symbol: room.avatarSymbol)
+                    HStack(spacing: UIArea.pages.gap(10)) {
+                        AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.pages.size(28), symbol: room.avatarSymbol)
                         Text(room.name)
                             .lineLimit(1)
                         Spacer(minLength: 0)

@@ -56,9 +56,9 @@ struct ReplyEditBanner: View {
             .contentShape(.rect)
             #endif
         }
-        .padding(.top, 8)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 4)
+        .padding(.top, UIArea.compose.gap(8))
+        .padding(.horizontal, UIArea.compose.gap(12))
+        .padding(.bottom, UIArea.compose.gap(4))
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 }

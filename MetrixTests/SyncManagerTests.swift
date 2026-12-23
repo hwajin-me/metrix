@@ -72,6 +72,12 @@ struct SyncManagerTests {
         #expect(action(.active, .sdkState(.error)) == .tearDownForOfflineAndReconnect)
         #expect(action(.active, .sdkState(.terminated)) == .tearDownForOfflineAndReconnect)
         #expect(action(.active, .networkOnline) == .ignore)
+        #expect(action(.active, .networkChanged) == .restartOnNewNetwork)
+        // Asleep, in the background, nothing is started by it.
+        #expect(action(.sleeping, .networkChanged) == .ignore)
+        #expect(action(.offline, .networkChanged) == .rebuildAfterOnline)
+        #expect(action(.rebuilding, .networkChanged) == .ignore)
+        #expect(action(.pendingRestore, .networkChanged) == .ignore)
         #expect(action(.active, .reconnectTimerFired) == .ignore)
     }
 
@@ -132,6 +138,15 @@ struct SyncManagerTests {
 }
 
 extension SyncManagerTests {
+    @Test("The first change of network is followed at once, more no sooner than the backoff")
+    func networkChangesOffline() {
+        #expect(SyncManager.pathWait(sinceLast: nil, offlineWindow: 64) == .seconds(2))
+        #expect(SyncManager.pathWait(sinceLast: .seconds(5), offlineWindow: nil) == .seconds(15))
+        #expect(SyncManager.pathWait(sinceLast: .seconds(5), offlineWindow: 4) == .seconds(15))
+        #expect(SyncManager.pathWait(sinceLast: .seconds(24), offlineWindow: 64) == .seconds(40))
+        #expect(SyncManager.pathWait(sinceLast: .seconds(90), offlineWindow: 64) == .seconds(2))
+    }
+
     @Test func boundedReconnects() {
         for attempt in 0...100 {
             let slots = SyncManager.retrySlots(attempt: attempt, pending: false)

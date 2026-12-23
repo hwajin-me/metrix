@@ -151,8 +151,8 @@ struct RoomInfoSheet: View {
     }
 
     private func header(_ room: RoomSummary) -> some View {
-        VStack(spacing: 6) {
-            ContactAvatarView(room: room, size: 96)
+        VStack(spacing: UIArea.info.gap(6)) {
+            ContactAvatarView(room: room, size: UIArea.info.size(96))
             ContactNameText(room: room)
                 .font(.title2.weight(.semibold))
                 .multilineTextAlignment(.center)

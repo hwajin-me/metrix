@@ -40,7 +40,7 @@ struct LocationComposerSheet: View {
                             Button {
                                 choose(item)
                             } label: {
-                                HStack(spacing: 10) {
+                                HStack(spacing: UIArea.compose.gap(10)) {
                                     Image(systemName: "mappin.circle.fill")
                                         .font(.title2)
                                         .foregroundStyle(.white, .red)

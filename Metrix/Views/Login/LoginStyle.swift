@@ -44,20 +44,20 @@ extension View {
     /// The column a sign-in page's content is set in.
     func loginColumn(maxWidth: CGFloat = 400) -> some View {
         frame(maxWidth: maxWidth)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 16)
+            .padding(.horizontal, UIArea.pages.gap(24))
+            .padding(.vertical, UIArea.pages.gap(16))
             .frame(maxWidth: .infinity)
     }
 
     /// A text field of a sign-in page.
     func loginField() -> some View {
         textFieldStyle(.plain)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, UIArea.pages.gap(14))
             #if os(iOS)
-            .padding(.vertical, 14)
+            .padding(.vertical, UIArea.pages.gap(14))
             .background(.background.secondary.opacity(0.8), in: .rect(cornerRadius: Radius.medium, style: .continuous))
             #else
-            .padding(.vertical, 10)
+            .padding(.vertical, UIArea.pages.gap(10))
             .background(.fill.tertiary, in: .rect(cornerRadius: Radius.medium, style: .continuous))
             #endif
     }

@@ -10,7 +10,7 @@ struct MediaPlayBadge: View {
         Image(systemName: "play.fill")
             .font(.title2)
             .foregroundStyle(.white)
-            .frame(width: 52, height: 52)
+            .frame(width: UIArea.media.size(52), height: UIArea.media.size(52))
             .background(.black.opacity(0.65), in: .circle)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -25,7 +25,7 @@ struct MediaSaveButton: View {
             Image(systemName: "arrow.down")
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
+                .frame(width: UIArea.media.size(30), height: UIArea.media.size(30))
                 .background(.black.opacity(0.65), in: .circle)
                 #if os(iOS)
                 .contentShape(.rect.inset(by: -7))
@@ -44,8 +44,8 @@ extension View {
     func mediaLabel() -> some View {
         font(.caption.weight(.medium))
             .foregroundStyle(.white)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.horizontal, UIArea.media.gap(8))
+            .padding(.vertical, UIArea.media.gap(4))
             .background(.black.opacity(0.65), in: .capsule)
     }
 }

@@ -19,11 +19,11 @@ struct RoomActionsPreviewCard: View {
     private var lines: Int { dynamicTypeSize.isAccessibilitySize ? 3 : 1 }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                ContactAvatarView(room: room, size: 52)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: UIArea.list.gap(14)) {
+            HStack(spacing: UIArea.list.gap(12)) {
+                ContactAvatarView(room: room, size: UIArea.list.size(52))
+                VStack(alignment: .leading, spacing: UIArea.list.gap(3)) {
+                    HStack(spacing: UIArea.list.gap(6)) {
                         Text(room.name)
                             .font(.headline)
                             .lineLimit(lines)
@@ -48,14 +48,14 @@ struct RoomActionsPreviewCard: View {
                     Text(unread, format: .number)
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
+                        .padding(.horizontal, UIArea.list.gap(7))
                         .frame(minWidth: 22, minHeight: 22)
                         .background(room.highlightCount > 0 ? Color.red : Color.accentColor, in: .capsule)
                 }
             }
 
             if let message = room.lastMessage {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: UIArea.list.gap(4)) {
                     if !room.isOneToOne, let author = room.lastAuthor {
                         Text(author)
                             .font(.caption.weight(.semibold))
@@ -66,12 +66,12 @@ struct RoomActionsPreviewCard: View {
                         .lineLimit(4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.horizontal, UIArea.list.gap(14))
+                .padding(.vertical, UIArea.list.gap(10))
                 .background(.fill.tertiary, in: .rect(cornerRadius: Radius.large, style: .continuous))
             }
         }
-        .padding(16)
+        .padding(UIArea.list.gap(16))
         .frame(width: 340)
         .background(.regularMaterial, in: .rect(cornerRadius: Radius.extraLarge, style: .continuous))
         .accessibilityElement(children: .combine)

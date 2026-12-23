@@ -133,8 +133,8 @@ struct SpaceRecentMessagesCard: View {
     }
 
     private func row(_ room: RoomSummary) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            AvatarView(name: room.name, mxcURL: room.avatarURL, size: 36, symbol: room.avatarSymbol)
+        HStack(alignment: .top, spacing: UIArea.spaces.gap(12)) {
+            AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.spaces.size(36), symbol: room.avatarSymbol)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(room.name)
@@ -174,18 +174,18 @@ struct SpacePhotosCard: View {
 
     var body: some View {
         if !photos.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: UIArea.spaces.gap(8)) {
                 Text("Photos & Videos")
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
-                    .padding(.horizontal, 4)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 76, maximum: 120), spacing: 6)], spacing: 6) {
+                    .padding(.horizontal, UIArea.spaces.gap(4))
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 76, maximum: 120), spacing: UIArea.spaces.gap(6))], spacing: UIArea.spaces.gap(6)) {
                     ForEach(photos) { item in
                         Button { selectedRoomId = item.roomId } label: { SpacePhotoTile(message: item.message, roomId: item.roomId) }
                             .buttonStyle(.plain)
                     }
                 }
-                .padding(8)
+                .padding(UIArea.spaces.gap(8))
                 .groupedCard()
             }
         }
@@ -221,7 +221,7 @@ private struct SpacePhotoTile: View {
                 if message.kind == .video {
                     Image(systemName: "play.fill")
                         .font(.caption2)
-                        .padding(4)
+                        .padding(UIArea.spaces.gap(4))
                         .foregroundStyle(.white)
                         .shadow(radius: 2)
                 }
@@ -259,11 +259,11 @@ struct SpaceFilesCard: View {
     }
 
     private func row(_ message: TimelineMessage) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: UIArea.spaces.gap(12)) {
             Image(systemName: message.kind == .audio ? "waveform" : "doc.fill")
                 .font(.title3)
                 .foregroundStyle(.tint)
-                .frame(width: 36, height: 36)
+                .frame(width: UIArea.spaces.size(36), height: UIArea.spaces.size(36))
                 .background(.tint.opacity(0.12), in: .rect(cornerRadius: Radius.medium, style: .continuous))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
@@ -298,19 +298,19 @@ struct SpacePeopleCard: View {
 
     var body: some View {
         if !people.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: UIArea.spaces.gap(8)) {
                 Text("Frequent People")
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, UIArea.spaces.gap(4))
                 ScrollView(.horizontal) {
-                    HStack(spacing: 14) {
+                    HStack(spacing: UIArea.spaces.gap(14)) {
                         ForEach(people) { person in
                             Button { selectedRoomId = person.roomId } label: { tile(person) }
                                 .buttonStyle(.plain)
                         }
                     }
-                    .padding(12)
+                    .padding(UIArea.spaces.gap(12))
                 }
                 .scrollIndicators(.hidden)
                 .groupedCard()
@@ -319,8 +319,8 @@ struct SpacePeopleCard: View {
     }
 
     private func tile(_ person: SpaceInsights.Person) -> some View {
-        VStack(spacing: 6) {
-            AvatarView(name: person.name, mxcURL: person.avatarURL, size: 48, colorID: person.id)
+        VStack(spacing: UIArea.spaces.gap(6)) {
+            AvatarView(name: person.name, mxcURL: person.avatarURL, size: UIArea.spaces.size(48), colorID: person.id)
             Text(person.name)
                 .font(.caption.weight(.medium))
                 .lineLimit(1)

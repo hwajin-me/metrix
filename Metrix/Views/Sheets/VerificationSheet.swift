@@ -49,7 +49,7 @@ struct VerificationSheet: View {
                             : "Enter your security key to verify this session."
                     )
                 case .requesting, .waitingForOtherDevice, .sasStarted:
-                    VStack(spacing: 14) {
+                    VStack(spacing: UIArea.pages.gap(14)) {
                         SheetStep(
                             title: "Waiting for Other Device",
                             detail: "Accept the verification request on the other device."
@@ -57,7 +57,7 @@ struct VerificationSheet: View {
                         counterpartIdentity
                     }
                 case .waitingForApproval:
-                    VStack(spacing: 14) {
+                    VStack(spacing: UIArea.pages.gap(14)) {
                         SheetStep(title: "Completing Verification", detail: "Waiting for the other device to confirm.")
                         counterpartIdentity
                     }
@@ -152,7 +152,7 @@ struct VerificationSheet: View {
     // MARK: - Steps
 
     private var recoveryKeyView: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: UIArea.pages.gap(20)) {
             SheetStep(
                 symbol: "key.fill",
                 title: "Enter Security Key",
@@ -171,7 +171,7 @@ struct VerificationSheet: View {
     // MARK: - Emoji Comparison
 
     private var counterpartIdentity: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: UIArea.pages.gap(4)) {
             if let displayName = viewModel.counterpartDisplayName, !displayName.isEmpty {
                 Text(verbatim: displayName)
                     .font(.headline)
@@ -187,7 +187,7 @@ struct VerificationSheet: View {
     }
 
     private var emojiView: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: UIArea.pages.gap(14)) {
             SheetStep(
                 symbol: "face.smiling",
                 title: "Compare Emoji",
@@ -196,7 +196,7 @@ struct VerificationSheet: View {
 
             counterpartIdentity
 
-            VStack(spacing: 12) {
+            VStack(spacing: UIArea.pages.gap(12)) {
                 let topRow = Array(viewModel.emojis.prefix(4))
                 let bottomRow = Array(viewModel.emojis.dropFirst(4))
                 HStack(spacing: 0) {
@@ -212,16 +212,16 @@ struct VerificationSheet: View {
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.horizontal, UIArea.pages.gap(16))
+            .padding(.vertical, UIArea.pages.gap(12))
         }
         .frame(maxWidth: .infinity)
     }
 
     private func emojiCell(_ emoji: VerificationEmoji) -> some View {
-        VStack(spacing: 4) {
+        VStack(spacing: UIArea.pages.gap(4)) {
             Text(emoji.symbol)
-                .font(.system(size: 32))
+                .font(.system(size: UIArea.pages.size(32)))
             Text(emoji.label)
                 .font(.caption2)
                 .foregroundStyle(.secondary)

@@ -75,7 +75,7 @@ struct SpaceDetailView: View {
         let unread = digest.unread
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: UIArea.spaces.gap(24)) {
                 if !path.isEmpty { breadcrumbBar }
                 header
 
@@ -97,7 +97,7 @@ struct SpaceDetailView: View {
                 if !hasLoaded && children.isEmpty {
                     ProgressView("Loading rooms\u{2026}")
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 24)
+                        .padding(.vertical, UIArea.spaces.gap(24))
                 } else if children.isEmpty {
                     emptySpace
                 } else {
@@ -203,15 +203,15 @@ struct SpaceDetailView: View {
     // MARK: - Header
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .center, spacing: 16) {
+        VStack(alignment: .leading, spacing: UIArea.spaces.gap(16)) {
+            HStack(alignment: .center, spacing: UIArea.spaces.gap(16)) {
                 AvatarView(
                     name: viewModel?.spaceName ?? currentDisplayName,
                     mxcURL: viewModel?.spaceAvatarURL ?? (path.isEmpty ? spaceSummary.avatarURL : nil),
-                    size: 72,
+                    size: UIArea.spaces.size(72),
                     shape: AnyShape(.rect(cornerRadius: Radius.large, style: .continuous)), symbol: "square.grid.2x2.fill"
                 )
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: UIArea.spaces.gap(3)) {
                     Text(viewModel?.spaceName ?? currentDisplayName)
                         .font(.largeTitle)
                         .bold()
@@ -247,7 +247,7 @@ struct SpaceDetailView: View {
     }
 
     private func actionRow(_ viewModel: any SpaceHierarchyViewModelProtocol) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: UIArea.spaces.gap(10)) {
             if viewModel.isJoined {
                 Button("Invite", systemImage: "person.badge.plus") { showInviteSheet = true }
                 if viewModel.canManageChildren {
@@ -303,18 +303,18 @@ struct SpaceDetailView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 24)
+        .padding(.vertical, UIArea.spaces.gap(24))
     }
 
     @ViewBuilder
     private func subSpaces(_ spaces: [SpaceChild]) -> some View {
         if !spaces.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: UIArea.spaces.gap(8)) {
                 Text("Sub-Spaces")
                     .font(.headline)
-                    .padding(.horizontal, 4)
+                    .padding(.horizontal, UIArea.spaces.gap(4))
                     .accessibilityAddTraits(.isHeader)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], spacing: 10) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: UIArea.spaces.gap(10))], spacing: UIArea.spaces.gap(10)) {
                     ForEach(spaces) { child in
                         row(child, summary: nil)
                             .groupedCard()
@@ -348,7 +348,7 @@ struct SpaceDetailView: View {
                     Text(filter == .unread ? "Nothing unread here." : "You\u{2019}re in every room of this space.")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 24)
+                        .padding(.vertical, UIArea.spaces.gap(24))
                 }
                 ForEach(shown) { row($0, summary: joined[$0.roomId]) }
             }
@@ -357,7 +357,7 @@ struct SpaceDetailView: View {
             ProgressView()
                 .controlSize(.small)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
+                .padding(.vertical, UIArea.spaces.gap(8))
                 .task(id: viewModel.children.count) { await viewModel.loadMore() }
         }
     }
@@ -395,7 +395,7 @@ struct SpaceDetailView: View {
     // MARK: - Breadcrumb
 
     private var breadcrumbBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: UIArea.spaces.gap(4)) {
             Button(spaceSummary.name) {
                 navigateToLevel(0)
             }

@@ -42,7 +42,7 @@ struct ReplyPreviewBubble: View {
         Button {
             actions.tapReply(reply.eventID)
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: UIArea.message.gap(8)) {
                 Capsule()
                     .fill(Color(stableColorFor: reply.senderID))
                     .frame(width: 3)

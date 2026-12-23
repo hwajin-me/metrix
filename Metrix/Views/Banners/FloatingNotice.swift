@@ -13,8 +13,8 @@ extension View {
             .glassEffect(.regular, in: .rect(cornerRadius: Radius.large, style: .continuous))
             // The same room to the sides as to the edge it comes from, and
             // between one notice and the next.
-            .padding(.horizontal, 10)
-            .padding(PlatformActions.noticeEdge == .bottom ? .bottom : .top, 10)
+            .padding(.horizontal, UIArea.banners.gap(10))
+            .padding(PlatformActions.noticeEdge == .bottom ? .bottom : .top, UIArea.banners.gap(10))
     }
 }
 

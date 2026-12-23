@@ -20,7 +20,7 @@ struct QrCodeImage: View {
                 .resizable()
                 .scaledToFit()
                 // The quiet zone, and white in dark mode too: scanners need both.
-                .padding(16)
+                .padding(UIArea.pages.gap(16))
                 .background(.white, in: .rect(cornerRadius: Radius.large, style: .continuous))
                 .accessibilityElement()
                 .accessibilityLabel("QR code for your other device to scan")

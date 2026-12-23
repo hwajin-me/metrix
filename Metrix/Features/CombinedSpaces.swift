@@ -395,8 +395,8 @@ struct CombinedSpacesEditor: View {
                             get: { chosen.contains(space.id) },
                             set: { if $0 { chosen.insert(space.id) } else { chosen.remove(space.id) } }
                         )) {
-                            HStack(spacing: 10) {
-                                AvatarView(name: space.name, mxcURL: space.avatarURL, size: 28, colorID: space.id)
+                            HStack(spacing: UIArea.spaces.gap(10)) {
+                                AvatarView(name: space.name, mxcURL: space.avatarURL, size: UIArea.spaces.size(28), colorID: space.id)
                                 Text(space.name)
                             }
                         }

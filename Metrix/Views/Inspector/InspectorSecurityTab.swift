@@ -47,7 +47,7 @@ struct InspectorSecurityTab: View {
                 Form {
                     ProgressView()
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 40)
+                        .padding(.vertical, UIArea.info.gap(40))
                 }
                 .formStyle(.grouped)
             }
@@ -222,11 +222,11 @@ struct SecurityStatusRow: View {
     let detail: String
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: UIArea.info.gap(12)) {
             Image(systemName: icon)
                 .font(.title2)
                 .foregroundStyle(color)
-                .frame(width: 32)
+                .frame(width: UIArea.info.size(32))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)

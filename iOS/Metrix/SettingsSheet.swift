@@ -77,8 +77,8 @@ struct SettingsSheet: View {
 
     private var account: some View {
         let userId = matrixService.userId() ?? ""
-        return HStack(spacing: 14) {
-            AvatarView(name: name.isEmpty ? userId : name, mxcURL: avatarURL, size: 60, colorID: userId)
+        return HStack(spacing: UIArea.pages.gap(14)) {
+            AvatarView(name: name.isEmpty ? userId : name, mxcURL: avatarURL, size: UIArea.pages.size(60), colorID: userId)
             VStack(alignment: .leading, spacing: 2) {
                 Text(name.isEmpty ? userId : name)
                     .font(.title3.weight(.semibold))
@@ -92,7 +92,7 @@ struct SettingsSheet: View {
                     .truncationMode(.middle)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, UIArea.pages.gap(4))
     }
 
     private func page(_ content: some View, _ title: LocalizedStringKey) -> some View {
@@ -127,7 +127,7 @@ struct SettingsRowLabel: View {
             Label {
                 Text(title)
             } icon: {
-                let icon = Image(systemName: symbol).font(.system(size: 15)).frame(width: 29, height: 29)
+                let icon = Image(systemName: symbol).font(.system(size: UIArea.pages.size(15))).frame(width: UIArea.pages.size(29), height: UIArea.pages.size(29))
                 switch style {
                 case .accent: icon.foregroundStyle(.tint)
                 case .monochrome: icon.foregroundStyle(.primary)

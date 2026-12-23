@@ -57,9 +57,9 @@ struct QuickRoomSwitchView: View {
             }
         }
         .frame(maxWidth: 560)
-        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+        .glassEffect(.regular, in: .rect(cornerRadius: Radius.scaled(28)))
         .shadow(color: .black.opacity(0.2), radius: 30, y: 12)
-        .padding(.horizontal, 16)
+        .padding(.horizontal, UIArea.search.gap(16))
         .onAppear {
             highlightedIndex = initialIndex
             isTextFieldFocused = true
@@ -87,7 +87,7 @@ struct QuickRoomSwitchView: View {
     // MARK: - Filter Field
 
     private var filterField: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: UIArea.search.gap(8)) {
             Image(systemName: "magnifyingglass")
                 .font(.title2)
                 .foregroundStyle(.secondary)
@@ -101,8 +101,8 @@ struct QuickRoomSwitchView: View {
                 .onKeyPress(.downArrow) { moveHighlight(by: 1); return .handled }
                 .onKeyPress(.escape) { dismiss(); return .handled }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
+        .padding(.horizontal, UIArea.search.gap(20))
+        .padding(.vertical, UIArea.search.gap(16))
     }
 
     // MARK: - Room List
@@ -121,8 +121,8 @@ struct QuickRoomSwitchView: View {
                         .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 10)
+                .padding(.horizontal, UIArea.search.gap(10))
+                .padding(.bottom, UIArea.search.gap(10))
             }
             .scrollIndicators(.hidden)
             // As tall as what it lists, up to seven and a half rows.
@@ -183,8 +183,8 @@ private struct QuickSwitchRow: View {
     static let height: CGFloat = 48
 
     var body: some View {
-        HStack(spacing: 12) {
-            AvatarView(name: room.name, mxcURL: room.avatarURL, size: 32, symbol: room.avatarSymbol)
+        HStack(spacing: UIArea.search.gap(12)) {
+            AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.search.size(32), symbol: room.avatarSymbol)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(room.name)
@@ -208,7 +208,7 @@ private struct QuickSwitchRow: View {
                     .accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, UIArea.search.gap(12))
         .frame(height: Self.height)
         .background(isHighlighted ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), in: .rect(cornerRadius: Radius.large, style: .continuous))
         .foregroundStyle(isHighlighted ? .white : .primary)

@@ -30,7 +30,7 @@ struct InspectorTabBar: View {
                 tabButton(tab)
             }
         }
-        .padding(3)
+        .padding(UIArea.info.gap(3))
         .background(.fill.tertiary, in: .capsule)
     }
 
@@ -40,7 +40,7 @@ struct InspectorTabBar: View {
         return Button {
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { selection = tab }
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: UIArea.info.gap(5)) {
                 Image(systemName: tab.icon)
                     .symbolVariant(isSelected ? .fill : .none)
                 if isSelected {

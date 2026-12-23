@@ -219,7 +219,21 @@ final class DeviceApproval {
                     await ask(service: service, channel: channel, deviceId: deviceId)
                 }
             }
-            try? await Task.sleep(for: .seconds(on ? 1 : 20))
+            await wait(for: service, seconds: 20)
+        }
+    }
+
+    /// Until another device asks, which needs an answer at once, or `seconds`
+    /// went by. Asking iCloud each second would wake the device for nothing.
+    private func wait(for service: any MatrixServiceProtocol, seconds: Int) async {
+        let verified = service.isSessionVerified
+        let checked = service.hasCheckedVerificationState
+        for _ in 0..<seconds {
+            do { try await Task.sleep(for: .seconds(1), tolerance: .milliseconds(500)) } catch { return }
+            // Its announcement in iCloud may come after the request itself:
+            // looked for each second while one waits.
+            if isOn, service.pendingVerificationRequest != nil { return }
+            if service.isSessionVerified != verified || service.hasCheckedVerificationState != checked { return }
         }
     }
 

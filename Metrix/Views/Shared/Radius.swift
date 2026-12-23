@@ -18,11 +18,14 @@ import CoreGraphics
 /// nested and neighbouring shapes agree.
 enum Radius {
     /// Chips, thumbnails, small controls and highlights.
-    static let small: CGFloat = 8
+    static var small: CGFloat { 8 * AppearanceLayout.shared[.corners] }
     /// Rows, fields and cards inside a panel.
-    static let medium: CGFloat = 12
+    static var medium: CGFloat { 12 * AppearanceLayout.shared[.corners] }
     /// Cards and panels.
-    static let large: CGFloat = 16
+    static var large: CGFloat { 16 * AppearanceLayout.shared[.corners] }
     /// Sheets, popovers and previews.
-    static let extraLarge: CGFloat = 22
+    static var extraLarge: CGFloat { 22 * AppearanceLayout.shared[.corners] }
+
+    /// A radius of its own, which follows the setting too.
+    static func scaled(_ usual: CGFloat) -> CGFloat { usual * AppearanceLayout.shared[.corners] }
 }

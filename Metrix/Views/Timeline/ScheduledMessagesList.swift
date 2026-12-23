@@ -52,10 +52,10 @@ struct ScheduledMessagesList: View {
                 .disabled(item.nonRetryable == true)
             Button("Delete", systemImage: "trash", role: .destructive) { delete(item) }
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: UIArea.message.gap(4)) {
                 let heading = typeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: UIArea.message.gap(8)))
                 heading {
                     Text(roomName(item)).font(.subheadline.weight(.semibold)).lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)

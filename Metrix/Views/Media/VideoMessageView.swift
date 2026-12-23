@@ -72,7 +72,7 @@ struct VideoMessageView: View {
                         .fill(Color(.systemGray).opacity(0.15))
                         .frame(width: displaySize.width, height: displaySize.height)
                         .overlay {
-                            VStack(spacing: 6) {
+                            VStack(spacing: UIArea.media.gap(6)) {
                                 Image(systemName: "eye.slash")
                                     .font(.title2)
                                     .foregroundStyle(.secondary)
@@ -93,7 +93,7 @@ struct VideoMessageView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             if shouldShow {
-                HStack(spacing: 4) {
+                HStack(spacing: UIArea.media.gap(4)) {
                     if let duration = mediaInfo.duration, duration > 0 {
                         Text(duration.formattedDuration)
                             .monospacedDigit()
@@ -103,14 +103,14 @@ struct VideoMessageView: View {
                         MediaSaveButton { Task { await saveMedia() } }
                     }
                 }
-                .padding(8)
+                .padding(UIArea.media.gap(8))
             }
         }
         .overlay(alignment: .bottomLeading) {
             if shouldShow, let caption = mediaInfo.caption, !caption.isEmpty {
                 Text(caption)
                     .mediaLabel()
-                    .padding(8)
+                    .padding(UIArea.media.gap(8))
             }
         }
         .onTapGesture {

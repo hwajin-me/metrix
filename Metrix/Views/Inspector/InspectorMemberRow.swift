@@ -22,16 +22,16 @@ struct InspectorMemberRow: View {
     let member: RoomMemberDetails
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: UIArea.info.gap(10)) {
             AvatarView(
                 name: member.displayName ?? MatrixName.short(member.userId),
                 mxcURL: member.avatarURL,
-                size: 32,
+                size: UIArea.info.size(32),
                 colorID: member.userId
             )
 
             VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
+                HStack(spacing: UIArea.info.gap(4)) {
                     Text(member.displayName ?? MatrixName.short(member.userId))
                         .lineLimit(1)
 
@@ -73,7 +73,7 @@ struct MemberRoleBadge: View {
     }
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: UIArea.info.gap(3)) {
             if isCreator {
                 Image(systemName: "star.fill")
                     .font(.caption2)
@@ -84,7 +84,7 @@ struct MemberRoleBadge: View {
         .font(.caption.weight(.medium))
         // The role in the text's own colour: a quiet tint says which.
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, UIArea.info.gap(8))
         .padding(.vertical, 2)
         .background(color.opacity(0.14), in: Capsule())
     }

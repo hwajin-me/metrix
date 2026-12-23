@@ -56,11 +56,11 @@ struct NewMessageSheet: View {
             VStack(spacing: 0) {
                 #if os(macOS)
                 searchField
-                    .padding(.horizontal, 12)
-                    .frame(height: 32)
+                    .padding(.horizontal, UIArea.pages.gap(12))
+                    .frame(height: UIArea.pages.size(32))
                     .background(.fill.tertiary, in: .capsule)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, UIArea.pages.gap(20))
+                    .padding(.vertical, UIArea.pages.gap(8))
                 #endif
                 List {
                     #if os(iOS)
@@ -80,7 +80,7 @@ struct NewMessageSheet: View {
                                     dismiss()
                                 } label: {
                                     HStack {
-                                        ContactAvatarView(room: room, size: 40)
+                                        ContactAvatarView(room: room, size: UIArea.pages.size(40))
                                         ContactNameText(room: room)
                                         Spacer(minLength: 0)
                                     }
@@ -113,10 +113,10 @@ struct NewMessageSheet: View {
         action: @escaping @MainActor () -> Void
     ) -> some View {
         Button { presentNext(action) } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: UIArea.pages.gap(10)) {
                 Image(systemName: systemImage)
                     .foregroundStyle(.tint)
-                    .frame(width: 40, height: 32)
+                    .frame(width: UIArea.pages.size(40), height: UIArea.pages.size(32))
                     .background(.tint.quaternary, in: .capsule)
                     .accessibilityHidden(true)
                 Text(title)
@@ -162,7 +162,7 @@ struct NewMessageSheet: View {
             if errorReporter.needsSignIn {
                 SignInAgainButton()
             } else if searchFailed {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: UIArea.pages.gap(6)) {
                     Text("Directory search unavailable").font(.headline)
                     Button("Try Again", systemImage: "arrow.clockwise") { scheduleSearch() }
                         .buttonStyle(.borderless)
@@ -246,8 +246,8 @@ private struct UserResultRow: View {
 
     var body: some View {
         Button(action: open) {
-            HStack(spacing: 10) {
-                AvatarView(name: user.displayName ?? user.userId, mxcURL: user.avatarURL, size: 40, colorID: user.userId)
+            HStack(spacing: UIArea.pages.gap(10)) {
+                AvatarView(name: user.displayName ?? user.userId, mxcURL: user.avatarURL, size: UIArea.pages.size(40), colorID: user.userId)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(user.displayName ?? user.userId)
                         .lineLimit(1)

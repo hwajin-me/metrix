@@ -158,7 +158,7 @@ struct AppIconPicker: View {
     @State private var applying = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: UIArea.pages.gap(14)) {
             row(AppIconChoice.colorful + AppIconChoice.simple)
             if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle.fill")
@@ -166,23 +166,23 @@ struct AppIconPicker: View {
                     .foregroundStyle(.red)
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, UIArea.pages.gap(6))
         .onReceive(NotificationCenter.default.publisher(for: AppIconChoice.didApplyIcon)) { _ in
             selection = .current
         }
     }
 
     private func row(_ choices: [AppIconChoice]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 66, maximum: 84), spacing: 10, alignment: .top)],
-                  alignment: .leading, spacing: 12) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 66, maximum: 84), spacing: UIArea.pages.gap(10), alignment: .top)],
+                  alignment: .leading, spacing: UIArea.pages.gap(12)) {
             Group {
                 ForEach(choices) { choice in
                     Button {
                         choose(choice)
                     } label: {
-                        VStack(spacing: 6) {
+                        VStack(spacing: UIArea.pages.gap(6)) {
                             AppIconPreview(choice: choice)
-                                .padding(3)
+                                .padding(UIArea.pages.gap(3))
                                 .overlay {
                                     RoundedRectangle(cornerRadius: 62 * 0.225, style: .continuous)
                                         .strokeBorder(Color.accentColor, lineWidth: selection == choice ? 2.5 : 0)

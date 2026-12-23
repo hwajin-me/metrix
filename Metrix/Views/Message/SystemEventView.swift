@@ -27,7 +27,7 @@ struct SystemEventView: View {
     @Environment(\.timelineActions) private var actions
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: UIArea.message.gap(4)) {
             Image(systemName: iconName)
                 .imageScale(.small)
             Text(message.attributedBody ?? AttributedString(message.body))
@@ -35,7 +35,7 @@ struct SystemEventView: View {
         .font(.caption)
         .foregroundStyle(.tertiary)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 4)
+        .padding(.vertical, UIArea.message.gap(4))
         .environment(\.openURL, OpenURLAction { url in
             if let uri = MatrixURI(url: url), uri.isUser, case .user(let id) = uri {
                 actions.userTap(id)

@@ -66,21 +66,21 @@ struct InviteListRow: View {
     }
 
     private var compactBody: some View {
-        AvatarView(name: room.name, mxcURL: room.avatarURL, size: 60, symbol: room.avatarSymbol)
+        AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.list.size(60), symbol: room.avatarSymbol)
             .overlay(alignment: .bottomTrailing) {
                 Image(systemName: "envelope.fill")
                     .font(.system(size: 7))
                     .foregroundStyle(.white)
-                    .frame(width: 14, height: 14)
+                    .frame(width: UIArea.list.size(14), height: UIArea.list.size(14))
                     .background(.accent, in: .circle)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
+            .padding(.vertical, UIArea.list.gap(4))
             .help(room.name)
     }
 
     private var fullBody: some View {
-        HStack(alignment: .top, spacing: layout[.listGap]) {
+        HStack(alignment: .top, spacing: UIArea.list.gap(layout[.rowSpacing])) {
             AvatarView(name: room.name, mxcURL: room.avatarURL, size: layout[.listPicture] - 2, symbol: room.avatarSymbol)
             // Under the text: beside it a sidebar has no room for either.
             answerLayout {
@@ -90,7 +90,7 @@ struct InviteListRow: View {
                     ProgressView().controlSize(.small)
                 } else {
                     inviteActions.fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 4)
+                        .padding(.horizontal, UIArea.list.gap(4))
                 }
             }
         }
@@ -100,16 +100,16 @@ struct InviteListRow: View {
 
     private var answerLayout: AnyLayout {
         #if os(iOS)
-        if !typeSize.isAccessibilitySize { return AnyLayout(HStackLayout(spacing: 10)) }
+        if !typeSize.isAccessibilitySize { return AnyLayout(HStackLayout(spacing: UIArea.list.gap(10))) }
         #endif
-        return AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+        return AnyLayout(VStackLayout(alignment: .leading, spacing: UIArea.list.gap(6)))
     }
 
     private var descriptionLabel: some View {
         Group {
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: UIArea.list.gap(4)) {
+                HStack(spacing: UIArea.list.gap(4)) {
                     if room.isSpace {
                         Image(systemName: "square.stack.3d.up")
                             .font(.caption)
@@ -132,7 +132,7 @@ struct InviteListRow: View {
                         .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 }
             }
-            .padding(4)
+            .padding(UIArea.list.gap(4))
             .transition(.opacity)
         }
     }
@@ -145,7 +145,7 @@ struct InviteListRow: View {
     /// compact sidebar shows the avatar alone, where there is no space and the
     /// swipe remains the answer.
     private var inviteActions: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: UIArea.list.gap(6)) {
             Button("Join") {
                 Task {
                     isAccepting = true

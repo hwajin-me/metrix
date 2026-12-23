@@ -204,7 +204,7 @@ private struct IgnoredUsersSheet: View {
                 }
                 ForEach(users ?? [], id: \.self) { user in
                     HStack {
-                        AvatarView(name: user, mxcURL: nil, size: 28, colorID: user)
+                        AvatarView(name: user, mxcURL: nil, size: UIArea.pages.size(28), colorID: user)
                         Text(user).lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Button("Stop Ignoring") {

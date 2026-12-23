@@ -283,7 +283,7 @@ private struct InfoPopoverButton: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.leading)
                 .frame(width: 200)
-                .padding(10)
+                .padding(UIArea.info.gap(10))
         }
     }
 }

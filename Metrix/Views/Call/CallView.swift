@@ -105,8 +105,8 @@ fileprivate func captionStrip(_ text: String) -> some View {
         }
     }
     .transaction { $0.animation = nil }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 8)
+    .padding(.horizontal, UIArea.calls.gap(12))
+    .padding(.vertical, UIArea.calls.gap(8))
     .background(
         Color.black.opacity(0.85),
         in: RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
@@ -205,7 +205,7 @@ struct CallView: View {
             }
         }
         .frame(minWidth: 320, minHeight: 480)
-        .clipShape(.rect(cornerRadius: 26, style: .continuous))
+        .clipShape(.rect(cornerRadius: Radius.scaled(26), style: .continuous))
         // Over video and black whatever the system looks like.
         .environment(\.colorScheme, .dark)
     }
@@ -230,9 +230,9 @@ struct CallView: View {
             // 2+ remotes → polished tile grid of remotes only.
             if viewModel.participants.count >= 2 {
                 remoteTilesGrid
-                    .padding(.horizontal, 12)
-                    .padding(.top, 12)
-                    .padding(.bottom, 96)   // leave room for control bar + PiP
+                    .padding(.horizontal, UIArea.calls.gap(12))
+                    .padding(.top, UIArea.calls.gap(12))
+                    .padding(.bottom, UIArea.calls.gap(96))   // leave room for control bar + PiP
             } else {
                 primaryVideo
                     .ignoresSafeArea()
@@ -252,7 +252,7 @@ struct CallView: View {
                     VStack {
                         Spacer()
                         captionStrip(wrapForCaptions(raw))
-                            .padding(.bottom, 92)
+                            .padding(.bottom, UIArea.calls.gap(92))
                     }
                     .transition(.opacity)
                     .allowsHitTesting(false)
@@ -268,8 +268,8 @@ struct CallView: View {
                         selfViewPiP(id: localID)
                     }
                 }
-                .padding(12)
-                .padding(.bottom, 72)
+                .padding(UIArea.calls.gap(12))
+                .padding(.bottom, UIArea.calls.gap(72))
             }
 
             // Floating control bar at bottom (always visible).
@@ -277,7 +277,7 @@ struct CallView: View {
                 Spacer()
                 controlBar
             }
-            .padding(.bottom, 16)
+            .padding(.bottom, UIArea.calls.gap(16))
         }
         // Disable ALL implicit animations within the connected view subtree.
         //
@@ -309,7 +309,7 @@ struct CallView: View {
             .id(firstRemote.id)
         } else {
             // No remote participants yet — waiting
-            VStack(spacing: 12) {
+            VStack(spacing: UIArea.calls.gap(12)) {
                 ProgressView()
                     .controlSize(.large)
                     .tint(.white)
@@ -329,9 +329,9 @@ struct CallView: View {
         GeometryReader { geo in
             let remotes = viewModel.participants
             let layout = Self.gridLayout(count: remotes.count, in: geo.size)
-            VStack(spacing: 8) {
+            VStack(spacing: UIArea.calls.gap(8)) {
                 ForEach(0..<layout.rows, id: \.self) { row in
-                    HStack(spacing: 8) {
+                    HStack(spacing: UIArea.calls.gap(8)) {
                         ForEach(0..<layout.cols, id: \.self) { col in
                             let idx = row * layout.cols + col
                             if idx < remotes.count {
@@ -390,7 +390,7 @@ struct CallView: View {
                     .foregroundStyle(.white.opacity(0.5))
             }
         }
-        .frame(width: 120, height: 90)
+        .frame(width: UIArea.calls.size(120), height: UIArea.calls.size(90))
         .clipShape(.rect(cornerRadius: Radius.large, style: .continuous))
         .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
     }
@@ -411,10 +411,10 @@ struct CallView: View {
                     .foregroundStyle(.white)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, UIArea.calls.gap(12))
+            .padding(.vertical, UIArea.calls.gap(6))
             .glassEffect(.regular, in: .capsule)
-            .padding(.top, 12)
+            .padding(.top, UIArea.calls.gap(12))
         }
     }
 
@@ -422,7 +422,7 @@ struct CallView: View {
 
     @ViewBuilder
     private var controlBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: UIArea.calls.gap(12)) {
             // Microphone: split control (toggle + source menu) when more than
             // one input is available, otherwise a plain toggle.
             if viewModel.availableAudioInputs.count > 1 {
@@ -459,7 +459,7 @@ struct CallView: View {
                 Image(systemName: viewModel.isCaptionsEnabled ? "captions.bubble.fill" : "captions.bubble.fill")
                     .font(.title3)
                     .foregroundStyle(viewModel.isCaptionsEnabled ? .black : .white)
-                    .frame(width: 44, height: 44)
+                    .frame(width: UIArea.calls.size(44), height: UIArea.calls.size(44))
                     .background(
                         viewModel.isCaptionsEnabled ? Color.white : Color.white.opacity(0.15),
                         in: .circle
@@ -477,14 +477,14 @@ struct CallView: View {
                 Image(systemName: "phone.down.fill")
                     .font(.title3)
                     .foregroundStyle(.white)
-                    .frame(width: 56, height: 44)
+                    .frame(width: UIArea.calls.size(56), height: UIArea.calls.size(44))
                     .background(.red, in: .capsule)
             }
             .buttonStyle(.plain)
             .help("End Call")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, UIArea.calls.gap(12))
+        .padding(.vertical, UIArea.calls.gap(10))
         .glassEffect(.regular, in: .capsule)
     }
 
@@ -501,7 +501,7 @@ struct CallView: View {
                 Image(systemName: viewModel.isLocalCameraEnabled ? "video.fill" : "video.slash.fill")
                     .font(.title3)
                     .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
+                    .frame(width: UIArea.calls.size(44), height: UIArea.calls.size(44))
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -524,7 +524,7 @@ struct CallView: View {
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(.white)
-                    .frame(width: 34, height: 44)
+                    .frame(width: UIArea.calls.size(34), height: UIArea.calls.size(44))
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -569,7 +569,7 @@ struct CallView: View {
                 Image(systemName: viewModel.isLocalMicrophoneEnabled ? "mic.fill" : "mic.slash.fill")
                     .font(.title3)
                     .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
+                    .frame(width: UIArea.calls.size(44), height: UIArea.calls.size(44))
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -592,7 +592,7 @@ struct CallView: View {
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(.white)
-                    .frame(width: 34, height: 44)
+                    .frame(width: UIArea.calls.size(34), height: UIArea.calls.size(44))
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -624,7 +624,7 @@ struct CallView: View {
             Image(systemName: icon)
                 .font(.title3)
                 .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
+                .frame(width: UIArea.calls.size(44), height: UIArea.calls.size(44))
                 .background(
                     isActive ? Color.white.opacity(0.15) : Color.red.opacity(0.8),
                     in: .circle
@@ -638,9 +638,9 @@ struct CallView: View {
 
     @ViewBuilder
     private func participantPlaceholder(_ participant: CallParticipant) -> some View {
-        VStack(spacing: 16) {
+        VStack(spacing: UIArea.calls.gap(16)) {
             Image(systemName: "person.fill")
-                .font(.system(size: 64))
+                .font(.system(size: UIArea.calls.size(64)))
                 .foregroundStyle(.white.opacity(0.3))
             Text(participant.displayName ?? participant.id)
                 .font(.title2.weight(.medium))
@@ -652,7 +652,7 @@ struct CallView: View {
 
     @ViewBuilder
     private var preparingView: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: UIArea.calls.gap(16)) {
             Spacer()
             ProgressView()
                 .controlSize(.large)
@@ -671,7 +671,7 @@ struct CallView: View {
 
     @ViewBuilder
     private var connectingView: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: UIArea.calls.gap(16)) {
             Spacer()
             ProgressView()
                 .controlSize(.large)
@@ -728,10 +728,10 @@ struct CallView: View {
 
     @ViewBuilder
     private func endedOverlay(title: String, systemImage: String, isError: Bool, detail: String? = nil) -> some View {
-        VStack(spacing: 16) {
+        VStack(spacing: UIArea.calls.gap(16)) {
             Spacer()
             Image(systemName: systemImage)
-                .font(.system(size: 40))
+                .font(.system(size: UIArea.calls.size(40)))
                 .foregroundStyle(isError ? .red : .white.opacity(0.6))
             Text(title)
                 .font(.title3.weight(.semibold))
@@ -741,13 +741,13 @@ struct CallView: View {
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.6))
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 32)
+                    .padding(.horizontal, UIArea.calls.gap(32))
             }
             Button("Dismiss") { onDismiss() }
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
-                .padding(.top, 4)
+                .padding(.top, UIArea.calls.gap(4))
             Spacer()
         }
     }
@@ -759,9 +759,9 @@ struct CallView: View {
         VStack(spacing: 0) {
             Spacer()
 
-            VStack(spacing: 20) {
+            VStack(spacing: UIArea.calls.gap(20)) {
                 Image(systemName: "phone.fill")
-                    .font(.system(size: 44))
+                    .font(.system(size: UIArea.calls.size(44)))
                     .foregroundStyle(.white)
 
                 Text("Join Call")
@@ -773,7 +773,7 @@ struct CallView: View {
                     .foregroundStyle(.white.opacity(0.7))
                     .multilineTextAlignment(.center)
 
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: UIArea.calls.gap(8)) {
                     Text("Server URL")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
@@ -784,14 +784,14 @@ struct CallView: View {
                     Text("Access Token")
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.7))
-                        .padding(.top, 4)
+                        .padding(.top, UIArea.calls.gap(4))
                     TextField("JWT token", text: $accessToken)
                         .sheetField()
                         .autocorrectionDisabled()
                 }
                 .frame(maxWidth: 320)
 
-                HStack(spacing: 16) {
+                HStack(spacing: UIArea.calls.gap(16)) {
                     Button("Cancel") { onDismiss() }
                         .buttonStyle(.bordered)
 
@@ -807,7 +807,7 @@ struct CallView: View {
                     .disabled(serverURL.isEmpty || accessToken.isEmpty || isJoining)
                 }
             }
-            .padding(40)
+            .padding(UIArea.calls.gap(40))
 
             Spacer()
         }
@@ -897,7 +897,7 @@ private struct ParticipantTile: View {
             }
 
             nameLabel
-                .padding(10)
+                .padding(UIArea.calls.gap(10))
 
             // Live caption strip — only shown when captions are enabled and
             // this participant has recent transcribed text. Sits above the
@@ -907,8 +907,8 @@ private struct ParticipantTile: View {
                 .trimmingCharacters(in: .whitespacesAndNewlines),
                !raw.isEmpty {
                 captionStrip(wrapForCaptions(raw))
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 44)
+                    .padding(.horizontal, UIArea.calls.gap(8))
+                    .padding(.bottom, UIArea.calls.gap(44))
                     .frame(maxWidth: .infinity, alignment: .center)
                     .transition(.opacity)
             }
@@ -928,15 +928,15 @@ private struct ParticipantTile: View {
 
     @ViewBuilder
     private var placeholder: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: UIArea.calls.gap(8)) {
             Image(systemName: "person.fill")
-                .font(.system(size: 44))
+                .font(.system(size: UIArea.calls.size(44)))
                 .foregroundStyle(.white.opacity(0.35))
             Text(Self.displayName(for: participant))
                 .font(.callout.weight(.medium))
                 .foregroundStyle(.white.opacity(0.6))
                 .lineLimit(1)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, UIArea.calls.gap(12))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -947,7 +947,7 @@ private struct ParticipantTile: View {
         // slashed (red-tinted) when muted — mirrors FaceTime / Zoom badges.
         // Solid dark capsule for guaranteed contrast over any video frame —
         // .ultraThinMaterial blends into bright frames and the name vanishes.
-        HStack(spacing: 6) {
+        HStack(spacing: UIArea.calls.gap(6)) {
             Image(systemName: participant.isMicrophoneEnabled ? "mic.fill" : "mic.slash.fill")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(participant.isMicrophoneEnabled ? .white : .red)
@@ -957,8 +957,8 @@ private struct ParticipantTile: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
+        .padding(.horizontal, UIArea.calls.gap(10))
+        .padding(.vertical, UIArea.calls.gap(5))
         .background(Color.black.opacity(0.55), in: .capsule)
         .overlay(
             Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)

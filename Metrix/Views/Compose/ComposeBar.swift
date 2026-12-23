@@ -63,7 +63,8 @@ struct ComposeBar: View {
 
     var body: some View {
         GlassEffectContainer {
-            HStack(alignment: .bottom, spacing: 8) {
+            // Closer than this, the glass of the two runs together.
+            HStack(alignment: .bottom, spacing: max(6, UIArea.compose.gap(8))) {
                 if let unsentVoice {
                     unsentVoiceStrip(unsentVoice)
                 } else if recorder.isEncoding {
@@ -236,7 +237,7 @@ struct ComposeBar: View {
 
     /// Stands in the bar for a recording that was not sent.
     private func unsentVoiceStrip(_ recording: VoiceRecorder.Recording) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: UIArea.compose.gap(10)) {
             Button("Discard Recording", systemImage: "trash") {
                 try? FileManager.default.removeItem(at: recording.url)
                 unsentVoice = nil
@@ -265,7 +266,7 @@ struct ComposeBar: View {
                     Task { await sendVoice(recording) }
                 }
                 .labelStyle(VoiceIconLabelStyle())
-                .font(.system(size: 26))
+                .font(.system(size: UIArea.compose.size(26)))
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.accentColor)
                 .help("Send again")
@@ -278,16 +279,16 @@ struct ComposeBar: View {
     }
 
     private var encodingStrip: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: UIArea.compose.gap(10)) {
             ZStack {
                 Circle()
                     .fill(Color.accentColor.opacity(0.15))
-                    .frame(width: 40, height: 40)
+                    .frame(width: UIArea.compose.size(40), height: UIArea.compose.size(40))
                 ProgressView()
                     .controlSize(.small)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: UIArea.compose.gap(4)) {
                 Text("Encoding…")
                     .font(.callout)
                     .fontWeight(.medium)
@@ -298,7 +299,7 @@ struct ComposeBar: View {
                     usesWhiteText: false,
                     onSeek: { _ in }
                 )
-                .frame(height: 22)
+                .frame(height: UIArea.compose.size(22))
             }
 
             Spacer(minLength: 0)
@@ -308,8 +309,8 @@ struct ComposeBar: View {
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, UIArea.compose.gap(12))
+        .padding(.vertical, UIArea.compose.gap(8))
         .glassEffect(in: .rect(cornerRadius: Radius.large, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Encoding voice message")
@@ -321,13 +322,13 @@ struct ComposeBar: View {
     /// Takes over rather than sitting alongside the text field: the two actions
     /// are mutually exclusive, and a live waveform needs the width.
     private var recordingStrip: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: UIArea.compose.gap(10)) {
             Button {
                 recorder.cancel()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .medium))
-                    .frame(width: 32, height: 32)
+                    .font(.system(size: UIArea.compose.size(14), weight: .medium))
+                    .frame(width: UIArea.compose.size(32), height: UIArea.compose.size(32))
                     .voiceTouchTarget()
             }
             .buttonStyle(.plain)
@@ -343,7 +344,7 @@ struct ComposeBar: View {
                 usesWhiteText: false,
                 onSeek: { _ in }
             )
-            .frame(height: 24)
+            .frame(height: UIArea.compose.size(24))
             .frame(maxWidth: .infinity)
 
             Text(recorder.duration.formattedDuration)
@@ -359,7 +360,7 @@ struct ComposeBar: View {
                 }
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 26))
+                    .font(.system(size: UIArea.compose.size(26)))
                     .foregroundStyle(Color.accentColor)
                     .voiceTouchTarget()
             }
@@ -412,7 +413,7 @@ private struct ComposeBarContent<Accessory: View>: View {
     private var fieldGroundDepth = ConversationGround.FieldDepth.standard
     private var fieldRadius: CGFloat {
         let radius = AppearanceLayout.shared[.fieldRadius]
-        return compose.attachments.isEmpty ? radius : min(radius, 16)
+        return Radius.scaled(compose.attachments.isEmpty ? radius : min(radius, 16))
     }
     var onSend: () async -> Void
     /// What stands in the field's trailing end.
@@ -490,7 +491,7 @@ private struct ComposeBarContent<Accessory: View>: View {
                 #if os(iOS)
                 // One line is a little lower than the button beside it, and
                 // stands level with it.
-                .padding(.bottom, max(0, (44 - textViewHeight) / 2))
+                .padding(.bottom, max(0, (UIArea.compose.size(44) - textViewHeight) / 2))
                 #endif
                 // Starting a reply or an edit means typing next.
                 .onChange(of: compose.replyingTo?.eventID) { _, eventID in
@@ -550,7 +551,7 @@ private struct ComposeBarContent<Accessory: View>: View {
                 MentionSuggestionView(compose: compose) { member in
                     compose.selectMention(member)
                 }
-                .padding(.horizontal, 4)
+                .padding(.horizontal, UIArea.compose.gap(4))
                 .onGeometryChange(for: CGFloat.self) { proxy in
                     proxy.size.height
                 } action: { height in
@@ -580,14 +581,14 @@ private struct ComposeBarActions: View {
         Button(action: onStartRecording) {
             #if os(iOS)
             Image(systemName: "mic")
-                .font(.system(size: 18))
+                .font(.system(size: UIArea.compose.size(18)))
                 .foregroundStyle(.secondary)
-                .frame(width: 44, height: 40)
+                .frame(width: UIArea.compose.size(44), height: UIArea.compose.size(40))
                 .contentShape(Rectangle())
             #else
             Image(systemName: "mic.fill")
-                .font(.system(size: 15, weight: .regular))
-                .frame(width: 36, height: 36)
+                .font(.system(size: UIArea.compose.size(15), weight: .regular))
+                .frame(width: UIArea.compose.size(36), height: UIArea.compose.size(36))
                 .contentShape(Circle())
             #endif
         }
@@ -634,13 +635,13 @@ private struct ComposeAttachButton: View {
         #if os(iOS)
         // As tall as a one-line field beside it.
         Image(systemName: "plus")
-            .font(.system(size: 20, weight: .medium))
-            .frame(width: 40, height: 40)
+            .font(.system(size: UIArea.compose.size(20), weight: .medium))
+            .frame(width: UIArea.compose.size(40), height: UIArea.compose.size(40))
             .contentShape(Circle())
         #else
         Image(systemName: "paperclip")
-            .font(.system(size: 15, weight: .regular))
-            .frame(width: 36, height: 36)
+            .font(.system(size: UIArea.compose.size(15), weight: .regular))
+            .frame(width: UIArea.compose.size(36), height: UIArea.compose.size(36))
             .contentShape(Circle())
         #endif
     }
@@ -694,8 +695,8 @@ private struct ComposeEmojiButton: View {
             compose.isShowingEmojiPicker = true
         } label: {
             Image(systemName: "face.smiling")
-                .font(.system(size: 15, weight: .regular))
-                .frame(width: 36, height: 36)
+                .font(.system(size: UIArea.compose.size(15), weight: .regular))
+                .frame(width: UIArea.compose.size(36), height: UIArea.compose.size(36))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -716,7 +717,7 @@ private struct ComposeEmojiButton: View {
                 recentEmojiStore.recordUsage(emoji)
                 compose.isShowingEmojiPicker = false
             }
-            .padding(6)
+            .padding(UIArea.compose.gap(6))
         }
     }
 }

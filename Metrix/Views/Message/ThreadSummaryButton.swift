@@ -29,7 +29,7 @@ struct ThreadSummaryButton: View {
 
     var body: some View {
         Button(action: open) {
-            HStack(spacing: 6) {
+            HStack(spacing: UIArea.message.gap(6)) {
                 Image(systemName: "bubble.left.and.text.bubble.right")
                     .accessibilityHidden(true)
                 Text(title)
@@ -42,7 +42,7 @@ struct ThreadSummaryButton: View {
             }
             .scaledChromeFont(.caption1)
             .padding(.horizontal, BubbleStyle.horizontalPadding)
-            .padding(.vertical, 4)
+            .padding(.vertical, UIArea.message.gap(4))
         }
         .buttonStyle(.plain)
         .foregroundStyle(.tint)

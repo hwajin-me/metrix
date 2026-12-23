@@ -38,7 +38,7 @@ struct PollMessageView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: UIArea.message.gap(10)) {
             Label {
                 Text(poll.question)
                     .bold()
@@ -48,7 +48,7 @@ struct PollMessageView: View {
                     .accessibilityHidden(true)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: UIArea.message.gap(6)) {
                 ForEach(poll.answers) { answer in
                     PollAnswerRow(
                         answer: answer,
@@ -122,7 +122,7 @@ private struct PollAnswerRow: View {
 
     var body: some View {
         Button(action: toggle) {
-            HStack(spacing: 8) {
+            HStack(spacing: UIArea.message.gap(8)) {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                     .accessibilityHidden(true)
@@ -135,8 +135,8 @@ private struct PollAnswerRow: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
+            .padding(.horizontal, UIArea.message.gap(10))
+            .padding(.vertical, UIArea.message.gap(9))
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(alignment: .leading) {
                 if showsResults {

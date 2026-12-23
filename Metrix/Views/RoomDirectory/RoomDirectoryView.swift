@@ -222,7 +222,7 @@ private struct DirectoryRoomRow: View {
     let onJoin: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: UIArea.search.gap(12)) {
             avatar
 
             VStack(alignment: .leading, spacing: 2) {
@@ -242,7 +242,7 @@ private struct DirectoryRoomRow: View {
 
             joinButton
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, UIArea.search.gap(4))
     }
 
     @ViewBuilder
@@ -251,14 +251,14 @@ private struct DirectoryRoomRow: View {
             AvatarView(
                 name: room.name ?? room.roomId,
                 mxcURL: room.avatarURL,
-                size: 40,
-                shape: AnyShape(.rect(cornerRadius: 40 * 0.28)), symbol: "square.grid.2x2.fill"
+                size: UIArea.search.size(40),
+                shape: AnyShape(.rect(cornerRadius: Radius.scaled(40) * 0.28)), symbol: "square.grid.2x2.fill"
             )
         } else {
             AvatarView(
                 name: room.name ?? room.roomId,
                 mxcURL: room.avatarURL,
-                size: 40
+                size: UIArea.search.size(40)
             )
         }
     }

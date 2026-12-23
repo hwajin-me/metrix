@@ -26,6 +26,7 @@ struct LayoutSlider: View {
         case .previewLines where number == 0: String(localized: "None")
         case .previewLines: Int(number).formatted()
         case .width: number.formatted(.percent.precision(.fractionLength(0)))
+        case _ where setting.isShare: number.formatted(.percent.precision(.fractionLength(0)))
         default: "\(Int(number)) pt"
         }
     }
@@ -224,7 +225,7 @@ struct ListLayoutSections: View {
                 ForEach(PinnedStyle.allCases, id: \.self) { Text($0.label).tag($0) }
             }
             LayoutSlider("Picture Size", .listPicture)
-            LayoutSlider("Gap After Picture", .listGap)
+            LayoutSlider("Gap After Picture", .rowSpacing)
             LayoutSlider("Space Above and Below", .listPadding)
             LayoutSlider("Lines of the Last Message", .previewLines)
             LayoutToggle("Show Sender in Preview", .listAuthor)
@@ -244,7 +245,7 @@ struct ListLayoutSections: View {
         } footer: {
             Text("A conversation’s Space is shown while the list has the conversations of every Space.")
         }
-        LayoutReset(values: [.listPicture, .listPadding, .listGap, .previewLines], flags: [.listTime, .listSeparators, .listAuthor])
+        LayoutReset(values: [.listPicture, .listPadding, .rowSpacing, .previewLines], flags: [.listTime, .listSeparators, .listAuthor])
     }
 }
 

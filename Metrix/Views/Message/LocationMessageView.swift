@@ -53,7 +53,7 @@ struct LocationMessageView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: UIArea.message.gap(6)) {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
                     if let description = location.description, !description.isEmpty {

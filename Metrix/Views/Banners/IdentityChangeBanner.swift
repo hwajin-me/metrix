@@ -26,17 +26,17 @@ struct IdentityChangeBanner: View {
     let acknowledge: (String) async -> Void
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: UIArea.banners.gap(8)) {
             ForEach(changes) { change in
                 IdentityChangeRow(change: change, acknowledge: acknowledge)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.horizontal, UIArea.banners.gap(14))
+        .padding(.vertical, UIArea.banners.gap(12))
         .glassEffect(.regular, in: .rect(cornerRadius: Radius.extraLarge, style: .continuous))
         .frame(maxWidth: 680)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.horizontal, UIArea.banners.gap(16))
+        .padding(.vertical, UIArea.banners.gap(8))
     }
 }
 
@@ -50,7 +50,7 @@ private struct IdentityChangeRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: UIArea.banners.gap(10)) {
             Image(systemName: change.wasVerified ? "exclamationmark.shield.fill" : "exclamationmark.shield")
                 .font(.title2)
                 .foregroundStyle(change.wasVerified ? .red : .orange)

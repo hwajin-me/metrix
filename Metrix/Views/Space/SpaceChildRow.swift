@@ -29,9 +29,9 @@ struct SpaceChildRow: View {
     var body: some View {
         HStack(spacing: 0) {
             Button { onTap?() } label: {
-                HStack(spacing: 12) {
+                HStack(spacing: UIArea.spaces.gap(12)) {
                     AvatarView(
-                        name: MatrixName.short(child.name), mxcURL: child.avatarURL, size: 36,
+                        name: MatrixName.short(child.name), mxcURL: child.avatarURL, size: UIArea.spaces.size(36),
                         shape: isSpace ? AnyShape(.rect(cornerRadius: Radius.medium, style: .continuous)) : AnyShape(.circle),
                         symbol: isSpace ? "square.grid.2x2.fill" : "person.2.fill"
                     )
@@ -59,7 +59,7 @@ struct SpaceChildRow: View {
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, UIArea.spaces.gap(8))
             }
         }
     }

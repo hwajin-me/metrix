@@ -270,8 +270,8 @@ struct LinkPreviewView: View {
                 .truncationMode(.middle)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, UIArea.media.gap(10))
+        .padding(.vertical, UIArea.media.gap(8))
     }
 
     private func loadMetadata() async {

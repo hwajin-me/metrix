@@ -10,7 +10,7 @@ struct ProfilePictureSection: View {
 
     var body: some View {
         Section {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120))], spacing: 12) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 120))], spacing: UIArea.pages.gap(12)) {
                 ForEach(AvatarStyle.allCases) { option in
                     Button { style = option } label: { swatch(option) }
                         .buttonStyle(.plain)
@@ -18,7 +18,7 @@ struct ProfilePictureSection: View {
                         .accessibilityAddTraits(style == option ? .isSelected : [])
                 }
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, UIArea.pages.gap(4))
             .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
             Picker("Show", selection: $content) {
                 ForEach(AvatarContent.allCases) { Text($0.title).tag($0) }
@@ -31,7 +31,7 @@ struct ProfilePictureSection: View {
     }
 
     private func swatch(_ option: AvatarStyle) -> some View {
-        VStack(spacing: 6) {
+        VStack(spacing: UIArea.pages.gap(6)) {
             HStack(spacing: -4) {
                 ForEach(["Zoe Park", "Sam Rivera", "Jiwoo Han"], id: \.self) { name in
                     Circle()
@@ -40,14 +40,14 @@ struct ProfilePictureSection: View {
                             Group {
                                 if let text = content.text(for: name) { Text(text) } else { Image(systemName: "person.fill") }
                             }
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .font(.system(size: UIArea.pages.size(12), weight: .medium, design: .rounded))
                             .foregroundStyle(option.ink(for: name))
                         }
-                        .frame(width: 32, height: 32)
+                        .frame(width: UIArea.pages.size(32), height: UIArea.pages.size(32))
                         .overlay { Circle().strokeBorder(.background, lineWidth: 1) }
                 }
             }
-            .padding(6)
+            .padding(UIArea.pages.gap(6))
             .overlay {
                 Capsule().strokeBorder(style == option ? Color.accentColor : .clear, lineWidth: 2)
             }

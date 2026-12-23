@@ -383,6 +383,17 @@ final class NearbyDevices {
     @ObservationIgnored private var lastResults: Set<NWBrowser.Result> = []
     @ObservationIgnored private var redials = 0
     @ObservationIgnored private var redialTask: Task<Void, Never>?
+    /// When the shared secret was last read: the Keychain is not asked at
+    /// every look.
+    @ObservationIgnored private var keysRead: ContinuousClock.Instant?
+    static let keysLifetime: Duration = .seconds(60)
+    /// Failures of the listener or browser in a row, and when to start again.
+    @ObservationIgnored private var startFailures = 0
+    @ObservationIgnored private var startAgain: ContinuousClock.Instant?
+    @ObservationIgnored private var startedAt: ContinuousClock.Instant?
+    /// What keeps this device from being found, and from finding others.
+    @ObservationIgnored private var listenerProblem: String?
+    @ObservationIgnored private var browserProblem: String?
     /// The most rooms kept as shared by peers.
     private static let mostShared = 2_000
     /// The newest message of each room that devices nearby already have.
@@ -433,13 +444,18 @@ final class NearbyDevices {
         if let service, let userId {
             CombinedSpaces.shared.updateSpaces(service.spaces, account: userId)
         }
-        guard let current = NearbyKeys.load(store: store, creating: true) else {
-            if listener != nil { stop() }
-            problem = String(localized: "iCloud Keychain is not available.")
-            return
+        if keys == nil || keysRead.map({ ContinuousClock.now - $0 >= Self.keysLifetime }) ?? true {
+            // Waiting after a failure: nothing to start, so nothing to read.
+            if listener == nil, let startAgain, ContinuousClock.now < startAgain { return }
+            guard let current = NearbyKeys.load(store: store, creating: true) else {
+                if listener != nil { stop() }
+                problem = String(localized: "iCloud Keychain is not available.")
+                return
+            }
+            if current != keys { stop() }
+            keysRead = .now
+            if listener == nil { start(keys: current) }
         }
-        if current != keys { stop() }
-        if listener == nil { start(keys: current) }
         let now = Date.now
         for link in Array(links.values) where link.hello == nil && now.timeIntervalSince(link.opened) > Self.helloDeadline {
             link.close()
@@ -469,6 +485,7 @@ final class NearbyDevices {
 
     private func start(keys: NearbyKeys) {
         self.keys = keys
+        startedAt = .now
         let parameters = keys.parameters()
         do {
             let listener = try NWListener(using: parameters)
@@ -482,11 +499,15 @@ final class NearbyDevices {
                 MainActor.assumeIsolated { () -> Void in
                     switch state {
                     case .ready:
-                        self?.problem = nil
-                    case .waiting(let error), .failed(let error):
+                        self?.listenerProblem = nil
+                        self?.showProblem()
+                    case .waiting(let error):
+                        Self.logger.error("Listener waits: \(error.localizedDescription, privacy: .public)")
+                        self?.listenerProblem = Self.notAllowed
+                        self?.showProblem()
+                    case .failed(let error):
                         Self.logger.error("Listener: \(error.localizedDescription, privacy: .public)")
-                        self?.problem = String(localized: "Metrix may not use the local network. Allow it in Privacy & Security.")
-                        if case .failed = state { self?.stop() }
+                        self?.failedToRun()
                     default:
                         break
                     }
@@ -496,17 +517,67 @@ final class NearbyDevices {
             self.listener = listener
         } catch {
             Self.logger.error("No listener: \(error.localizedDescription, privacy: .public)")
+            failedToRun()
             return
         }
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: Self.serviceType, domain: nil), using: parameters)
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             MainActor.assumeIsolated { self?.found(results) }
         }
-        browser.start(queue: .main)
+        // One that failed, as after the app was suspended, never finds
+        // anything again: both start over.
+        browser.stateUpdateHandler = { [weak self, weak browser] state in
+            MainActor.assumeIsolated { () -> Void in
+                guard let self, let browser, self.browser === browser else { return }
+                switch state {
+                case .ready:
+                    self.browserProblem = nil
+                    self.showProblem()
+                case .waiting(let error):
+                    Self.logger.error("Browser waits: \(error.localizedDescription, privacy: .public)")
+                    self.browserProblem = Self.notAllowed
+                    self.showProblem()
+                case .failed(let error):
+                    Self.logger.error("Browser: \(error.localizedDescription, privacy: .public)")
+                    self.failedToRun()
+                default:
+                    break
+                }
+            }
+        }
         self.browser = browser
+        browser.start(queue: .main)
+    }
+
+    private static var notAllowed: String {
+        String(localized: "Metrix may not use the local network. Allow it in Privacy & Security.")
+    }
+
+    private func showProblem() {
+        let next = listenerProblem ?? browserProblem
+        if problem != next { problem = next }
+    }
+
+    /// How long to wait after the given number of failures in a row.
+    nonisolated static func startDelay(failures: Int) -> Duration {
+        .seconds(min(60, 1 << min(max(failures, 1), 6)))
+    }
+
+    private func failedToRun() {
+        // One that ran a while and then failed is not the same trouble again.
+        let ranLong = startedAt.map { ContinuousClock.now - $0 > .seconds(120) } ?? false
+        stop()
+        startFailures = ranLong ? 1 : startFailures + 1
+        startAgain = .now + Self.startDelay(failures: startFailures)
+        // The first may only be the network changing: said if it lasts.
+        problem = startFailures > 1 ? Self.notAllowed : nil
     }
 
     func stop() {
+        listenerProblem = nil
+        browserProblem = nil
+        keysRead = nil
+        startAgain = nil
         listener?.cancel()
         listener = nil
         browser?.cancel()
@@ -530,13 +601,15 @@ final class NearbyDevices {
     /// Dials again a device still advertised whose link dropped: the
     /// browser tells only of changes, and it has not changed. Waits longer
     /// each time, up to a minute.
-    private func redial(after link: NearbyLink) {
+    private func redial() {
         redials = min(redials + 1, 6)
         let wait = Duration.seconds(min(60, 2 << redials))
         redialTask?.cancel()
         redialTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: wait)
-            guard !Task.isCancelled, let self, self.browser != nil else { return }
+            guard !Task.isCancelled, let self else { return }
+            self.redialTask = nil
+            guard self.browser != nil else { return }
             self.found(self.lastResults)
         }
     }
@@ -545,16 +618,22 @@ final class NearbyDevices {
         lastResults = results
         guard isOn, browser != nil, let keys else { return }
         var present: Set<String> = []
+        var refused = false
         for result in results {
             guard case .service(let name, _, _, _) = result.endpoint else { continue }
             present.insert(name)
             guard case .bonjour(let record) = result.metadata, keys.accepts(record.dictionary) else { continue }
             // One connection for two devices: the one whose name sorts first dials.
             guard ownName < name, !dialled.contains(name) else { continue }
-            guard adopt(NWConnection(to: result.endpoint, using: keys.parameters()), dialledName: name) else { continue }
+            guard adopt(NWConnection(to: result.endpoint, using: keys.parameters()), dialledName: name) else {
+                // No room for it now, and the browser will not name it again.
+                refused = true
+                continue
+            }
             dialled.insert(name)
         }
         dialled.formIntersection(present)
+        if refused, redialTask == nil || redialTask?.isCancelled == true { redial() }
     }
 
     @discardableResult
@@ -582,7 +661,7 @@ final class NearbyDevices {
             links[ObjectIdentifier(link)] = nil
             if let name = link.dialledName {
                 dialled.remove(name)
-                redial(after: link)
+                redial()
             }
             refreshPeers()
         }

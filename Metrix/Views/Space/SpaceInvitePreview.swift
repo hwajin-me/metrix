@@ -22,13 +22,13 @@ struct SpaceInvitePreview: View {
     let onDecline: () -> Void
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: UIArea.spaces.gap(24)) {
             AvatarView(
-                name: invite.name, mxcURL: invite.avatarURL, size: 112,
-                shape: AnyShape(.rect(cornerRadius: 30, style: .continuous)), symbol: invite.avatarSymbol
+                name: invite.name, mxcURL: invite.avatarURL, size: UIArea.spaces.size(112),
+                shape: AnyShape(.rect(cornerRadius: Radius.scaled(30), style: .continuous)), symbol: invite.avatarSymbol
             )
 
-            VStack(spacing: 6) {
+            VStack(spacing: UIArea.spaces.gap(6)) {
                 Text(invite.name)
                     .font(.largeTitle.bold())
                     .multilineTextAlignment(.center)
@@ -42,12 +42,12 @@ struct SpaceInvitePreview: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .lineLimit(4)
-                        .padding(.top, 6)
+                        .padding(.top, UIArea.spaces.gap(6))
                 }
             }
             .frame(maxWidth: 440)
 
-            HStack(spacing: 12) {
+            HStack(spacing: UIArea.spaces.gap(12)) {
                 Button("Decline", role: .destructive, action: onDecline)
                     .buttonStyle(.bordered)
                 Button("Accept", action: onAccept)
@@ -56,7 +56,7 @@ struct SpaceInvitePreview: View {
             .buttonBorderShape(.capsule)
             .controlSize(.extraLarge)
         }
-        .padding(24)
+        .padding(UIArea.spaces.gap(24))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

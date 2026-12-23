@@ -68,6 +68,20 @@ struct SettingsAppearanceTab: View {
             } footer: {
                 Text("Sizes, spacing, corners and what each part shows.")
             }
+            Section {
+                ForEach(UIArea.shown) { area in
+                    AppearanceLink(area.title, symbol: area.symbol, id: "area." + area.rawValue) {
+                        AreaPreview(area: area)
+                    } content: {
+                        AreaLayoutSections(area: area)
+                    }
+                }
+            } header: {
+                Text("Everything Else")
+            } footer: {
+                Text("The size of the elements and the space between them, for each part of the app.")
+            }
+            WholeAppLayoutSection()
             #else
             Section {
                 AppIconPicker()
@@ -81,6 +95,8 @@ struct SettingsAppearanceTab: View {
             ListLayoutSections()
             Section("Messages") { MessageLayoutPreview() }
             MessageLayoutSections()
+            AreaLayoutBrowser()
+            WholeAppLayoutSection()
             Section("Conversation Background") {
                 VStack(alignment: .leading, spacing: 12) {
                     groundPreview

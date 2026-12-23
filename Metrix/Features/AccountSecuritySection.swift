@@ -281,10 +281,10 @@ struct OwnStatusButton: View {
         Button {
             isEditing = true
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: UIArea.pages.gap(10)) {
                 Circle()
                     .fill(presence?.state.color ?? .gray)
-                    .frame(width: 10, height: 10)
+                    .frame(width: UIArea.pages.size(10), height: UIArea.pages.size(10))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(presence.map { $0.state.label } ?? String(localized: "Status"))

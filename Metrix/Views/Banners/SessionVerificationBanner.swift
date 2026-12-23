@@ -109,8 +109,8 @@ struct SessionVerificationBanner: View {
     // MARK: - Content
 
     private func regularContent(_ request: IncomingVerificationRequest?) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 10) {
+        VStack(alignment: .leading, spacing: UIArea.banners.gap(10)) {
+            HStack(alignment: .top, spacing: UIArea.banners.gap(10)) {
                 symbol(request)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(request == nil ? "Session Not Verified" : "Verification Request")
@@ -124,7 +124,7 @@ struct SessionVerificationBanner: View {
                 if request == nil { dismissMenu }
             }
             let buttons = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+                ? AnyLayout(VStackLayout(spacing: UIArea.banners.gap(8))) : AnyLayout(HStackLayout(spacing: UIArea.banners.gap(8)))
             buttons { actions(request) }
                 .controlSize(PlatformActions.noticeControlSize)
         }
@@ -132,7 +132,7 @@ struct SessionVerificationBanner: View {
 
     /// In a sidebar too narrow for text: the symbol over its buttons.
     private func compactContent(_ request: IncomingVerificationRequest?) -> some View {
-        VStack(spacing: 8) {
+        VStack(spacing: UIArea.banners.gap(8)) {
             symbol(request)
                 .help(request == nil ? "Session Not Verified" : "Verification Request")
             actions(request)

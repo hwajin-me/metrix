@@ -95,7 +95,7 @@ struct ServerPickerPage: View {
 /// The heading and subheading for the server picker.
 private struct ServerPickerHeader: View {
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: UIArea.pages.gap(8)) {
             Image(systemName: "network")
                 .font(.largeTitle)
                 .foregroundStyle(.tint)
@@ -116,7 +116,7 @@ private struct ServerPickerHeader: View {
         .multilineTextAlignment(.center)
         .frame(maxWidth: 400)
         .frame(maxWidth: .infinity)
-        .padding(.bottom, 16)
+        .padding(.bottom, UIArea.pages.gap(16))
     }
 }
 
@@ -132,7 +132,7 @@ private struct HomeServerRow: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: UIArea.pages.gap(12)) {
             ProviderIcon(symbol: server.icon)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -165,7 +165,7 @@ private struct HomeServerRow: View {
             .buttonBorderShape(.capsule)
             .accessibilityLabel(server.signUpURL == nil ? "Continue with \(server.name)" : "Sign up with \(server.name)")
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, UIArea.pages.gap(4))
     }
 }
 
@@ -177,7 +177,7 @@ private struct ProviderIcon: View {
         Image(systemName: symbol)
             .font(.body)
             .foregroundStyle(.tint)
-            .frame(width: 34, height: 34)
+            .frame(width: UIArea.pages.size(34), height: UIArea.pages.size(34))
             .background(.tint.opacity(0.14), in: .rect(cornerRadius: Radius.small, style: .continuous))
             .accessibilityHidden(true)
     }
@@ -189,7 +189,7 @@ private struct ProviderIcon: View {
 private struct DirectoryLinkRow: View {
     var body: some View {
         Link(destination: HomeServer.directoryURL) {
-            HStack(spacing: 12) {
+            HStack(spacing: UIArea.pages.gap(12)) {
                 ProviderIcon(symbol: "list.bullet")
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Browse more servers")
@@ -205,7 +205,7 @@ private struct DirectoryLinkRow: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .padding(.vertical, 4)
+        .padding(.vertical, UIArea.pages.gap(4))
     }
 }
 

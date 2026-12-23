@@ -28,8 +28,8 @@ struct MemberTrustSection: View {
     var body: some View {
         Section {
             if let presence {
-                HStack(spacing: 6) {
-                    Circle().fill(presence.state.color).frame(width: 8, height: 8).accessibilityHidden(true)
+                HStack(spacing: UIArea.info.gap(6)) {
+                    Circle().fill(presence.state.color).frame(width: UIArea.info.size(8), height: UIArea.info.size(8)).accessibilityHidden(true)
                     Text(
                         presence.message.isEmpty
                             ? presence.state.label : "\(presence.state.label): \(presence.message)"
@@ -127,7 +127,7 @@ private struct UserVerificationSheet: View {
             }
         ) {
             ScrollView {
-                VStack(spacing: 20) {
+                VStack(spacing: UIArea.info.gap(20)) {
                     switch viewModel.state {
                     case .idle:
                         SheetStep(
@@ -137,9 +137,9 @@ private struct UserVerificationSheet: View {
                         )
                     case .showingEmojis:
                         Text("Does \(name) see these emoji, in this order?")
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 16) {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: UIArea.info.gap(16)) {
                             ForEach(viewModel.emojis) { emoji in
-                                VStack(spacing: 4) {
+                                VStack(spacing: UIArea.info.gap(4)) {
                                     Text(emoji.symbol).font(.largeTitle)
                                     Text(emoji.label).font(.caption)
                                 }
@@ -169,7 +169,7 @@ private struct UserVerificationSheet: View {
                 }
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
-                .padding(24)
+                .padding(UIArea.info.gap(24))
             }
             .scrollBounceBehavior(.basedOnSize)
         }

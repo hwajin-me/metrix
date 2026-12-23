@@ -159,3 +159,16 @@ import XCTest
         hit(row, pane)
     }
 }
+extension Flow {
+    /// Rows that change places many times a second still open at one tap.
+    func testFirstTapOpensInABusyList() {
+        app.launchEnvironment["METRIX_TEST_ROOMS"] = "60"
+        for round in 0..<4 {
+            fixture()
+            app.swipeUp(); app.swipeDown(); app.swipeDown()
+            sleep(1)
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62)).tap()
+            XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 8), "round \(round)")
+        }
+    }
+}

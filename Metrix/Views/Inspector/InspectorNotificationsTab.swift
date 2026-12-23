@@ -24,7 +24,7 @@ struct InspectorNotificationsTab: View {
             if viewModel.isLoadingNotifications {
                 ProgressView()
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 40)
+                    .padding(.vertical, UIArea.info.gap(40))
             } else {
                 notificationContent
             }
@@ -77,11 +77,11 @@ struct NotificationModeRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 12) {
+            HStack(spacing: UIArea.info.gap(12)) {
                 Image(systemName: mode.icon)
                     .font(.title3)
                     .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                    .frame(width: 24)
+                    .frame(width: UIArea.info.size(24))
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
