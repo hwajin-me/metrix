@@ -44,6 +44,7 @@ private struct ConversationHeader: ViewModifier {
         guard AppearanceLayout.shared[LayoutFlag.headerPicture] else { return 0 }
         return max(0, (avatarSize - LayoutValue.headerPicture.standard) / 2)
     }
+    @AppStorage(ConversationGround.Depth.key) private var depth = ConversationGround.Depth.standard
     @State private var measuredHeight: CGFloat?
     private var nameHeight: CGFloat { measuredHeight ?? initialHeight }
 
@@ -51,9 +52,18 @@ private struct ConversationHeader: ViewModifier {
         content
             .environment(\.timelineTopInset, nameHeight + extraDrop)
             .overlay(alignment: .top) {
-                ConversationHeaderFade()
+                // The table extends under the status bar. Keep text out of the
+                // controls even when the optional fade is completely off.
+                ConversationGround(depth: depth)
                     .ignoresSafeArea(edges: verticalSizeClass == .compact ? [.top, .horizontal] : .top)
-                    .frame(height: nameHeight + Self.avatarDrop + extraDrop)
+                    .frame(height: nameHeight + extraDrop)
+                    .overlay(alignment: .bottom) {
+                        ConversationHeaderFade()
+                            .frame(height: 28)
+                            .offset(y: 28)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             .overlay(alignment: .top) {
                 Button(action: onTap) {
