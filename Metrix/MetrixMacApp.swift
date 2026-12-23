@@ -58,6 +58,8 @@ struct MetrixMacApp: App {
     @State private var audioPlayback = AudioPlaybackCoordinator()
     @State private var showClearCacheConfirmation = false
     @State private var checkingForMacUpdate = false
+    @AppStorage("automaticallyChecksForMacUpdates") private var automaticallyChecksForMacUpdates = true
+    @AppStorage("lastMacUpdateCheck") private var lastMacUpdateCheck = 0.0
     private var macBackground = MacBackground.shared
 
     @Environment(\.openWindow) private var openWindow
@@ -67,7 +69,7 @@ struct MetrixMacApp: App {
     @AppStorage(NotificationPreview.key) private var notificationPreview = NotificationPreview.standard
 
     @MainActor
-    private func checkForMacUpdate() async {
+    private func checkForMacUpdate(automatic: Bool = false) async {
         guard !checkingForMacUpdate else { return }
         checkingForMacUpdate = true
         defer { checkingForMacUpdate = false }
@@ -86,9 +88,11 @@ struct MetrixMacApp: App {
                   let installedBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String else {
                 throw URLError(.cannotParseResponse)
             }
+            lastMacUpdateCheck = Date.now.timeIntervalSince1970
             let available = String(release.tag_name.dropFirst())
             let installed = "\(installedVersion)-\(installedBuild)"
             guard available.compare(installed, options: .numeric) == .orderedDescending else {
+                guard !automatic else { return }
                 alert.messageText = String(localized: "Metrix is up to date.")
                 alert.runModal()
                 return
@@ -102,6 +106,7 @@ struct MetrixMacApp: App {
                 NSWorkspace.shared.open(url)
             }
         } catch {
+            guard !automatic, !Task.isCancelled else { return }
             alert.messageText = String(localized: "Could not check for updates.")
             alert.runModal()
         }
@@ -115,6 +120,19 @@ struct MetrixMacApp: App {
     var body: some Scene {
         WindowGroup(id: "main") {
             contentView
+                .task(id: automaticallyChecksForMacUpdates) {
+                    guard automaticallyChecksForMacUpdates, !Self.isPreview else { return }
+                    while !Task.isCancelled {
+                        if Date.now.timeIntervalSince1970 - lastMacUpdateCheck >= 86_400 {
+                            await checkForMacUpdate(automatic: true)
+                        }
+                        do {
+                            try await Task.sleep(for: .seconds(3_600))
+                        } catch {
+                            return
+                        }
+                    }
+                }
         }
         .defaultSize(width: 880, height: 560)
         .commands {
@@ -134,6 +152,7 @@ struct MetrixMacApp: App {
                     Task { await checkForMacUpdate() }
                 }
                 .disabled(checkingForMacUpdate)
+                Toggle("Check for Updates Automatically", isOn: $automaticallyChecksForMacUpdates)
             }
             CommandGroup(before: .appTermination) {
                 Button("Clear Cache…") {
