@@ -79,7 +79,7 @@ until [[ -d "$app" ]]; do
 done
 
 codesign --verify --deep --strict "$app"
-codesign -dv --verbose=2 "$app" 2>&1 | grep -q '^Authority=Developer ID Application' || { echo "not signed with Developer ID" >&2; exit 1; }
+codesign -dv --verbose=2 "$app" 2>&1 | grep '^Authority=Developer ID Application' >/dev/null || { echo "not signed with Developer ID" >&2; exit 1; }
 xcrun stapler validate -q "$app" || { echo "no notarization ticket on the app" >&2; exit 1; }
 spctl --assess --type execute "$app" || { echo "Gatekeeper refuses the app" >&2; exit 1; }
 
