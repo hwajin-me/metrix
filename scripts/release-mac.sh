@@ -90,9 +90,11 @@ ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
 echo "mac: signed, notarized and stapled ($zip)"
 
 [[ "$release" != none ]] || exit 0
-if ! gh release view "$tag" >/dev/null 2>&1; then
-  gh release create "$tag" --draft --target "$(git rev-parse HEAD)" --title "Metrix $version ($build)" --generate-notes
+repo=hwajin-me/homebrew-tap
+tag="metrix-v$version-$build"
+if ! gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+  gh release create "$tag" --repo "$repo" --draft --title "Metrix $version ($build)" --notes-file "${NOTES_FILE:?Set NOTES_FILE to the Metrix release notes}"
 fi
-gh release upload "$tag" "$zip" "$zip.sha256" --clobber
-[[ "$release" != public ]] || gh release edit "$tag" --draft=false
-gh release view "$tag" --json url,isDraft --jq '"\(.url) draft=\(.isDraft)"'
+gh release upload "$tag" --repo "$repo" "$zip" "$zip.sha256" --clobber
+[[ "$release" != public ]] || gh release edit "$tag" --repo "$repo" --draft=false --latest=false
+gh release view "$tag" --repo "$repo" --json url,isDraft --jq '"\(.url) draft=\(.isDraft)"'
