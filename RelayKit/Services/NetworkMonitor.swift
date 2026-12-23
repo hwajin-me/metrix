@@ -65,7 +65,7 @@ final class NetworkMonitor {
     /// full ``settlingInterval``.
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
 
-    private let monitorsPath: Bool
+    let monitorsPath: Bool
 
     /// A fixed online path lets lifecycle tests avoid real adapter changes.
     init(monitorsPath: Bool = true) { self.monitorsPath = monitorsPath }

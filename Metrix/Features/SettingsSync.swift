@@ -169,6 +169,8 @@ final class SettingsSync {
         lastRound = [:]
         times = (kept["account"] as? String == account?.userId ? kept["times"] as? Data : nil).flatMap { try? JSONDecoder().decode([String: SettingsMerge.Times].self, from: $0) } ?? [:]
         splitPlatforms()
+        // Before sending this device's: one that joins takes the choice there is.
+        if let remote = cloudKey(Self.spacesKey) { pullSpaces(from: remote) }
         push()
     }
 

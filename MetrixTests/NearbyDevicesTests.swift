@@ -125,4 +125,10 @@ struct NearbyDevicesTests {
         }
         return box.message
     }
+
+    @Test func startsAgainMoreSlowlyAfterEachFailure() {
+        #expect(NearbyDevices.startDelay(failures: 1) == .seconds(2))
+        #expect(NearbyDevices.startDelay(failures: 3) == .seconds(8))
+        #expect(NearbyDevices.startDelay(failures: 50) == .seconds(60))
+    }
 }

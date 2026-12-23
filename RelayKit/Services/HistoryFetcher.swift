@@ -75,6 +75,11 @@ public final class HistoryFetcher {
     static let mostFailures = 3
     /// Rooms that failed, and how often in a row.
     @ObservationIgnored private var failures: [String: Int] = [:]
+    /// Since when rooms with progress are not in the list.
+    @ObservationIgnored private var absentSince: [String: ContinuousClock.Instant] = [:]
+    static let settling: Duration = .seconds(300)
+    /// The same for visits after new activity.
+    @ObservationIgnored private var freshFailures: [String: Int] = [:]
     /// Rooms whose fetch, given up on, still runs in the SDK: none is
     /// started over it.
     @ObservationIgnored private var inFlight: Set<String> = []
@@ -151,6 +156,8 @@ public final class HistoryFetcher {
         account = nil
         active = [:]
         failures = [:]
+        freshFailures = [:]
+        absentSince = [:]
     }
 
     /// Clears markers when the timeline cache is discarded.
@@ -222,7 +229,13 @@ public final class HistoryFetcher {
     }
 
     /// Goes through the rooms now, rather than at the next pass.
+    /// Rooms set aside are tried again, as the person asks for it.
     public func fetchNow() {
+        failures = [:]
+        requestPass()
+    }
+
+    func requestPass() {
         passRequested = true
         wake()
     }
@@ -297,10 +310,14 @@ public final class HistoryFetcher {
                 continue
             }
             passRequested = false
+            let fetchedBefore = progress.eventsFetched
             // Cut short, as when the sync stops, it goes on once it can.
             guard await pass(generation: current), current == generation else { continue }
             progress.lastPass = .now
-            nextPass = ContinuousClock.now + Self.passInterval
+            // The time iOS gives is short: on to the next stretch while the
+            // last brought something.
+            let goesOn = isBoosted && progress.roomsRemaining > 0 && progress.eventsFetched > fetchedBefore
+            nextPass = ContinuousClock.now + (goesOn ? .seconds(1) : Self.passInterval)
         }
         if current == generation { isRunning = false }
     }
@@ -312,8 +329,20 @@ public final class HistoryFetcher {
         defer { progress.current = nil }
         let joined = rooms().filter { $0.membership == .joined && !$0.isSpace }
         let present = Set(joined.map(\.id))
-        complete.formIntersection(present)
-        depth = depth.filter { present.contains($0.key) }
+        // Only once gone for a while: after a launch or a reconnect the rooms
+        // are still coming in, and those not there yet would start over.
+        let missing = complete.union(depth.keys).subtracting(present)
+        absentSince = absentSince.filter { missing.contains($0.key) }
+        for id in missing {
+            guard let since = absentSince[id] else {
+                absentSince[id] = .now
+                continue
+            }
+            guard ContinuousClock.now - since > Self.settling else { continue }
+            absentSince[id] = nil
+            complete.remove(id)
+            depth[id] = nil
+        }
         refreshCounts(present)
         let todo = joined.filter { !complete.contains($0.id) && (failures[$0.id] ?? 0) < Self.mostFailures }
         var index = 0
@@ -365,20 +394,39 @@ public final class HistoryFetcher {
         guard let answer = await paginate(roomId, target, within: Self.visitDeadline) else {
             // Offline meanwhile: not the room's fault.
             if current == generation, !fresh, canFetch() { failures[roomId, default: 0] += 1 }
+            if fresh { visitAgain(roomId, generation: current) }
             // Given up on, it may still run in the SDK: the next room waits a
             // little rather than piling up beside it.
             if !inFlight.isEmpty { try? await Task.sleep(for: .seconds(5)) }
             return
         }
-        guard let reachedStart = answer else { return }
+        guard let reachedStart = answer else {
+            // Not asked at all: no failure of this visit.
+            if fresh, current == generation, account != nil, active[roomId] == nil { active[roomId] = .now }
+            return
+        }
         guard current == generation else { return }
         failures[roomId] = nil
+        if fresh { freshFailures[roomId] = nil }
         if target > reached {
             progress.eventsFetched += target - reached
             depth[roomId] = target
         }
         if reachedStart || target >= Self.deepest { complete.insert(roomId) }
         if fresh, ContinuousClock.now - lastSaveTime > .seconds(10) { persist() }
+    }
+
+    /// The gap the sync left is still there, and a room already complete has
+    /// no other visit coming: looked at again, a few times.
+    private func visitAgain(_ roomId: String, generation current: Int) {
+        guard account != nil, current == generation else { return }
+        // Offline is not the room's fault.
+        if canFetch() { freshFailures[roomId, default: 0] += 1 }
+        guard (freshFailures[roomId] ?? 0) < Self.mostFailures else {
+            freshFailures[roomId] = nil
+            return
+        }
+        if active[roomId] == nil { active[roomId] = .now }
     }
 
     /// Counts against the joined rooms, set at once: each change redraws
@@ -417,7 +465,8 @@ public final class HistoryFetcher {
                 Task { @MainActor [weak self] in
                     let result = await paginate(roomId, target)
                     self?.inFlight.remove(roomId)
-                    race.give(.some(result))
+                    // It failed: told apart from one still running.
+                    race.give(result.map { .some(.some($0)) } ?? nil)
                 }
                 race.timer = Task { @MainActor in
                     try? await Task.sleep(for: limit)
