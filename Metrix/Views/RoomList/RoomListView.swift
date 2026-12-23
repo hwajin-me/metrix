@@ -32,6 +32,7 @@ struct RoomListView: View {
     @Binding var selectedSpaceId: String?
     /// The people whose other conversations are shown under their row.
     @State private var expandedPeople: Set<String> = []
+    @AppStorage(MenuAppearance.inlineFilters) private var inlineFilters = true
     @AppStorage("roomSortOrder") private var sortOrder: RoomSortOrder = .lastMessage
     @AppStorage("roomSortDirection") private var sortDirection: RoomSortDirection = .descending
     @State private var unreadOnly = false
@@ -91,7 +92,13 @@ struct RoomListView: View {
         }
         .overlay {
             if matrixService.rooms.isEmpty {
-                if matrixService.syncState == .offline {
+                if errorReporter.needsSignIn {
+                    ContentUnavailableView("Sign In Again", systemImage: "person.crop.circle.badge.exclamationmark",
+                        description: Text("Your session expired. Sign in to resume syncing."))
+                } else if case .error = matrixService.syncState {
+                    ContentUnavailableView("Sync Stopped", systemImage: "exclamationmark.triangle",
+                        description: Text("Retry sync to load your conversations."))
+                } else if matrixService.syncState == .offline {
                     ContentUnavailableView(
                         "Waiting for Connection",
                         systemImage: matrixService.isNetworkConnected ? "server.rack" : "wifi.slash",
@@ -330,74 +337,72 @@ struct RoomListView: View {
 
     private var roomDirectoryButton: some View {
         Menu {
-            Button("New Message\u{2026}") {
-                appActions.showNewMessage = true
-            }
-            Button("Create Room\u{2026}") {
-                appActions.showCreateRoom = true
-            }
-            Button("Join Room\u{2026}") {
-                appActions.showJoinRoom = true
-            }
-            Divider()
-            Button("Public Rooms\u{2026}") {
-                appActions.showRoomDirectory = true
-            }
+            CreationMenuItems(actions: appActions)
         } label: {
-            Label("Public Rooms Directory", systemImage: "plus.bubble")
+            Label("New or Join", systemImage: "plus.bubble")
         }
-        .help("Public Rooms Directory")
+        .menuOrder(.fixed)
+        .help("New or Join")
     }
 
     // MARK: - Sort Menu
 
+    @ViewBuilder
+    private var sortAndFilterSections: some View {
+        Section("Sort By") {
+            ForEach(RoomSortOrder.allCases, id: \.self) { order in
+                Toggle(isOn: Binding(
+                    get: { sortOrder == order },
+                    set: { isOn in
+                        if isOn {
+                            withAnimation(reduceMotion ? nil : .default) { sortOrder = order }
+                        }
+                    }
+                )) {
+                    Label(order.label, systemImage: order.icon)
+                }
+            }
+        }
+
+        Section("Order") {
+            Toggle(isOn: Binding(
+                get: { sortDirection == .ascending },
+                set: { _ in withAnimation(reduceMotion ? nil : .default) { sortDirection = .ascending } }
+            )) {
+                Label("Ascending", systemImage: "arrow.up")
+            }
+
+            Toggle(isOn: Binding(
+                get: { sortDirection == .descending },
+                set: { _ in withAnimation(reduceMotion ? nil : .default) { sortDirection = .descending } }
+            )) {
+                Label("Descending", systemImage: "arrow.down")
+            }
+        }
+
+        Section("Show") {
+            ForEach(RoomTypeFilter.allCases, id: \.self) { filter in
+                Toggle(isOn: Binding(
+                    get: { typeFilter == filter },
+                    set: { isOn in
+                        if isOn {
+                            withAnimation(reduceMotion ? nil : .default) { typeFilter = filter }
+                        }
+                    }
+                )) {
+                    Label(filter.label, systemImage: filter.icon)
+                }
+            }
+        }
+    }
+
     private var sortMenu: some View {
         Menu {
             Toggle("Unread Only", systemImage: "envelope.badge", isOn: $unreadOnly)
-            Section("Sort By") {
-                ForEach(RoomSortOrder.allCases, id: \.self) { order in
-                    Toggle(isOn: Binding(
-                        get: { sortOrder == order },
-                        set: { isOn in
-                            if isOn {
-                                withAnimation(reduceMotion ? nil : .default) { sortOrder = order }
-                            }
-                        }
-                    )) {
-                        Label(order.label, systemImage: order.icon)
-                    }
-                }
-            }
-
-            Section("Order") {
-                Toggle(isOn: Binding(
-                    get: { sortDirection == .ascending },
-                    set: { _ in withAnimation(reduceMotion ? nil : .default) { sortDirection = .ascending } }
-                )) {
-                    Label("Ascending", systemImage: "arrow.up")
-                }
-
-                Toggle(isOn: Binding(
-                    get: { sortDirection == .descending },
-                    set: { _ in withAnimation(reduceMotion ? nil : .default) { sortDirection = .descending } }
-                )) {
-                    Label("Descending", systemImage: "arrow.down")
-                }
-            }
-
-            Section("Show") {
-                ForEach(RoomTypeFilter.allCases, id: \.self) { filter in
-                    Toggle(isOn: Binding(
-                        get: { typeFilter == filter },
-                        set: { isOn in
-                            if isOn {
-                                withAnimation(reduceMotion ? nil : .default) { typeFilter = filter }
-                            }
-                        }
-                    )) {
-                        Label(filter.label, systemImage: filter.icon)
-                    }
-                }
+            if inlineFilters {
+                sortAndFilterSections
+            } else {
+                Menu("Sort and Filter", systemImage: "arrow.up.arrow.down") { sortAndFilterSections }
             }
 
             Section {

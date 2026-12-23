@@ -15,20 +15,25 @@
 import UserNotifications
 
 /// Removes delivered notifications once their room has been read.
-///
-/// macOS keeps a delivered banner in Notification Center until the user
-/// clears it. A room's banners are grouped under its ID, so reading the
-/// room can take them down, as Messages does — and with them the decrypted
-/// text they may show.
 enum DeliveredNotifications {
+    /// APNs may omit the grouping ID or use an opaque one. The extension
+    /// sets roomId, while unexpanded gateway alerts retain room_id.
+    nonisolated static func belongs(_ content: UNNotificationContent, to roomId: String) -> Bool {
+        guard !roomId.isEmpty else { return false }
+        let room = content.userInfo["roomId"] as? String
+            ?? content.userInfo["room_id"] as? String
+            ?? content.threadIdentifier
+        return room == roomId
+    }
+
     static func remove(forRoom roomId: String) {
-        let center = UNUserNotificationCenter.current()
-        center.getDeliveredNotifications { delivered in
+        MessageBursts.shared.remove(room: roomId)
+        UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
             let identifiers = delivered
-                .filter { $0.request.content.threadIdentifier == roomId }
+                .filter { belongs($0.request.content, to: roomId) }
                 .map(\.request.identifier)
             guard !identifiers.isEmpty else { return }
-            center.removeDeliveredNotifications(withIdentifiers: identifiers)
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
         }
     }
 }

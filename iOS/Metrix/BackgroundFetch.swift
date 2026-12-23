@@ -53,7 +53,7 @@ final class BackgroundFetch {
     /// The continued task iOS is running now, once it has started it.
     @ObservationIgnored private var running: String?
     @ObservationIgnored private var work: Task<Void, Never>?
-    @ObservationIgnored private var backgroundWork: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var backgroundWork: [UUID: Task<Bool, Never>] = [:]
     @ObservationIgnored private var continuedTask: BGContinuedProcessingTask?
     @ObservationIgnored private var continuedCompletion: Completion?
     @ObservationIgnored private var activity: Activity<FetchActivityAttributes>?
@@ -139,21 +139,46 @@ final class BackgroundFetch {
 
     // MARK: - Running
 
+    @ObservationIgnored private var pushWork: Task<UIBackgroundFetchResult, Never>?
+    @ObservationIgnored private var pushPending = false
+    var refreshingFromPush: Bool { pushWork != nil }
+
+    func refreshFromPush() async -> UIBackgroundFetchResult {
+        if let pushWork {
+            pushPending = true
+            return await pushWork.value
+        }
+        guard let service else { return .noData }
+        let deadline = ContinuousClock.now + .seconds(20)
+        let task = Task { @MainActor () -> UIBackgroundFetchResult in
+            defer { self.pushWork = nil; self.pushPending = false }
+            var synced = false
+            repeat {
+                self.pushPending = false
+                guard !Task.isCancelled else { break }
+                if await service.fetchInBackground(until: deadline, history: false) { synced = true }
+            } while self.pushPending && ContinuousClock.now < deadline
+            return synced && !Task.isCancelled ? .newData : .noData
+        }
+        pushWork = task
+        return await task.value
+    }
+
     private func run(_ task: BGTask, history: Bool, for duration: Duration) {
         // The next one, whatever this one brings.
         schedule()
         guard isOn, let service else { return task.setTaskCompleted(success: false) }
         let id = UUID()
         let deadline = ContinuousClock.now + duration
-        let fetchGeneration = service.backgroundFetchGeneration
-        // Taken before the second part, whose own success is what counts then.
-        var historyGeneration = fetchGeneration
-        let work = Task { @MainActor in
+        let work = Task { @MainActor () -> Bool in
             await service.withStores {
-                // Restore and settle the room list before looking up delivery targets.
-                await service.fetchInBackground(until: min(deadline, .now + .seconds(20)), history: false)
-                await ScheduledMessages.shared.sendDue(service: service)
-                if history { historyGeneration = service.backgroundFetchGeneration; await service.fetchInBackground(until: deadline, history: true) }
+                // Only this task's sync can establish readiness for its scheduled sends.
+                let synced = await service.fetchInBackground(until: min(deadline, .now + .seconds(20)), history: false)
+                guard !Task.isCancelled, ContinuousClock.now < deadline else { return synced && !history }
+                if synced { await ScheduledMessages.shared.sendDue(service: service) }
+                guard history else { return synced }
+                guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+                return await service.fetchInBackground(until: deadline, history: true)
             }
         }
         backgroundWork[id] = work
@@ -164,9 +189,9 @@ final class BackgroundFetch {
             done.finish(success: false)
         }
         Task { @MainActor in
-            await work.value
+            let result = await work.value
             self.backgroundWork[id] = nil
-            let succeeded = !work.isCancelled && service.backgroundFetchGeneration != (history ? historyGeneration : fetchGeneration)
+            let succeeded = !work.isCancelled && result
             if succeeded { self.noteRun() }
             done.finish(success: succeeded)
         }
@@ -193,11 +218,14 @@ final class BackgroundFetch {
 
     /// Cancel account-owned work and wait for its activity and BG completion.
     func cancelForAccountChange() async {
+        let wake = pushWork
+        wake?.cancel()
         let active = Array(backgroundWork.values)
         active.forEach { $0.cancel() }
         work?.cancel()
         await work?.value
-        for task in active { await task.value }
+        for task in active { _ = await task.value }
+        _ = await wake?.value
     }
 
     /// Starts fetching every room's history, going on when the person leaves
@@ -247,7 +275,7 @@ final class BackgroundFetch {
             await service.fetchInBackground(until: ContinuousClock.now + Self.longestContinued, history: true) { state in
                 guard service.authState == .loggedIn(userId: account), !Task.isCancelled else { return }
                 self.progressText = state.rooms == 0 ? "Connecting…"
-                    : "\(state.roomsComplete) of \(state.rooms) rooms · \(state.eventsFetched) messages"
+                    : "\(state.roomsComplete) of \(state.rooms) rooms · \(state.eventsFetched) events requested"
                 self.fraction = state.rooms > 0 ? Double(state.roomsComplete) / Double(state.rooms) : nil
                 latest = .init(roomsDone: state.roomsComplete, roomsTotal: state.rooms,
                                messages: state.eventsFetched, state: "Fetching")
@@ -352,7 +380,7 @@ final class BackgroundFetch {
     }
 
     private func continueFetch(_ task: BGContinuedProcessingTask) {
-        guard isContinuing, running == task.identifier, work != nil else {
+        guard isContinuing, running == task.identifier, let work, continuedCompletion == nil else {
             task.setTaskCompleted(success: false)
             return
         }
@@ -361,15 +389,14 @@ final class BackgroundFetch {
         let done = Completion(task)
         continuedCompletion = done
         task.expirationHandler = { [weak self] in
+            work.cancel()
+            done.finish(success: false)
             Task { @MainActor in
-                self?.problem = "iOS stopped the history fetch. Open Metrix to try again."
-                // Expiration owns completion until the activity has ended.
-                self?.continuedCompletion = nil
-                self?.work?.cancel()
-                let activity = self?.activity
-                self?.activity = nil
-                if let activity { await activity.end(nil, dismissalPolicy: .immediate) }
-                done.finish(success: false)
+                guard let self, self.continuedCompletion === done else { return }
+                self.problem = "iOS stopped the history fetch. Open Metrix to try again."
+                let activity = self.activity
+                self.activity = nil
+                await activity?.end(nil, dismissalPolicy: .immediate)
             }
         }
     }

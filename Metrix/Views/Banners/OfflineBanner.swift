@@ -18,25 +18,17 @@ import SwiftUI
 /// A compact banner shown at the bottom of the sidebar when the device
 /// is offline, matching the style of ``SessionVerificationBanner``.
 ///
-/// Automatically appears when ``SyncState`` is `.offline` and disappears
+/// Automatically appears when ``SyncState`` is offline or stopped and disappears
 /// when connectivity is restored. Supports both regular and compact
 /// sidebar widths.
 struct OfflineBanner: View {
     @Environment(\.matrixService) private var matrixService
-    @Environment(\.hasSpaceRail) private var hasSpaceRail
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var retrying = false
-    @State private var bannerWidth: CGFloat = 0
-
-    /// Width threshold below which the banner switches to compact layout.
-    private static let compactThreshold: CGFloat = 140
-
-    private var isCompact: Bool {
-        #if os(iOS)
+    @State private var remaining = 0
+    private var stopped: Bool {
+        if case .error = matrixService.syncState { return true }
         return false
-        #else
-        let effectiveWidth = hasSpaceRail ? bannerWidth : bannerWidth - SpaceRail.width
-        return bannerWidth > 0 && effectiveWidth < Self.compactThreshold
-        #endif
     }
 
     /// When the radio is off (`NWPathMonitor` reports no path) we say
@@ -56,6 +48,8 @@ struct OfflineBanner: View {
     private var titleText: String {
         if isNetworkOffline { return "Network Offline" }
         if isReconnecting { return "Reconnecting\u{2026}" }
+        if stopped { return String(localized: "Sync Stopped") }
+        if remaining > 0 { return String(localized: "Retry in \(remaining)s") }
         return matrixService.isSyncFailing ? "Messages Not Updating" : "Server Unreachable"
     }
 
@@ -90,43 +84,51 @@ struct OfflineBanner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if matrixService.syncState == .offline {
-            Group {
-                if isCompact {
-                    compactContent
-                } else {
+        if matrixService.syncState == .offline || stopped {
+            ViewThatFits(in: .horizontal) {
+                if !dynamicTypeSize.isAccessibilitySize {
                     regularContent
                 }
+                compactContent
+            }
+            .transaction { transaction in
+                if reduceMotion { transaction.animation = nil }
             }
             .floatingNotice()
-            .task(id: retrying) {
-                guard retrying else { return }
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                retrying = false
+            .task(id: matrixService.reconnectAllowedAt) {
+                let until = matrixService.reconnectAllowedAt ?? .distantPast
+                while !Task.isCancelled {
+                    remaining = max(0, Int(ceil(until.timeIntervalSinceNow)))
+                    if remaining == 0 { break }
+                    do { try await Task.sleep(for: .seconds(1)) } catch { break }
+                }
             }
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.size.width
-            } action: { newValue in
-                bannerWidth = newValue
-            }
-            .animation(.default, value: isCompact)
             .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
     }
 
     @ViewBuilder
     private var retryButton: some View {
-        if !isNetworkOffline {
+        if !isNetworkOffline && remaining == 0 {
             Button(retrying || isReconnecting ? "Retrying…" : "Retry", systemImage: "arrow.clockwise") {
                 retrying = true
-                matrixService.startSyncIfNeeded()
+                let restart = stopped
+                Task { @MainActor in
+                    defer { retrying = false }
+                    if restart {
+                        _ = await matrixService.requestRefresh()
+                    } else {
+                        matrixService.startSyncIfNeeded()
+                        try? await Task.sleep(for: .seconds(1))
+                    }
+                }
             }
             .labelStyle(.titleOnly)
             .buttonStyle(.bordered)
             .buttonBorderShape(.capsule)
             .controlSize(PlatformActions.noticeControlSize)
             .disabled(retrying || isReconnecting)
-            .fixedSize()
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("offline.retry")
         }
     }
@@ -136,7 +138,8 @@ struct OfflineBanner: View {
             statusIcon(size: 17)
             Text(titleText)
                 .font(.callout.weight(.semibold))
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: true)
+            Spacer(minLength: 0)
             retryButton
         }
     }
@@ -144,11 +147,11 @@ struct OfflineBanner: View {
     private var compactContent: some View {
         VStack(spacing: 6) {
             statusIcon(size: 24)
-            retryButton
-
             Text(titleText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.callout.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            retryButton
         }
     }
 }

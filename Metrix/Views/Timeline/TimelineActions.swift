@@ -146,7 +146,12 @@ final class TimelineActions: Equatable {
 
     /// The current user's room-level permissions, used by context menus and
     /// the compose bar to gate actions on power level capabilities.
-    var permissions: RoomPermissions?
+    private let readOnly: Bool
+    private var suppliedPermissions: RoomPermissions?
+    var permissions: RoomPermissions? {
+        get { readOnly ? RoomPermissions(canSendMessages: false) : suppliedPermissions }
+        set { suppliedPermissions = newValue }
+    }
 
     /// The Matrix user ID of the signed-in user. Used to determine whether
     /// replied-to messages are outgoing.
@@ -167,7 +172,8 @@ final class TimelineActions: Equatable {
     var remeasureRow: ((String) -> Void)?
 
     /// Creates a ``TimelineActions`` with default (no-op) callbacks.
-    init(currentUserID: String? = nil) {
+    init(currentUserID: String? = nil, readOnly: Bool = false) {
+        self.readOnly = readOnly
         self.currentUserID = currentUserID
     }
 }

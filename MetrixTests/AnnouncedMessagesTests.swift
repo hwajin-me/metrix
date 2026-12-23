@@ -45,4 +45,28 @@ struct AnnouncedMessagesTests {
         let answer10 = messages.admitDecrypted(timestamp: 2_000, sender: "sender")
         #expect(answer10)
     }
+    @Test func placeholderRoutingRetainsTheExactSenderAndEvictsOldIDs() {
+        var ledger = AnnouncedMessages()
+        for i in 0..<17 {
+            ledger.noteUndecrypted(eventID: "e\(i)", timestamp: 5, sender: "s")
+        }
+        let evicted = ledger.admitDecrypted(eventID: "e0")
+        #expect(!evicted)
+        let wrong = ledger.takeDecryptedID(timestamp: 5, sender: "other")
+        #expect(wrong == nil)
+        let first = ledger.takeDecryptedID(timestamp: 5, sender: "s")
+        #expect(first == "e1")
+        let repeated = ledger.admitSynced(eventID: "e1")
+        #expect(!repeated)
+        let reused = ledger.noteUndecrypted(eventID: "e0", timestamp: 7, sender: "s")
+        #expect(reused)
+    }
+
+    @Test func seenRingPreservesTheLastTwoThousandDistinctIDs() {
+        var ledger = AnnouncedMessages()
+        for i in 0..<4_500 { _ = ledger.admitSynced(eventID: "e\(i)") }
+        let retained = ledger.admitSynced(eventID: "e2500")
+        let expired = ledger.admitSynced(eventID: "e2499")
+        #expect(!retained && expired)
+    }
 }

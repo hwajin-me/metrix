@@ -24,21 +24,8 @@ struct MetrixCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Group {
-                // ⌘N is New Message, as in Messages and Mail.
-                Button("New Message\u{2026}") { appActions.showNewMessage = true }
-                    .keyboardShortcut("n", modifiers: .command)
-                Button("Create Room\u{2026}") { appActions.showCreateRoom = true }
-                    .keyboardShortcut("n", modifiers: [.command, .option])
-                Button("Create Space\u{2026}") { appActions.showCreateSpace = true }
-                    .keyboardShortcut("n", modifiers: [.command, .shift])
-                Divider()
-                Button("Join Room\u{2026}") { appActions.showJoinRoom = true }
-                    .keyboardShortcut("j", modifiers: .command)
-                Button("Public Rooms") { appActions.showRoomDirectory = true }
-                    .keyboardShortcut("d", modifiers: [.command, .shift])
-            }
-            .disabled(isLocked)
+            CreationMenuItems(actions: appActions, shortcuts: true)
+                .disabled(isLocked)
         }
 
         CommandGroup(after: .pasteboard) {

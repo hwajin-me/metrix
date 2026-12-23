@@ -22,6 +22,7 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
     case paper = "AppIcon-Paper"
     case ink = "AppIcon-Ink"
 
+    static let didApplyIcon = Notification.Name("AppIconChoice.didApplyIcon")
     static let key = "appearance.appIcon"
 
     var id: String { rawValue }
@@ -166,6 +167,9 @@ struct AppIconPicker: View {
             }
         }
         .padding(.vertical, 6)
+        .onReceive(NotificationCenter.default.publisher(for: AppIconChoice.didApplyIcon)) { _ in
+            selection = .current
+        }
     }
 
     private func row(_ choices: [AppIconChoice]) -> some View {
@@ -218,6 +222,7 @@ struct AppIconPicker: View {
             defer { applying = false }
             do {
                 try await choice.apply()
+                NotificationCenter.default.post(name: AppIconChoice.didApplyIcon, object: nil)
             } catch {
                 let message = String(localized: "The icon could not be changed.")
                 failure = message

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import Foundation
+import RelayInterface
 import os
 import Testing
 
@@ -24,6 +25,38 @@ import Testing
 /// how a test run once signed its developer out.
 @MainActor
 struct SessionDelegateTests {
+
+    @Test func activationRespectsLogoutAndAccountTransitions() {
+        typealias Action = MatrixService.ActivationAction
+        for state: AuthState in [.unknown, .loggedOut, .loggingIn, .error("Login failed"),
+                                 .localDataUnreadable(userId: "@me:example.org")] {
+            #expect(Action.choose(state, needsSignIn: false, busy: false) == .none)
+            #expect(Action.choose(state, needsSignIn: true, busy: false) == .none)
+        }
+        #expect(Action.choose(.keychainUnavailable, needsSignIn: false, busy: true) == .none)
+        #expect(Action.choose(.loggedIn(userId: "@me:example.org"), needsSignIn: true, busy: true) == .none)
+    }
+
+    @Test func activationRetriesOnlyTheRelevantSessionStep() {
+        typealias Action = MatrixService.ActivationAction
+        let signedIn = AuthState.loggedIn(userId: "@me:example.org")
+        #expect(Action.choose(.keychainUnavailable, needsSignIn: false, busy: false) == .retryKeychain)
+        #expect(Action.choose(signedIn, needsSignIn: false, busy: false) == .resumeSync)
+        #expect(Action.choose(signedIn, needsSignIn: true, busy: false) == .checkLocalSession)
+    }
+
+    @Test func failedDeferredRestoreLeavesNextLoginReadyToSync() async {
+        let monitor = NetworkMonitor(monitorsPath: false)
+        let manager = SyncManager(networkMonitor: monitor, activityLog: ActivityLog())
+        manager.onPendingOnlineRestore = { Issue.record("Stale restore callback") }
+        manager.enterPendingOnlineRestore()
+        manager.finishPendingRestore()
+        #expect(manager.syncState == .idle)
+        #expect(manager.onPendingOnlineRestore == nil)
+        manager.retryNow()
+        await manager.stop()
+        monitor.stop()
+    }
 
     private let session = Session(
         accessToken: "access", refreshToken: "refresh", userId: "@me:example.org",

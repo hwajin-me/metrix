@@ -196,3 +196,25 @@ extension MatrixService {
         return result
     }
 }
+
+extension MatrixService {
+    /// Prefixes select candidates only. A local account with an underscore
+    /// is not evidence enough to change a room's server notification rules.
+    public func bridgeCandidates(owner: String) -> [String: [String]] {
+        guard userId() == owner, let colon = owner.firstIndex(of: ":") else { return [:] }
+        let server = String(owner[owner.index(after: colon)...])
+        let found = BridgeFinder.find(in: rooms, ownUser: owner, ownServer: server)
+        return Dictionary(uniqueKeysWithValues: found.map { ($0.bridge.id, $0.samples) })
+    }
+
+    public func verifiedBridgeBot(roomID: String, owner: String) async throws -> String? {
+        guard userId() == owner, let colon = owner.firstIndex(of: ":"), room(id: roomID) != nil else {
+            throw RoomToolError.unavailable
+        }
+        let server = String(owner[owner.index(after: colon)...])
+        return try await http { http in
+            let state = try await http.list(["v3", "rooms", roomID, "state"])
+            return BridgeFinder.describe(state, ownServer: server)?.bot
+        }
+    }
+}

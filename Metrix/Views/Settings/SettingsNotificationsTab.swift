@@ -32,6 +32,7 @@ final class NotificationSettingsViewModel {
     var hasConfigurationMismatch = false
     var isFixingMismatch = false
     var systemNotificationsGranted: Bool?
+    var timeSensitive: UNNotificationSetting?
     var roomsWithCustomSettings: [String] = []
     var errorReporter: ErrorReporter?
 
@@ -119,13 +120,19 @@ final class NotificationSettingsViewModel {
         let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !keywords.contains(trimmed) else { return }
         keywords.append(trimmed)
-        update { try await $0.addNotificationKeyword(trimmed) }
+        update(onFailure: { [weak self] in self?.keywords.removeAll { $0 == trimmed } }) {
+            try await $0.addNotificationKeyword(trimmed)
+        }
     }
 
     @MainActor
     func removeKeyword(_ keyword: String) {
-        keywords.removeAll { $0 == keyword }
-        update { try await $0.removeNotificationKeyword(keyword) }
+        guard let index = keywords.firstIndex(of: keyword) else { return }
+        keywords.remove(at: index)
+        update(onFailure: { [weak self] in
+            guard let self, !self.keywords.contains(keyword) else { return }
+            self.keywords.insert(keyword, at: min(index, self.keywords.count))
+        }) { try await $0.removeNotificationKeyword(keyword) }
     }
 }
 
@@ -134,7 +141,9 @@ final class NotificationSettingsViewModel {
 /// The Notifications tab of the Settings window, providing controls for default
 /// notification modes, mention and keyword settings, and other notification toggles.
 struct SettingsNotificationsTab: View {
-    @AppStorage("notifications.mentionsBreakThroughFocus", store: NotificationIcon.defaults)
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var showBridges = false
+    @AppStorage(MentionNotificationPolicy.focusKey, store: NotificationIcon.defaults)
     private var mentionsBreakThroughFocus = false
     @Environment(\.matrixService) private var matrixService
     @Environment(\.errorReporter) private var errorReporter
@@ -142,6 +151,17 @@ struct SettingsNotificationsTab: View {
 
     var body: some View {
         Form {
+            if viewModel.systemNotificationsGranted == false { systemPermissionSection }
+            PushServerSection()
+            PushPreferencesSection()
+            NotificationPrioritySection()
+            MessageAlertSettings()
+            Section {
+                Button("Bridge Notifications & Status", systemImage: "arrow.triangle.branch") {
+                    showBridges = true
+                }
+                .accessibilityIdentifier("notifications.bridges")
+            }
             if viewModel.isLoading {
                 Section {
                     ProgressView()
@@ -152,25 +172,43 @@ struct SettingsNotificationsTab: View {
                 if viewModel.hasConfigurationMismatch {
                     configurationMismatchSection
                 }
-                if viewModel.systemNotificationsGranted == false {
-                    systemPermissionSection
-                }
                 defaultLevelsSection
                 AlertChoiceSection(target: .everything)
                 CustomAlertsSection()
-                InAppNotificationSection()
-                NotificationPreviewSection()
-                NotificationTrySection()
                 mentionsSection
                 otherSection
-                PushServerSection()
                 if !viewModel.roomsWithCustomSettings.isEmpty {
                     customRoomsSection
                 }
             }
+            InAppNotificationSection()
+            NotificationPreviewSection()
+            NotificationTrySection()
             LocalReminderSection()
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $showBridges) {
+            NavigationStack {
+                SettingsGeneralTab()
+                    .navigationTitle("Bridges & Server")
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showBridges = false }
+                        }
+                    }
+            }
+            #if os(macOS)
+            .frame(minWidth: 480, minHeight: 440)
+            #endif
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            if !Task.isCancelled {
+                viewModel.systemNotificationsGranted = settings.authorizationStatus == .authorized
+                viewModel.timeSensitive = settings.timeSensitiveSetting
+            }
+        }
         .task {
             viewModel.errorReporter = errorReporter
             await viewModel.load(service: matrixService)
@@ -251,7 +289,13 @@ struct SettingsNotificationsTab: View {
 
     private var mentionsSection: some View {
         Section {
-            Toggle("Mentions Break Through Focus", isOn: $mentionsBreakThroughFocus)
+            Toggle("Time-Sensitive Mentions", isOn: $mentionsBreakThroughFocus)
+                .disabled(viewModel.timeSensitive == .notSupported)
+            if viewModel.timeSensitive == .notSupported {
+                Text("Time-sensitive alerts are unavailable on this device.").font(.footnote)
+            } else if mentionsBreakThroughFocus && viewModel.timeSensitive == .disabled {
+                Text("Enable Time Sensitive Notifications in system notification settings.").font(.footnote)
+            }
             Toggle("When I'm mentioned", isOn: userMentionsBinding)
             Toggle("When the whole room is notified", isOn: roomMentionsBinding)
 
@@ -263,7 +307,7 @@ struct SettingsNotificationsTab: View {
         } header: {
             Text("Mentions & Keywords")
         } footer: {
-            Text("Breaking through Focus is off by default. Get notified and highlight messages containing your name, a mention, or a keyword you specify.")
+            Text("Time-sensitive alerts depend on your system notification and Focus settings. Metrix filters still apply.")
         }
     }
 
@@ -535,12 +579,57 @@ private struct NotificationPreviewSection: View {
     }
 }
 
+struct BannerAppearanceControls: View {
+    @AppStorage(InAppBannerSize.key) private var size = InAppBannerSize.standard
+    @AppStorage(InAppBannerDuration.key) private var duration = InAppBannerDuration.standard
+    @AppStorage(BannerPlacement.key) private var placement = BannerPlacement.automatic
+    @AppStorage(BannerPlacement.pictureKey) private var picture = true
+    @AppStorage(BannerPlacement.timeKey) private var time = true
+    @AppStorage(BannerPlacement.countKey) private var count = true
+
+    var body: some View {
+        Picker("Banner Size", selection: $size) {
+            ForEach(InAppBannerSize.allCases) { Text($0.title).tag($0) }
+        }
+        Picker("Stays For", selection: $duration) {
+            ForEach(InAppBannerDuration.allCases) { Text($0.title).tag($0) }
+        }
+        Picker("Position", selection: $placement) {
+            ForEach(BannerPlacement.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
+        }
+        Toggle("Show Picture", isOn: $picture)
+        Toggle("Show Time", isOn: $time)
+        Toggle("Show Message Count", isOn: $count)
+    }
+}
+
+struct BannerAppearanceSection: View {
+    @AppStorage(NotificationPreview.key) private var preview = NotificationPreview.standard
+    @AppStorage(BannerPlacement.key) private var placement = BannerPlacement.automatic
+
+    var body: some View {
+        Section {
+            let sample = InAppMessage(roomId: "", title: "Alex", body: "Are we still on for lunch tomorrow?",
+                                      pictureName: "Alex", pictureURL: nil, pictureID: nil,
+                                      isMention: false, count: 3, isSample: true)
+            InAppBannerView(message: sample.limited(to: preview), onTap: {}, onDismiss: {}, onHold: { _ in })
+                .frame(maxWidth: .infinity, alignment: placement.alignment)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            BannerAppearanceControls()
+        } header: {
+            Text("In-App Banners")
+        } footer: {
+            Text("Profiles save the look and duration of Metrix banners. Choose delivery, sound and privacy in Notifications.")
+        }
+    }
+}
+
 /// While Metrix is open: how a new message shows.
 private struct InAppNotificationSection: View {
     @AppStorage(InAppNotificationStyle.key) private var style = InAppNotificationStyle.standard
     @AppStorage(InAppNotificationStyle.soundKey) private var playsSound = true
     @AppStorage(InAppNotificationStyle.hapticKey) private var vibrates = true
-    @AppStorage(InAppBannerSize.key) private var size = InAppBannerSize.standard
     @AppStorage(InAppBannerDuration.key) private var duration = InAppBannerDuration.standard
 
     var body: some View {
@@ -549,12 +638,7 @@ private struct InAppNotificationSection: View {
                 ForEach(InAppNotificationStyle.allCases) { Text($0.title).tag($0) }
             }
             if style == .banner {
-                Picker("Banner Size", selection: $size) {
-                    ForEach(InAppBannerSize.allCases) { Text($0.title).tag($0) }
-                }
-                Picker("Stays For", selection: $duration) {
-                    ForEach(InAppBannerDuration.allCases) { Text($0.title).tag($0) }
-                }
+                BannerAppearanceControls()
                 Toggle("Play Sound", isOn: $playsSound)
                 #if os(iOS)
                 Toggle("Vibrate", isOn: $vibrates)
@@ -585,6 +669,7 @@ private struct NotificationTrySection: View {
     @AppStorage(NotificationPreview.key) private var preview = NotificationPreview.standard
     @AppStorage(InAppNotificationStyle.key) private var style = InAppNotificationStyle.standard
     @State private var sentSystem = false
+    @State private var sampleError: String?
 
     var body: some View {
         Section {
@@ -601,10 +686,12 @@ private struct NotificationTrySection: View {
             Button(sentSystem ? "Sent \u{2014} Leave Metrix to See It" : "Send Test Notification", systemImage: "bell.badge") {
                 Task { await sendSystemSample() }
             }
+            .disabled(sentSystem)
+            if let sampleError { Text(sampleError).foregroundStyle(.red) }
         } header: {
             Text("Preview")
         } footer: {
-            Text("The test notification arrives in 5 seconds, as the system shows notifications from Metrix.")
+            Text("This local test runs after 5 seconds. It checks system alerts on this device, not delivery from the push gateway.")
         }
     }
 
@@ -622,16 +709,25 @@ private struct NotificationTrySection: View {
 
     private func sendSystemSample() async {
         let center = UNUserNotificationCenter.current()
+        sampleError = nil
         let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
-        guard granted else { return }
+        guard granted else {
+            sampleError = String(localized: "Allow notifications in System Settings to try this alert.")
+            return
+        }
         let content = UNMutableNotificationContent()
         content.title = sample.title
         content.body = sample.body
         content.sound = .default
         content.threadIdentifier = "metrix.sample"
-        try? await center.add(UNNotificationRequest(
-            identifier: "metrix.sample", content: content,
-            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false)))
+        do {
+            try await center.add(UNNotificationRequest(
+                identifier: "metrix.sample", content: content,
+                trigger: UNTimeIntervalNotificationTrigger(timeInterval: 5, repeats: false)))
+        } catch {
+            sampleError = String(localized: "Could not schedule the test notification. Try again.")
+            return
+        }
         sentSystem = true
         try? await Task.sleep(for: .seconds(6))
         sentSystem = false

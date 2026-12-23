@@ -22,6 +22,9 @@ import SwiftUI
 /// sidebar also offers both as swipe actions; the buttons exist because a
 /// trackpad swipe is neither discoverable nor available to a mouse user.
 struct InviteListRow: View {
+    @AppStorage(ListTextSize.key) private var textSize = ListTextSize.standard
+    @AppStorage(AppearanceColor.listFontKey) private var listFont = MessageFontStyle.system
+    private var layout: AppearanceLayout { .shared }
     let room: RoomSummary
     /// Async so the row can show progress until the join settles and clear it
     /// either way — a fire-and-forget callback would leave the spinner running
@@ -77,8 +80,8 @@ struct InviteListRow: View {
     }
 
     private var fullBody: some View {
-        HStack(alignment: .top, spacing: 10) {
-            AvatarView(name: room.name, mxcURL: room.avatarURL, size: 48, symbol: room.avatarSymbol)
+        HStack(alignment: .top, spacing: layout[.listGap]) {
+            AvatarView(name: room.name, mxcURL: room.avatarURL, size: layout[.listPicture] - 2, symbol: room.avatarSymbol)
             // Under the text: beside it a sidebar has no room for either.
             answerLayout {
                 descriptionLabel
@@ -91,7 +94,8 @@ struct InviteListRow: View {
                 }
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, layout[.listPadding])
+        .fontDesign(listFont.design)
     }
 
     private var answerLayout: AnyLayout {
@@ -112,18 +116,18 @@ struct InviteListRow: View {
                             .foregroundStyle(.secondary)
                     }
                     Text(room.name)
-                        .font(.headline)
+                        .font(textSize.nameFont)
                         .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 }
 
                 if let inviterName = room.inviterName {
                     Text("Invited by **\(inviterName)**")
-                        .font(.subheadline)
+                        .font(textSize.previewFont)
                         .foregroundStyle(.secondary)
                         .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 } else {
                     Text("Pending invitation")
-                        .font(.subheadline)
+                        .font(textSize.previewFont)
                         .foregroundStyle(.secondary)
                         .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 }

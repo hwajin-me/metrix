@@ -24,23 +24,36 @@ nonisolated struct BubbleWidth: Layout {
 /// behind a bubble, another bubble included, shows through it; only the Glass
 /// style lets the conversation's ground through.
 struct BubbleSurface: ViewModifier {
+    @AppStorage(AppearanceColor.bubbleKey) private var bubble = AppearanceColor.automatic
     let fill: AnyShapeStyle
     let outgoing: Bool
     let glass: Bool
     /// Whether the corner nearest the sender is tightened.
     var endsRun = false
+    var customColor = false
+    var drawsBubble = true
     private var layout: AppearanceLayout { .shared }
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
-        let shape = BubbleShape(radius: layout[.radius], isOutgoing: outgoing, pointsAtSender: endsRun)
+        let shape = BubbleShape(radius: layout[.radius], isOutgoing: outgoing, pointsAtSender: endsRun && layout[.senderCorner])
         let padded = content.padding(.horizontal, layout[.horizontal]).padding(.vertical, layout[.vertical])
-        // Only what was sent is glass: a received bubble without a color of its
-        // own would be lost on a see-through window.
-        if glass && outgoing && !reduceTransparency {
-            padded.glassEffect(.regular.tint(.accentColor), in: shape)
-        } else {
-            padded.background(fill, in: shape)
+        let color = customColor && outgoing ? bubble.color : nil
+        Group {
+            if glass && outgoing && !reduceTransparency {
+                padded.background {
+                    shape.fill(.regularMaterial)
+                        .overlay { shape.fill((color ?? .accentColor).opacity(0.94)) }
+                }
+            } else {
+                padded.background(color.map { AnyShapeStyle($0) } ?? fill, in: shape)
+            }
+        }
+        .overlay {
+            if layout[.outline] > 0 && drawsBubble {
+                shape.strokeBorder(.primary.opacity(0.25), lineWidth: layout[.outline])
+                    .allowsHitTesting(false)
+            }
         }
     }
 }

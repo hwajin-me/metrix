@@ -23,6 +23,7 @@ struct SettingsView: View {
     @Environment(\.matrixService) private var matrixService
 
 #if os(macOS)
+    @AppStorage(SettingsIconStyle.key) private var icons = SettingsIconStyle.automatic
     @AppStorage("settings.selectedPane") private var selectedPane = SettingsPane.account.rawValue
     @State private var searchText = ""
 
@@ -47,9 +48,18 @@ struct SettingsView: View {
                 NavigationSplitView {
                     List(selection: selection) {
                         ForEach(matchingPanes) { item in
-                            // Plain glyphs, as in System Settings.
-                            Label(item.rawValue, systemImage: item.symbol)
-                                .tag(item)
+                            Group {
+                                switch icons {
+                                case .hidden: Text(item.rawValue)
+                                case .automatic: Label(item.rawValue, systemImage: item.symbol)
+                                case .accent, .monochrome:
+                                    Label { Text(item.rawValue) } icon: {
+                                        if icons == .accent { Image(systemName: item.symbol).foregroundStyle(.tint) }
+                                        else { Image(systemName: item.symbol).foregroundStyle(.primary) }
+                                    }
+                                }
+                            }
+                            .tag(item)
                         }
                     }
                     .listStyle(.sidebar)
@@ -180,13 +190,13 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     var contents: [String] {
         switch self {
         case .account: ["Display Name", "Photo", "User ID", "Homeserver", "Search Index", "Password", "Cache", "Log Out", "Delete Account"]
-        case .appearance: ["Dark", "Light", "Liquid Glass", "Profile Pictures", "Avatar", "Space Icon", "List Size", "Message Font", "Text Size", "Bubbles", "Background"]
+        case .appearance: ["Menus", "Settings Icons", "New Message", "Unread", "Sort", "List Text", "Appearance Profiles", "Colors", "Accent", "List Font", "Dark", "Light", "Liquid Glass", "Profile Pictures", "Avatar", "Space Icon", "List Size", "Message Font", "Text Size", "Bubbles", "Background"]
         case .general: ["Server Status", "Bridges", "Response Time", "Homeserver"]
         case .behavior: ["Combined Spaces", "Read Receipts", "Typing", "Link Previews", "GIF", "Media", "Timeline", "Ignored Users"]
         case .shortcuts: ["Keyboard", "Commands", "Send", "Return"]
         case .devices: ["My Devices", "iCloud", "Nearby", "Peer", "P2P", "Messages in iCloud", "Approve", "Background"]
         case .contacts: ["Address Book"]
-        case .notifications: ["Mentions", "Keywords", "Calls", "Invitations", "Preview", "Reminder", "Banner", "In-App", "Sound", "Test Notification", "Push"]
+        case .notifications: ["Device Priority", "Bridges", "Gateway", "Mentions", "Keywords", "Calls", "Invitations", "Preview", "Reminder", "Banner", "In-App", "Sound", "Test Notification", "Push"]
         case .sessions: ["Devices", "Verify", "QR Code", "Sign Out"]
         case .encryption: ["Recovery Key", "Key Backup", "Verification", "Verification Reminder", "Session Not Verified"]
         case .labs: ["Experiments"]

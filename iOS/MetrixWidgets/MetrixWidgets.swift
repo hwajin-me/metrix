@@ -40,7 +40,17 @@ struct FetchProgressWidget: Widget {
                 if let fraction = context.state.fraction {
                     ProgressView(value: fraction).progressViewStyle(.circular).frame(width: 18, height: 18)
                 } else {
-                    Text(context.isStale ? "No Update" : context.state.state).font(.caption2).lineLimit(1).frame(maxWidth: 64)
+                    let status = context.isStale ? "No Update" : context.state.state
+                    ViewThatFits(in: .horizontal) {
+                        Text(status).font(.caption2).fixedSize()
+                        if context.state.outcome != nil {
+                            StateSymbol(state: context.state, isStale: context.isStale)
+                        } else {
+                            Image(systemName: context.isStale ? "clock.badge.exclamationmark" : "hourglass")
+                        }
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(status))
                 }
             } minimal: {
                 StateSymbol(state: context.state, isStale: context.isStale)
@@ -71,7 +81,7 @@ private struct ProgressRow: View {
         if let fraction = state.fraction {
             VStack(alignment: .leading, spacing: 4) {
                 ProgressView(value: fraction)
-                Text("\(state.roomsDone) of \(state.roomsTotal) rooms · \(state.messages) messages")
+                Text("\(state.roomsDone) of \(state.roomsTotal) rooms · \(state.messages) events requested")
                     .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
         }

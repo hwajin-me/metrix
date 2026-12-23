@@ -39,7 +39,7 @@ struct MetrixApp: App {
     @AppStorage(NotificationIcon.key, store: UserDefaults(suiteName: AppGroup.identifier))
     private var notificationIcon = ""
     private let push = PushRegistration.shared
-    /// the push gateway chosen in the Notifications settings.
+    @AppStorage(PushServer.enabledKey) private var pushEnabled = true
     @AppStorage(PushServer.storageKey) private var pushServer = ""
     @AppStorage(NotificationPreview.key) private var notificationPreview = NotificationPreview.standard
     @AppStorage("appearance.mode") private var appearanceMode: AppAppearance = .system
@@ -245,6 +245,7 @@ struct MetrixApp: App {
                     // and locks: taking a share empties it, and locking twice
                     // changes nothing.
                     if phase == .active {
+                        if isPrimary, push.deviceToken == nil { UIApplication.shared.registerForRemoteNotifications() }
                         takePendingShare()
                         Task { await ScheduledMessages.shared.sendDue(service: matrixService) }
                         Task { await appLock.returnedToForeground() }
@@ -252,6 +253,7 @@ struct MetrixApp: App {
                     if phase == .background {
                         appLock.lockIfEnabled()
                         if isPrimary {
+                            MessageBursts.shared.flush()
                             notifications.registerCategories()
                             writeSpacePictures()
                         }
@@ -262,47 +264,32 @@ struct MetrixApp: App {
                 }
                 // Once both the account and Apple's device token are known,
                 // the homeserver learns where to send notifications.
-                .task(id: PusherDuty(isPrimary: isPrimary, request: pusherRequest)) {
+                .task(id: PusherDuty(isPrimary: isPrimary, request: pusherRequest, retry: push.retry)) {
                     guard isPrimary else { return }
-                    push.isDelivering = false
-                    guard let pusherRequest else { return }
-                    guard let gatewayURL = pusherRequest.gatewayURL else {
-                        // no push server chosen, so none may keep this
-                        // device's. Retried while offline: until the homeserver
-                        // agrees, the old gateway still gets notifications.
-                        for attempt in 1... {
-                            do {
-                                try await PusherCalls.inOrder {
-                                    try await matrixService.removePusher(
-                                        pushkey: pusherRequest.deviceToken, appId: PushRegistration.appId
-                                    )
-                                }
-                                return
-                            } catch {
-                                try? await Task.sleep(for: .seconds(30 * min(attempt, 20)))
-                                if Task.isCancelled { return }
-                            }
-                        }
-                        return
+                    // A token rotation must not lift the current account’s restrictions.
+                    if case .loggedIn(let owner) = matrixService.authState {
+                        push.invalidate(for: owner)
+                    } else {
+                        push.invalidate(for: nil)
                     }
-                    // Retried too: a launch without a network would
-                    // otherwise leave the device unreachable until the next.
-                    for attempt in 1... {
-                        do {
-                            try await PusherCalls.inOrder {
-                                try await matrixService.registerPusher(
-                                    pushkey: pusherRequest.deviceToken,
-                                    appId: PushRegistration.appId,
-                                    gatewayURL: gatewayURL,
-                                    deviceName: UIDevice.current.name
-                                )
-                            }
-                            if !Task.isCancelled { push.isDelivering = true }
-                            return
-                        } catch {
-                            try? await Task.sleep(for: .seconds(30 * min(attempt, 20)))
-                            if Task.isCancelled { return }
+                    await updatePusher(pusherRequest)
+                }
+                .task(id: isPrimary && scenePhase == .active && push.state == .registered ? pusherRequest : nil) {
+                    guard isPrimary, scenePhase == .active, push.state == .registered, let request = pusherRequest else { return }
+                    while !Task.isCancelled {
+                        let generation = push.preferenceGeneration
+                        var rules: PushSnapshot?
+                        var isUnsupported = false
+                        do { rules = try await matrixService.pushPreferences(owner: request.userId, compact: true) }
+                        catch { isUnsupported = MatrixService.lacksPushRules(error) }
+                        guard !Task.isCancelled, pusherRequest == request else { return }
+                        // A foreground refresh must not undo a newer save in Settings.
+                        if generation == push.preferenceGeneration {
+                            push.receive(rules, owner: request.userId)
                         }
+                        // A custom gateway on a server without these rules.
+                        if isUnsupported { return }
+                        try? await Task.sleep(for: .seconds(60))
                     }
                 }
                 .onChange(of: unreadCounts, initial: true) { _, counts in
@@ -337,6 +324,7 @@ struct MetrixApp: App {
                 // Set on the windows themselves, so sheets, alerts and the app
                 // lock follow, and so Auto gives the choice back to the system
                 // at once.
+                .modifier(AppearanceTint())
                 .onChange(of: appearanceMode, initial: true) { _, mode in
                     let style: UIUserInterfaceStyle = switch mode.colorScheme {
                     case .light: .light
@@ -355,9 +343,64 @@ struct MetrixApp: App {
         guard case .loggedIn(let userId) = matrixService.authState,
               let deviceToken = push.deviceToken else { return nil }
         return PusherRequest(
-            userId: userId, deviceToken: deviceToken,
-            gatewayURL: PushServer.isInUse ? PushServer.url(chosen: pushServer, builtIn: PushRegistration.gatewayURL) : nil
+            userId: userId, deviceID: matrixService.deviceId(), deviceToken: deviceToken,
+            enabled: pushEnabled,
+            isAutomatic: pushServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            gatewayURL: PushServer.gateway(chosen: pushServer, homeserver: matrixService.homeserverAddress())
         )
+    }
+
+    private func updatePusher(_ request: PusherRequest?) async {
+        guard !Task.isCancelled else { return }
+        guard let request else { push.state = .waiting; return }
+        guard let appID = PushRegistration.appId, !request.enabled || request.gatewayURL != nil else { push.state = .invalid; return }
+        push.state = request.enabled ? .registering : .removing
+        for attempt in 1... {
+            guard !Task.isCancelled, request == pusherRequest else { return }
+            do {
+                // No gateway was chosen: the homeserver's own, if it has one.
+                if request.enabled, request.isAutomatic {
+                    let isSupported = try await matrixService.hasPushGateway(owner: request.userId)
+                    guard !Task.isCancelled, request == pusherRequest else { return }
+                    if !isSupported {
+                        // The gateway chosen before must not go on. One of this
+                        // server's stays: it may only be down for a while.
+                        let own = request.gatewayURL.map { [$0] } ?? []
+                        if PushServer.notedGateways != own {
+                            try await PusherCalls.inOrder {
+                                guard request == pusherRequest else { throw CancellationError() }
+                                try await matrixService.removePusher(pushkey: request.deviceToken, appId: appID)
+                            }
+                            PushServer.notedGateways = own
+                        }
+                        guard !Task.isCancelled, request == pusherRequest else { return }
+                        push.state = .unsupported
+                        try? await Task.sleep(for: .seconds(900))
+                        continue
+                    }
+                }
+                try await PusherCalls.inOrder {
+                    guard request == pusherRequest else { throw CancellationError() }
+                    if request.enabled, let url = request.gatewayURL {
+                        // Noted first: cut short, it may be registered all the same.
+                        if !PushServer.notedGateways.contains(url) { PushServer.notedGateways.append(url) }
+                        try await matrixService.registerPusher(
+                            pushkey: request.deviceToken, appId: appID,
+                            gatewayURL: url, deviceName: UIDevice.current.name)
+                    } else {
+                        try await matrixService.removePusher(pushkey: request.deviceToken, appId: appID)
+                    }
+                }
+                guard !Task.isCancelled, request == pusherRequest else { return }
+                PushServer.notedGateways = request.enabled ? request.gatewayURL.map { [$0] } ?? [] : []
+                push.state = request.enabled ? .registered : .disabled
+                return
+            } catch {
+                guard !Task.isCancelled, request == pusherRequest else { return }
+                push.state = .retrying
+                try? await Task.sleep(for: .seconds(30 * min(attempt, 20)))
+            }
+        }
     }
 
     /// The messages the icon badge counts, by conversation: the unread
@@ -422,6 +465,7 @@ struct MetrixApp: App {
 private struct PusherDuty: Equatable {
     let isPrimary: Bool
     let request: PusherRequest?
+    let retry: Int
 }
 
 /// Picks one window, of however many are open, for work that must happen
@@ -503,7 +547,10 @@ private enum PusherCalls {
 
 private struct PusherRequest: Equatable {
     let userId: String
+    let deviceID: String?
     let deviceToken: String
+    let enabled: Bool
+    let isAutomatic: Bool
     let gatewayURL: String?
 }
 

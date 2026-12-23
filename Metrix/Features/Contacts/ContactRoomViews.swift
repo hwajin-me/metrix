@@ -244,18 +244,22 @@ enum ContactGrouping {
         let directory = ContactsDirectory.shared
         guard directory.enabled, directory.isAuthorized,
               UserDefaults.standard.object(forKey: key) as? Bool ?? true else { return (rooms, [:]) }
+        return group(rooms) { ContactLinks.person(for: $0, ownServer: ownServer)?.id }
+    }
+
+    static func group(_ rooms: [RoomSummary], contactID: (RoomSummary) -> String?) -> (shown: [RoomSummary], others: [String: [RoomSummary]]) {
         var first: [String: String] = [:]
         var others: [String: [RoomSummary]] = [:]
         var shown: [RoomSummary] = []
         for room in rooms {
-            guard let person = ContactLinks.person(for: room, ownServer: ownServer) else {
+            guard let id = contactID(room) else {
                 shown.append(room)
                 continue
             }
-            if let lead = first[person.id] {
+            if let lead = first[id] {
                 others[lead, default: []].append(room)
             } else {
-                first[person.id] = room.id
+                first[id] = room.id
                 shown.append(room)
             }
         }

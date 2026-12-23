@@ -171,21 +171,50 @@ if [[ -n "$(missing_artifacts)" ]]; then
   [[ -z "$(missing_artifacts)" ]] || { missing_artifacts >&2; echo "prebuilt frameworks still missing" >&2; exit 1; }
 fi
 
+export_archive() {
+  local log="$3-export.log"
+  PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" xcodebuild -exportArchive -archivePath "$out/$1.xcarchive" -exportPath "$3" \
+    -exportOptionsPlist "$2" -allowProvisioningUpdates > "$log" 2>&1 \
+    || { grep -E 'error|Error' "$log" | sort -u | tail -20 >&2 || true; echo "the log is $log" >&2; exit 1; }
+}
+
 archive() { # name, then xcodebuild arguments
   local name="$1" log="$out/$1.log" number="$build"
   shift
   [[ "$name" != mac ]] || number="$mac_number"
+  if [[ "$name" == ios ]]; then
+    set -- "$@" METRIX_APNS_ENVIRONMENT=production
+  fi
   echo "==> $name $version ($number)"
   xcodebuild archive "$@" -configuration Release -archivePath "$out/$name.xcarchive" \
     -allowProvisioningUpdates -clonedSourcePackagesDirPath "$packages" DEVELOPMENT_TEAM="$team" \
     MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$number" > "$log" 2>&1 \
-    || { grep -E ': error: |^error: ' "$log" | sort -u | tail -20 >&2 || true; echo "the log is $log" >&2; exit 1; }
+    || {
+      if grep -qE 'errSecInternalComponent|User interaction is not allowed' "$log"; then
+        echo "Code signing failed. Check the login keychain and approve signing locally if prompted." >&2
+        echo "After resolving signing, retry the same version with BUILD_NUMBER=$build." >&2
+      fi
+      grep -E ': error: |^error: |^Command .* failed' "$log" | sort -u | tail -20 >&2 || true
+      echo "the log is $log" >&2
+      exit 1
+    }
   symbolize "$out/$name.xcarchive"
   # The system's tools first: packaging runs /usr/bin/rsync, which fails when
   # it finds another rsync (Homebrew's) on the PATH to talk to.
-  PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" xcodebuild -exportArchive -archivePath "$out/$name.xcarchive" -exportPath "$out/$name" \
-    -exportOptionsPlist "$out/ExportOptions.plist" -allowProvisioningUpdates > "$out/$name-export.log" 2>&1 \
-    || { grep -E 'error|Error' "$out/$name-export.log" | sort -u | tail -20 >&2 || true; echo "the log is $out/$name-export.log" >&2; exit 1; }
+  if [[ "$name" == ios ]]; then
+    # Archive signing can be developmental. Check the re-signed local export.
+    cp "$out/ExportOptions.plist" "$out/VerifyOptions.plist"
+    /usr/bin/plutil -replace destination -string export "$out/VerifyOptions.plist"
+    export_archive ios "$out/VerifyOptions.plist" "$out/ios"
+    local packages=("$out/ios/"*.ipa)
+    [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]] || { echo "Expected one exported IPA" >&2; exit 1; }
+    python3 scripts/verify-ios-push.py "${packages[0]}" --topic "${APNS_TOPIC:-us.myong.metrix}"
+    if $upload; then
+      export_archive ios "$out/ExportOptions.plist" "$out/ios-upload"
+    fi
+  else
+    export_archive "$name" "$out/ExportOptions.plist" "$out/$name"
+  fi
   echo "$name: $destination done ($out/$name)"
 }
 

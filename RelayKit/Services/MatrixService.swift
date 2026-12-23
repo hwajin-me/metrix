@@ -46,6 +46,9 @@ public final class MatrixService: MatrixServiceProtocol {
     public var isNetworkConnected: Bool { networkMonitor.isConnected }
     public var isReconnecting: Bool { syncManager.isReconnecting }
     public var isSyncFailing: Bool { syncManager.isSyncFailing }
+    public var reconnectAllowedAt: Date? {
+        syncManager.retryNotBefore > .now ? syncManager.retryNotBefore : nil
+    }
 
     public private(set) var isSessionVerified: Bool = false
     public private(set) var hasCheckedVerificationState: Bool = false
@@ -111,6 +114,8 @@ public final class MatrixService: MatrixServiceProtocol {
             if client !== oldValue { observeClientSending() }
             indexRebuildRequested = false
             if client !== oldValue {
+                registeredPusher = nil
+                retiredPushers.removeAll()
                 typingRequests.removeAll()
                 pendingReadReceipts.removeAll()
                 receiptEvents.removeAll()
@@ -320,6 +325,7 @@ public final class MatrixService: MatrixServiceProtocol {
                 MainActor.assumeIsolated { () -> Void in
                     self?.auth.saveUnsavedSession()
                     self?.historyFetcher.isForeground = name == activeName
+                    if name == activeName { self?.resumeOnActivation() }
                 }
             }
         }
@@ -374,16 +380,19 @@ public final class MatrixService: MatrixServiceProtocol {
     /// Time iOS gave the app in the background: the session is restored if
     /// the app was started for it, the sync brings what came meanwhile, and
     /// with `history` older messages are fetched, until `deadline`.
+    @discardableResult
     public func fetchInBackground(
         until deadline: ContinuousClock.Instant, history: Bool,
         report: @escaping (HistoryFetcher.Progress) -> Void = { _ in }
-    ) async {
+    ) async -> Bool {
         let rebuild = syncManager.completedRebuildGeneration
         let wasAsleep = syncManager.isSleeping || syncManager.suspended || syncManager.isRebuilding
-        await withStores {
+        guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+        return await withStores {
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
             // Started for this, or deferred earlier while data was locked.
             if authState == .unknown || authState == .keychainUnavailable { await restoreSession() }
-            guard case .loggedIn = authState, !errorReporter.needsSignIn else { return }
+            guard case let .loggedIn(userId: account) = authState, !errorReporter.needsSignIn, !Task.isCancelled, ContinuousClock.now < deadline else { return false }
             // Asked again: it may have been put to sleep while waiting.
             let needsWake = syncManager.isSleeping || syncManager.suspended
             let needsRebuild = wasAsleep || needsWake || syncManager.isRebuilding
@@ -394,9 +403,9 @@ public final class MatrixService: MatrixServiceProtocol {
             while !Task.isCancelled, ContinuousClock.now < syncDeadline, (syncState != .running || (needsRebuild && syncManager.completedRebuildGeneration == rebuild)) {
                 try? await Task.sleep(for: .milliseconds(500))
             }
-            guard syncState == .running, !Task.isCancelled,
+            guard authState == .loggedIn(userId: account), syncState == .running, !Task.isCancelled,
                   !needsRebuild || syncManager.completedRebuildGeneration != rebuild,
-                  ContinuousClock.now < deadline else { return }
+                  ContinuousClock.now < deadline else { return false }
             if history {
                 await historyFetcher.fetchBoosted(until: deadline, report: report)
             } else {
@@ -405,8 +414,9 @@ public final class MatrixService: MatrixServiceProtocol {
                 let settled = min(deadline, ContinuousClock.now + .seconds(5))
                 while !Task.isCancelled, ContinuousClock.now < settled { try? await Task.sleep(for: .seconds(1)) }
             }
-            guard !Task.isCancelled, syncState == .running else { return }
+            guard !Task.isCancelled, authState == .loggedIn(userId: account), syncState == .running else { return false }
             backgroundFetchGeneration &+= 1
+            return true
         }
     }
     #endif
@@ -419,12 +429,56 @@ public final class MatrixService: MatrixServiceProtocol {
     /// and two clients would rotate the same single-use refresh token.
     @ObservationIgnored private var restoreInFlight: Task<Void, Never>?
 
+    enum ActivationAction: Equatable {
+        case none, retryKeychain, resumeSync, checkLocalSession
+
+        static func choose(_ state: AuthState, needsSignIn: Bool, busy: Bool) -> Self {
+            guard !busy else { return .none }
+            switch state {
+            case .keychainUnavailable: return .retryKeychain
+            case .loggedIn: return needsSignIn ? .checkLocalSession : .resumeSync
+            case .unknown, .loggedOut, .loggingIn, .localDataUnreadable, .error: return .none
+            }
+        }
+    }
+
+    private func resumeOnActivation() {
+        let generation = sessionGeneration
+        let busy = logoutInFlight != nil || isTearingDown || restoreInFlight != nil || recovery != nil
+        switch ActivationAction.choose(authState, needsSignIn: errorReporter.needsSignIn, busy: busy) {
+        case .none: break
+        case .resumeSync:
+            if syncState == .offline || syncManager.isSleeping { startSyncIfNeeded() }
+        case .retryKeychain:
+            Task { [weak self] in
+                guard let self, generation == sessionGeneration, authState == .keychainUnavailable else { return }
+                await restoreSession()
+            }
+        case .checkLocalSession:
+            // Only a replacement already saved by this device can help after
+            // a refusal. Never submit credentials or replay the refused session.
+            guard let client else { return }
+            Task { [weak self] in
+                guard let self, generation == sessionGeneration, errorReporter.needsSignIn else { return }
+                await sessionRefused(by: client)
+            }
+        }
+    }
+
     public func restoreSession() async {
         if let restoreInFlight {
             await restoreInFlight.value
             return
         }
-        let restore = Task { await performRestoreSession() }
+        // During an offline restore the SyncManager event loop owns all
+        // attempts until it resolves the pending homeserver or is torn down.
+        guard pendingHomeserver == nil, logoutInFlight == nil, !isTearingDown,
+              authState != .loggedOut, authState != .loggingIn, client == nil else { return }
+        let generation = sessionGeneration
+        let restore = Task {
+            guard generation == sessionGeneration else { return }
+            await performRestoreSession()
+        }
         restoreInFlight = restore
         await restore.value
         restoreInFlight = nil
@@ -517,16 +571,23 @@ public final class MatrixService: MatrixServiceProtocol {
     /// ``AuthenticationService/restoreSession()`` and, on success, hands
     /// the freshly built ``ClientProxy`` to the sync pipeline.
     private func retryPendingOnlineRestore() async {
-        guard case .loggedIn(let account) = authState else { return }
+        guard case .loggedIn(let account) = authState, client == nil, pendingHomeserver != nil,
+              !isTearingDown, logoutInFlight == nil else { return }
+        let generation = sessionGeneration
         let restored = await auth.restoreSession()
-        guard !Task.isCancelled, authState == .loggedIn(userId: account) else { return }
+        guard !Task.isCancelled, generation == sessionGeneration, !isTearingDown,
+              logoutInFlight == nil, authState == .loggedIn(userId: account) else { return }
         switch restored {
         case .offlineWithSavedSession:
             syncManager.schedulePendingRestoreRetry()
             return
-        default:
+        case .restored:
             pendingHomeserver = nil
             syncManager.onPendingOnlineRestore = nil
+        default:
+            pendingHomeserver = nil
+            // A later Keychain retry or fresh login must start from idle.
+            syncManager.finishPendingRestore()
         }
         switch restored {
         case .restored(let restoredClient, let userId):
@@ -549,8 +610,8 @@ public final class MatrixService: MatrixServiceProtocol {
             authState = .error(error.readableDescription)
 
         case .noSavedSession:
-            // Keychain went away under us mid-restore. Bounce to login.
             authState = .loggedOut
+            await forgetShareTargets()
         }
     }
 
@@ -708,6 +769,16 @@ public final class MatrixService: MatrixServiceProtocol {
 
     /// The pusher this session registered, so signing out can withdraw it.
     @ObservationIgnored private var registeredPusher: PusherIdentifiers?
+    @ObservationIgnored private var retiredPushers: [PusherIdentifiers] = []
+
+    private func retirePushers(using owner: ClientProxy) async throws {
+        while let old = retiredPushers.first {
+            guard client === owner else { throw CancellationError() }
+            try await owner.deletePusher(identifiers: old)
+            guard client === owner else { throw CancellationError() }
+            retiredPushers.removeAll { $0.pushkey == old.pushkey && $0.appId == old.appId }
+        }
+    }
 
     /// Asks the homeserver to send this device's notifications to a push
     /// gateway, which hands each one to the device.
@@ -728,7 +799,14 @@ public final class MatrixService: MatrixServiceProtocol {
             profileTag: nil,
             lang: Locale.preferredLanguages.first ?? "en"
         )
+        guard self.client === client else { throw CancellationError() }
+        // Register first. A failed replacement must leave the old route intact.
+        retiredPushers.removeAll { $0.pushkey == pushkey && $0.appId == appId }
+        if let old = registeredPusher, old.pushkey != pushkey {
+            retiredPushers.append(old)
+        }
         registeredPusher = identifiers
+        try await retirePushers(using: client)
     }
 
     /// Withdraws the pusher, so the device stops being woken for an
@@ -738,13 +816,22 @@ public final class MatrixService: MatrixServiceProtocol {
     public func removePusher(pushkey: String, appId: String) async throws {
         guard let client else { throw RoomToolError.unavailable }
         try await client.deletePusher(identifiers: PusherIdentifiers(pushkey: pushkey, appId: appId))
+        guard self.client === client else { throw CancellationError() }
+        if let old = registeredPusher, old.pushkey != pushkey {
+            retiredPushers.append(old)
+        }
         registeredPusher = nil
+        retiredPushers.removeAll { $0.pushkey == pushkey && $0.appId == appId }
+        try await retirePushers(using: client)
     }
 
     private func removePusher() async {
-        guard let identifiers = registeredPusher else { return }
-        registeredPusher = nil
-        try? await client?.deletePusher(identifiers: identifiers)
+        guard let client else { return }
+        if let identifiers = registeredPusher {
+            registeredPusher = nil
+            try? await client.deletePusher(identifiers: identifiers)
+        }
+        try? await retirePushers(using: client)
     }
 
     /// Discards unreadable local data and returns to the login screen.
@@ -953,13 +1040,15 @@ public final class MatrixService: MatrixServiceProtocol {
     /// with those, once, before the person is asked to sign in again.
     func sessionRefused(by refused: ClientProxy?) async {
         // About a client since replaced: nothing to say of this one.
-        guard refused === client else { return }
+        guard let refused, refused === client, case .loggedIn = authState,
+              logoutInFlight == nil, !isTearingDown else { return }
         // One recovery at a time; another refusal meanwhile waits for it.
         let attempt = recovery ?? Task { [weak self] in await self?.recoverWithKeychainTokens() ?? false }
         recovery = attempt
         let recovered = await attempt.value
         if recovery == attempt { recovery = nil }
-        guard !recovered, refused === client else { return }
+        guard !recovered, refused === client, case .loggedIn = authState,
+              logoutInFlight == nil, !isTearingDown, !errorReporter.needsSignIn else { return }
         _activityLog.log(
             category: .auth, severity: .error, source: "MatrixService",
             summary: "Session invalidated — sign-in required"
@@ -969,7 +1058,8 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     private func recoverWithKeychainTokens() async -> Bool {
-        guard !triedKeychainTokens, !isTearingDown, let client, let current = try? client.session(),
+        guard case .loggedIn = authState, logoutInFlight == nil, !triedKeychainTokens,
+              !isTearingDown, let client, let current = try? client.session(),
               case .found(let data) = KeychainService.lookUpSession(),
               let stored = try? JSONDecoder().decode(StoredSession.self, from: data),
               stored.userId == current.userId, stored.deviceId == current.deviceId,

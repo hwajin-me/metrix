@@ -35,7 +35,7 @@ enum MessageBubbleStyle: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .grey: "Grey"
-        case .glass: "Glass"
+        case .glass: "Frosted"
         case .colored: "Colored"
         case .none: "None"
         }

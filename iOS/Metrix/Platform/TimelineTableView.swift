@@ -874,7 +874,7 @@ private enum TimelineMessageMenu {
         )
         var sections: [UIMenuElement] = []
         if entries.contains(.addReaction) {
-            var reactions: [UIMenuElement] = RecentEmojiStore.shared.recentEmoji.prefix(5).map { emoji in
+            var reactions: [UIMenuElement] = RecentEmojiStore.shared.recentEmoji.prefix(MenuAppearance.reactions()).map { emoji in
                 UIAction(title: emoji) { _ in
                     RecentEmojiStore.shared.recordUsage(emoji)
                     actions.toggleReaction(message.eventID, emoji)

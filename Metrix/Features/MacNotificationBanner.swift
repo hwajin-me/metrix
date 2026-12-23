@@ -52,17 +52,30 @@ enum MacNotificationBanner {
         _ content: UNMutableNotificationContent, identifier: String, for event: RoomNotificationEvent,
         preview: NotificationPreview, service: MatrixService
     ) {
+        let owner = service.userId()
         let previous = lastPost
         making += 1
         let photoAllowed = making <= photosAtOnce
         lastPost = Task {
             // Its pictures load while the ones before it still wait for theirs.
-            let banner = await styled(content, for: event, preview: preview, service: service, photoAllowed: photoAllowed)
+            let banner = content.interruptionLevel == .passive || !photoAllowed ? content : await styled(content, for: event, preview: preview, service: service, photoAllowed: photoAllowed)
             making -= 1
             await previous?.value
+            let kind = MessageAlert(direct: event.isDirect, mention: event.isMention)
+            guard let owner, service.userId() == owner,
+                  kind.allowsDelivery(in: NotificationIcon.defaults, owner: owner,
+                                      sender: event.senderId, room: event.roomId, body: event.focusText) else {
+                for attachment in banner.attachments { try? FileManager.default.removeItem(at: attachment.url) }
+                return
+            }
+            let current = NotificationPreview.current
+            let final = current == preview ? banner : current.limitedContent(content)
+            if final !== banner {
+                for attachment in banner.attachments { try? FileManager.default.removeItem(at: attachment.url) }
+            }
             do {
                 try await UNUserNotificationCenter.current().add(
-                    UNNotificationRequest(identifier: identifier, content: banner, trigger: nil)
+                    UNNotificationRequest(identifier: identifier, content: final, trigger: nil)
                 )
             } catch {
                 // Not shown: its photo is not wanted either.

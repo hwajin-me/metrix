@@ -1,0 +1,41 @@
+import Foundation
+
+public nonisolated struct APNsHealth: Decodable, Sendable {
+    public struct Provider: Decodable, Sendable {
+        public let environment: String
+        public let topic: String
+        public let kind: String
+        public let uploaded: Bool
+        public let http2: Bool
+        public let status: Int?
+        public let confirmed: Bool
+    }
+    public let state: String
+    public let providers: [Provider]
+}
+
+extension MatrixService {
+    public func checkAPNs(owner: String) async throws -> APNsHealth {
+        try await http { http in
+            guard self.userId() == owner else { throw RoomToolError.unavailable }
+            var request = http
+            request.root = "/_tuwunel/ext/admin/v1/push/"
+            let json = try await request.call("POST", ["health"])
+            return try JSONDecoder().decode(APNsHealth.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+    }
+
+    public func installAPNs(owner: String, server: String, environment: String, kind: String,
+                            topic: String, app: String, team: String, key: String, password: String, file: Data) async throws {
+        try await http { http in
+            guard self.userId() == owner, http.homeserver.scheme == "https", URL(string: server) == http.homeserver,
+                  !file.isEmpty, file.count <= 65536 else { throw RoomToolError.unavailable }
+            var request = http
+            request.root = "/_tuwunel/ext/admin/v1/push/"
+            let body = ["kind": kind, "topic": topic, "app": app, "team_id": kind == "p8" ? team : "",
+                        "key_id": kind == "p8" ? key : "", "password": kind == "p12" ? password : "",
+                        "file": file.base64EncodedString()]
+            _ = try await request.call("PUT", ["credentials", environment], body: body)
+        }
+    }
+}

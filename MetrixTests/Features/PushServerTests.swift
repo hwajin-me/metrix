@@ -18,6 +18,16 @@ struct PushServerTests {
         }
     }
 
+    @Test func automaticFollowsSignedInHomeserver() {
+        #expect(PushServer.gateway(chosen: "", homeserver: "https://hs.example.org:8448/base/")
+            == "https://hs.example.org:8448/_matrix/push/v1/notify")
+        #expect(PushServer.gateway(chosen: "push.example.org", homeserver: "https://hs.example.org")
+            == "https://push.example.org/_matrix/push/v1/notify")
+        #expect(PushServer.gateway(chosen: "", homeserver: "http://hs.example.org") == nil)
+        #expect(PushServer.gateway(chosen: "", homeserver: nil) == nil)
+        #expect(PushServer.gateway(chosen: "bad://host", homeserver: "https://hs.example.org") == nil)
+    }
+
     @Test func noGatewayUnlessChosen() {
         #expect(PushServer.url(chosen: "") == nil)
         #expect(PushServer.url(chosen: "nope://x") == nil)

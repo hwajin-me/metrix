@@ -102,6 +102,7 @@ private struct WindowTheme: ViewModifier {
 
     func body(content: Content) -> some View {
         themed(content)
+            .modifier(AppearanceTint())
             .respectsReduceMotion()
     }
 

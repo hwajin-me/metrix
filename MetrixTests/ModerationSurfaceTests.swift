@@ -42,6 +42,17 @@ struct ModerationSurfaceTests {
         )
     }
 
+    @Test func previewMenuDoesNotOfferSendingWhenRoomDetailsArrive() {
+        let actions = TimelineActions(readOnly: true)
+        for permission in [nil, RoomPermissions(canPin: true, canSendMessages: true)] {
+            actions.permissions = permission
+            let entries = TimelineMessageContextMenu.entries(for: message(), permissions: actions.permissions)
+            #expect(!entries.contains(.reply) && !entries.contains(.replyInThread))
+            #expect(!entries.contains(.addReaction) && !entries.contains(.togglePin))
+            #expect(entries.contains(.copyMessage) && entries.contains(.report))
+        }
+    }
+
     @Test("Select copies complete characters and excludes deleted messages")
     func selection() {
         #expect(TimelineMessageContextMenu.entries(for: message()).contains(.selectText))

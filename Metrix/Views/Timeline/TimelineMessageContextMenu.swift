@@ -89,7 +89,9 @@ enum TimelineMessageContextMenu {
             result.append(.separatorBeforeDelete)
             result.append(.delete)
         }
-        return result
+        let priority = UserDefaults.standard.string(forKey: MessageMenuPriority.key)
+            .flatMap(MessageMenuPriority.init(rawValue:)) ?? .standard
+        return priority.ordered(result)
     }
 }
 

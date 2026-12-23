@@ -48,19 +48,17 @@ final class SettingsSync {
     /// account it was agreed for.
     private static let agreedKey = "settingsSync.agreed"
     /// iCloud holds 1 MB for an app, and all of it stops when that is full.
-    private static let largestValue = 200_000
+    static let largestValue = 200_000
 
     /// Settings of the person, the same for every account.
     static let general = [
-        "roomSortOrder", "roomSortDirection", "roomTypeFilter", "showArchivedRooms", PinnedStyle.storageKey,
-        EncryptionWarnings.storageKey, VerificationReminder.storageKey, "appearance.mode", InterfaceStyle.key, InterfaceStyle.tintKey, MessageBubbleStyle.key,
-        AvatarStyle.key, AvatarContent.key, SpaceMark.key, SpaceMarkCorner.key,
-        ConversationGround.Depth.key,
-        ConversationGround.FieldDepth.key, ConversationGround.BarShadow.key, "behavior.alwaysLoadNewest",
-        "behavior.animateGIFs", "behavior.showMembershipEvents", "behavior.showStateEvents", LinkPreviewSetting.key, ContactGrouping.key, SpaceBadge.key,
-        "safety.mediaPreviewMode", "timeline.timeHeaders", "safety.sendReadReceipts", "safety.sendTypingNotifications", NotificationPreview.key,
-        InAppNotificationStyle.key, InAppNotificationStyle.soundKey, InAppNotificationStyle.hapticKey, InAppBannerSize.key, InAppBannerDuration.key
-    ] + LayoutValue.allCases.map(\.key) + LayoutFlag.allCases.map(\.key)
+        "roomTypeFilter", "showArchivedRooms",
+        EncryptionWarnings.storageKey, VerificationReminder.storageKey, "behavior.alwaysLoadNewest",
+        "behavior.animateGIFs", "behavior.showMembershipEvents", "behavior.showStateEvents", LinkPreviewSetting.key, ContactGrouping.key,
+        "safety.mediaPreviewMode", "safety.sendReadReceipts", "safety.sendTypingNotifications", NotificationPreview.key,
+        NotificationRouting.modeKey, NotificationRouting.idleKey, NotificationRouting.graceKey,
+        InAppNotificationStyle.key, InAppNotificationStyle.soundKey, InAppNotificationStyle.hapticKey
+    ] + AppearanceProfile.syncedKeys
     /// Settings keyed by room IDs, which belong to one account.
     static let perAccount = [PinnedOrder.storageKey, RoomBehaviorStore.storageKey, AlertChoices.key]
 
@@ -70,7 +68,15 @@ final class SettingsSync {
     /// iCloud took no more: what is changed here does not reach the others.
     private(set) var isFull = false
     @ObservationIgnored private var quotaTotal: Int?
-    @ObservationIgnored private var lastRound: [String: [NSObject]] = [:]
+    private struct Snapshot: Equatable {
+        let local: NSObject?
+        let cloud: NSObject?
+        let clocks: SettingsMerge.Times?
+        var expires: Double {
+            (clocks?.values.lazy.filter(\.deleted).map(\.time).min() ?? .infinity) + SettingsMerge.deletionLifetime
+        }
+    }
+    @ObservationIgnored private var lastRound: [String: Snapshot] = [:]
 
     @ObservationIgnored private let cloud: any SettingsCloud
     @ObservationIgnored private let defaults: UserDefaults
@@ -156,6 +162,8 @@ final class SettingsSync {
         agreed = before
         lastRound = [:]
         times = (kept["account"] as? String == account?.userId ? kept["times"] as? Data : nil).flatMap { try? JSONDecoder().decode([String: SettingsMerge.Times].self, from: $0) } ?? [:]
+        // A cached choice may already be present before observation starts.
+        if let remote = cloudKey(Self.spacesKey) { pullSpaces(from: remote) }
         push()
     }
 
@@ -243,17 +251,94 @@ final class SettingsSync {
             let decoded = held.flatMap { try? JSONDecoder().decode([String: SettingsMerge.Times].self, from: $0) } ?? [:]
             var metadata = decoded
             var apply: [() -> Void] = []
-            var completed: [String] = []
+            var completed = Set<String>()
             for (local, remote) in mapped where (Self.general.contains(local) ? metadataKey == metadataKeys[0] : metadataKey != metadataKeys[0]) {
                 let rawLocal = defaults.object(forKey: local) as? NSObject
                 let rawCloud = cloud.value(remote) as? NSObject
-                let snapshot: [NSObject] = [rawLocal ?? NSNull(), rawCloud ?? NSNull(), held as NSObject? ?? NSNull()]
-                if lastRound[local] == snapshot { continue }
+                let snapshot = Snapshot(local: rawLocal, cloud: rawCloud, clocks: decoded[remote])
+                if lastRound[local] == snapshot, now <= snapshot.expires { continue }
                 guard let ours = entries(rawLocal, key: local),
                       let theirs = entries(rawCloud, key: local),
                       let before = entries(agreed[local], key: local) else { continue }
-                var result = SettingsMerge.merge(local: ours, baseline: before, known: times[local],
-                                                 cloud: theirs, remote: decoded[remote] ?? [:], now: now)
+                var baseline = before
+                var known = times[local]
+                var stamps = decoded[remote] ?? [:]
+                if local == AppearanceProfile.key {
+                    if let previous = known {
+                        var recorded = Self.profileStamps(previous, entries: before)
+                        // A missing payload may delay the whole library. Record local
+                        // edits once so retries cannot outrank newer remote edits.
+                        for path in Set(ours.keys).union(before.keys) where ours[path] != before[path] {
+                            let time = max(now, (recorded[path]?.time ?? 0) + 0.001)
+                            recorded[path] = .init(time: time, deleted: ours[path] == nil,
+                                                   hash: ours[path].map(SettingsMerge.valueHash))
+                        }
+                        known = recorded
+                        baseline = ours
+                        times[local] = recorded
+                        agreed[local] = rawLocal
+                    }
+                    // An older client writes one clock for the whole profile.
+                    // If its payload and clock arrive separately, publishing our
+                    // split fields now could overwrite the new payload.
+                    var waiting = false
+                    let complete = Self.joinedProfiles(theirs)
+                    stamps = Self.profileStamps(stamps, entries: theirs, complete: complete)
+                    for (id, common) in theirs where !id.contains("/") {
+                        guard let stamp = stamps[id], !stamp.deleted, let hash = stamp.hash,
+                              stamps[id + "/name"] == nil,
+                              hash != SettingsMerge.valueHash(common),
+                              let full = complete[id],
+                              hash != SettingsMerge.valueHash(full) else { continue }
+                        var pending = known?[id] ?? SettingsMerge.Stamp(time: 0, deleted: false)
+                        if pending.awaitedHash != hash || pending.awaitedSince == nil {
+                            pending.awaitedHash = hash
+                            pending.awaitedSince = now
+                        }
+                        if now - (pending.awaitedSince ?? now) <= 86400 {
+                            times[local, default: [:]][id] = pending
+                            waiting = true
+                        } else {
+                            // Same recovery window as SettingsMerge for a lost write.
+                            stamps[id] = .init(time: stamp.time + 0.001, deleted: false,
+                                               hash: SettingsMerge.valueHash(full))
+                        }
+                    }
+                    if waiting {
+                        lastRound[local] = nil
+                        continue
+                    }
+                    stamps = Self.profileStamps(stamps, entries: theirs, complete: complete)
+                }
+                var result = SettingsMerge.merge(local: ours, baseline: baseline, known: known,
+                                                 cloud: theirs, remote: stamps, now: now,
+                                                 expireMissing: local == AppearanceProfile.key)
+                if local == AppearanceProfile.key {
+                    // Profiles share a single payload. Never publish an incomplete
+                    // record, but persist its wait clock so recovery survives restart.
+                    if result.awaitingValues {
+                        for key in result.awaitedKeys {
+                            times[local, default: [:]][key] = result.times[key]
+                        }
+                        lastRound[local] = nil
+                        continue
+                    }
+                    // Name and common settings are both required. Deletion wins
+                    // if only one part was edited offline after the deletion.
+                    let ids = Set(result.values.keys.map { String($0.prefix { $0 != "/" }) })
+                    for id in ids {
+                        guard result.times[id]?.deleted == true || result.times[id + "/name"]?.deleted == true else { continue }
+                        let paths = [id, id + "/name", id + "/mac", id + "/mobile"]
+                        let latest = paths.compactMap { result.times[$0]?.time }.max() ?? now
+                        let stamp = SettingsMerge.Stamp(time: latest + 0.001, deleted: true)
+                        for path in paths where result.times[path] != nil || result.values[path] != nil {
+                            result.values[path] = nil
+                            result.publishable[path] = nil
+                            result.times[path] = stamp
+                            result.remote[path] = stamp
+                        }
+                    }
+                }
                 if local.hasPrefix(Self.moreSpacesKey + ".") {
                     let groups = result.values.keys.filter { $0.hasPrefix("group/") }.sorted {
                         let a = result.times[$0]?.time ?? 0, b = result.times[$1]?.time ?? 0
@@ -303,7 +388,9 @@ final class SettingsSync {
                             if local == RoomBehaviorStore.storageKey { RoomBehaviorStore.shared.reload() }
                             if local == AlertChoices.key { AlertStore.shared.reload() }
                             if local.hasPrefix(Self.moreSpacesKey), let account { CombinedSpaces.shared.reloadExtra(account: account.userId) }
-                            InterfaceStyle.migrateAppearance(in: defaults)
+                            if local == MessageFontStyle.key || local == MessageTextScale.userDefaultsKey {
+                                AppearanceProfile.refreshText()
+                            }
                         }
                     }
                     if accepted.needsValueWrite(cloud: theirs) {
@@ -317,7 +404,7 @@ final class SettingsSync {
                 if result.awaitingValues {
                     lastRound[local] = nil
                 } else {
-                    completed.append(local)
+                    completed.insert(local)
                 }
             }
             guard let data = try? JSONEncoder().encode(metadata), data.count < Self.largestValue else {
@@ -327,18 +414,20 @@ final class SettingsSync {
             for action in apply { action() }
             if metadata != decoded { cloud.put(data, metadataKey); wrote = true }
             for (local, remote) in mapped where completed.contains(local) {
-                lastRound[local] = [defaults.object(forKey: local) as? NSObject ?? NSNull(),
-                                    cloud.value(remote) as? NSObject ?? NSNull(),
-                                    cloud.value(metadataKey) as? NSObject ?? NSNull()]
+                lastRound[local] = Snapshot(local: defaults.object(forKey: local) as? NSObject,
+                                            cloud: cloud.value(remote) as? NSObject,
+                                            clocks: metadata[remote])
             }
         }
+        // Migrate after snapshots so the converted keys are detected on the next push.
+        InterfaceStyle.migrateAppearance(in: defaults)
         if let total = quotaTotal, storedTotal < total { quotaTotal = nil }
         isFull = blocked || quotaTotal != nil
         return wrote
     }
 
     private func isMap(_ key: String) -> Bool {
-        key == RoomBehaviorStore.storageKey || key == AlertChoices.key || key.hasPrefix(Self.moreSpacesKey + ".")
+        key == AppearanceProfile.key || key == RoomBehaviorStore.storageKey || key == AlertChoices.key || key.hasPrefix(Self.moreSpacesKey + ".")
     }
 
     func entries(_ value: NSObject?, key: String) -> [String: NSObject]? {
@@ -346,6 +435,27 @@ final class SettingsSync {
         guard isMap(key) else { return Self.isSetting(value) ? ["value": value] : nil }
         let data = (value as? Data) ?? (value as? String).map { Data($0.utf8) }
         guard let data, let object = try? JSONSerialization.jsonObject(with: data) as? [String: NSObject] else { return nil }
+        if key == AppearanceProfile.key {
+            guard AppearanceProfile.library(data) != nil else { return nil }
+            var parts: [String: NSObject] = [:]
+            for (id, raw) in object {
+                guard var profile = raw as? [String: NSObject],
+                      var values = profile["values"] as? [String: String] else { return nil }
+                for (field, value) in values {
+                    guard let owner = AppearanceProfile.Platform.owner(of: field) else { continue }
+                    let path = id + (owner == .mac ? "/mac" : "/mobile")
+                    var group = parts[path] as? [String: String] ?? [:]
+                    group[field] = value
+                    parts[path] = group as NSDictionary
+                    values[field] = nil
+                }
+                // A rename and a concurrent appearance update are independent.
+                parts[id + "/name"] = profile.removeValue(forKey: "name")
+                profile["values"] = values as NSDictionary
+                parts[id] = profile as NSDictionary
+            }
+            return parts
+        }
         if key == RoomBehaviorStore.storageKey {
             guard (try? JSONDecoder().decode([String: RoomBehaviorOverrides].self, from: data)) != nil else { return nil }
             return object
@@ -379,9 +489,55 @@ final class SettingsSync {
         return flat
     }
 
+    // The stored library stays a UUID map. Give Mac and mobile settings separate
+    // clocks so an offline edit on one platform cannot replace the other’s fields.
+    private static func joinedProfiles(_ entries: [String: NSObject]) -> [String: NSObject] {
+        var profiles = entries.filter { !$0.key.contains("/") }
+        for (id, raw) in profiles {
+            guard var profile = raw as? [String: NSObject],
+                  var values = profile["values"] as? [String: String] else { continue }
+            profile["name"] = entries[id + "/name"]
+            for suffix in ["/mac", "/mobile"] {
+                if let group = entries[id + suffix] as? [String: String] {
+                    values.merge(group) { _, new in new }
+                }
+            }
+            profile["values"] = values as NSDictionary
+            profiles[id] = profile as NSDictionary
+        }
+        return profiles
+    }
+
+    // Upgrade a whole-profile clock only when its hash matches the complete
+    // payload. Mismatched metadata may have arrived ahead of its data.
+    private static func profileStamps(_ stamps: SettingsMerge.Times,
+                                      entries: [String: NSObject],
+                                      complete: [String: NSObject]? = nil) -> SettingsMerge.Times {
+        var result = stamps
+        for (id, full) in complete ?? joinedProfiles(entries) {
+            guard let stamp = stamps[id], !stamp.deleted, let hash = stamp.hash,
+                  var common = entries[id] as? [String: NSObject], let name = entries[id + "/name"],
+                  stamps[id + "/name"] == nil else { continue }
+            common["name"] = name
+            let whole = hash == SettingsMerge.valueHash(full)
+            guard whole || hash == SettingsMerge.valueHash(common as NSDictionary) else { continue }
+            let keys = whole ? [id, id + "/name", id + "/mac", id + "/mobile"] : [id, id + "/name"]
+            for key in keys {
+                if let value = entries[key] {
+                    result[key] = .init(time: stamp.time, deleted: false, hash: SettingsMerge.valueHash(value))
+                }
+            }
+        }
+        return result
+    }
+
     func packed(_ entries: [String: NSObject], key: String) -> NSObject? {
         guard isMap(key) else { return entries["value"] ?? NSNull() }
-        var object = entries
+        // Never emit an unreadable library while part of a profile is in flight.
+        if key == AppearanceProfile.key, entries.keys.contains(where: { !$0.contains("/") && entries[$0 + "/name"] == nil }) {
+            return nil
+        }
+        var object = key == AppearanceProfile.key ? Self.joinedProfiles(entries) : entries
         if key == AlertChoices.key {
             object = ["everything": [:] as NSDictionary, "rooms": [:] as NSDictionary, "spaces": [:] as NSDictionary,
                       "people": [:] as NSDictionary, "spaceRooms": [:] as NSDictionary]
@@ -490,7 +646,19 @@ enum OverlayAccountData {
     static func removeAll() {
         SettingsSync.shared.end()
         CloudActivity.shared.end()
+        NotificationPriority.clear()
+        BridgeNotificationDefaults.shared.forget()
+        #if os(iOS)
+        PushRegistration.shared.forget()
+        #endif
+        UserDefaults.standard.removeObject(forKey: MessageFilterSettings.defaultType)
+        UserDefaults.standard.removeObject(forKey: MessageFilterSettings.defaultID)
+        MessageFocusIntent.reapply()
         if let account = ContactLinks.account {
+            let lists = FocusLists.read()
+            if lists.contains(where: { $0.owner == account }) {
+                FocusLists.write(lists.filter { $0.owner != account })
+            }
             ContactLinks.forget(account: account)
             RecentRooms.forget(account: account)
             HiddenRooms.forget(account: account)

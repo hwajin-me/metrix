@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import RelayInterface
+import class RelayKit.MatrixService
 import SwiftUI
 
 /// The root view: the demo while it runs, else login, loading or the main content, by ``AuthState``.
@@ -115,7 +116,11 @@ private struct AccountContent: View {
                 KeychainUnavailableView()
             }
         }
+        .task(id: isActive) { if isActive { await MessageFocusIntent.refresh() } }
+        .modifier(PriorityPublisher(account: signedInAccount, active: isActive, online: matrixService.syncState == .running))
+        .modifier(BridgeRulesUpdater(account: signedInAccount))
         .onChange(of: signedInAccount) {
+            MessageBursts.shared.clear()
             NearbyDevices.shared.stop()
         }
         .onChange(of: matrixService.spaces.map(\.id), initial: true) {

@@ -140,7 +140,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         threadRootEventId: String? = nil,
         onOpenThread: ((String) -> Void)? = nil
     ) {
-        let actions = TimelineActions()
+        let actions = TimelineActions(readOnly: readOnly)
         actions.isOneToOne = isOneToOne
         _timelineActionsRef = State(wrappedValue: actions)
         self.roomId = roomId
@@ -740,6 +740,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         let actions = timelineActionsRef
         actions.showReaders = { readerTarget = $0 }
         actions.toggleReaction = { messageId, key in
+            guard !self.readOnly else { return }
             Task { await self.viewModel.toggleReaction(messageId: messageId, key: key) }
         }
         actions.retrySend = { messageId in
@@ -757,6 +758,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             }
         }
         actions.reply = { message in
+            guard !self.readOnly else { return }
             withAnimation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.15)) {
                 self.compose.replyingTo = message
             }
@@ -787,6 +789,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             self.handleContextAction(action)
         }
         actions.presentReactionPicker = { messageId, bubbleFrame, isOutgoing in
+            guard !self.readOnly else { return }
             // `bubbleFrame` is in global coordinates; the overlay converts it.
             self.reactionPickerBubbleFrame = bubbleFrame
             self.reactionPickerIsOutgoing = isOutgoing
@@ -1122,6 +1125,12 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     // MARK: - Context Action Handler
 
     private func handleContextAction(_ action: TimelineRowContextAction) {
+        if readOnly {
+            switch action {
+            case .reply, .replyInThread, .edit, .togglePin, .delete: return
+            default: break
+            }
+        }
         switch action {
         case .reply(let message):
             withAnimation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.15)) {

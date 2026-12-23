@@ -25,6 +25,7 @@ import SwiftUI
 struct ConversationGround: View {
     /// How much of the darker ground is mixed in, from ``Depth/range``.
     let depth: Double
+    @AppStorage(AppearanceColor.backgroundKey) private var ground = AppearanceColor.automatic
 
     @Environment(\.usesGlassTheme) private var usesGlass
 
@@ -38,6 +39,7 @@ struct ConversationGround: View {
                 Color(PlatformColor.windowBackground)
                 Color(PlatformColor.underPageBackground).opacity(depth)
             }
+            if let color = ground.color { color.opacity(0.14) }
         }
     }
 

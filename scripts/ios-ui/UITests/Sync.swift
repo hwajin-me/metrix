@@ -90,15 +90,6 @@ import XCTest
         XCTAssertTrue(app.navigationBars["Uploads"].waitForNonExistence(timeout: 5))
     }
 
-    func testClosedAppDeliveryIsDisabled() {
-        fixture()
-        openSettings(pane: "Notifications")
-        for _ in 0..<8 where !element("Ring for Calls").exists { app.swipeUp(velocity: .slow) }
-        XCTAssertTrue(element("Ring for Calls").exists)
-        XCTAssertFalse(app.textFields["push.example.org"].exists)
-        capture("closedApp")
-    }
-
     func testPDFStartsAtItsTop() {
         app.launchEnvironment["METRIX_TEST_PDF"] = "1"
         fixture()

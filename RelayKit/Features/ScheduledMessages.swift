@@ -210,6 +210,7 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
     }
 
     public func prepareSendAgain(_ id: UUID) throws {
+        guard !inFlight.contains(id) else { return }
         guard let index = items.firstIndex(where: { $0.id == id }), items[index].nonRetryable != true else { return }
         var next = items
         next[index].queuedAt = nil
@@ -227,15 +228,16 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         for item in selected {
             guard !Task.isCancelled, service.authState == .loggedIn(userId: account) else { break }
             guard !blockedAccounts.contains(account), !inFlight.contains(item.id),
-                  items.contains(where: { $0.id == item.id }), item.nonRetryable != true,
-                  item.queuedAt != nil || item.deliveryUncertain != true else { continue }
+                  items.contains(item), item.canRetry else { continue }
             guard !PendingRoomLeaves.shared.hiddenRooms(account: account).contains(item.roomId) else { continue }
             inFlight.insert(item.id)
             defer { inFlight.remove(item.id) }
             do {
                 guard service.rooms.contains(where: { $0.id == item.roomId && $0.membership == .joined }),
                       let timeline = service.makeTimelineViewModel(roomId: item.roomId) as? TimelineViewModel else {
-                    try fail(item.id, reason: "This account is no longer joined to the room or cannot access it.", permanent: true)
+                    // The first room-list page can arrive long before the target room.
+                    // Hold for manual retry without inferring a permanent membership loss.
+                    try fail(item.id, reason: "Conversation unavailable. Check your connection and room membership, then retry.")
                     continue
                 }
                 // This is a service-owned cached VM. Release our reference at scope exit;
@@ -245,43 +247,37 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
                       !blockedAccounts.contains(account),
                       // Asked again: leaving may have been chosen meanwhile.
                       !PendingRoomLeaves.shared.hiddenRooms(account: account).contains(item.roomId),
-                      let index = items.firstIndex(where: { $0.id == item.id }) else { continue }
-                if item.queuedAt == nil {
-                    // The fallback cannot disambiguate identical concurrent submissions.
-                    guard !items.contains(where: {
-                        $0.id != item.id && $0.accountUserId == account && $0.roomId == item.roomId &&
-                        $0.text == item.text && $0.queuedAt != nil
-                    }) else { continue }
-                    var next = items
-                    next[index].deliveryUncertain = true
-                    next[index].queuedAt = .now
-                    next[index].retryAt = Date.now.addingTimeInterval(60)
-                    next[index].priorMessageIDs = timeline.messages.filter { $0.body == item.text }.map(\.id)
-                    next[index].failureReason = nil
-                    next[index].attempts = (next[index].attempts ?? 0) + 1
-                    try save(next)
-                    var submissionError: String?
-                    let accepted = await timeline.send(text: item.text, inReplyTo: item.inReplyTo, mentionedUserIds: item.mentionedUserIds ?? [], reportsErrors: false, onFailure: { submissionError = $0 })
-                    guard service.authState == .loggedIn(userId: account), !blockedAccounts.contains(account) else { continue }
-                    if !accepted {
-                        let reason: String
-                        if let detail = submissionError {
-                            reason = detail
-                        } else {
-                            reason = "The message could not be submitted. Retry when the conversation is available."
-                        }
-                        try fail(item.id, reason: reason, permanent: ScheduledMessage.isPermanentFailure(reason))
-                        continue
+                      let index = items.firstIndex(of: item) else { continue }
+                // The fallback cannot disambiguate identical concurrent submissions.
+                guard !items.contains(where: {
+                    $0.id != item.id && $0.accountUserId == account && $0.roomId == item.roomId &&
+                    $0.text == item.text && $0.queuedAt != nil
+                }) else { continue }
+                var next = items
+                next[index].deliveryUncertain = true
+                next[index].queuedAt = .now
+                next[index].retryAt = Date.now.addingTimeInterval(60)
+                next[index].priorMessageIDs = timeline.messages.filter { $0.body == item.text }.map(\.id)
+                next[index].failureReason = nil
+                next[index].attempts = (next[index].attempts ?? 0) + 1
+                try save(next)
+                var submissionError: String?
+                let accepted = await timeline.send(text: item.text, inReplyTo: item.inReplyTo, mentionedUserIds: item.mentionedUserIds ?? [], reportsErrors: false, onFailure: { submissionError = $0 })
+                guard service.authState == .loggedIn(userId: account), !blockedAccounts.contains(account) else { continue }
+                if !accepted {
+                    let reason: String
+                    if let detail = submissionError {
+                        reason = detail
+                    } else {
+                        reason = "The message could not be submitted. Retry when the conversation is available."
                     }
-                    // The SDK's send queue now owns the message: it persists and
-                    // retries it, and a failure shows on the message in the
-                    // conversation and on the room in the list.
-                    try cancel(item.id)
-                } else {
-                    // Submitted before the app stopped, outcome unknown: held for
-                    // review, never sent again on its own.
+                    try fail(item.id, reason: reason, permanent: ScheduledMessage.isPermanentFailure(reason))
                     continue
                 }
+                // The SDK's send queue now owns the message: it persists and
+                // retries it, and a failure shows on the message in the
+                // conversation and on the room in the list.
+                try cancel(item.id)
             } catch is CancellationError { break }
             catch { quarantined = false; problem = error.localizedDescription; break }
         }

@@ -31,13 +31,7 @@ import os
 // swiftlint:disable:next type_body_length
 final class TimelineViewModel: TimelineViewModelProtocol {
     @ObservationIgnored var onFailedLocalEcho: (() -> Void)?
-    private(set) var messages: [TimelineMessage] = [] {
-        didSet {
-            if messages.contains(where: { if case .sendingFailed = $0.sendState { return true }; return false }) {
-                onFailedLocalEcho?()
-            }
-        }
-    }
+    private(set) var messages: [TimelineMessage] = []
     private(set) var messagesVersion: UInt = 0
     private(set) var lastChangedMessageIDs: Set<String>?
     @ObservationIgnored private var patchState = TimelineMessageMapper.PatchState()
@@ -69,6 +63,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     private(set) var sdkTimeline: Timeline?
     private var timelineItems: [TimelineItem] = []
     private var bridgeDelivery = BridgeDeliveryStatus()
+    @ObservationIgnored private var retryExpiry: Task<Void, Never>?
+    @ObservationIgnored private var scheduledExpiry: Int64?
     /// Pre-extracted event/transaction IDs for each item in ``timelineItems``,
     /// maintained in parallel during ``applyDiffs``. Used to avoid FFI calls
     /// during incremental cache lookups in the mapper.  `nil` entries
@@ -92,11 +88,6 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// batch of diffs. `nil` means a full remap is required (e.g. after a
     /// reset or clear). An empty set means nothing changed.
     private var pendingChangedIndices: IndexSet?
-
-    /// Previously mapped messages keyed by event/transaction ID for O(1) reuse
-    /// during incremental rebuilds. Updated after each ``rebuildMessages()``
-    /// call so unchanged items are never re-mapped.
-    private var messageCache: [String: TimelineMessage] = [:]
 
     /// Monotonically increasing counter used to discard stale results from
     /// background mapping tasks that were superseded by a newer rebuild.
@@ -165,6 +156,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     isolated deinit {
+        retryExpiry?.cancel()
         openingLiveTimeline?.cancel()
         observationTask?.cancel()
         paginationTask?.cancel()
@@ -555,10 +547,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
     func updateUploadProgress(transactionId: String, progress: Double?) {
         uploadProgressByTransaction[transactionId] = progress
-        guard let item = timelineItems.first(where: {
-            guard let event = $0.asEvent(), case .transactionId(let id) = event.eventOrTransactionId else { return false }
-            return id == transactionId
-        }), let index = messages.firstIndex(where: { $0.id == Self.extractItemID(item) }) else { return }
+        // The mapper uses the transaction ID as eventID until the server echo.
+        guard let index = messages.lastIndex(where: { $0.eventID == transactionId }),
+              messages[index].uploadProgress != progress else { return }
+        lastChangedMessageIDs = [messages[index].id]
         messages[index].uploadProgress = progress
         messagesVersion &+= 1
     }
@@ -577,6 +569,36 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         return event.lazyProvider.getSendHandle()
     }
 
+    private static var retryNow: Int64 { Int64(Date.now.timeIntervalSince1970 * 1000) }
+
+    private func refreshBridgeStatus(_ target: String) {
+        guard let index = messages.firstIndex(where: { $0.eventID == target }),
+              let update = bridgeDelivery.latest[target] else { return }
+        let status = bridgeDelivery.display(update, now: Self.retryNow)
+        guard status != messages[index].bridgeStatus else { return }
+        lastChangedMessageIDs = [messages[index].id]
+        messages[index].bridgeStatus = status
+        messagesVersion &+= 1
+    }
+
+    private func scheduleRetryExpiry() {
+        let now = Self.retryNow
+        let next = bridgeDelivery.latest.values.compactMap(\.retryUntil).filter { $0 > now }.min()
+        guard next != scheduledExpiry else { return }
+        retryExpiry?.cancel()
+        scheduledExpiry = next
+        guard let next else { return }
+        retryExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(next - now)) } catch { return }
+            guard let self else { return }
+            self.scheduledExpiry = nil
+            for update in self.bridgeDelivery.latest.values where (update.retryUntil ?? .max) <= Self.retryNow {
+                self.refreshBridgeStatus(update.target)
+            }
+            self.scheduleRetryExpiry()
+        }
+    }
+
     /// Asks the send queue to try a failed message again.
     ///
     /// The queue retries on its own once it can, so this is for the case where
@@ -584,33 +606,31 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// rather not wait for the queue to notice.
     func retrySend(messageId: String) async {
         if let message = messages.first(where: { $0.id == messageId || $0.eventID == messageId }),
-           case .failedRetriable(let reason) = message.bridgeStatus, message.kind == .text {
-            // Suppress repeated taps before yielding to the send queue. The SDK
-            // propagates thread context from the replied-to event.
-            bridgeDelivery.ingest(.init(id: UUID().uuidString, target: message.eventID,
-                timestamp: max(Int64(Date.now.timeIntervalSince1970 * 1000),
-                    (bridgeDelivery.latest[message.eventID]?.timestamp ?? 0) + 1), status: .pending, network: message.bridgeNetwork))
-            if let index = messages.firstIndex(where: { $0.id == message.id }) {
-                messages[index].bridgeStatus = .pending
+           let status = message.bridgeStatus {
+            guard case .failedRetriable = status, message.kind == .text,
+                  message.isOutgoing else { return }
+            let target = message.eventID
+            guard let update = bridgeDelivery.beginRetry(target, now: Self.retryNow) else {
+                refreshBridgeStatus(target)
+                return
             }
-            let sent = await send(text: message.body, inReplyTo: message.replyDetail?.eventID
-                ?? (message.threadRootEventID == nil ? nil : message.eventID))
-            if sent {
-                let status = BridgeStatus.failedResent(reason)
-                bridgeDelivery.ingest(.init(id: UUID().uuidString, target: message.eventID,
-                    timestamp: (bridgeDelivery.latest[message.eventID]?.timestamp ?? 0) + 1,
-                    status: status, network: message.bridgeNetwork))
-                if let index = messages.firstIndex(where: { $0.id == message.id }) {
-                    messages[index].bridgeStatus = status
+            refreshBridgeStatus(target)
+            let sent: Bool
+            if update.usesAppleRetry {
+                do {
+                    // A fresh annotation, never a toggle (which could remove a prior retry).
+                    try await room.sendRaw(eventType: "m.reaction", content: update.reactionContent())
+                    sent = true
+                } catch {
+                    sent = false
+                    errorReporter.report(.messageSendFailed("Could not request a bridge retry."))
                 }
             } else {
-                bridgeDelivery.ingest(.init(id: UUID().uuidString, target: message.eventID,
-                    timestamp: (bridgeDelivery.latest[message.eventID]?.timestamp ?? 0) + 1,
-                    status: message.bridgeStatus ?? .pending, network: message.bridgeNetwork))
-                if let index = messages.firstIndex(where: { $0.id == message.id }) {
-                    messages[index].bridgeStatus = message.bridgeStatus
-                }
+                sent = await send(text: message.body, inReplyTo: message.replyDetail?.eventID
+                    ?? (message.threadRootEventID == nil ? nil : message.eventID))
             }
+            bridgeDelivery.finishRetry(update, sent: sent)
+            refreshBridgeStatus(target)
             return
         }
         guard let handle = sendHandle(for: messageId) else {
@@ -1187,7 +1207,6 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         paginationPermanentlyFailed = false
         fetchedReplyEventIds = []
         pendingChangedIndices = IndexSet()
-        messageCache = [:]
         rebuildGeneration &+= 1
         initialDiffsContinuation?.finish()
         initialDiffsContinuation = nil
@@ -2008,12 +2027,15 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             }
             for item in items {
                 guard let event = item.asEvent(),
-                      bridgeSenders.contains(event.sender),
                       event.eventTypeRaw == BridgeDeliveryStatus.eventType || event.eventTypeRaw == "m.room.message",
+                      bridgeSenders.contains(event.sender) ||
+                        (event.eventTypeRaw == BridgeDeliveryStatus.eventType && event.sender == currentUserId),
                       let json = event.lazyProvider.debugInfo().originalJson,
-                      let update = BridgeDeliveryStatus.parse(json, trustedSenders: bridgeSenders) else { continue }
+                      let update = BridgeDeliveryStatus.parse(json, trustedSenders: bridgeSenders,
+                                                              owner: currentUserId, expectedSender: event.sender) else { continue }
                 // Its message may not be loaded yet, as when scrolling back.
                 bridgeDelivery.ingest(update)
+                if update.retryUntil != nil { scheduleRetryExpiry() }
             }
         }
         applyMappingResult(mapping)
@@ -2048,30 +2070,23 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
     /// Applies a mapping result to the view model's published state.
     private func applyMappingResult(_ mapping: TimelineMessageMapper.MappingResult) {
-        var mapping = mapping
-        // .all includes custom MsgLikeKind.other events. The original JSON is
-        // consumed from changed SDK items before hiding the acknowledgement row.
-        let decorated = mapping.messages.map { original in
-            var message = original
-            if message.isOutgoing, message.kind != .redacted, let update = bridgeDelivery.latest[message.eventID] {
-                message.bridgeStatus = update.status
-                message.bridgeNetwork = update.network
+        // Keep the mapper’s incremental result for ordinary receipts and echoes.
+        // Bridge acknowledgements can change a different row from the SDK patch.
+        var projected = mapping.messages
+        let hasBridgeUpdates = !bridgeDelivery.latest.isEmpty
+        if hasBridgeUpdates {
+            let now = Self.retryNow
+            for index in projected.indices where projected[index].isOutgoing && projected[index].kind != .redacted {
+                guard let update = bridgeDelivery.latest[projected[index].eventID] else { continue }
+                projected[index].bridgeStatus = bridgeDelivery.display(update, now: now)
+                projected[index].bridgeNetwork = update.network
             }
-            return message
         }
-        mapping = TimelineMessageMapper.MappingResult(
-            messages: decorated, unresolvedReplyEventIds: mapping.unresolvedReplyEventIds,
-            cache: Dictionary(uniqueKeysWithValues: decorated.map { ($0.id, $0) }),
-            changed: decorated != messages, changedIDs: nil)
 
         let applyState = PerformanceSignposts.timeline.beginInterval(
             PerformanceSignposts.TimelineName.applyMappingResult,
             "\(mapping.messages.count) messages"
         )
-
-        // The cache and the comparison below were made where the mapping
-        // ran: with a long history either walks tens of thousands of messages.
-        messageCache = mapping.cache
 
         // Suppress the @Observable notification when the mapped messages
         // haven't actually changed. Without this guard, every diff batch
@@ -2085,7 +2100,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             "\(mapping.messages.count) vs \(currentCount)"
         )
         // The count too: the timeline may have been emptied meanwhile.
-        let changed = mapping.changed || mapping.messages.count != messages.count
+        let changed = hasBridgeUpdates ? projected != messages : (mapping.changed || projected.count != messages.count)
         PerformanceSignposts.timeline.endInterval(
             PerformanceSignposts.TimelineName.equalityCheck,
             eqState,
@@ -2093,18 +2108,30 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         )
 
         if changed {
-            lastChangedMessageIDs = mapping.changedIDs
-            messages = mapping.messages
-            var activeTransactions: Set<String> = []
-            for item in timelineItems {
-                guard let event = item.asEvent(), case .transactionId(let id) = event.eventOrTransactionId else { continue }
-                activeTransactions.insert(id)
-                if let index = messages.firstIndex(where: { $0.id == Self.extractItemID(item) }) {
-                    messages[index].uploadProgress = uploadProgressByTransaction[id]
+            lastChangedMessageIDs = hasBridgeUpdates ? nil : mapping.changedIDs
+            if !uploadProgressByTransaction.isEmpty {
+                var active: [String: Double] = [:]
+                for index in projected.indices {
+                    let id = projected[index].eventID
+                    guard let progress = uploadProgressByTransaction[id] else { continue }
+                    projected[index].uploadProgress = progress
+                    active[id] = progress
                 }
+                uploadProgressByTransaction = active
             }
-            uploadProgressByTransaction = uploadProgressByTransaction.filter { activeTransactions.contains($0.key) }
+            messages = projected
             messagesVersion &+= 1
+            // Progress-only changes cannot introduce a failed send.
+            let failed: Bool
+            if let ids = mapping.changedIDs {
+                failed = ids.contains { id in
+                    if let row = mapping.cache[id], case .sendingFailed = row.sendState { return true }
+                    return false
+                }
+            } else {
+                failed = projected.contains { if case .sendingFailed = $0.sendState { return true }; return false }
+            }
+            if failed { onFailedLocalEcho?() }
             activityLog?.log(
                 category: .timeline, severity: .debug, source: "TimelineViewModel",
                 summary: "Messages updated in \(roomLabel): \(mapping.messages.count) messages (v\(messagesVersion))",

@@ -86,6 +86,7 @@ struct LayoutReset: View {
 // MARK: - Messages
 
 struct MessageLayoutSections: View {
+    @AppStorage(TimeHeaderSpacing.key) private var timeHeaders = TimeHeaderSpacing.standard
     @AppStorage(MessageBubbleStyle.key) private var style = MessageBubbleStyle.standard
     @AppStorage(MessageFontStyle.key) private var font = MessageFontStyle.system
     @AppStorage(MessageTextScale.userDefaultsKey) private var textScale = Double(MessageTextScale.defaultScale)
@@ -98,11 +99,16 @@ struct MessageLayoutSections: View {
             }
             .accessibilityIdentifier("bubbles.style")
             LayoutSlider("Corner Radius", .radius)
+            LayoutToggle("Tighten the Sender Corner", .senderCorner)
+            LayoutSlider("Bubble Outline", .outline)
             LayoutSlider("Padding at the Sides", .horizontal)
             LayoutSlider("Padding Above and Below", .vertical)
             LayoutSlider("Widest Bubble", .width)
         }
         Section("Spacing") {
+            Picker("Show the Time", selection: $timeHeaders) {
+                ForEach(TimeHeaderSpacing.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
             LayoutSlider("Between Messages", .messageGap)
             LayoutSlider("Between People", .senderGap)
             LayoutSlider("Screen Margin", .margin)
@@ -139,14 +145,14 @@ struct MessageLayoutSections: View {
             LayoutToggle("Show Picture", .headerPicture)
             if layout[.headerPicture] { LayoutSlider("Picture Size", .headerPicture) }
         }
-        LayoutReset(values: Self.values + [.headerPicture], flags: [.headerPicture])
+        LayoutReset(values: Self.values + [.headerPicture], flags: [.headerPicture, .senderCorner])
         #else
-        LayoutReset(values: Self.values)
+        LayoutReset(values: Self.values, flags: [.senderCorner])
         #endif
     }
 
     private static let values: [LayoutValue] = [
-        .radius, .horizontal, .vertical, .width, .messageGap, .senderGap, .margin, .picture, .pictureGap,
+        .radius, .outline, .horizontal, .vertical, .width, .messageGap, .senderGap, .margin, .picture, .pictureGap,
     ]
 }
 
@@ -200,15 +206,28 @@ struct MessageLayoutPreview: View {
 // MARK: - Conversation list
 
 struct ListLayoutSections: View {
+    @AppStorage(AppearanceColor.listFontKey) private var listFont = MessageFontStyle.system
+    @AppStorage(PinnedStyle.storageKey) private var pins = PinnedStyle.messages
     @AppStorage(SpaceMark.key) private var mark = SpaceMark.standard
     @AppStorage(SpaceMarkCorner.key) private var corner = SpaceMarkCorner.standard
 
     var body: some View {
+        ConversationListOptions()
         Section("Rows") {
             ListLayoutPresets()
+            Picker("List Font", selection: $listFont) {
+                ForEach(MessageFontStyle.allCases, id: \.self) { option in
+                    Text(LocalizedStringKey(option.rawValue)).font(.system(.body, design: option.design)).tag(option)
+                }
+            }
+            Picker("Pinned Conversations", selection: $pins) {
+                ForEach(PinnedStyle.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
             LayoutSlider("Picture Size", .listPicture)
+            LayoutSlider("Gap After Picture", .listGap)
             LayoutSlider("Space Above and Below", .listPadding)
             LayoutSlider("Lines of the Last Message", .previewLines)
+            LayoutToggle("Show Sender in Preview", .listAuthor)
             LayoutToggle("Show Time", .listTime)
             LayoutToggle("Show Separators", .listSeparators)
         }
@@ -225,7 +244,7 @@ struct ListLayoutSections: View {
         } footer: {
             Text("A conversation’s Space is shown while the list has the conversations of every Space.")
         }
-        LayoutReset(values: [.listPicture, .listPadding, .previewLines], flags: [.listTime, .listSeparators])
+        LayoutReset(values: [.listPicture, .listPadding, .listGap, .previewLines], flags: [.listTime, .listSeparators, .listAuthor])
     }
 }
 

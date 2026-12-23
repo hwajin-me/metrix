@@ -26,12 +26,18 @@ public struct RoomNotificationEvent: Sendable {
     public let messageAuthor: String?
     /// A plain-text preview of the latest message, if available.
     public let messageBody: String?
+    /// Message text only, never an encrypted placeholder or a generated media label.
+    public var focusText: String? = nil
     /// Whether the new activity includes a mention of the current user.
     public let isMention: Bool
     /// Whether the new activity is in a direct message room.
     public let isDirect: Bool
     /// The room's per-room notification mode override, or `nil` if using the default.
     public let notificationMode: RelayInterface.RoomNotificationMode?
+    /// Present for live Matrix events, absent from room-list snapshots.
+    public var messageEventId: String? = nil
+    /// Used for policy resolution without reserving the final alert's receipt.
+    public var bridgeEventID: String? = nil
     public var callEventId: String? = nil
     public var callExpiresAt: Date? = nil
     public var callIsVideo: Bool = false
@@ -1305,10 +1311,14 @@ private final class RoomEntry: Identifiable {
         }
 
         // A later snapshot can supply the text for a noted encrypted event.
-        let decrypted = announced.admitDecrypted(timestamp: eventInfo.timestamp, sender: eventInfo.senderId ?? "")
-        guard isCatchUp || decrypted else { return }
         let catchUpKey = "\(eventInfo.timestamp)|\(eventKey)"
-        guard catchUpKeys.insert(catchUpKey).inserted else { return }
+        // Repeated snapshots must not consume another pending event from the
+        // same sender and millisecond.
+        guard !catchUpKeys.contains(catchUpKey) else { return }
+        let decryptedID = announced.takeDecryptedID(timestamp: eventInfo.timestamp, sender: eventInfo.senderId ?? "")
+        let decrypted = decryptedID != nil
+        guard isCatchUp || decrypted else { return }
+        catchUpKeys.insert(catchUpKey)
         catchUpOrder.append(catchUpKey)
         if catchUpOrder.count > 2_000 { catchUpKeys.remove(catchUpOrder.removeFirst()) }
 
@@ -1325,11 +1335,11 @@ private final class RoomEntry: Identifiable {
             // The name may still be on its way: better the short form of the
             // address than all of it.
             messageAuthor: author == eventInfo.senderId ? author.map(Self.shortAddress) : author,
-            messageBody: eventInfo.body,
+            messageBody: eventInfo.body, focusText: eventInfo.focusText,
             isMention: isMention,
             isDirect: isDirect,
             notificationMode: mode,
-            isCatchUp: isCatchUp,
+            bridgeEventID: decryptedID, isCatchUp: isCatchUp,
             senderId: eventInfo.senderId,
             senderAvatarURL: eventInfo.avatarURL,
             roomAvatarURL: summary.avatarURL,
@@ -1345,6 +1355,7 @@ private final class RoomEntry: Identifiable {
         let author: String?
         let body: String?
         let mentions: Mentions?
+        var focusText: String?
         var avatarURL: String?
         var photo: NotificationPhoto?
         /// An edit: the message it changes was already announced.
@@ -1393,6 +1404,7 @@ private final class RoomEntry: Identifiable {
         let avatarURL: String? = if case .ready(_, _, let url) = profile { url } else { nil }
 
         var body: String?
+        var focusText: String?
         var mentions: Mentions?
         var photo: NotificationPhoto?
         var isEdit = false
@@ -1402,18 +1414,30 @@ private final class RoomEntry: Identifiable {
                 isEdit = mc.isEdited
                 mentions = mc.mentions
                 body = notificationBody(mc.msgType)
+                focusText = filterText(mc.msgType)
                 if case .image(let image) = mc.msgType { photo = NotificationPhoto(image) }
-            case .sticker: body = "Sent a sticker"
-            case .poll: body = "Started a poll"
+            case .sticker: body = "Sent a sticker"; focusText = ""
+            case .poll: body = "Started a poll"; focusText = ""
             default: break
             }
         }
 
         return LatestEventInfo(
             timestamp: timestamp, senderId: senderId,
-            author: author, body: body, mentions: mentions,
+            author: author, body: body, mentions: mentions, focusText: focusText,
             avatarURL: avatarURL, photo: photo, isEdit: isEdit
         )
+    }
+
+    nonisolated private static func filterText(_ type: MessageType) -> String? {
+        switch type {
+        case .text(let text): NotificationBodyText.plain(text.body, formatted: text.formatted?.body)
+        case .notice(let text): NotificationBodyText.plain(text.body, formatted: text.formatted?.body)
+        case .emote(let text): text.body
+        // Known media has no searchable text. nil is reserved for unknown content.
+        case .image, .video, .audio, .file, .gallery, .location: ""
+        default: nil
+        }
     }
 
     nonisolated private static func photo(in type: MessageType) -> NotificationPhoto? {
@@ -1469,7 +1493,7 @@ private final class RoomEntry: Identifiable {
                 messageAuthor: item.senderInfo.displayName ?? Self.shortAddress(sender),
                 messageBody: "New encrypted message", isMention: item.hasMention == true,
                 isDirect: summary.isDirect, notificationMode: summary.notificationMode,
-                isCatchUp: isCatchUp, senderId: sender,
+                bridgeEventID: event.eventId(), isCatchUp: isCatchUp, senderId: sender,
                 senderAvatarURL: item.senderInfo.avatarUrl,
                 roomAvatarURL: item.roomInfo.avatarUrl ?? summary.avatarURL, photo: nil,
                 replacementID: "utd-\(id)", playsSound: sound
@@ -1480,11 +1504,17 @@ private final class RoomEntry: Identifiable {
             try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
         }
         let body: String?
+        var focusText: String?
         let photo: NotificationPhoto?
         if case .messageLike(.roomMessage(let type, _)) = content {
             body = Self.notificationBody(type)
+            focusText = Self.filterText(type)
             photo = Self.photo(in: type)
         } else {
+            switch content {
+            case .messageLike(.sticker), .messageLike(.poll): focusText = ""
+            default: break
+            }
             body = RoomOutagePolicy.notificationDescription(eventType: raw?["type"] as? String)
             photo = nil
         }
@@ -1506,16 +1536,17 @@ private final class RoomEntry: Identifiable {
             roomId: id,
             roomName: summary.name,
             messageAuthor: item.senderInfo.displayName ?? Self.shortAddress(sender),
-            messageBody: body,
+            messageBody: body, focusText: focusText,
             isMention: isMention,
             isDirect: summary.isDirect,
             notificationMode: summary.notificationMode,
-            isCatchUp: isCatchUp,
+            messageEventId: event.eventId(), isCatchUp: isCatchUp,
             senderId: sender,
             senderAvatarURL: item.senderInfo.avatarUrl,
             roomAvatarURL: item.roomInfo.avatarUrl ?? summary.avatarURL,
             photo: photo,
-            removesID: decrypted && !announced.hasUndecrypted ? "utd-\(id)" : nil, playsSound: !decrypted || takesPlaceholderSound()
+            removesID: decrypted && !announced.hasUndecrypted ? "utd-\(id)" : nil,
+            playsSound: (item.isNoisy ?? true) && (!decrypted || takesPlaceholderSound())
         ))
     }
 
