@@ -54,7 +54,7 @@ struct SpaceDetailView: View {
     private static let margin: CGFloat = 24
     #endif
 
-    private enum RoomFilter: Hashable { case all, unread, joinable }
+    private enum RoomFilter: Hashable { case all, unread, mentions, joinable }
 
     /// The space ID currently being displayed (last in path, or root).
     private var currentSpaceId: String {
@@ -72,7 +72,6 @@ struct SpaceDetailView: View {
         let rooms = digest.rooms
         let recent = digest.recent
         let mentions = digest.mentions
-        let unread = digest.unread
 
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
@@ -80,8 +79,8 @@ struct SpaceDetailView: View {
                 header
 
                 DashboardTiles {
-                    DashboardTile(title: "Unread", value: unread.count, symbol: "bubble.left.fill", color: .blue) { filter = .unread }
-                    DashboardTile(title: "Mentions", value: mentions.count, symbol: "at", color: .red) { filter = .unread }
+                    DashboardTile(title: "Unread", value: digest.messageTotal, symbol: "bubble.left.fill", color: .blue) { filter = .unread }
+                    DashboardTile(title: "Mentions", value: digest.mentionTotal, symbol: "at", color: .red) { filter = .mentions }
                     DashboardTile(
                         title: "Rooms", value: children.count { $0.roomType != .space }, symbol: "number", color: .green
                     ) { filter = .all }
@@ -91,6 +90,9 @@ struct SpaceDetailView: View {
                     )
                 }
 
+                if let account = matrixService.userId() {
+                    MessageHistoryButton(account: account, roomIDs: Set(rooms.keys))
+                }
                 DashboardSection(title: "Needs Attention", rooms: Array(mentions.prefix(5)), selectedRoomId: $selectedRoomId)
 
                 // What this device kept shows at once, before the server answers.
@@ -329,23 +331,32 @@ struct SpaceDetailView: View {
         let shown = all.filter { child in
             switch filter {
             case .all: true
-            case .unread: joined[child.roomId].map { $0.notificationCount > 0 || $0.isMarkedUnread } ?? false
+            case .unread: joined[child.roomId]?.isUnreadForBadge == true
+            case .mentions: (joined[child.roomId]?.unreadMentionTotal ?? 0) > 0
             case .joinable: !child.isJoined
             }
         }
-        if !all.isEmpty {
+        if !all.isEmpty || !joined.isEmpty {
             DashboardCard(title: "Rooms") {
                 Picker("Show", selection: $filter) {
                     Text("All").tag(RoomFilter.all)
                     Text("Unread").tag(RoomFilter.unread)
+                    Text("Mentions").tag(RoomFilter.mentions)
                     Text("Not Joined").tag(RoomFilter.joinable)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .fixedSize()
             } rows: {
-                if shown.isEmpty {
-                    Text(filter == .unread ? "Nothing unread here." : "You\u{2019}re in every room of this space.")
+                let listed = Set(all.map(\.roomId))
+                let nested = joined.values.filter {
+                    !listed.contains($0.id) && ((filter == .unread && $0.isUnreadForBadge) ||
+                        (filter == .mentions && $0.unreadMentionTotal > 0))
+                }.sorted { $0.name < $1.name }
+                if !nested.isEmpty {
+                    DashboardSection(title: "In Subspaces", rooms: nested, selectedRoomId: $selectedRoomId)
+                }
+                if shown.isEmpty && nested.isEmpty {
+                    Text(filter == .mentions ? "No unread mentions." : filter == .unread ? "Nothing unread here." : "You\u{2019}re in every room of this space.")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 24)
@@ -554,13 +565,17 @@ private struct SpaceDigest {
     let recent: [RoomSummary]
     let mentions: [RoomSummary]
     let unread: [RoomSummary]
+    let messageTotal: Int
+    let mentionTotal: Int
 
     init(_ rooms: [String: RoomSummary]) {
         self.rooms = rooms
         recent = rooms.values
             .filter { $0.lastMessageTimestamp != nil && !$0.isMuted }
             .sorted { ($0.lastMessageTimestamp ?? .distantPast) > ($1.lastMessageTimestamp ?? .distantPast) }
-        mentions = rooms.values.filter { $0.highlightCount > 0 }.sorted { $0.name < $1.name }
-        unread = rooms.values.filter { !$0.isMuted && ($0.notificationCount > 0 || $0.isMarkedUnread) }
+        mentions = rooms.values.filter { $0.unreadMentionTotal > 0 }.sorted { $0.name < $1.name }
+        unread = rooms.values.filter { $0.isUnreadForBadge }
+        messageTotal = unread.reduce(0) { $0 + $1.unreadMessageTotal }
+        mentionTotal = mentions.reduce(0) { $0 + $1.unreadMentionTotal }
     }
 }

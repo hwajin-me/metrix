@@ -355,7 +355,7 @@ struct RoomListRow: View {
                 .frame(minWidth: 18, minHeight: 18)
         } else if showBadge {
             Text(room.notificationCount, format: .number)
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .font(.system(.caption2, design: .rounded, weight: .semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 5)
                 .frame(minWidth: 18, minHeight: 18)

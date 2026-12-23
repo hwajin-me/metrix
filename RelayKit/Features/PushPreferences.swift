@@ -89,7 +89,7 @@ public nonisolated struct PushPreferences: Codable, Equatable, Sendable {
     }
 }
 
-public nonisolated struct PushSnapshot: Codable, Sendable {
+public nonisolated struct PushSnapshot: Codable, Equatable, Sendable {
     public let revision: String
     public var policy: PushPreferences
     public let active: Bool

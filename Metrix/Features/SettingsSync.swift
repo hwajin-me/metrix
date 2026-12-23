@@ -179,8 +179,7 @@ final class SettingsSync {
     func pull() {
         guard isOn, account != nil else { return }
         defer { keepAgreed() }
-        // Links to contacts may come with what another device wrote.
-        defer { ContactLinks.reload() }
+        // Contact identifiers and room links stay on this device.
         if reconcile() { cloud.flush() }
         if let remote = cloudKey(Self.spacesKey) { pullSpaces(from: remote) }
     }

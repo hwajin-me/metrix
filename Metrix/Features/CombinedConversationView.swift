@@ -188,7 +188,23 @@ struct CombinedConversationView: View {
             models[roomId] = current
             model = current
         }
-        return await model?.send(text: text, inReplyTo: nil, mentionedUserIds: []) ?? false
+        // A combined conversation has several possible destinations. Resolve
+        // explicit full IDs against only the room selected at submission.
+        var mentions: [Mention] = []
+        if text.contains("@"), text.contains(":") {
+            let candidates = text.split(whereSeparator: \.isWhitespace).filter { $0.hasPrefix("@") && $0.contains(":") }
+            if !candidates.isEmpty {
+                guard let members = try? await service.fetchJoinedMembers(roomId: roomId) else { return false }
+                let names = Dictionary(members.map { ($0.userId, $0.displayName ?? $0.userId) }, uniquingKeysWith: { first, _ in first })
+                for word in candidates {
+                    let id = String(word)
+                    guard let name = names[id] else { continue }
+                    mentions.append(Mention(offset: word.startIndex.utf16Offset(in: text), userId: id, displayName: name))
+                }
+            }
+        }
+        let message = ComposeViewModel.outgoingMessage(text: text, mentions: mentions)
+        return await model?.send(text: message.text, inReplyTo: nil, mentionedUserIds: message.recipients) ?? false
     }
 }
 
@@ -210,7 +226,7 @@ private struct CombinedComposer: View {
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: 8) {
-                TextField("Message", text: $draft, axis: .vertical)
+                TextField("Message or @user:server", text: $draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...5)
                     .padding(.horizontal, 12)

@@ -94,8 +94,15 @@ final class PushRegistration {
 
     private func save(_ result: PushSnapshot?, owner: String) {
         if let result {
-            saved = Saved(owner: owner, snapshot: result, ready: acceptsVisiblePush(for: owner), date: .now,
-                          pusher: currentPusher, gateway: Self.chosenGateway)
+            let next = Saved(owner: owner, snapshot: result, ready: acceptsVisiblePush(for: owner), date: .now,
+                             pusher: currentPusher, gateway: Self.chosenGateway)
+            // Renew positive delivery evidence periodically, not on every poll.
+            if let old = saved, old.owner == next.owner, old.pusher == next.pusher,
+               old.gateway == next.gateway, old.ready == next.ready, old.snapshot == result,
+               !next.ready || (0..<Self.evidence / 12).contains(next.date.timeIntervalSince(old.date)) {
+                return
+            }
+            saved = next
         } else {
             guard saved?.owner == owner, saved?.ready == true else { return }
             saved?.ready = false
@@ -128,6 +135,16 @@ final class PushRegistration {
         guard let appID = Self.appId else { return nil }
         return deviceToken.map { PushSnapshot.pusherID(app: appID, token: $0) }
     }
+    @ObservationIgnored private var repair = PushServer.RegistrationRepair()
+
+    func checkRegistration(owner: String) {
+        guard owner == account, state == .registered, !tokenFailed, let currentPusher else { return }
+        if repair.shouldRetry(owner: owner, identifier: currentPusher, registered: preferences?.registeredPushers) {
+            // The APNs token is still valid. Repeat only the Matrix pusher request.
+            retry += 1
+        }
+    }
+
     var registrationMissing: Bool {
         guard state == .registered, let currentPusher, let ids = preferences?.registeredPushers else { return false }
         return !ids.contains(currentPusher)
@@ -257,11 +274,9 @@ final class MetrixAppDelegate: NSObject, UIApplicationDelegate {
     private var voip: PKPushRegistry?
 
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
-        guard userInfo["com.tuwunel.sync"] as? Int == 1,
-              let aps = userInfo["aps"] as? [String: Any], aps["content-available"] as? Int == 1,
-              aps["alert"] == nil, aps["sound"] == nil, aps["badge"] == nil,
-              UserDefaults.standard.object(forKey: PushServer.enabledKey) as? Bool != false
-        else { return .noData }
+        guard PushServer.acceptsSyncWake(userInfo,
+            pushEnabled: UserDefaults.standard.object(forKey: PushServer.enabledKey) as? Bool != false,
+            backgroundEnabled: BackgroundFetch.shared.isOn) else { return .noData }
         return await BackgroundFetch.shared.refreshFromPush()
     }
 

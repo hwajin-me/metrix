@@ -12,8 +12,14 @@ extension RoomSummary {
     /// Whether the room has messages the person has not read, muted rooms
     /// and spaces left out.
     var isUnreadForBadge: Bool {
-        !isMuted && !isSpace && (notificationCount > 0 || highlightCount > 0 || isMarkedUnread)
+        !isInvited && successorRoomId == nil && !isMuted && !isSpace && (notificationCount > 0 || highlightCount > 0 || isMarkedUnread)
     }
+
+    var unreadMessageTotal: Int {
+        isUnreadForBadge ? max(1, Int(clamping: notificationCount), Int(clamping: highlightCount)) : 0
+    }
+
+    var unreadMentionTotal: Int { isUnreadForBadge ? Int(clamping: highlightCount) : 0 }
 
     /// Whether it calls for attention: a mention, or a direct conversation.
     var isUrgentUnread: Bool {
@@ -75,7 +81,7 @@ struct SpaceUnread: Equatable {
             guard let selected else { return SpaceUnread() }
             var total = SpaceUnread()
             for room in rooms where !room.spaces.contains(selected) && !isShown(room.spaces) {
-                total.add(urgent: room.isUrgent)
+                total.add(urgent: room.isUrgent, messages: room.messages, mentions: room.mentions)
             }
             return total
         }
@@ -85,8 +91,8 @@ struct SpaceUnread: Equatable {
         var snapshot = Snapshot()
         for room in rooms where room.isUnreadForBadge {
             let urgent = room.isUrgentUnread
-            let mentions = Int(room.highlightCount)
-            let messages = max(1, Int(room.notificationCount), mentions)
+            let mentions = room.unreadMentionTotal
+            let messages = room.unreadMessageTotal
             snapshot.rooms.append((room.id, room.parentSpaceIds, urgent, messages, mentions))
             for space in room.parentSpaceIds {
                 snapshot.bySpace[space, default: SpaceUnread()].add(urgent: urgent, messages: messages, mentions: mentions)

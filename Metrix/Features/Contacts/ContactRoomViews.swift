@@ -29,6 +29,7 @@ import SwiftUI
 /// until the user says so.
 @MainActor
 enum ContactLinks {
+    private static let rulesKey = "contacts.spaceFields"
     static let linksKey = "contacts.roomLinks"
     static let declinedKey = "contacts.declinedRooms"
     static let trustsBridgesKey = "contacts.trustsOwnServerBridges"
@@ -40,23 +41,22 @@ enum ContactLinks {
     private static func key(_ base: String) -> String? { account.map { base + "." + $0 } }
 
     /// What is stored, read once rather than for each room of each list:
-    /// read again when the account changes, when this writes it, and when
-    /// settings come from another device (``reload()``).
+    /// read again when the account changes or this device writes it.
     private struct Stored {
         let account: String?
         let links: [String: String]
+        let rules: [String: Int]
         let declined: Set<String>
     }
     private static var cache: Stored?
 
-    /// Reads what is stored again, as after settings came from iCloud.
-    static func reload() { cache = nil }
 
     private static var stored: Stored {
         if let cache, cache.account == account { return cache }
         let fresh = Stored(
             account: account,
             links: key(linksKey).flatMap { UserDefaults.standard.dictionary(forKey: $0) as? [String: String] } ?? [:],
+            rules: key(rulesKey).flatMap { UserDefaults.standard.dictionary(forKey: $0) as? [String: Int] } ?? [:],
             declined: Set(key(declinedKey).flatMap { UserDefaults.standard.stringArray(forKey: $0) } ?? [])
         )
         cache = fresh
@@ -95,8 +95,22 @@ enum ContactLinks {
 
     /// Forgets what an account linked, when it signs out for good.
     static func forget(account: String) {
-        for base in [linksKey, declinedKey] { UserDefaults.standard.removeObject(forKey: base + "." + account) }
+        for base in [linksKey, declinedKey, rulesKey] { UserDefaults.standard.removeObject(forKey: base + "." + account) }
         cache = nil
+    }
+
+    static func allowed(in spaces: Set<String>) -> ContactLinkFields {
+        _ = ContactsDirectory.shared.revision
+        return .allowed(in: spaces, rules: stored.rules)
+    }
+
+    static func setAllowed(_ fields: ContactLinkFields, in space: String, for owner: String) {
+        guard owner == account, let key = key(rulesKey) else { return }
+        var rules = stored.rules
+        rules[space] = fields == .all ? nil : fields.rawValue
+        UserDefaults.standard.set(rules, forKey: key)
+        cache = nil
+        ContactsDirectory.shared.touch()
     }
 
     /// The contact a conversation shows.
@@ -106,16 +120,17 @@ enum ContactLinks {
         if declined.contains(room.id) { return nil }
         if let id = links[room.id] { return directory.person(id: id) }
         guard let userId = room.directUserId else { return nil }
-        return vouched(userId, ownServer: ownServer)
+        return vouched(userId, ownServer: ownServer, allowed: allowed(in: room.parentSpaceIds))
     }
 
     /// The contact of a Matrix ID that the server vouches for.
-    static func vouched(_ userId: String, ownServer: String?) -> ContactPerson? {
+    static func vouched(_ userId: String, ownServer: String?, allowed: ContactLinkFields = .all) -> ContactPerson? {
         let directory = ContactsDirectory.shared
         if trustsBridges(on: ownServer), isBridged(userId, ownServer: ownServer) {
-            return directory.person(roomName: nil, directUserId: userId, directDisplayName: nil)
+            return directory.person(roomName: nil, directUserId: userId, directDisplayName: nil, allowed: allowed)
         }
         // Elsewhere only the ID as a whole counts, not what its name carries.
+        guard !allowed.isDisjoint(with: .matrixIDs) else { return nil }
         return directory.person(matrixID: userId)
     }
 
@@ -130,7 +145,7 @@ enum ContactLinks {
     static func suggestion(for room: RoomSummary, ownServer: String?) -> ContactPerson? {
         guard !room.isSpace, links[room.id] == nil, !declined.contains(room.id),
               person(for: room, ownServer: ownServer) == nil else { return nil }
-        return ContactsDirectory.shared.person(roomName: room.name, directUserId: room.directUserId, directDisplayName: nil)
+        return ContactsDirectory.shared.person(roomName: room.name, directUserId: room.directUserId, directDisplayName: nil, allowed: allowed(in: room.parentSpaceIds))
     }
 
     /// Why a conversation shows its contact.
@@ -141,6 +156,7 @@ enum ContactLinks {
         // Only a trusted local bridge could have matched anything besides the full ID.
         guard let userId = room.directUserId, trustsBridges(on: ownServer),
               isBridged(userId, ownServer: ownServer) else { return .card }
+        guard !allowed(in: room.parentSpaceIds).isDisjoint(with: .matrixIDs) else { return .bridge }
         return ContactsDirectory.shared.person(matrixID: userId)?.id == person.id ? .card : .bridge
     }
 

@@ -69,9 +69,20 @@ private struct AccountContent: View {
         Group {
             switch matrixService.authState {
             case .unknown:
-                ProgressView("Loading…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .task { await matrixService.restoreSession() }
+                if let service = matrixService as? MatrixService, service.awaitingSessionConfirmation {
+                    ContentUnavailableView {
+                        Label("Resume Your Session", systemImage: "person.crop.circle")
+                    } description: {
+                        Text("Automatic sign-in is off on this device. Continue to resume syncing messages.")
+                    } actions: {
+                        Button("Continue") { Task { await service.continueSavedSession() } }
+                            .buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    ProgressView("Loading…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .task { await matrixService.restoreSession() }
+                }
             case .loggedOut, .loggingIn, .error:
                 // One login view across the attempt, so a failed or
                 // cancelled sign-in returns to the page it started from

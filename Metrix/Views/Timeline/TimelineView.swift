@@ -18,6 +18,8 @@ import AppKit
 
 import OSLog
 import RelayInterface
+import enum RelayKit.ConversationPreferences
+import class RelayKit.ContentArchive
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -105,6 +107,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var pendingScrollToBottom = false
     @State private var showUnreadMarker = true
     @State private var unreadMarkerDismissTask: Task<Void, Never>?
+    @State private var archiveOwner: String?
     @State private var fullyReadDebounceTask: Task<Void, Never>?
     @State private var lastFullyReadEventId: String?
     @State private var isTimelineVisible = false
@@ -184,7 +187,9 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         TimelineUpdate(version: viewModel.messagesVersion, newest: cachedMessageRows.last?.newestEventID)
     }
 
-    @AppStorage("safety.sendReadReceipts") private var sendReadReceipts = true
+    private var sendReadReceipts: Bool {
+        ConversationPreferences.publicReceipts(account: matrixService.userId(), room: roomId)
+    }
     @Environment(\.scenePhase) private var typingScenePhase
     @AppStorage("safety.sendTypingNotifications") private var sendTypingNotifications = true
     @AppStorage(MediaPreviewMode.key) private var mediaPreviewMode = MediaPreviewMode.standard
@@ -332,6 +337,12 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             //
             .background {
                 ConversationGround(depth: conversationGroundDepth)
+                    .overlay {
+                        if let owner = matrixService.userId() {
+                            let key = ConversationPreferences.key(account: owner, room: roomId)
+                            RoomBackdrop(key: key).id(key)
+                        }
+                    }
                     .reachesUnderBars()
                     #if os(macOS)
                     .onChange(of: usesGlassTheme, initial: true) { tableProxy.setToolbarFade(usesGlassTheme) }
@@ -483,6 +494,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         }
         .task {
             timelineReady = false
+            archiveOwner = matrixService.userId()
             if !readOnly {
                 compose = composeDraftStore.draft(for: draftKey)
                 configureTyping()
@@ -517,7 +529,13 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             // tears down the live timeline and rebuilds with event context).
             var focusEventId: String?
             if searchJump?.roomID != roomId, !readOnly, !alwaysLoadNewest {
-                focusEventId = await matrixService.fullyReadEventId(roomId: roomId)
+                if let owner = archiveOwner,
+                   let position = await ContentArchive.shared.snapshot(.position, account: owner, room: roomId),
+                   position.atBottom == false {
+                    focusEventId = position.event
+                }
+                guard !Task.isCancelled, archiveOwner == matrixService.userId() else { return }
+                if focusEventId == nil { focusEventId = await matrixService.fullyReadEventId(roomId: roomId) }
                 if let focusEventId {
                     await viewModel.focusOnEvent(eventId: focusEventId)
                     await scrollToEventWhenAvailable(focusEventId)
@@ -573,6 +591,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             if let pending = offlineFullyReadEventId { advanceFullyReadMarker(to: pending) }
         }
         .onDisappear {
+            saveReadingPosition()
             isTimelineVisible = false
             fullyReadDebounceTask?.cancel()
             replyJump?.cancel()
@@ -594,6 +613,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             viewModel.firstUnreadMessageId = nil
         }
         .onChange(of: typingScenePhase) { _, phase in
+            if phase != .active { saveReadingPosition() }
             if phase != .active, !readOnly, threadRootEventId == nil {
                 compose.persistDraft(roomId: roomId, matrixService: matrixService)
             }
@@ -805,6 +825,17 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         }
         actions.permissions = roomPermissions
         actions.currentUserID = matrixService.userId()
+    }
+
+    private func saveReadingPosition() {
+        guard timelineReady, !readOnly, threadRootEventId == nil, searchJump?.roomID != roomId,
+              let owner = archiveOwner, owner == matrixService.userId(),
+              let event = (timelineUseLazyVStack ? lastFullyReadEventId : tableProxy.topVisibleEventId()) ?? viewModel.messages.last?.eventID
+        else { return }
+        let now = Date()
+        Task(priority: .utility) { [roomId, isNearBottom] in
+            await ContentArchive.shared.savePosition(account: owner, room: roomId, event: event, atBottom: isNearBottom, date: now)
+        }
     }
 
     /// Marks the room as read when the user can see the latest messages.

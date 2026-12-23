@@ -36,7 +36,13 @@ final class BackgroundFetch {
     var isOn: Bool {
         didSet {
             defaults.set(isOn, forKey: Self.enabledKey)
-            if isOn { schedule() } else { cancelScheduled() }
+            if isOn {
+                schedule()
+            } else {
+                cancelScheduled()
+                pushWork?.cancel()
+                for task in backgroundWork.values { task.cancel() }
+            }
         }
     }
     /// When iOS last gave the app time in the background.
@@ -109,11 +115,15 @@ final class BackgroundFetch {
     /// Asks iOS for the next wake-ups; it decides when, from how the app is used.
     func schedule() {
         guard isOn, isRegistered else { return }
+        guard let service, service.authState != .loggedOut, !service.awaitingSessionConfirmation else {
+            cancelScheduled()
+            return
+        }
         let refresh = BGAppRefreshTaskRequest(identifier: Self.refreshIdentifier)
         refresh.earliestBeginDate = max(.now, min(ScheduledMessages.shared.nextDue ?? .distantFuture, Date(timeIntervalSinceNow: Self.refreshInterval)))
         submit(refresh)
         // Older messages, while the iPhone is idle and online, if any are left.
-        if let service, service.historyFetcher.progress.roomsRemaining > 0 || service.historyFetcher.progress.rooms == 0 {
+        if !cancelHistoryIfComplete(service) {
             let history = BGProcessingTaskRequest(identifier: Self.historyIdentifier)
             history.requiresNetworkConnectivity = true
             // Hours of history are for when charging, as iOS expects.
@@ -121,6 +131,14 @@ final class BackgroundFetch {
             history.earliestBeginDate = Date(timeIntervalSinceNow: 60 * 60)
             submit(history)
         }
+    }
+
+    @discardableResult
+    private func cancelHistoryIfComplete(_ service: MatrixService) -> Bool {
+        let progress = service.historyFetcher.progress
+        guard BackgroundFetchPolicy.historyComplete(rooms: progress.rooms, completed: progress.roomsComplete) else { return false }
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.historyIdentifier)
+        return true
     }
 
     private func submit(_ request: BGTaskRequest) {
@@ -144,21 +162,41 @@ final class BackgroundFetch {
     var refreshingFromPush: Bool { pushWork != nil }
 
     func refreshFromPush() async -> UIBackgroundFetchResult {
+        guard isOn, let service, service.authState != .loggedOut,
+              !service.awaitingSessionConfirmation else { return .noData }
+        let deadline = ContinuousClock.now + .seconds(20)
+        let session = service.callSessionGeneration
+        // A wake after re-enabling fetch must not join the cancelled task.
+        // Let it clear its own state without extending this wake's budget.
+        while let previous = pushWork, previous.isCancelled {
+            _ = await previous.value
+            guard isOn, !Task.isCancelled, ContinuousClock.now < deadline,
+                  service.callSessionGeneration == session, service.authState != .loggedOut,
+                  !service.awaitingSessionConfirmation,
+                  defaults.object(forKey: PushServer.enabledKey) as? Bool != false else { return .noData }
+        }
         if let pushWork {
             pushPending = true
             return await pushWork.value
         }
-        guard let service else { return .noData }
-        let deadline = ContinuousClock.now + .seconds(20)
         let task = Task { @MainActor () -> UIBackgroundFetchResult in
             defer { self.pushWork = nil; self.pushPending = false }
+            // The SDK settle loop sleeps in one-second steps. Leave time for
+            // its last step and store cleanup before the hard wake deadline.
+            let syncDeadline = deadline - .seconds(2)
+            let before = service.syncedEventIDs
             var synced = false
             repeat {
                 self.pushPending = false
                 guard !Task.isCancelled else { break }
-                if await service.fetchInBackground(until: deadline, history: false) { synced = true }
-            } while self.pushPending && ContinuousClock.now < deadline
-            return synced && !Task.isCancelled ? .newData : .noData
+                let success = await BackgroundFetchPolicy.syncBefore(deadline) {
+                    await service.fetchInBackground(until: syncDeadline, history: false)
+                }
+                if success { synced = true }
+            } while self.pushPending && ContinuousClock.now < syncDeadline
+            guard synced, !Task.isCancelled, self.isOn else { return .noData }
+            self.noteRun()
+            return BackgroundFetchPolicy.receivedEvents(before: before, after: service.syncedEventIDs) ? .newData : .noData
         }
         pushWork = task
         return await task.value
@@ -192,7 +230,10 @@ final class BackgroundFetch {
             let result = await work.value
             self.backgroundWork[id] = nil
             let succeeded = !work.isCancelled && result
-            if succeeded { self.noteRun() }
+            if succeeded {
+                if history { self.cancelHistoryIfComplete(service) }
+                self.noteRun()
+            }
             done.finish(success: succeeded)
         }
     }
@@ -218,6 +259,7 @@ final class BackgroundFetch {
 
     /// Cancel account-owned work and wait for its activity and BG completion.
     func cancelForAccountChange() async {
+        if service?.authState == .loggedOut { cancelScheduled() }
         let wake = pushWork
         wake?.cancel()
         let active = Array(backgroundWork.values)
@@ -272,7 +314,7 @@ final class BackgroundFetch {
             var lastUpdate = Date.distantPast
             var latest = initial
             var update: Task<Void, Never>?
-            await service.fetchInBackground(until: ContinuousClock.now + Self.longestContinued, history: true) { state in
+            let fetched = await service.fetchInBackground(until: ContinuousClock.now + Self.longestContinued, history: true) { state in
                 guard service.authState == .loggedIn(userId: account), !Task.isCancelled else { return }
                 self.progressText = state.rooms == 0 ? "Connecting…"
                     : "\(state.roomsComplete) of \(state.rooms) rooms · \(state.eventsFetched) events requested"
@@ -294,7 +336,7 @@ final class BackgroundFetch {
             }
             await update?.value
             let cancelled = Task.isCancelled || service.authState != .loggedIn(userId: account)
-            let complete = latest.roomsTotal > 0 && latest.roomsDone >= latest.roomsTotal
+            let complete = fetched && BackgroundFetchPolicy.historyComplete(rooms: latest.roomsTotal, completed: latest.roomsDone)
             latest.state = cancelled ? "Stopped" : complete ? "Complete" : "Paused"
             latest.outcome = complete && !cancelled ? .succeeded : .stopped
             if service.errorReporter.needsSignIn {
@@ -307,14 +349,18 @@ final class BackgroundFetch {
                                    dismissalPolicy: .after(.now.addingTimeInterval(60)))
             }
             self.activity = nil
-            self.continuedCompletion?.finish(success: complete && !cancelled)
+            let succeeded = complete && !cancelled && !Task.isCancelled && service.authState == .loggedIn(userId: account)
+            self.continuedCompletion?.finish(success: succeeded)
             self.continuedCompletion = nil
             self.continuedTask = nil
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
             self.running = nil
             self.work = nil
             self.isContinuing = false
-            self.noteRun()
+            if succeeded {
+                self.cancelHistoryIfComplete(service)
+                self.noteRun()
+            }
         }
     }
 
@@ -444,7 +490,7 @@ struct BackgroundFetchSection: View {
         } header: {
             Text("Background Fetch")
         } footer: {
-            Text("After you leave Metrix, messages keep arriving for the time chosen, so a reply that comes right after shows at once. iOS also wakes Metrix from time to time to bring new messages and older history, more often the more you use it. Sync Now and Fetch Now go on after you leave Metrix, with their progress on the Lock Screen; iOS may stop them to save power.")
+            Text("Sync continues for the selected time after you leave Metrix. Background fetches and silent pushes can sync messages and renew your session when iOS allows. Silent pushes also require a compatible gateway and push notifications to be enabled. If you force quit, open Metrix again to resume. Your server may still require you to sign in.")
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.backgroundRefreshStatusDidChangeNotification)) { _ in
             refreshStatus = UIApplication.shared.backgroundRefreshStatus

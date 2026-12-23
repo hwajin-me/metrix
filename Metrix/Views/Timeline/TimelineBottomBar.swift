@@ -87,6 +87,9 @@ struct TimelineBottomBar: View {
             #if os(iOS)
             scheduledPill
             #endif
+            if !compose.mentions.isEmpty || compose.text.hasPrefix("/notifyroom") {
+                MentionSupportCheck(roomID: roomId).id(roomId)
+            }
             ComposeBar(
                 compose: compose,
                 onSend: {
@@ -101,10 +104,11 @@ struct TimelineBottomBar: View {
                 },
                 onSchedule: isThread ? nil : { date in
                     guard case let .loggedIn(userId: account) = matrixService.authState else { throw CocoaError(.userCancelled) }
+                    let outgoing = compose.outgoingMessage()
                     let item = ScheduledMessage(accountUserId: account, roomId: roomId,
-                        text: compose.markdownWithMentions().trimmingCharacters(in: .whitespacesAndNewlines),
+                        text: outgoing.text,
                         inReplyTo: compose.replyingTo?.eventID, sendAt: date,
-                        mentionedUserIds: Array(Set(compose.mentions.map(\.userId))))
+                        mentionedUserIds: outgoing.recipients)
                     try ScheduledMessages.shared.add(item)
                     compose.text = ""
                     compose.mentions = []
@@ -203,5 +207,49 @@ struct TimelineBottomBar: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 24))
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
+    }
+}
+
+private struct MentionSupportCheck: View {
+    let roomID: String
+    @Environment(\.matrixService) private var service
+    @State private var checking = false
+    @State private var result: String?
+
+    private func label(_ level: RoomMentionSupport.Level?) -> String {
+        switch level {
+        case .supported: String(localized: "Supported")
+        case .partial: String(localized: "Partial")
+        case .rejected: String(localized: "Message may be rejected")
+        case .unsupported, .dropped: String(localized: "Unsupported")
+        case nil: String(localized: "Unknown")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Button(checking ? "Checking…" : "Check Bridge Mention Support") { checking = true }
+                .disabled(checking)
+            if let result { Text(result) }
+            Text("Matrix mentions may not notify people on a bridged network.")
+                .foregroundStyle(.secondary)
+        }
+        .font(.caption)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal)
+        .task(id: checking) {
+            guard checking else { return }
+            defer { checking = false }
+            result = nil
+            guard let matrix = service as? MatrixService, case let .loggedIn(owner) = service.authState else { return }
+            do {
+                let info = try await matrix.bridgeMentionSupport(roomID: roomID, owner: owner)
+                guard !Task.isCancelled, case .loggedIn(owner) = service.authState else { return }
+                result = info.map { String(localized: "User links: \(label($0.userLink)) · @room: \(label($0.everyone))") }
+                    ?? String(localized: "No verified bridge declaration for this room.")
+            } catch {
+                result = String(localized: "Could not check this room. Try again.")
+            }
+        }
     }
 }

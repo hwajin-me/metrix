@@ -19,6 +19,8 @@ import SwiftUI
 /// The Behavior tab of the Settings window, providing toggles and pickers for
 /// privacy, timeline display, and media preferences.
 struct SettingsBehaviorTab: View {
+    @AppStorage("compose.voiceShortcut") private var voiceShortcut = true
+    @AppStorage("compose.optionsOnTap") private var optionsOnTap = false
     @AppStorage("safety.sendReadReceipts") private var sendReadReceipts = true
     @AppStorage("safety.sendTypingNotifications") private var sendTypingNotifications = true
     @AppStorage(MediaPreviewMode.key) private var mediaPreviewMode = MediaPreviewMode.standard
@@ -45,6 +47,10 @@ struct SettingsBehaviorTab: View {
                 }
                 #elseif os(iOS)
                 Toggle("Return Key Sends", isOn: $returnKeySends)
+                Toggle("Show Microphone When Empty", isOn: $voiceShortcut)
+                Toggle("Tap for Send Options", isOn: $optionsOnTap)
+                Text(optionsOnTap ? "Tap the options button and choose Send Now or Send Later." : "Tap to send immediately. Touch and hold Send for more options.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 #endif
             } header: {
                 Text("Composing")

@@ -7,6 +7,27 @@ import Testing
 
 @MainActor
 struct DashboardSnapshotTests {
+    @Test func messageAndMentionTotalsAgreeAcrossOverlappingSpaces() {
+        let one = RoomSummary(id: "one", name: "One", notificationCount: 7, highlightCount: 3)
+        one.parentSpaceIds = ["a", "b"]
+        let two = RoomSummary(id: "two", name: "Two", highlightCount: 2)
+        two.parentSpaceIds = ["b"]
+        let muted = RoomSummary(id: "muted", name: "Muted", notificationCount: 10, highlightCount: 4)
+        muted.notificationMode = .mute
+        muted.parentSpaceIds = ["a"]
+        let rooms = [one, two, muted]
+        let home = HomeDigest.compute(rooms, hidden: [])
+        let spaces = SpaceUnread.snapshot(rooms)
+        #expect(home.unreadCount == 9)
+        #expect(home.mentionCount == 5)
+        #expect(home.unreadRooms == 2)
+        #expect(spaces.bySpace["a"]?.messages == 7)
+        #expect(spaces.bySpace["b"]?.mentions == 5)
+        #expect(spaces.together(["a", "b"]).messages == home.unreadCount)
+        #expect(spaces.elsewhere(selected: "a").mentions == 2)
+        #expect(spaces.elsewhere(selected: "a").messages == 2)
+    }
+
     @Test func digestEqualityTracksCountsAndRoomReplacement() {
         let room = RoomSummary(id: "room", name: "Room", notificationCount: 1)
         let initial = HomeDigest.compute([room], hidden: [])

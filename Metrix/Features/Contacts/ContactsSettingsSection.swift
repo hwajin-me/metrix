@@ -1,6 +1,7 @@
 import Contacts
 import Foundation
 import SwiftUI
+import RelayInterface
 #if os(macOS)
 import AppKit
 #elseif os(iOS)
@@ -8,6 +9,7 @@ import UIKit
 #endif
 
 struct ContactsSettingsSection: View {
+    @Environment(\.matrixService) private var matrixService
     @Bindable var directory: ContactsDirectory
 
     init(directory: ContactsDirectory = .shared) { self.directory = directory }
@@ -34,6 +36,19 @@ struct ContactsSettingsSection: View {
                 if directory.linkFields.contains(.labelled) {
                     ContactLabelField()
                 }
+                if let owner = matrixService.userId(), !matrixService.spaces.isEmpty {
+                    DisclosureGroup("Matching by space") {
+                        Text("Only fields enabled above and in every parent space can match. Manual links take priority.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        ForEach(matrixService.spaces.filter { !$0.isInvited }) { space in
+                            DisclosureGroup(space.name) {
+                                spaceField("Phone numbers", .phoneNumbers, space.id, owner)
+                                spaceField("Email addresses", .emailAddresses, space.id, owner)
+                                spaceField("Matrix IDs", .matrixIDs, space.id, owner)
+                            }
+                        }
+                    }
+                }
                 LabeledContent("Contacts loaded", value: directory.contactCount.formatted())
                 if let error = directory.loadError {
                     Text(error).font(.caption).foregroundStyle(.secondary)
@@ -44,6 +59,19 @@ struct ContactsSettingsSection: View {
         } footer: {
             Text("Conversations with someone in your contacts show the contact\u{2019}s name and photo. Contacts stay on this device.")
         }
+    }
+
+    private func spaceField(_ title: LocalizedStringKey, _ field: ContactLinkFields,
+                            _ space: String, _ owner: String) -> some View {
+        Toggle(title, isOn: Binding(
+            get: { ContactLinks.allowed(in: [space]).contains(field) },
+            set: { enabled in
+                var fields = ContactLinks.allowed(in: [space])
+                if enabled { fields.formUnion(field) } else { fields.subtract(field) }
+                ContactLinks.setAllowed(fields, in: space, for: owner)
+            }
+        ))
+        .disabled(directory.linkFields.isDisjoint(with: field))
     }
 
     private func field(_ title: LocalizedStringKey, explanation: LocalizedStringKey, field: ContactLinkFields) -> some View {

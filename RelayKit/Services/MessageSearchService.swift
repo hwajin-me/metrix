@@ -48,6 +48,7 @@ final class MessageSearchService: MessageSearchServiceProtocol {
 
     private let client: ClientProxyProtocol
     private var iterator: GlobalSearchIterator?
+    @ObservationIgnored private var activeSearch: Task<Void, Error>?
     @ObservationIgnored private var generation: UInt64 = 0
 
     /// Results per batch. Enough to fill the sidebar without walking the store
@@ -76,8 +77,25 @@ final class MessageSearchService: MessageSearchServiceProtocol {
 
         let request = generation
         isSearching = true
-        defer { if request == generation { isSearching = false } }
+        defer {
+            if request == generation {
+                isSearching = false
+                activeSearch = nil
+            }
+        }
+        let work = Task {
+            try Task.checkCancellation()
+            try await runSearch(query, filter: filter, request: request)
+        }
+        activeSearch = work
+        try await withTaskCancellationHandler {
+            try await work.value
+        } onCancel: {
+            work.cancel()
+        }
+    }
 
+    private func runSearch(_ query: String, filter: MessageSearchFilter?, request: UInt64) async throws {
         activeFilter = filter
         // Avoid snapshotting every open timeline for queries with no local matcher.
         async let local = Self.localMatches(query, snapshot: loadedMessages, filter: filter)
@@ -270,6 +288,8 @@ final class MessageSearchService: MessageSearchServiceProtocol {
     }
 
     func cancel() {
+        activeSearch?.cancel()
+        activeSearch = nil
         generation &+= 1
         seenEventIDs.removeAll()
         activeFilter = nil

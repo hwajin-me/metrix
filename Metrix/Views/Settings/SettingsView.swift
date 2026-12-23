@@ -189,7 +189,7 @@ private enum SettingsPane: String, CaseIterable, Identifiable {
     /// What a pane holds, for the search to find it by.
     var contents: [String] {
         switch self {
-        case .account: ["Display Name", "Photo", "User ID", "Homeserver", "Search Index", "Password", "Cache", "Log Out", "Delete Account"]
+        case .account: ["Display Name", "Photo", "User ID", "Homeserver", "Search Index", "Password", "Keep Me Signed In", "Cache", "Log Out", "Delete Account"]
         case .appearance: ["Menus", "Settings Icons", "New Message", "Unread", "Sort", "List Text", "Appearance Profiles", "Colors", "Accent", "List Font", "Dark", "Light", "Liquid Glass", "Profile Pictures", "Avatar", "Space Icon", "List Size", "Message Font", "Text Size", "Bubbles", "Background"]
         case .general: ["Server Status", "Bridges", "Response Time", "Homeserver"]
         case .behavior: ["Combined Spaces", "Read Receipts", "Typing", "Link Previews", "GIF", "Media", "Timeline", "Ignored Users"]

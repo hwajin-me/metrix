@@ -64,6 +64,62 @@ struct SessionDelegateTests {
         slidingSyncVersion: .native
     )
 
+    @Test func persistentLoginIsDefaultAndConfirmationIsDeviceLocal() {
+        let name = "session-tests-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        #expect(!MatrixService.shouldConfirmLaunch(in: defaults, saved: { .found(Data()) }))
+        defaults.set(false, forKey: MatrixService.keepSignedInKey)
+        #expect(MatrixService.shouldConfirmLaunch(in: defaults, saved: { .found(Data()) }))
+        #expect(MatrixService.shouldConfirmLaunch(in: defaults, saved: { .failed(-25308) }))
+        #expect(!MatrixService.shouldConfirmLaunch(in: defaults, saved: { .notFound }))
+        defaults.set(true, forKey: MatrixService.keepSignedInKey)
+        #expect(!MatrixService.shouldConfirmLaunch(in: defaults, saved: { .found(Data()) }))
+    }
+
+    @Test func backgroundLaunchResumesOnlyExistingSessions() {
+        typealias Action = MatrixService.ActivationAction
+        let signedIn = AuthState.loggedIn(userId: "@me:example.org")
+        #expect(Action.background(.unknown, needsSignIn: false) == .retryKeychain)
+        #expect(Action.background(.keychainUnavailable, needsSignIn: false) == .retryKeychain)
+        #expect(Action.background(signedIn, needsSignIn: true) == .checkLocalSession)
+        #expect(Action.background(signedIn, needsSignIn: false) == .resumeSync)
+        for state: AuthState in [.loggedOut, .loggingIn, .localDataUnreadable(userId: "@me:example.org"), .error("Failed")] {
+            #expect(Action.background(state, needsSignIn: false) == .none)
+            #expect(Action.background(state, needsSignIn: true) == .none)
+        }
+    }
+
+    @Test func backgroundRecoveryUsesTheSameSessionAsColdStart() throws {
+        let held = OSAllocatedUnfairLock(initialState: Data("old".utf8))
+        let delegate = KeychainSessionDelegate(write: { _ in false },
+            read: { .found(held.withLock { $0 }) }, order: SessionSaveOrder())
+        delegate.saveSessionInKeychain(session: session)
+        guard case .found(let pending) = delegate.sessionForRestore() else {
+            Issue.record("Missing delayed save")
+            return
+        }
+        let decoded = try JSONDecoder().decode(StoredSession.self, from: pending)
+        #expect(decoded.refreshToken == session.refreshToken)
+        let replacement = Data("replacement".utf8)
+        held.withLock { $0 = replacement }
+        guard case .found(let saved) = delegate.sessionForRestore() else {
+            Issue.record("Missing later save")
+            return
+        }
+        #expect(saved == replacement)
+        #expect(delegate.unsaved == nil)
+    }
+
+    @Test func backgroundRestorePreservesKeychainUnavailable() {
+        let delegate = KeychainSessionDelegate(write: { _ in false },
+            read: { .failed(-25308) }, order: SessionSaveOrder())
+        guard case .failed(-25308) = delegate.sessionForRestore() else {
+            Issue.record("A locked Keychain is not a sign-out")
+            return
+        }
+    }
+
     @Test("A refresh from a live client is saved")
     func liveClientSaves() {
         let writes = OSAllocatedUnfairLock(initialState: 0)

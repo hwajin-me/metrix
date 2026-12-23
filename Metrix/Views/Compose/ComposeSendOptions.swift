@@ -7,9 +7,9 @@ struct ComposeSendOptions: View {
     var onSend: () -> Void
     var onVoice: () -> Void
     var onSchedule: ((Date) throws -> Void)?
-    @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage("compose.voiceShortcut") private var voiceShortcut = true
+    @AppStorage("compose.optionsOnTap") private var optionsOnTap = false
     @FocusState private var editorFocused: Bool
-    @State private var menu = SendMenuPresenter()
     @State private var editor = false
     @State private var schedule = false
     @State private var date = Date.now.addingTimeInterval(3600)
@@ -17,41 +17,42 @@ struct ComposeSendOptions: View {
     private var canSchedule: Bool {
         onSchedule != nil && !compose.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && compose.attachments.isEmpty && compose.editingMessage == nil
     }
-    var body: some View {
-        Button {
-            if !menu.isShown && compose.hasContent { onSend() }
-        } label: { SendButtonLabel(isReady: compose.hasContent)
-            .frame(width: 48, height: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain)
-            .simultaneousGesture(LongPressGesture(minimumDuration: 0.35).onEnded { _ in
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                showMenu()
-            })
-            .background { SendMenuSource(presenter: menu) }
-            .onDisappear { menu.hide() }
-            .accessibilityElement().accessibilityAddTraits(.isButton)
-            .accessibilityLabel("Send").accessibilityHint(compose.hasContent ? "Touch and hold for more options" : "Nothing to send yet. Touch and hold for more options")
-            .accessibilityAction { if compose.hasContent { onSend() } }
-            .accessibilityActions {
-                Button("Voice Message") { onVoice() }
-                if compose.mentions.isEmpty { Button("Text Input") { editor = true } }
-                if canSchedule { Button("Send Later") { schedule = true } }
-            }
-            .sheet(isPresented: $editor) { editorSheet }
-            .sheet(isPresented: $schedule) { scheduleSheet }
+    @ViewBuilder private var choices: some View {
+        if compose.hasContent && optionsOnTap { Button("Send Now", systemImage: "arrow.up") { onSend() } }
+        Button("Voice Message", systemImage: "waveform", action: onVoice)
+        if compose.mentions.isEmpty { Button("Text Input", systemImage: "text.cursor") { editor = true } }
+        if canSchedule { Button("Send Later", systemImage: "clock") { schedule = true } }
     }
-    private func showMenu() {
-        menu.show(
-            tint: .accentColor, typeSize: typeSize, canEdit: compose.mentions.isEmpty,
-            canSchedule: canSchedule, isReady: compose.hasContent
-        ) { choice in
-            switch choice {
-            case .voice: onVoice()
-            case .editor: editor = true
-            case .schedule: schedule = true
+
+    var body: some View {
+        Group {
+            if compose.hasContent && !optionsOnTap {
+                Menu { choices } label: {
+                    SendButtonLabel()
+                } primaryAction: {
+                    if compose.hasContent { onSend() }
+                }
+                .accessibilityLabel("Send")
+                .accessibilityHint("Touch and hold for more options")
+            } else if !compose.hasContent && voiceShortcut {
+                Button(action: onVoice) {
+                    Image(systemName: "mic").frame(width: 48, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Record a voice message")
+                .contextMenu { choices }
+            } else {
+                Menu { choices } label: {
+                    Image(systemName: "ellipsis.circle").frame(width: 48, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Message options")
             }
         }
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .sheet(isPresented: $editor) { editorSheet }
+        .sheet(isPresented: $schedule) { scheduleSheet }
     }
+
     private var scheduleSheet: some View {
 
                 NavigationStack {

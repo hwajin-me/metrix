@@ -19,6 +19,7 @@ import UIKit
 #endif
 import OSLog
 import RelayInterface
+import class RelayKit.MatrixService
 import UniformTypeIdentifiers
 
 private nonisolated let logger = Logger(subsystem: "Relay", category: "ComposeViewModel")
@@ -98,7 +99,12 @@ final class ComposeViewModel {
     var replyingTo: TimelineMessage?
 
     /// The message being edited, if any.
-    var editingMessage: TimelineMessage?
+    var editingMessage: TimelineMessage? {
+        didSet {
+            // Editing replaces the draft, even if the two bodies are identical.
+            if editingMessage != nil { mentions = [] }
+        }
+    }
 
     /// Files staged for sending (shown as capsules in the compose bar).
     var attachments: [StagedAttachment] = []
@@ -223,11 +229,10 @@ final class ComposeViewModel {
     ///
     /// Calls the ``insertMentionHandler`` closure (set by ``ComposeBar``)
     /// which bridges into the `ComposeTextView.Coordinator.insertMention()` method.
-    /// Also appends a ``Mention`` record for serialization at send time.
+    /// The editor reports the actual pill positions after insertion.
     func selectMention(_ member: RoomMemberDetails) {
         let displayName = member.displayName ?? member.userId
         insertMentionHandler?(member.userId, displayName)
-        mentions.append(Mention(userId: member.userId, displayName: displayName))
         mentionQuery = nil
         mentionSelectedIndex = 0
     }
@@ -284,11 +289,16 @@ final class ComposeViewModel {
     }
 
     private func save(_ value: String, roomId: String, service: any MatrixServiceProtocol) {
+        let html = Mention.draftHTML(text: value, mentions: mentions)
         let previous = lastSave
         lastSave = Task {
             await previous?.value
             guard !isDiscarded else { return }
-            await service.saveDraft(roomId: roomId, text: value)
+            if let live = service as? MatrixService {
+                await live.saveDraft(roomId: roomId, text: value, html: html)
+            } else {
+                await service.saveDraft(roomId: roomId, text: value)
+            }
         }
     }
 
@@ -300,8 +310,9 @@ final class ComposeViewModel {
         guard !isDiscarded else { return }
         guard editingMessage == nil else {
             if var held = heldDraft {
+                let shift = held.text.utf16.count + 1
                 held.text += "\n" + unsent.text
-                held.mentions += unsent.mentions
+                held.mentions += unsent.mentions.map { $0.shifted(by: shift) }
                 heldDraft = held
             } else {
                 heldDraft = unsent
@@ -314,13 +325,18 @@ final class ComposeViewModel {
             let prior = restoredPrefix
             if !prior.isEmpty, text == prior || text.hasPrefix(prior + "\n") {
                 let suffix = String(text.dropFirst(prior.count))
+                let boundary = prior.utf16.count
+                let head = mentions.filter { $0.offset < boundary }
+                let tail = mentions.filter { $0.offset >= boundary }
+                mentions = head + unsent.mentions.map { $0.shifted(by: boundary + 1) }
+                    + tail.map { $0.shifted(by: unsent.text.utf16.count + 1) }
                 restoredPrefix = prior + "\n" + unsent.text
                 text = restoredPrefix + suffix
             } else {
+                mentions = unsent.mentions + mentions.map { $0.shifted(by: unsent.text.utf16.count + 1) }
                 restoredPrefix = unsent.text
                 text = text.isEmpty ? unsent.text : unsent.text + "\n" + text
             }
-            mentions = unsent.mentions + mentions
         }
         if replyingTo == nil { replyingTo = unsent.replyingTo }
     }
@@ -376,12 +392,7 @@ final class ComposeViewModel {
         let pendingAttachments = attachments
         guard !isDiscarded, !trimmedText.isEmpty || !pendingAttachments.isEmpty else { return }
 
-        // Filter out stale mentions whose pills were deleted from the text
-        // view, and deduplicate user IDs for the m.mentions event field.
-        let mentionedUserIds = Array(
-            Set(mentions.filter { text.contains($0.userId) }.map(\.userId))
-        )
-        let messageText = markdownWithMentions().trimmingCharacters(in: .whitespacesAndNewlines)
+        let (messageText, mentionedUserIds) = outgoingMessage()
 
         let unsent = UnsentText(text: text, mentions: mentions, replyingTo: replyingTo)
 
@@ -647,38 +658,22 @@ final class ComposeViewModel {
         return ImageDecoding.thumbnail(from: data, maxPixelSize: 160)
     }
 
-    /// Converts the draft text + mentions into markdown with Matrix.to links.
-    ///
-    /// Builds the result in a single forward pass: the original text is
-    /// copied segment-by-segment, and each mention's user ID is replaced
-    /// with a Matrix.to markdown link inline. Because the output is built
-    /// sequentially and the original text is only read (never searched
-    /// after mutation), duplicate mentions of the same user are each
-    /// substituted exactly once.
-    func markdownWithMentions() -> String {
-        guard !mentions.isEmpty else { return text }
-
-        // Locate each mention's range in the original text, left-to-right.
-        var ranges: [(range: Range<String.Index>, mention: Mention)] = []
-        var searchStart = text.startIndex
-        for mention in mentions {
-            if let range = text.range(of: mention.userId, range: searchStart..<text.endIndex) {
-                ranges.append((range, mention))
-                searchStart = range.upperBound
-            }
-        }
-
-        // Build the markdown string in a single forward pass.
-        var result = ""
-        var cursor = text.startIndex
-        for (range, mention) in ranges {
-            result += text[cursor..<range.lowerBound]
-            result += "[\(Self.markdownEscaped(mention.displayName))](https://matrix.to/#/\(mention.userId))"
-            cursor = range.upperBound
-        }
-        result += text[cursor..<text.endIndex]
-        return result
+    /// Immediate, edited and scheduled sends use the same validated pill ranges.
+    func outgoingMessage() -> (text: String, recipients: [String]) {
+        Self.outgoingMessage(text: text, mentions: mentions)
     }
+
+    static func outgoingMessage(text: String, mentions: [Mention]) -> (text: String, recipients: [String]) {
+        let valid = Mention.valid(mentions, in: text)
+        let result = NSMutableString(string: text)
+        for item in valid.reversed() {
+            let link = "[\(markdownEscaped(item.displayName))](https://matrix.to/#/\(item.userId))"
+            result.replaceCharacters(in: NSRange(location: item.offset, length: item.userId.utf16.count), with: link)
+        }
+        return ((result as String).trimmingCharacters(in: .whitespacesAndNewlines), Set(valid.map(\.userId)).sorted())
+    }
+
+    func markdownWithMentions() -> String { outgoingMessage().text }
 
     /// A display name as literal Markdown link text.
     ///
@@ -727,7 +722,15 @@ final class ComposeViewModel {
             draftSettled = true
             return
         }
-        let draft = await matrixService.loadDraft(roomId: roomId)
+        let draft: String?
+        var html: String?
+        if let live = matrixService as? MatrixService {
+            let saved = await live.loadFormattedDraft(roomId: roomId)
+            draft = saved?.text
+            html = saved?.html
+        } else {
+            draft = await matrixService.loadDraft(roomId: roomId)
+        }
         // Left before it was read: read again at the next visit, and nothing
         // written over it meanwhile.
         guard !Task.isCancelled else {
@@ -739,6 +742,7 @@ final class ComposeViewModel {
         // Typed meanwhile: that is the newer draft.
         guard revision == draftRevision || (!sharedBeforeRestore.isEmpty && text == sharedBeforeRestore), !isDiscarded,
               onlyShared(), editingMessage == nil else { return }
+        mentions = Mention.restored(text: draft, html: html)
         text = text.isEmpty ? draft : draft + "\n" + text
         sharedBeforeRestore = ""
     }
