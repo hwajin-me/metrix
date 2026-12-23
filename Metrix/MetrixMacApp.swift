@@ -142,9 +142,9 @@ struct MetrixMacApp: App {
             EditLastMessageCommand()
             SearchCommand(appActions: appActions, isLoggedIn: mainCommandsEnabled)
             QuickSwitchCommand(appActions: appActions, isLoggedIn: mainCommandsEnabled)
-            ConversationCommands(appActions: appActions, isLoggedIn: mainCommandsEnabled)
             // Grouped: the builder of older SDKs takes at most ten.
             Group {
+                ConversationCommands(appActions: appActions, isLoggedIn: mainCommandsEnabled)
                 SidebarCommands()
                 InspectorCommands()
                 TextSizeCommands()
