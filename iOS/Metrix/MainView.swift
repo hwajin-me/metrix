@@ -258,11 +258,15 @@ struct MainView: View {
                 AccountAvatar()
                     // New messages in another space than the one shown.
                     .overlay(alignment: .topTrailing) { ElsewhereDot(selected: selectedSpaceId) }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+                    .glassEffect(AppearanceLayout.shared[.profileGlass] ? .regular.interactive() : .identity, in: .circle)
             }
+                .buttonStyle(.plain)
                 .accessibilityLabel("Account and Spaces")
                 .accessibilityIdentifier("spaces.open")
         }
-        .sharedBackgroundVisibility(AppearanceLayout.shared[.profileGlass] ? .visible : .hidden)
+        .sharedBackgroundVisibility(.hidden)
         if let dashboardSpace {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Space Dashboard", systemImage: "square.grid.2x2") { shownDashboard = dashboardSpace }

@@ -251,6 +251,9 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// Returns the Matrix user ID of the currently authenticated user, if any.
     func userId() -> String?
 
+    /// Already decoded image for this URL, including another size while the exact thumbnail loads.
+    func cachedAvatar(mxcURL: String) -> PlatformImage?
+
     /// Downloads and returns a thumbnail of a Matrix media URL as an `NSImage`.
     ///
     /// Results are cached in memory to avoid redundant network requests.
@@ -966,6 +969,7 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
 }
 
 public extension MatrixServiceProtocol {
+    func cachedAvatar(mxcURL: String) -> PlatformImage? { nil }
     var isSyncFailing: Bool { false }
     var reconnectAllowedAt: Date? { nil }
 

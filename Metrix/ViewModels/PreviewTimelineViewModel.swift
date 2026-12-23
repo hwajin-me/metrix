@@ -60,6 +60,21 @@ final class PreviewTimelineViewModel: TimelineViewModelProtocol {
 
     func loadTimeline() async {
         #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-metrix-reader-fixture") {
+            guard messages.isEmpty else { return }
+            // The empty initial SDK batch settles before the history page.
+            isLoading = false
+            hasReachedStart = true
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            messages = (1...40).map { index in
+                TimelineMessage(id: "$row-\(index)", senderID: "@preview:matrix.org", senderDisplayName: "You",
+                                body: "Sent message \(index)", timestamp: Date.now.addingTimeInterval(Double(index - 41)),
+                                isOutgoing: true, readByUserIds: index == 40 ? ["@reader:example.org"] : [])
+            }
+            messagesVersion &+= 1
+            return
+        }
         guard streaming else { return }
         hasReachedStart = true
         isLoading = true

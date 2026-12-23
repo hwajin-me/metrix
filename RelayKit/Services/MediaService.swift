@@ -40,6 +40,18 @@ private let logger = Logger(subsystem: "RelayKit", category: "Media")
 @MainActor
 final class MediaService {
     weak var errorReporter: ErrorReporter?
+    // Index only. The normal size/cost-limited cache still owns the images.
+    private let avatarKeys: NSCache<NSString, NSString> = {
+        let keys = NSCache<NSString, NSString>()
+        keys.countLimit = 1_000
+        return keys
+    }()
+
+    func cachedAvatar(mxcURL: String) -> PlatformImage? {
+        guard let key = avatarKeys.object(forKey: mxcURL as NSString) else { return nil }
+        return avatarCache.object(forKey: key)
+    }
+
     private let avatarCache: NSCache<NSString, PlatformImage> = {
         let cache = NSCache<NSString, PlatformImage>()
         cache.countLimit = 1_000
@@ -202,6 +214,7 @@ final class MediaService {
                let image = await ImageDecoding.decodedThumbnail(from: diskData, maxPixelSize: CGFloat(px)),
                !Task.isCancelled {
                 self.avatarCache.setObject(image, forKey: cacheKey as NSString, cost: Self.cost(of: image))
+                self.avatarKeys.setObject(cacheKey as NSString, forKey: mxcURL as NSString)
                 PerformanceSignposts.media.endInterval(
                     PerformanceSignposts.MediaName.avatarThumbnail,
                     state,
@@ -242,6 +255,7 @@ final class MediaService {
                     return nil
                 }
                 self.avatarCache.setObject(image, forKey: cacheKey as NSString, cost: Self.cost(of: image))
+                self.avatarKeys.setObject(cacheKey as NSString, forKey: mxcURL as NSString)
 
                 // Write to disk cache in the background.
                 await self.writeDiskCache(key: cacheKey, data: data)
@@ -467,6 +481,7 @@ final class MediaService {
         avatarInflight.values.forEach { $0.cancel() }
         mediaInflight.cancelAll()
         avatarCache.removeAllObjects()
+        avatarKeys.removeAllObjects()
         mediaCache.removeAllObjects()
         avatarInflight.removeAll()
 

@@ -46,6 +46,11 @@ class PreviewMatrixService: MatrixServiceProtocol {
     init() {
         PendingRoomLeaves.shared.observe(self) { [weak self] in self?.hideLeavingRooms() }
         #if DEBUG
+        #if os(iOS) && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-metrix-reader-fixture") {
+            loadTimeline = PreviewTimelineViewModel(messages: [], isLoading: true)
+        }
+        #endif
         // Lets a test start on the welcome page without a keychain or server.
         let environment = ProcessInfo.processInfo.environment
         if environment["METRIX_TEST_UNVERIFIED"] == "1" { isSessionVerified = false }
@@ -106,17 +111,25 @@ class PreviewMatrixService: MatrixServiceProtocol {
     func startSyncIfNeeded() {}
     func donateOutgoingInteraction(roomId: String) {}
     func userId() -> String? { "@preview:matrix.org" }
+    #if DEBUG && os(iOS) && targetEnvironment(simulator)
+    private var fixturePhotos: [String: NSImage] = [:]
+    func cachedAvatar(mxcURL: String) -> NSImage? { fixturePhotos[mxcURL] }
+    #endif
+
     func avatarThumbnail(mxcURL: String, size: CGFloat) async -> NSImage? {
         #if DEBUG && os(iOS) && targetEnvironment(simulator)
-        if mxcURL == "mxc://example.org/wide-avatar" {
+        if ["mxc://example.org/wide-avatar", "mxc://example.org/reader-photo"].contains(mxcURL) {
+            if let image = fixturePhotos[mxcURL] { return image }
             try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled else { return nil }
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
-            return UIGraphicsImageRenderer(size: CGSize(width: 1600, height: 240), format: format).image { context in
+            let photo = UIGraphicsImageRenderer(size: CGSize(width: 1600, height: 240), format: format).image { context in
                 UIColor.magenta.setFill()
                 context.fill(CGRect(x: 0, y: 0, width: 1600, height: 240))
             }
+            fixturePhotos[mxcURL] = photo
+            return photo
         }
         #endif
         return nil
@@ -234,7 +247,13 @@ class PreviewMatrixService: MatrixServiceProtocol {
     }
 
     func roomMembers(roomId: String) async -> [RoomMemberDetails] {
-        await roomDetails(roomId: roomId)?.members ?? []
+        #if DEBUG && os(iOS) && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-metrix-reader-fixture") {
+            try? await Task.sleep(for: .milliseconds(250))
+            return [RoomMemberDetails(userId: "@reader:example.org", displayName: "Reader", avatarURL: "mxc://example.org/reader-photo")]
+        }
+        #endif
+        return await roomDetails(roomId: roomId)?.members ?? []
     }
 
     func pinnedMessages(roomId: String) async -> [TimelineMessage] {

@@ -684,6 +684,33 @@ extension Flow {
     }
 }
 extension Flow {
+    func testColdRoomAndAccountCircle() {
+        for size in ["22", "36"] {
+            start(["-metrix-ui-fixture", "-metrix-reader-fixture", "-appearance.layout.profileSize", size])
+            let account = app.buttons["spaces.open"].firstMatch
+            XCTAssertTrue(account.waitForExistence(timeout: 15))
+            XCTAssertTrue(account.isHittable)
+            capture("accountCircle" + size)
+            for visit in 1...2 {
+                hit(element("서울 디자인 회의"), "openColdRoom")
+                let latest = element("Sent message 40")
+                XCTAssertTrue(latest.waitForExistence(timeout: 8))
+                let initial = latest.frame
+                XCTAssertTrue(app.frame.intersects(initial))
+                let readers = app.buttons.matching(NSPredicate(format: "label == 'Read by'"))
+                XCTAssertTrue(readers.firstMatch.waitForExistence(timeout: 6))
+                Thread.sleep(forTimeInterval: 0.8)
+                XCTAssertEqual(initial.midY, latest.frame.midY, accuracy: 3)
+                XCTAssertLessThan(readers.firstMatch.frame.height, 50)
+                capture("coldRoom" + size + "-" + String(visit))
+                app.navigationBars.buttons.firstMatch.tap()
+                XCTAssertTrue(account.waitForExistence(timeout: 6))
+            }
+            hit(account, "openSpaces")
+            XCTAssertTrue(app.buttons["spaces.profile"].waitForExistence(timeout: 6))
+        }
+    }
+
     func testAvatarAcrossViews() {
         start(["-metrix-ui-fixture", "-metrix-wide-avatar"])
         let row = element("서울 디자인 회의")

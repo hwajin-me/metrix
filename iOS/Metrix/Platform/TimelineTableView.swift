@@ -221,7 +221,13 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             keyboardOverlap = overlap
             applyInsets()
         }
+        if waitingForFirstLayout, !tableView.bounds.isEmpty {
+            waitingForFirstLayout = false
+            flushUpdates()
+        }
     }
+
+    private var waitingForFirstLayout = false
 
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
@@ -236,6 +242,14 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         // The first rows arrive before the table is shown: the data source is
         // made with the view.
         loadViewIfNeeded()
+        // A live page can arrive before the navigation controller assigns
+        // a viewport. Keep only the newest batch until it can be positioned.
+        if isLive, rows.ids.isEmpty, tableView.bounds.isEmpty, !newRows.isEmpty {
+            pendingUpdate = (newRows, typingIndicatorShown, nextPresentation, nil)
+            waitingForFirstLayout = true
+            view.setNeedsLayout()
+            return
+        }
         if deferSnapshot {
             // Older messages go in above at once, without moving what is
             // read: waiting for the scroll to end stopped a fling at the top.
@@ -422,6 +436,8 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     private func apply(_ snapshot: NSDiffableDataSourceSnapshot<Int, String>, anchor: Anchor?) {
         guard let dataSource else { return }
         let pinned = pinnedToLatest && isLive
+        let firstPage = pinned && snapshot.numberOfItems > 0
+            && (tableView.numberOfSections == 0 || tableView.numberOfRows(inSection: 0) == 0)
         heldAnchor = anchor
         UIView.performWithoutAnimation {
             restoringAnchor = true
@@ -432,8 +448,15 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
                 restoreReadingPosition(explicit: true)
                 heldAnchor?.preservesOverscroll = false
             } else {
+                if firstPage, !tableView.bounds.isEmpty {
+                    // Resolve the tail's estimated heights before presenting the
+                    // first batch. Do not show the oldest rows for one frame.
+                    tableView.scrollToRow(at: IndexPath(row: snapshot.numberOfItems - 1, section: 0),
+                                          at: .bottom, animated: false)
+                    tableView.layoutIfNeeded()
+                }
                 restoringAnchor = false
-                if pinned { scrollToBottom(animated: false) }
+                if pinned, !tableView.bounds.isEmpty { scrollToBottom(animated: false) }
             }
         }
     }
@@ -714,7 +737,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         let fromLatest = latestOffset - scrollView.contentOffset.y
-        guard !restoringAnchor else { return }
+        guard !restoringAnchor, !scrollView.bounds.isEmpty else { return }
         let nearBottom = fromLatest < 100
         if nearBottom != isNearBottom {
             isNearBottom = nearBottom

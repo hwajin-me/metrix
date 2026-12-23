@@ -65,10 +65,8 @@ struct AvatarView: View {
         Color.clear
             .frame(width: size, height: size)
             .overlay {
-                if let loaded, loaded.request.url == request.url {
-                    Image(nsImage: loaded.image)
-                        .resizable()
-                        .scaledToFill()
+                if let image = displayedImage {
+                    AvatarPhoto(image: image, size: size)
                         .transition(.identity)
                 } else {
                     initialsView.transition(.identity)
@@ -83,6 +81,12 @@ struct AvatarView: View {
                       !Task.isCancelled else { return }
                 loaded = (request, image)
             }
+    }
+
+    private var displayedImage: NSImage? {
+        guard let mxcURL else { return nil }
+        if let loaded, loaded.request.url == mxcURL { return loaded.image }
+        return matrixService.cachedAvatar(mxcURL: mxcURL)
     }
 
     private var initialsView: some View {
@@ -104,6 +108,29 @@ struct AvatarView: View {
                 .foregroundStyle(style.ink(for: id))
             }
             .frame(width: size, height: size)
+    }
+}
+
+/// Draw into a square surface. A wide or tall image never creates an
+/// oversized image layer that can escape a mask during a cell transition.
+struct AvatarPhoto: View {
+    let image: NSImage
+    let size: CGFloat
+
+    var body: some View {
+        Canvas { context, bounds in
+            let source = image.size
+            guard source.width > 0, source.height > 0 else { return }
+            let scale = max(bounds.width / source.width, bounds.height / source.height)
+            let width = source.width * scale
+            let height = source.height * scale
+            context.clip(to: Path(CGRect(origin: .zero, size: bounds)))
+            context.draw(Image(nsImage: image), in: CGRect(
+                x: (bounds.width - width) / 2, y: (bounds.height - height) / 2,
+                width: width, height: height
+            ))
+        }
+        .frame(width: size, height: size)
     }
 }
 

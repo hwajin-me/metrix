@@ -2859,6 +2859,11 @@ public final class MatrixService: MatrixServiceProtocol {
 
     // MARK: - Media
 
+    public func cachedAvatar(mxcURL: String) -> PlatformImage? {
+        guard currentClient != nil else { return nil }
+        return media.cachedAvatar(mxcURL: mxcURL)
+    }
+
     public func avatarThumbnail(mxcURL: String, size: CGFloat) async -> PlatformImage? {
         guard let client = currentClient else { return nil }
         return await media.avatarThumbnail(mxcURL: mxcURL, size: size, client: client)

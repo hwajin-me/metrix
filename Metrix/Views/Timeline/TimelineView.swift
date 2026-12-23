@@ -64,6 +64,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @Binding private var searchJump: SearchJump?
     @State private var timelineReady = false
     @State private var showLoadingIndicator = false
+    @State private var showEmptyConversation = false
     @State private var missingResult = false
 
     /// Called when a user's profile should be shown (e.g. after double-tapping an avatar).
@@ -689,11 +690,11 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 // Receipt and reaction updates do not consume a pending send.
                 if pendingScrollToBottom, newLastID != previousLastID {
                     pendingScrollToBottom = false
-                    scrollToBottom()
+                    scrollToBottom(animated: previousLastID != nil && !viewModel.isLoading)
                 } else if newLastID != previousLastID {
                     if viewModel.timelineFocus == .live, !viewModel.isLoadingMore {
                         if shouldFollowLatest {
-                            scrollToBottom()
+                            scrollToBottom(animated: previousLastID != nil && !viewModel.isLoading)
                         }
                     }
                 }
@@ -724,6 +725,14 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             }
             .overlay(alignment: .bottomTrailing) { scrollToBottomButton }
             .overlay { loadingOrEmptyOverlay }
+            // A reset or first pagination pass can briefly report an empty
+            // room. Delay only the placeholder, never the arriving messages.
+            .task(id: emptyConversation) {
+                showEmptyConversation = false
+                guard emptyConversation else { return }
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                showEmptyConversation = true
+            }
             .task(id: viewModel.isLoading && viewModel.messages.isEmpty) {
                 showLoadingIndicator = false
                 guard viewModel.isLoading, viewModel.messages.isEmpty else { return }
@@ -941,7 +950,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     @ViewBuilder
     private var loadingMoreOverlay: some View {
-        if viewModel.isLoadingMore {
+        if viewModel.isLoadingMore && !viewModel.isLoading && !viewModel.messages.isEmpty {
             ProgressView()
                 .controlSize(.small)
                 .padding(UIArea.message.gap(8))
@@ -976,6 +985,10 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         }
     }
 
+    private var emptyConversation: Bool {
+        viewModel.messages.isEmpty && !viewModel.isLoading && !viewModel.isLoadingMore
+    }
+
     @ViewBuilder
     private var loadingOrEmptyOverlay: some View {
         if viewModel.messages.isEmpty && errorReporter.needsSignIn {
@@ -990,7 +1003,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             ProgressView()
                 .controlSize(.large)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if !viewModel.isLoading && viewModel.messages.isEmpty {
+        } else if emptyConversation && showEmptyConversation {
             ContentUnavailableView(
                 "No Messages Yet",
                 systemImage: "text.bubble",

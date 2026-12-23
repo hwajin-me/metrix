@@ -231,9 +231,7 @@ struct ContactAvatarView: View {
             .frame(width: size, height: size)
             .overlay {
                 if let photo, photo.id == person?.id, person?.hasImage == true {
-                    Image(nsImage: photo.image)
-                        .resizable()
-                        .scaledToFill()
+                    AvatarPhoto(image: photo.image, size: size)
                         .accessibilityHidden(true)
                         .transition(.identity)
                 } else {
