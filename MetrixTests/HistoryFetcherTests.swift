@@ -99,11 +99,13 @@ struct HistoryFetcherTests {
         fetcher.isForeground = true
         fetcher.begin(account: account)
         defer { fetcher.stop(); HistoryFetcher.forget(account: account) }
-        for _ in 0..<200 where fetcher.progress.roomsComplete < 1 {
+        for _ in 0..<200 where fetcher.progress.roomsDeferred < 1 {
             fetcher.requestPass()
             try await Task.sleep(for: .milliseconds(50))
         }
-        #expect(fetcher.progress.roomsComplete == 1)
+        // Its history is still missing, so it does not count as complete.
+        #expect(fetcher.progress.roomsDeferred == 1)
+        #expect(fetcher.progress.roomsComplete == 0)
         #expect(asked.withLock { $0 } == HistoryFetcher.mostFailures)
         // Asked for by hand, it is tried again.
         fetcher.fetchNow()

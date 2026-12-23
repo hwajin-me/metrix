@@ -121,7 +121,9 @@ enum LayoutFlag: String, CaseIterable {
         if flags[.senderCorner] != nextFlags[.senderCorner] { return true }
         return LayoutValue.allCases.contains { setting in
             switch setting {
-            case .listPicture, .listPadding, .previewLines, .headerPicture, .listGap, .fieldRadius:
+            case .listPicture, .listPadding, .previewLines, .headerPicture, .rowSpacing, .fieldRadius,
+                 .listSize, .listGap, .pinsSize, .pinsGap, .searchSize, .searchGap, .sendMenuSize, .sendMenuGap,
+                 .infoSize, .infoGap, .spacesSize, .spacesGap, .pagesSize, .pagesGap:
                 return false
             default:
                 return old[setting] != new[setting]
