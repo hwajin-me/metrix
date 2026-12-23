@@ -81,7 +81,7 @@ struct MetrixMacApp: App {
             let (data, response) = try await URLSession.shared.data(from: feed)
             guard (response as? HTTPURLResponse)?.statusCode == 200,
                   let release = try? JSONDecoder().decode(Release.self, from: data),
-                  release.tag_name.wholeMatch(of: /v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+/) != nil,
+                  release.tag_name.range(of: #"^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$"#, options: .regularExpression) != nil,
                   let installedVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
                   let installedBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String else {
                 throw URLError(.cannotParseResponse)

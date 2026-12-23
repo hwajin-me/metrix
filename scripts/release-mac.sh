@@ -27,9 +27,8 @@ archive="$out/mac.xcarchive"
 [[ -d "$archive" ]] || { echo "$archive is missing: run scripts/release.sh mac first" >&2; exit 1; }
 team="${DEVELOPMENT_TEAM:-$(sed -n 's/^DEVELOPMENT_TEAM *= *//p' Secrets.xcconfig | tail -1)}"
 [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || { echo "set DEVELOPMENT_TEAM (Secrets.xcconfig or the environment)" >&2; exit 1; }
-tag="v$version-$build"
 if [[ "$release" != none ]]; then
-  # The tag has to name the commit the archive was made from, and be on GitHub.
+  # Keep distributed builds tied to reviewed sources on main.
   [[ -z "$(git status --porcelain)" ]] || { echo "commit the changes first" >&2; exit 1; }
   git fetch -q origin main
   git merge-base --is-ancestor HEAD origin/main || { echo "push main first" >&2; exit 1; }
@@ -92,7 +91,9 @@ echo "mac: signed, notarized and stapled ($zip)"
 [[ "$release" != none ]] || exit 0
 repo=hwajin-me/homebrew-tap
 tag="metrix-v$version-$build"
-if ! gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+if draft=$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft 2>/dev/null); then
+  [[ "$draft" == true ]] || { echo "$tag is already published" >&2; exit 1; }
+else
   gh release create "$tag" --repo "$repo" --draft --title "Metrix $version ($build)" --notes-file "${NOTES_FILE:?Set NOTES_FILE to the Metrix release notes}"
 fi
 gh release upload "$tag" --repo "$repo" "$zip" "$zip.sha256" --clobber
