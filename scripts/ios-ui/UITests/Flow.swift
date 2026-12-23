@@ -684,15 +684,36 @@ extension Flow {
     }
 }
 extension Flow {
+    func testAvatarAcrossViews() {
+        start(["-metrix-ui-fixture", "-metrix-wide-avatar"])
+        let row = element("서울 디자인 회의")
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        XCTAssertTrue(element("Design Team").exists)
+        capture("avatarListAndPins")
+        hit(row, "openRoom")
+        let picture = app.buttons["Conversation info"].firstMatch
+        hit(picture, "openRoomInfo")
+        XCTAssertTrue(app.navigationBars["Info"].waitForExistence(timeout: 8))
+        capture("avatarRoomInfo")
+        hit(app.navigationBars["Info"].buttons.firstMatch, "closeInfo")
+        XCTAssertTrue(app.navigationBars["Info"].waitForNonExistence(timeout: 6))
+        XCTAssertTrue(picture.waitForExistence(timeout: 6))
+        XCTAssertTrue(picture.isHittable)
+        capture("avatarReturn")
+    }
+
     /// The header picture at both ends of its setting, upright and sideways.
     func testHeaderPictureSizes() {
         defer { XCUIDevice.shared.orientation = .portrait }
         for size in ["28", "64"] {
-            start(["-metrix-ui-fixture", "-metrix-stream-fixture", "-appearance.layout.headerPicture", size])
+            start(["-metrix-ui-fixture", "-metrix-stream-fixture", "-metrix-wide-avatar", "-appearance.layout.headerPicture", size])
             hit(element("서울 디자인 회의"), "openStream")
             let picture = app.buttons.matching(NSPredicate(format: "label IN {'Show profile', 'Conversation info'}")).firstMatch
             XCTAssertTrue(picture.waitForExistence(timeout: 8))
             XCTAssertGreaterThanOrEqual(picture.frame.height, 44)
+            let limit = max(44, CGFloat(Int(size)!)) + 1
+            XCTAssertLessThanOrEqual(picture.frame.width, limit)
+            XCTAssertLessThanOrEqual(picture.frame.height, limit)
             capture("header\(size)")
             XCUIDevice.shared.orientation = .landscapeLeft
             sleep(2)

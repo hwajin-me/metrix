@@ -106,7 +106,21 @@ class PreviewMatrixService: MatrixServiceProtocol {
     func startSyncIfNeeded() {}
     func donateOutgoingInteraction(roomId: String) {}
     func userId() -> String? { "@preview:matrix.org" }
-    func avatarThumbnail(mxcURL: String, size: CGFloat) async -> NSImage? { nil }
+    func avatarThumbnail(mxcURL: String, size: CGFloat) async -> NSImage? {
+        #if DEBUG && os(iOS) && targetEnvironment(simulator)
+        if mxcURL == "mxc://example.org/wide-avatar" {
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled else { return nil }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            return UIGraphicsImageRenderer(size: CGSize(width: 1600, height: 240), format: format).image { context in
+                UIColor.magenta.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 1600, height: 240))
+            }
+        }
+        #endif
+        return nil
+    }
     var draftLoader: (() async -> String?)?
     var draftSaver: ((String) async -> Void)?
     func loadDraft(roomId: String) async -> String? { await draftLoader?() }

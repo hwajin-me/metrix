@@ -85,7 +85,12 @@ struct MetrixApp: App {
         let service = PreviewMatrixService()
         service.isSessionVerified = false
         service.rooms.removeAll { $0.isInvited }
+        let wideAvatar = ProcessInfo.processInfo.arguments.contains("-metrix-wide-avatar") ? "mxc://example.org/wide-avatar" : nil
+        if let wideAvatar, let index = service.rooms.firstIndex(where: { $0.isFavourite }) {
+            service.rooms[index].avatarURL = wideAvatar
+        }
         service.rooms.insert(RoomSummary(id: "!seoul:example.org", name: "서울 디자인 회의",
+            avatarURL: wideAvatar,
             lastMessage: AttributedString("내일 오전 회의"), lastMessageTimestamp: .now), at: 0)
         if ProcessInfo.processInfo.environment["METRIX_TEST_PDF"] == "1" { Self.showSamplePDF() }
         return service

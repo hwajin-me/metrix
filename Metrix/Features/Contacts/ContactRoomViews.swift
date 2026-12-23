@@ -227,25 +227,32 @@ struct ContactAvatarView: View {
 
     var body: some View {
         let person = ContactLinks.person(for: room, ownServer: matrixService.ownServer)
-        Group {
-            if let photo, photo.id == person?.id, person?.hasImage == true {
-                Image(nsImage: photo.image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: size, height: size)
-                    .clipShape(.circle)
-                    .accessibilityHidden(true)
-            } else {
-                AvatarView(name: person?.name ?? room.name, mxcURL: room.avatarURL, size: size, symbol: room.avatarSymbol)
+        Color.clear
+            .frame(width: size, height: size)
+            .overlay {
+                if let photo, photo.id == person?.id, person?.hasImage == true {
+                    Image(nsImage: photo.image)
+                        .resizable()
+                        .scaledToFill()
+                        .accessibilityHidden(true)
+                        .transition(.identity)
+                } else {
+                    AvatarView(name: person?.name ?? room.name, mxcURL: room.avatarURL, size: size, symbol: room.avatarSymbol)
+                        .transition(.identity)
+                }
             }
-        }
-        .task(id: "\(person?.id ?? ""):\(person?.hasImage == true):\(ContactsDirectory.shared.revision)") {
-            photo = nil
-            guard let person, person.hasImage else { photo = nil; return }
-            guard let data = await ContactsDirectory.shared.thumbnail(for: person.id),
-                  !Task.isCancelled, let image = PlatformImage(data: data) else { return }
-            photo = (person.id, image)
-        }
+            .clipShape(.circle)
+            .transaction { $0.animation = nil }
+            .task(id: "\(person?.id ?? ""):\(person?.hasImage == true):\(ContactsDirectory.shared.revision)") {
+                guard let person, person.hasImage else { photo = nil; return }
+                // Keep the same person's picture while refreshing. Never carry
+                // it across a contact change or keep it after access is lost.
+                if photo?.id != person.id { photo = nil }
+                let data = await ContactsDirectory.shared.thumbnail(for: person.id)
+                guard !Task.isCancelled else { return }
+                guard let data, let image = PlatformImage(data: data) else { photo = nil; return }
+                photo = (person.id, image)
+            }
     }
 }
 

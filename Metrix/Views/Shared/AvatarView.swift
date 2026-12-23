@@ -60,24 +60,29 @@ struct AvatarView: View {
 
     var body: some View {
         let request = Request(url: mxcURL, size: size.rounded(.up))
-        Group {
-            if let loaded, loaded.request.url == request.url {
-                Image(nsImage: loaded.image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                initialsView
+        // A persistent slot owns layout and clipping, including during the
+        // navigation transition when a thumbnail replaces the placeholder.
+        Color.clear
+            .frame(width: size, height: size)
+            .overlay {
+                if let loaded, loaded.request.url == request.url {
+                    Image(nsImage: loaded.image)
+                        .resizable()
+                        .scaledToFill()
+                        .transition(.identity)
+                } else {
+                    initialsView.transition(.identity)
+                }
             }
-        }
-        .frame(width: size, height: size)
-        .clipShape(shape)
-        .task(id: request) {
-            guard let mxcURL else { loaded = nil; return }
-            guard loaded?.request != request else { return }
-            guard let image = await matrixService.avatarThumbnail(mxcURL: mxcURL, size: request.size),
-                  !Task.isCancelled else { return }
-            loaded = (request, image)
-        }
+            .clipShape(shape)
+            .transaction { $0.animation = nil }
+            .task(id: request) {
+                guard let mxcURL else { loaded = nil; return }
+                guard loaded?.request != request else { return }
+                guard let image = await matrixService.avatarThumbnail(mxcURL: mxcURL, size: request.size),
+                      !Task.isCancelled else { return }
+                loaded = (request, image)
+            }
     }
 
     private var initialsView: some View {

@@ -39,10 +39,12 @@ private struct ConversationHeader: ViewModifier {
     }
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     private static let avatarDrop: CGFloat = 5
+    // Large pictures need extra clearance below the status bar during a push.
+    private var clearance: CGFloat { max(0, (avatarSize - 54) / 2) }
     /// What a picture larger than the usual one takes below it.
     private var extraDrop: CGFloat {
         guard AppearanceLayout.shared[LayoutFlag.headerPicture] else { return 0 }
-        return max(0, (avatarSize - LayoutValue.headerPicture.standard) / 2)
+        return clearance + max(0, (avatarSize - LayoutValue.headerPicture.standard) / 2)
     }
     @AppStorage(ConversationGround.Depth.key) private var depth = ConversationGround.Depth.standard
     @State private var measuredHeight: CGFloat?
@@ -87,11 +89,11 @@ private struct ConversationHeader: ViewModifier {
                         // Solid behind: messages pass under it.
                         ContactAvatarView(room: room, size: avatarSize)
                             .background(Color(uiColor: .systemBackground), in: .circle)
-                            .frame(minWidth: 44, minHeight: 44)
+                            .frame(width: max(44, avatarSize), height: max(44, avatarSize))
                             .contentShape(.circle)
                     }
                         .buttonStyle(.plain)
-                        .offset(y: Self.avatarDrop)
+                        .offset(y: Self.avatarDrop + clearance)
                         .accessibilityLabel(room.isOneToOne ? "Show profile" : "Conversation info")
                     } else {
                         // Not the title, which the name under the bar already is.
