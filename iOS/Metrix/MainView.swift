@@ -100,7 +100,7 @@ struct MainView: View {
                 // avatar at the top opens them: within the thumb's reach.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     // Not while searching: what is swiped there is the results.
-                    if sizeClass == .compact, !isSearching {
+                    if sizeClass == .compact, !isSearching, AppearanceLayout.shared[.showHandle] {
                         SpacesSwipeZone(namespace: transition) {
                             spacesFromGrabber = true
                             showingSpaces = true
@@ -592,7 +592,7 @@ private struct AccountAvatar: View {
 
     var body: some View {
         AvatarView(name: name.isEmpty ? (matrixService.userId() ?? "?") : name,
-                   mxcURL: avatarURL, size: min(34, UIArea.list.size(30)), colorID: matrixService.userId())
+                   mxcURL: avatarURL, size: AppearanceLayout.shared[.profileSize], colorID: matrixService.userId())
             .accessibilityLabel("Account and Spaces")
             // Again as sync comes and goes, so a photo changed in the
             // settings or on another device shows up.
@@ -826,12 +826,13 @@ private struct SpacesSwipeZone: View {
 
     var body: some View {
         let grown = reduceMotion ? 0 : progress
+        let width = AppearanceLayout.shared[.handleWidth]
         Label("Spaces", systemImage: "square.stack.fill")
             .font(.subheadline.weight(.semibold))
             .fixedSize()
             .opacity(max(0, grown * 2 - 1))
             .scaleEffect(0.7 + 0.3 * grown)
-            .frame(width: 36 + 74 * grown, height: 5 + 31 * grown)
+            .frame(width: width + (110 - width) * grown, height: 5 + 31 * grown)
             .background { Capsule().fill(.secondary.opacity(0.6 * (1 - grown))) }
             .glassEffect(grown > 0 ? .regular : .identity, in: .capsule)
             .matchedTransitionSource(id: Self.sourceID, in: namespace)
@@ -851,7 +852,9 @@ private struct SpacesSwipeZone: View {
                 }
             }
             .onTapGesture(perform: open)
-            .sensoryFeedback(.impact(weight: .light), trigger: progress == 1) { _, reached in reached }
+            .sensoryFeedback(.impact(weight: .light), trigger: progress == 1) { _, reached in
+                reached && AppearanceLayout.shared[.handleHaptics]
+            }
             .accessibilityElement()
             .accessibilityLabel("Spaces")
             .accessibilityAddTraits(.isButton)

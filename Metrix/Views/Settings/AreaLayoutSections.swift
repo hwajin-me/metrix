@@ -65,13 +65,29 @@ struct AreaLayoutSections: View {
         }
         #if os(iOS)
         if area == .spaces {
-            Section { LayoutToggle("Show Unread Badges", .spaceBadges) }
+            Section {
+                LayoutToggle("Show Unread Badges", .spaceBadges)
+                LayoutToggle("Show Spaces Grabber", .showHandle)
+                if AppearanceLayout.shared[.showHandle] {
+                    LayoutSlider("Grabber Width", .handleWidth)
+                    LayoutToggle("Haptic Feedback", .handleHaptics)
+                }
+            }
         }
         if area == .header {
-            Section { LayoutSlider("Conversation Top Fade", .headerFade) }
+            Section {
+                LayoutToggle("Glass Behind Title", .titleGlass)
+                LayoutToggle("Show Title Chevron", .titleChevron)
+                LayoutSlider("Maximum Title Width", .titleWidth)
+                LayoutSlider("Conversation Top Fade", .headerFade)
+                if AppearanceLayout.shared[.headerFade] > 0 {
+                    LayoutSlider("Fade Length", .fadeLength)
+                }
+            }
         }
-        LayoutReset(values: [area.sizeSetting, area.gapSetting] + (area == .header ? [.headerFade] : []),
-                    flags: area == .spaces ? [.spaceBadges] : [])
+        let extra: [LayoutValue] = area == .header ? [.headerFade, .fadeLength, .titleWidth] : (area == .spaces ? [.handleWidth] : [])
+        let flags: [LayoutFlag] = area == .header ? [.titleGlass, .titleChevron] : (area == .spaces ? [.spaceBadges, .showHandle, .handleHaptics] : [])
+        LayoutReset(values: [area.sizeSetting, area.gapSetting] + extra, flags: flags)
         #else
         LayoutReset(values: [area.sizeSetting, area.gapSetting])
         #endif
@@ -201,7 +217,10 @@ struct AreaPreview: View {
                 if AppearanceLayout.shared[LayoutFlag.headerPicture], let room = Self.friend {
                     ContactAvatarView(room: room, size: AppearanceLayout.shared[LayoutValue.headerPicture])
                 }
-                if let room = Self.friend { ConversationNamePill(room: room) }
+                if let room = Self.friend {
+                    ConversationNamePill(room: room)
+                        .frame(maxWidth: AppearanceLayout.shared[.titleWidth])
+                }
             }
             .padding(16)
             .frame(maxWidth: .infinity)
@@ -209,6 +228,8 @@ struct AreaPreview: View {
                 ZStack {
                     Color.accentColor.opacity(0.2)
                     ConversationHeaderFade()
+                        .frame(height: AppearanceLayout.shared[.fadeLength])
+                        .frame(maxHeight: .infinity, alignment: .top)
                 }
             }
             #endif
@@ -245,6 +266,14 @@ struct AreaPreview: View {
                 #endif
             }
             .padding(area.gap(14))
+            #if os(iOS)
+            .overlay(alignment: .bottom) {
+                if AppearanceLayout.shared[.showHandle] {
+                    Capsule().fill(.secondary.opacity(0.6))
+                        .frame(width: AppearanceLayout.shared[.handleWidth], height: 5)
+                }
+            }
+            #endif
         case .calls:
             // The whole screen of a call, small: its controls are at the bottom.
             CallView(viewModel: call, onDismiss: {})

@@ -46,6 +46,7 @@ private struct ConversationHeader: ViewModifier {
     }
     @AppStorage(ConversationGround.Depth.key) private var depth = ConversationGround.Depth.standard
     @State private var measuredHeight: CGFloat?
+    private var fadeLength: CGFloat { AppearanceLayout.shared[.fadeLength] }
     private var nameHeight: CGFloat { measuredHeight ?? initialHeight }
 
     func body(content: Content) -> some View {
@@ -59,8 +60,8 @@ private struct ConversationHeader: ViewModifier {
                     .frame(height: nameHeight + extraDrop)
                     .overlay(alignment: .bottom) {
                         ConversationHeaderFade()
-                            .frame(height: 28)
-                            .offset(y: 28)
+                            .frame(height: fadeLength)
+                            .offset(y: fadeLength)
                     }
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -72,7 +73,7 @@ private struct ConversationHeader: ViewModifier {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .frame(maxWidth: 280)
+                .frame(maxWidth: AppearanceLayout.shared[.titleWidth])
                 .accessibilityHint("Shows the conversation\u{2019}s info")
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measuredHeight = $0 }
                 .offset(y: Self.avatarDrop - 3 + extraDrop)
@@ -109,16 +110,18 @@ struct ConversationNamePill: View {
         HStack(spacing: UIArea.header.gap(3)) {
             ContactNameText(room: room)
                 .lineLimit(1)
-            Image(systemName: "chevron.right")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
+            if AppearanceLayout.shared[.titleChevron] {
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
         }
         .font(.footnote.weight(.semibold))
         .foregroundStyle(.primary)
         .padding(.horizontal, UIArea.header.gap(12))
         .padding(.vertical, UIArea.header.gap(5))
         .frame(minWidth: 44)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .glassEffect(AppearanceLayout.shared[.titleGlass] ? .regular.interactive() : .identity, in: .capsule)
     }
 }
 

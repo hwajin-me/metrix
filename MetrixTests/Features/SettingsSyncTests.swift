@@ -378,6 +378,40 @@ struct SettingsSyncTests {
         #expect(ProfileDevice.installationID(in: first) != ProfileDevice.installationID(in: third))
     }
 
+    @Test func allNavigationChoicesRoundTripOnMobileOnly() throws {
+        let (phone, store) = device(platform: "ios", kind: .phone)
+        let (pad, target) = device(platform: "ios", kind: .pad)
+        let (_, restored) = device(on: false)
+        for value in LayoutValue.navigation { store.set(value.range.upperBound, forKey: value.key) }
+        for flag in LayoutFlag.navigation { store.set(false, forKey: flag.key) }
+        let profile = AppearanceProfile.capture("Navigation", icon: .mint, defaults: store, platform: .mobile)
+        let id = UUID().uuidString
+        store.set(try JSONEncoder().encode([id: profile]), forKey: AppearanceProfile.key)
+        phone.begin(account: alice)
+        pad.begin(account: alice)
+        let data = try #require(target.data(forKey: AppearanceProfile.key))
+        let received = try #require(AppearanceProfile.library(data)?[id])
+        received.apply(to: restored, platform: .mobile)
+        for result in [target, restored] {
+            for value in LayoutValue.navigation { #expect(value.read(result) == value.range.upperBound) }
+            for flag in LayoutFlag.navigation { #expect(!flag.read(result)) }
+        }
+    }
+
+    @Test func foreignProfileChangeDoesNotResetLocalAdjustments() throws {
+        let (_, store) = device(on: false)
+        let id = UUID().uuidString
+        let key = LayoutValue.headerFade.key
+        store.set(id, forKey: ProfileDevice.phone.key)
+        for style in ["standard", "glass"] {
+            let profile = AppearanceProfile(name: "Work", values: [key: "0.4", InterfaceStyle.key: style], icon: "")
+            store.set(try JSONEncoder().encode([id: profile]), forKey: AppearanceProfile.key)
+            ProfileDevice.phone.activate(in: store)
+            if style == "standard" { store.set(0.8, forKey: key) }
+        }
+        #expect(LayoutValue.headerFade.read(store) == 0.8)
+    }
+
     @Test func navigationUsesLegacyProfilePartition() {
         let (_, phone) = device(platform: "ios")
         let (_, mac) = device()
@@ -386,7 +420,7 @@ struct SettingsSyncTests {
         let original = AppearanceProfile.capture("Phone", icon: .ink, defaults: phone, platform: .mobile)
         let updated = AppearanceProfile.capture("Updated", icon: .ink, defaults: mac, platform: .mac, updating: original)
         updated.apply(to: mac, platform: .mac)
-        for key in [LayoutValue.headerFade.key, LayoutFlag.profileGlass.key, LayoutFlag.spaceBadges.key] {
+        for key in LayoutValue.navigation.map(\.key) + LayoutFlag.navigation.map(\.key) {
             #expect(AppearanceProfile.Platform.owner(of: key) == nil)
             #expect(original.values[key] != nil)
             #expect(updated.values[key] == original.values[key])

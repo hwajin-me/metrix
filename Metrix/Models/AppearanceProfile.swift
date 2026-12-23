@@ -104,13 +104,11 @@ struct AppearanceProfile: Codable, Equatable {
         func supports(_ key: String) -> Bool {
             // Older clients hash unknown fields in the common profile entry.
             // Keep that wire format while limiting capture and restore to iOS.
-            switch key {
-            case LayoutValue.headerFade.key, LayoutFlag.profileGlass.key, LayoutFlag.spaceBadges.key:
-                return self == .mobile
-            default:
-                return Self.owner(of: key).map { $0 == self } ?? true
-            }
+            if Self.navigationKeys.contains(key) { return self == .mobile }
+            return Self.owner(of: key).map { $0 == self } ?? true
         }
+
+        private static let navigationKeys = Set(LayoutValue.navigation.map(\.key) + LayoutFlag.navigation.map(\.key))
 
         static func owner(of key: String) -> Self? {
             switch key {
