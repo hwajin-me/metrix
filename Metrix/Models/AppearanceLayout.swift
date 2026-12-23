@@ -5,7 +5,7 @@ enum LayoutValue: String, CaseIterable {
     case radius, horizontal, vertical, width, messageGap, senderGap, picture, pictureGap, margin
     case listPicture, listPadding, previewLines, headerPicture, rowSpacing, fieldRadius, outline
     /// Corners of cards, fields and panels, as a share of the usual.
-    case corners
+    case corners, headerFade
     // Every other part of the app: its elements and the space between them, as
     // a share of the usual. See ``UIArea``.
     case listSize, listGap
@@ -42,6 +42,7 @@ enum LayoutValue: String, CaseIterable {
         case .rowSpacing: 2...24
         case .fieldRadius: 4...24
         case .outline: 0...3
+        case .headerFade: 0...1
         case .corners: 0...1.6
         default: isGap ? 0.4...1.8 : 0.8...1.4
         }
@@ -49,7 +50,7 @@ enum LayoutValue: String, CaseIterable {
     var step: Double { self == .width || isShare ? 0.05 : 1 }
     private var isGap: Bool { UIArea.allCases.contains { $0.gapSetting == self } }
     /// A share of the usual size, where the others are points.
-    var isShare: Bool { self == .corners || UIArea.allCases.contains { $0.gapSetting == self || $0.sizeSetting == self } }
+    var isShare: Bool { self == .headerFade || self == .corners || UIArea.allCases.contains { $0.gapSetting == self || $0.sizeSetting == self } }
     var standard: Double {
         switch self {
         case .radius: 17
@@ -77,7 +78,7 @@ enum LayoutValue: String, CaseIterable {
             10
             #endif
         case .fieldRadius: 20
-        case .outline: 0
+        case .outline, .headerFade: 0
         default: 1
         }
     }
@@ -90,6 +91,7 @@ enum LayoutValue: String, CaseIterable {
 
 /// What the list and the header show, all of it to begin with.
 enum LayoutFlag: String, CaseIterable {
+    case profileGlass, spaceBadges
     case listSeparators, listTime, listAuthor, senderCorner, headerPicture = "headerVisible"
     var key: String { "appearance.layout." + rawValue }
     func read(_ defaults: UserDefaults) -> Bool { defaults.object(forKey: key) == nil || defaults.bool(forKey: key) }
@@ -121,7 +123,7 @@ enum LayoutFlag: String, CaseIterable {
         if flags[.senderCorner] != nextFlags[.senderCorner] { return true }
         return LayoutValue.allCases.contains { setting in
             switch setting {
-            case .listPicture, .listPadding, .previewLines, .headerPicture, .rowSpacing, .fieldRadius,
+            case .headerFade, .listPicture, .listPadding, .previewLines, .headerPicture, .rowSpacing, .fieldRadius,
                  .listSize, .listGap, .pinsSize, .pinsGap, .searchSize, .searchGap, .sendMenuSize, .sendMenuGap,
                  .infoSize, .infoGap, .spacesSize, .spacesGap, .pagesSize, .pagesGap:
                 return false

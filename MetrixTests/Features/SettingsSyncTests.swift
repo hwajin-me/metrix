@@ -24,10 +24,10 @@ struct SettingsSyncTests {
     private let cloud = FakeCloud()
     private let alice = KnownAccount(userId: "@alice:example.org", homeserver: "https://matrix.example.org")
 
-    private func device(on: Bool = true, platform: String = "mac") -> (SettingsSync, UserDefaults) {
+    private func device(on: Bool = true, platform: String = "mac", kind: ProfileDevice = .mac) -> (SettingsSync, UserDefaults) {
         let defaults = UserDefaults(suiteName: "sync-\(UUID().uuidString)")!
         defaults.set(on, forKey: SettingsSync.enabledKey)
-        return (SettingsSync(cloud: cloud, defaults: defaults, platform: platform), defaults)
+        return (SettingsSync(cloud: cloud, defaults: defaults, platform: platform, device: kind), defaults)
     }
 
     @Test func sizesStayOnTheirPlatform() {
@@ -82,8 +82,8 @@ struct SettingsSyncTests {
     }
 
     @Test func menuAndListPreferencesTravelLiveAndAsProfiles() throws {
-        let (one, first) = device()
-        let (two, second) = device()
+        let (one, first) = device(platform: "ios")
+        let (two, second) = device(platform: "ios")
         let choices = [
             CreationAction.key: CreationAction.join.rawValue,
             MessageMenuPriority.key: MessageMenuPriority.copy.rawValue,
@@ -98,6 +98,9 @@ struct SettingsSyncTests {
         first.set(false, forKey: MenuAppearance.symbols)
         first.set(false, forKey: MenuAppearance.inlineFilters)
         first.set(3.0, forKey: MenuAppearance.reactionCount)
+        first.set(0.65, forKey: LayoutValue.headerFade.key)
+        first.set(false, forKey: LayoutFlag.profileGlass.key)
+        first.set(false, forKey: LayoutFlag.spaceBadges.key)
         let profile = AppearanceProfile.capture("Custom", icon: .mint, defaults: first, platform: .mobile)
         let id = UUID().uuidString
         first.set(try JSONEncoder().encode([id: profile]), forKey: AppearanceProfile.key)
@@ -112,9 +115,15 @@ struct SettingsSyncTests {
             #expect(store.object(forKey: MenuAppearance.symbols) as? Bool == false)
             #expect(store.object(forKey: MenuAppearance.inlineFilters) as? Bool == false)
             #expect(MenuAppearance.reactions(in: store) == 3)
+            #expect(LayoutValue.headerFade.read(store) == 0.65)
+            #expect(!LayoutFlag.profileGlass.read(store))
+            #expect(!LayoutFlag.spaceBadges.read(store))
         }
         let mac = AppearanceProfile.capture("Mac", icon: .mint, defaults: restored, platform: .mac)
         #expect(mac.values[MenuAppearance.reactionCount] == nil)
+        #expect(mac.values[LayoutValue.headerFade.key] == nil)
+        #expect(mac.values[LayoutFlag.profileGlass.key] == nil)
+        #expect(mac.values[LayoutFlag.spaceBadges.key] == nil)
         #expect(Set(SettingsSync.general).count == SettingsSync.general.count)
     }
 
@@ -315,6 +324,73 @@ struct SettingsSyncTests {
             #expect(target.object(forKey: BannerPlacement.pictureKey) as? Bool == false)
             #expect(target.string(forKey: InAppBannerDuration.key) == InAppBannerDuration.long.rawValue)
             #expect(target.string(forKey: InAppBannerSize.key) == InAppBannerSize.expanded.rawValue)
+        }
+    }
+
+    @Test func deviceProfilePriorityAndRestore() throws {
+        let (_, store) = device(on: false)
+        let a = UUID().uuidString, b = UUID().uuidString
+        let key = LayoutValue.headerFade.key
+        let first = AppearanceProfile(name: "Phone", values: [key: "0.6"], icon: "")
+        let other = AppearanceProfile(name: "Here", values: [key: "0.2"], icon: "")
+        store.set(try JSONEncoder().encode([a: first, b: other]), forKey: AppearanceProfile.key)
+        store.set(a, forKey: ProfileDevice.phone.key)
+        ProfileDevice.phone.activate(in: store)
+        #expect(LayoutValue.headerFade.read(store) == 0.6)
+        store.set(b, forKey: ProfileDevice.overrideKey(in: store))
+        ProfileDevice.phone.activate(in: store)
+        #expect(LayoutValue.headerFade.read(store) == 0.2)
+        store.set(try JSONEncoder().encode([a: first]), forKey: AppearanceProfile.key)
+        ProfileDevice.phone.activate(in: store)
+        #expect(LayoutValue.headerFade.read(store) == 0.6)
+        store.set(ProfileDevice.manual, forKey: ProfileDevice.overrideKey(in: store))
+        ProfileDevice.phone.activate(in: store)
+        #expect(store.object(forKey: key) == nil)
+        #expect(store.object(forKey: ProfileDevice.baselineKey) == nil)
+    }
+
+    @Test func automaticProfileDoesNotLeakToOtherDevices() throws {
+        let (phone, first) = device(platform: "ios", kind: .phone)
+        let (pad, second) = device(platform: "ios", kind: .pad)
+        let (other, third) = device(platform: "ios", kind: .phone)
+        let id = UUID().uuidString
+        let key = LayoutValue.headerFade.key
+        let profile = AppearanceProfile(name: "Phone", values: [key: "0.8"], icon: "")
+        first.set(try JSONEncoder().encode([id: profile]), forKey: AppearanceProfile.key)
+        first.set(id, forKey: ProfileDevice.phone.key)
+        first.set(id, forKey: ProfileDevice.overrideKey(in: first))
+        phone.begin(account: alice)
+        pad.begin(account: alice)
+        other.begin(account: alice)
+        #expect(LayoutValue.headerFade.read(first) == 0.8)
+        #expect(LayoutValue.headerFade.read(third) == 0.8)
+        #expect(second.object(forKey: key) == nil)
+        #expect(third.object(forKey: ProfileDevice.overrideKey(in: third)) == nil)
+        second.set(0.3, forKey: key)
+        pad.push()
+        phone.pull()
+        other.pull()
+        #expect(LayoutValue.headerFade.read(first) == 0.8)
+        #expect(LayoutValue.headerFade.read(third) == 0.8)
+        #expect(cloud.value("ios." + key) as? Double == 0.3)
+        #expect(cloud.value(ProfileDevice.baselineKey) == nil)
+        #expect(cloud.value(ProfileDevice.overrideKey(in: first)) == nil)
+        #expect(ProfileDevice.installationID(in: first) != ProfileDevice.installationID(in: third))
+    }
+
+    @Test func navigationUsesLegacyProfilePartition() {
+        let (_, phone) = device(platform: "ios")
+        let (_, mac) = device()
+        phone.set(0.4, forKey: LayoutValue.headerFade.key)
+        phone.set(false, forKey: LayoutFlag.profileGlass.key)
+        let original = AppearanceProfile.capture("Phone", icon: .ink, defaults: phone, platform: .mobile)
+        let updated = AppearanceProfile.capture("Updated", icon: .ink, defaults: mac, platform: .mac, updating: original)
+        updated.apply(to: mac, platform: .mac)
+        for key in [LayoutValue.headerFade.key, LayoutFlag.profileGlass.key, LayoutFlag.spaceBadges.key] {
+            #expect(AppearanceProfile.Platform.owner(of: key) == nil)
+            #expect(original.values[key] != nil)
+            #expect(updated.values[key] == original.values[key])
+            #expect(mac.object(forKey: key) == nil)
         }
     }
 

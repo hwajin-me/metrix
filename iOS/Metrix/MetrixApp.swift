@@ -48,6 +48,7 @@ struct MetrixApp: App {
     init() {
         MessageBubbleStyle.migrateLegacySettingIfNeeded()
         InterfaceStyle.migrateAppearance()
+        ProfileDevice.current.activate(in: .standard, force: true)
         // Staged attachments and decrypted copies a crash left behind.
         MediaFileHelper.removeDecryptedFiles()
 

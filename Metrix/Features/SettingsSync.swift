@@ -51,6 +51,7 @@ final class SettingsSync {
     static let largestValue = 200_000
 
     /// Settings of the person, the same for every account.
+    private static let appearanceValues = Set(AppearanceProfile.syncedKeys).subtracting([AppearanceProfile.key])
     static let general = [
         "roomTypeFilter", "showArchivedRooms",
         EncryptionWarnings.storageKey, VerificationReminder.storageKey, "behavior.alwaysLoadNewest",
@@ -58,7 +59,7 @@ final class SettingsSync {
         "safety.mediaPreviewMode", "safety.sendReadReceipts", "safety.sendTypingNotifications", NotificationPreview.key,
         NotificationRouting.modeKey, NotificationRouting.idleKey, NotificationRouting.graceKey,
         InAppNotificationStyle.key, InAppNotificationStyle.soundKey, InAppNotificationStyle.hapticKey
-    ] + AppearanceProfile.syncedKeys // Those of ``perPlatform`` among them.
+    ] + ProfileDevice.allCases.map(\.key) + AppearanceProfile.syncedKeys // Those of ``perPlatform`` among them.
     /// Sizes and spacing: the same on every iPhone and iPad, and on every Mac,
     /// but not the same on both, whose screens and pointers differ.
     static let perPlatform = LayoutValue.allCases.map(\.key) + LayoutFlag.allCases.map(\.key) + [MessageTextScale.userDefaultsKey]
@@ -90,6 +91,7 @@ final class SettingsSync {
     @ObservationIgnored private let cloud: any SettingsCloud
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let currentTime: () -> Double
+    @ObservationIgnored private let device: ProfileDevice
     @ObservationIgnored private let platform: String
     @ObservationIgnored private var account: KnownAccount?
     /// What both sides had when they last agreed, by key.
@@ -99,11 +101,12 @@ final class SettingsSync {
     @ObservationIgnored private var pending: Task<Void, Never>?
 
     init(cloud: any SettingsCloud = NSUbiquitousKeyValueStore.default, defaults: UserDefaults = .standard,
-         platform: String = SettingsSync.platform,
+         platform: String = SettingsSync.platform, device: ProfileDevice = .current,
          currentTime: @escaping () -> Double = { Date.now.timeIntervalSince1970 }) {
         self.cloud = cloud
         self.defaults = defaults
         self.currentTime = currentTime
+        self.device = device
         self.platform = platform
         isOn = defaults.bool(forKey: Self.enabledKey)
         isAvailable = cloud.flush()
@@ -271,6 +274,8 @@ final class SettingsSync {
 
     @discardableResult
     private func reconcile() -> Bool {
+        device.activate(in: defaults)
+        let isolated = defaults.object(forKey: ProfileDevice.baselineKey) != nil
         let now = currentTime()
         var wrote = false
         var blocked = false
@@ -282,6 +287,8 @@ final class SettingsSync {
             var apply: [() -> Void] = []
             var completed = Set<String>()
             for (local, remote) in mapped where (Self.general.contains(local) ? metadataKey == metadataKeys[0] : metadataKey != metadataKeys[0]) {
+                // Share the library and type rules, never a device's applied values.
+                if isolated && Self.appearanceValues.contains(local) { continue }
                 let rawLocal = defaults.object(forKey: local) as? NSObject
                 let rawCloud = cloud.value(remote) as? NSObject
                 let snapshot = Snapshot(local: rawLocal, cloud: rawCloud, clocks: decoded[remote])
@@ -448,6 +455,7 @@ final class SettingsSync {
                                             clocks: metadata[remote])
             }
         }
+        device.activate(in: defaults)
         // Migrate after snapshots so the converted keys are detected on the next push.
         InterfaceStyle.migrateAppearance(in: defaults)
         if let total = quotaTotal, storedTotal < total { quotaTotal = nil }

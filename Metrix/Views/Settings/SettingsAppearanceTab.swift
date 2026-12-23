@@ -30,6 +30,17 @@ struct SettingsAppearanceTab: View {
 
     var body: some View {
         Form {
+            #if os(iOS)
+            Section("Navigation Style") {
+                Button("WWDC26 Style") {
+                    AppearanceLayout.shared.set(true, for: .profileGlass)
+                    AppearanceLayout.shared.set(0, for: .headerFade)
+                }
+                .accessibilityIdentifier("appearance.wwdc26")
+                LayoutToggle("Glass Around Profile Picture", .profileGlass)
+                LayoutSlider("Conversation Top Fade", .headerFade)
+            }
+            #endif
             AppearanceProfilesSection()
             theme
             AppearancePalette()
@@ -192,8 +203,6 @@ private struct AppearanceLink<Preview: View, Content: View>: View {
     let id: String
     let preview: Preview
     let content: Content
-    @Environment(\.dynamicTypeSize) private var typeSize
-
     init(_ title: LocalizedStringKey, symbol: String, id: String,
          @ViewBuilder preview: () -> Preview, @ViewBuilder content: () -> Content) {
         self.title = title
@@ -214,29 +223,20 @@ private struct AppearanceLink<Preview: View, Content: View>: View {
         .accessibilityIdentifier("appearance." + id)
     }
 
-    /// Without a preview no bar either: an empty one takes the whole page.
-    @ViewBuilder
+    // A single scrolling surface keeps controls reachable in short sheets.
     private var page: some View {
-        if Preview.self == EmptyView.self {
-            Form { content }.formStyle(.grouped)
-        } else if typeSize.isAccessibilitySize {
-            // Text this large needs the page: the preview scrolls with it.
-            Form {
-                Section { preview.listRowInsets(EdgeInsets()) }
-                content
-            }
-            .formStyle(.grouped)
-        } else {
-            Form { content }.formStyle(.grouped)
-                .safeAreaBar(edge: .top, spacing: 0) {
-                    // Never so tall that the sliders are out of reach.
+        Form {
+            if Preview.self != EmptyView.self {
+                Section {
                     preview
-                        .frame(maxHeight: 270, alignment: .top)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .clipShape(.rect(cornerRadius: 20))
-                        .padding(.horizontal, 16).padding(.bottom, 8)
+                        .listRowInsets(EdgeInsets())
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
+            }
+            content
         }
+        .formStyle(.grouped)
     }
 }
 

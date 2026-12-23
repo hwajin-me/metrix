@@ -88,7 +88,7 @@ struct AppearanceProfile: Codable, Equatable {
         return result
     }()
 
-    static var syncedKeys: [String] { fields.keys.sorted() + [key] }
+    static let syncedKeys: [String] = fields.keys.sorted() + [key]
 
     enum Platform {
         case mac, mobile
@@ -102,7 +102,14 @@ struct AppearanceProfile: Codable, Equatable {
         }
 
         func supports(_ key: String) -> Bool {
-            Self.owner(of: key).map { $0 == self } ?? true
+            // Older clients hash unknown fields in the common profile entry.
+            // Keep that wire format while limiting capture and restore to iOS.
+            switch key {
+            case LayoutValue.headerFade.key, LayoutFlag.profileGlass.key, LayoutFlag.spaceBadges.key:
+                return self == .mobile
+            default:
+                return Self.owner(of: key).map { $0 == self } ?? true
+            }
         }
 
         static func owner(of key: String) -> Self? {
@@ -179,5 +186,75 @@ struct AppearanceProfile: Codable, Equatable {
         guard let profiles = try? JSONDecoder().decode(Library.self, from: data),
               profiles.allSatisfy({ UUID(uuidString: $0.key) != nil && !$0.value.name.isEmpty }) else { return nil }
         return profiles
+    }
+}
+
+/// The device override stays in this installation. Only type defaults travel.
+enum ProfileDevice: String, CaseIterable {
+    case phone, pad, mac
+    static var current: Self {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad ? .pad : .phone
+        #else
+        .mac
+        #endif
+    }
+
+    /// An app-local identifier. No hardware, account or Matrix session ID is shared.
+    static func installationID(in defaults: UserDefaults) -> String {
+        let key = "appearance.installationID"
+        if let value = defaults.string(forKey: key), UUID(uuidString: value) != nil { return value }
+        let value = UUID().uuidString
+        defaults.set(value, forKey: key)
+        return value
+    }
+
+    static func overrideKey(in defaults: UserDefaults) -> String {
+        "appearance.localProfile." + installationID(in: defaults)
+    }
+
+    var key: String { "appearance.defaultProfile." + rawValue }
+    static let baselineKey = "appearance.beforeLocalProfile"
+    static let appliedKey = "appearance.appliedProfile"
+    static let manual = "manual"
+
+    /// Save only explicitly stored values so leaving automatic mode does not
+    /// publish a device's resolved defaults to the other devices.
+    func activate(in defaults: UserDefaults, force: Bool = false) {
+        let local = defaults.string(forKey: Self.overrideKey(in: defaults)) ?? ""
+        let family = defaults.string(forKey: key) ?? ""
+        let baseline = defaults.dictionary(forKey: Self.baselineKey)
+        guard baseline != nil || !local.isEmpty || !family.isEmpty else { return }
+        let data = defaults.data(forKey: AppearanceProfile.key) ?? Data("{}".utf8)
+        guard let profiles = AppearanceProfile.library(data) else { return }
+        let id = local == Self.manual ? "" : (profiles[local] == nil ? family : local)
+        let platform: AppearanceProfile.Platform = self == .mac ? .mac : .mobile
+        let keys = AppearanceProfile.syncedKeys.filter { $0 != AppearanceProfile.key && platform.supports($0) }
+        let profile = profiles[id]
+        if let profile {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let supported = Set(keys)
+            let values = profile.values.filter { supported.contains($0.key) }
+            guard let signature = try? encoder.encode([id: values]) else { return }
+            if baseline != nil && !force && defaults.data(forKey: Self.appliedKey) == signature { return }
+            if baseline == nil {
+                var original: [String: Any] = [:]
+                for key in keys { original[key] = defaults.object(forKey: key) }
+                defaults.set(original, forKey: Self.baselineKey)
+            }
+            if let baseline { restore(baseline, keys: keys, defaults: defaults) }
+            profile.apply(to: defaults, platform: platform)
+            defaults.set(signature, forKey: Self.appliedKey)
+        } else if let baseline {
+            restore(baseline, keys: keys, defaults: defaults)
+            defaults.removeObject(forKey: Self.appliedKey)
+            defaults.removeObject(forKey: Self.baselineKey)
+        }
+    }
+
+    private func restore(_ original: [String: Any], keys: [String], defaults: UserDefaults) {
+        for key in keys { defaults.set(original[key], forKey: key) }
+        if defaults === UserDefaults.standard { AppearanceProfile.refreshText() }
     }
 }

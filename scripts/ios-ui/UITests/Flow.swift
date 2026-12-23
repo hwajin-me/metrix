@@ -732,6 +732,23 @@ extension Flow {
             app.navigationBars.buttons.firstMatch.tap()
         }
     }
+    func testNavigationStyle() {
+        start(["-metrix-ui-fixture"])
+        XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 25))
+        capture("profile-glass")
+        openAppearance()
+        let fade = app.sliders["layout.headerFade"]
+        let glass = app.switches["layout.profileGlass"].firstMatch
+        XCTAssertTrue(fade.waitForExistence(timeout: 6))
+        XCTAssertTrue(glass.isHittable)
+        fade.adjust(toNormalizedSliderPosition: 0.65)
+        glass.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertEqual(glass.value as? String, "0")
+        hit(app.buttons["appearance.wwdc26"], "restore-navigation")
+        XCTAssertEqual(glass.value as? String, "1")
+        XCTAssertEqual(fade.value as? String, "0%")
+        capture("default-navigation")
+    }
     func testAreaPages() { visitAreas("usual", []) }
     func testAreaPagesLargest() { visitAreas("largest", Self.layout(size: "1.4", gap: "1.8")) }
     /// The app itself at both ends.

@@ -63,7 +63,18 @@ struct AreaLayoutSections: View {
             LayoutSlider("Element Size", area.sizeSetting)
             LayoutSlider("Spacing", area.gapSetting)
         }
+        #if os(iOS)
+        if area == .spaces {
+            Section { LayoutToggle("Show Unread Badges", .spaceBadges) }
+        }
+        if area == .header {
+            Section { LayoutSlider("Conversation Top Fade", .headerFade) }
+        }
+        LayoutReset(values: [area.sizeSetting, area.gapSetting] + (area == .header ? [.headerFade] : []),
+                    flags: area == .spaces ? [.spaceBadges] : [])
+        #else
         LayoutReset(values: [area.sizeSetting, area.gapSetting])
+        #endif
     }
 }
 
@@ -125,11 +136,6 @@ struct AreaPreview: View {
         return service
     }()
     @State private var compose = ComposeViewModel()
-    @State private var search: SearchViewModel = {
-        let model = SearchViewModel()
-        model.messageResults = PreviewMessageSearchService.sampleResults
-        return model
-    }()
     @State private var info = TimelineInspectorViewModel.preview()
     @State private var call: PreviewCallViewModel = {
         let model = PreviewCallViewModel()
@@ -158,7 +164,7 @@ struct AreaPreview: View {
     /// Tall pages are cut off at the bottom; the rest is as tall as it is.
     private var height: CGFloat? {
         switch area {
-        case .search, .info, .spaces, .calls, .pages: 260
+        case .info, .calls: 260
         default: nil
         }
     }
@@ -176,8 +182,19 @@ struct AreaPreview: View {
                         spaces: SpaceMarks([], mark: .off), order: $pinnedOrder, selectedRoomId: .constant(nil),
                         width: $pinnedWidth) { _ in EmptyView() }
         case .search:
-            SearchResultsList(rooms: Array(service.rooms.prefix(2)), searchModel: search, selectedRoomId: .constant(nil),
-                              onLoadMoreMessages: {}, onMessageSelected: { _, _ in })
+            VStack(alignment: .leading, spacing: area.gap(10)) {
+                Label("Search", systemImage: "magnifyingglass").foregroundStyle(.secondary)
+                ForEach(service.rooms.prefix(2)) { room in
+                    HStack(spacing: area.gap(10)) {
+                        AvatarView(name: room.name, mxcURL: nil, size: area.size(32), symbol: room.avatarSymbol)
+                        VStack(alignment: .leading) {
+                            Text(room.name).lineLimit(1)
+                            RoomPreviewLine(room: room)
+                        }
+                    }
+                }
+            }
+            .padding(area.gap(12))
         case .header:
             #if os(iOS)
             VStack(spacing: 2) {
@@ -187,6 +204,13 @@ struct AreaPreview: View {
                 if let room = Self.friend { ConversationNamePill(room: room) }
             }
             .padding(16)
+            .frame(maxWidth: .infinity)
+            .background {
+                ZStack {
+                    Color.accentColor.opacity(0.2)
+                    ConversationHeaderFade()
+                }
+            }
             #endif
         case .compose:
             ComposeBar(compose: compose, onSend: {}, onAttach: { _ in }, onSendVoice: { _ in true })
@@ -206,7 +230,21 @@ struct AreaPreview: View {
         case .info:
             InspectorGeneralTab(viewModel: info)
         case .spaces:
-            SpaceDetailView(spaceId: Self.space.id, spaceSummary: Self.space, selectedRoomId: .constant(nil))
+            HStack(spacing: area.gap(16)) {
+                AvatarView(name: Self.space.name, mxcURL: nil, size: area.size(48), symbol: "square.grid.2x2.fill")
+                VStack(alignment: .leading, spacing: area.gap(4)) {
+                    Text(Self.space.name).font(.headline)
+                    Text(Self.space.topic ?? "").font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                #if os(iOS)
+                if AppearanceLayout.shared[.spaceBadges] {
+                    Text("3").font(.caption.bold()).foregroundStyle(.white)
+                        .padding(6).background(Color.accentColor, in: .circle)
+                }
+                #endif
+            }
+            .padding(area.gap(14))
         case .calls:
             // The whole screen of a call, small: its controls are at the bottom.
             CallView(viewModel: call, onDismiss: {})
@@ -216,8 +254,16 @@ struct AreaPreview: View {
         case .banners:
             OfflineBanner().padding(12)
         case .pages:
-            Form { Section("App Icon") { AppIconPicker() } }
-                .formStyle(.grouped)
+            VStack(alignment: .leading, spacing: area.gap(14)) {
+                Text("App Icon").font(.subheadline).foregroundStyle(.secondary)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: area.size(48)), spacing: area.gap(10))],
+                          spacing: area.gap(12)) {
+                    ForEach(AppIconChoice.colorful.prefix(4)) { choice in
+                        AppIconPreview(choice: choice, size: area.size(48))
+                    }
+                }
+            }
+            .padding(area.gap(14))
         }
     }
 

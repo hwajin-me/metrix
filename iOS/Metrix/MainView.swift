@@ -262,8 +262,7 @@ struct MainView: View {
                 .accessibilityLabel("Account and Spaces")
                 .accessibilityIdentifier("spaces.open")
         }
-        // A picture stands on its own in a bar, without glass around it.
-        .sharedBackgroundVisibility(.hidden)
+        .sharedBackgroundVisibility(AppearanceLayout.shared[.profileGlass] ? .visible : .hidden)
         if let dashboardSpace {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Space Dashboard", systemImage: "square.grid.2x2") { shownDashboard = dashboardSpace }
@@ -593,7 +592,7 @@ private struct AccountAvatar: View {
 
     var body: some View {
         AvatarView(name: name.isEmpty ? (matrixService.userId() ?? "?") : name,
-                   mxcURL: avatarURL, size: UIArea.list.size(30), colorID: matrixService.userId())
+                   mxcURL: avatarURL, size: min(34, UIArea.list.size(30)), colorID: matrixService.userId())
             .accessibilityLabel("Account and Spaces")
             // Again as sync comes and goes, so a photo changed in the
             // settings or on another device shows up.
@@ -679,7 +678,7 @@ private struct SpacePickerSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .listSectionSpacing(.compact)
             // Rows as tall as their content, as in Settings: not the roomy default.
-            .environment(\.defaultMinListRowHeight, 36)
+            .environment(\.defaultMinListRowHeight, 44)
             .contentMargins(.top, 8, for: .scrollContent)
             .toolbar {
                 // In the bar, not floating over the list, whose last rows it
@@ -715,7 +714,7 @@ private struct SpacePickerSheet: View {
                 Text(CombinedSpaces.shared.title(of: group, spaces: service.spaces))
                     .fontWeight(active ? .semibold : .regular).lineLimit(2)
                 Spacer(minLength: 0)
-                SpaceUnreadBadge(unread: unread)
+                if AppearanceLayout.shared[.spaceBadges] { SpaceUnreadBadge(unread: unread) }
                 if active { Image(systemName: "checkmark").font(.headline).foregroundStyle(.tint) }
             }
             .contentShape(Rectangle())
@@ -743,7 +742,7 @@ private struct SpacePickerSheet: View {
                     .fontWeight(active ? .semibold : .regular).lineLimit(2)
                 Spacer(minLength: 0)
                 // New messages in a space show here, without opening it.
-                SpaceUnreadBadge(unread: unread)
+                if AppearanceLayout.shared[.spaceBadges] { SpaceUnreadBadge(unread: unread) }
                 if active { Image(systemName: "checkmark").font(.headline).foregroundStyle(.tint) }
             }
             .contentShape(Rectangle())
@@ -754,8 +753,11 @@ private struct SpacePickerSheet: View {
     }
 
     /// A little closer than Settings' own rows: 40 points tall, picture and all.
-    private static let picture: CGFloat = 28
-    private static let rowInsets = EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 20)
+    private static var picture: CGFloat { UIArea.spaces.size(28) }
+    private static var rowInsets: EdgeInsets {
+        let gap = UIArea.spaces.gap(6)
+        return EdgeInsets(top: gap, leading: 20, bottom: gap, trailing: 20)
+    }
 }
 
 /// A Space's dashboard: its recent messages, people, photos, files and rooms.

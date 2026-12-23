@@ -40,6 +40,7 @@ struct MetrixMacApp: App {
         // who had picked Colored would silently land back on Grey.
         MessageBubbleStyle.migrateLegacySettingIfNeeded()
         InterfaceStyle.migrateAppearance()
+        ProfileDevice.current.activate(in: .standard, force: true)
 
         // Attachments are viewed and played from memory; nothing decrypted is
         // written to disk. Earlier builds did write copies, and this removes
@@ -121,7 +122,8 @@ struct MetrixMacApp: App {
         WindowGroup(id: "main") {
             contentView
                 .task(id: automaticallyChecksForMacUpdates) {
-                    guard automaticallyChecksForMacUpdates, !Self.isPreview else { return }
+                    guard automaticallyChecksForMacUpdates, !Self.isPreview,
+                          ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
                     while !Task.isCancelled {
                         if Date.now.timeIntervalSince1970 - lastMacUpdateCheck >= 86_400 {
                             await checkForMacUpdate(automatic: true)

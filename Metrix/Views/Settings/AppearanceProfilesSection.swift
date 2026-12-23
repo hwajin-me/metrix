@@ -3,6 +3,10 @@ import SwiftUI
 
 struct AppearanceProfilesSection: View {
     @AppStorage(AppearanceProfile.key) private var data = Data("{}".utf8)
+    @AppStorage(ProfileDevice.overrideKey(in: .standard)) private var overrideID = ""
+    @AppStorage(ProfileDevice.phone.key) private var phoneID = ""
+    @AppStorage(ProfileDevice.pad.key) private var padID = ""
+    @AppStorage(ProfileDevice.mac.key) private var macID = ""
     @State private var name = ""
     @State private var editing: String?
     @State private var naming = false
@@ -23,6 +27,19 @@ struct AppearanceProfilesSection: View {
                     return a == b ? $0 < $1 : a.localizedStandardCompare(b) == .orderedAscending
                 }, id: \.self) { id in
                     if let profile = profiles[id] { row(id, profile, label: names[id] ?? profile.name) }
+                }
+                if !profiles.isEmpty || !overrideID.isEmpty || !phoneID.isEmpty || !padID.isEmpty || !macID.isEmpty {
+                    Menu {
+                        assignment("This Device · " + String(ProfileDevice.installationID(in: .standard).prefix(8)), selection: $overrideID, names: names, local: true)
+                        assignment("iPhone", selection: $phoneID, names: names)
+                        assignment("iPad", selection: $padID, names: names)
+                        assignment("Mac", selection: $macID, names: names)
+                    } label: {
+                        Label("Automatic Profiles", systemImage: "iphone.and.arrow.forward")
+                    }
+                    .accessibilityIdentifier("appearance.automaticProfiles")
+                    Text("This device takes priority over its type. Automatic profiles keep appearance changes local. Apply manually to change the app icon.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 Button {
                     name = ""
@@ -75,6 +92,27 @@ struct AppearanceProfilesSection: View {
         }
     }
 
+    private func assignment(_ title: String, selection: Binding<String>, names: [String: String], local: Bool = false) -> some View {
+        let selected = selection.wrappedValue
+        let fallback = local ? "Use Device Type" : "None"
+        let label = selected == ProfileDevice.manual ? "Manual" : names[selected] ?? fallback
+        return Picker(title + " · " + label, selection: Binding(get: {
+            let id = selection.wrappedValue
+            return names[id] != nil || (local && id == ProfileDevice.manual) ? id : ""
+        }, set: { value in
+            selection.wrappedValue = value
+            ProfileDevice.current.activate(in: .standard)
+            refreshCurrent()
+        })) {
+            Text(fallback).tag("")
+            if local { Text("Manual").tag(ProfileDevice.manual) }
+            ForEach(names.keys.sorted { (names[$0] ?? "") < (names[$1] ?? "") }, id: \.self) { id in
+                Text(names[id] ?? "").tag(id)
+            }
+        }
+        .pickerStyle(.menu)
+    }
+
     private func refreshCurrent() {
         current = .capture("", icon: .current)
     }
@@ -95,6 +133,10 @@ struct AppearanceProfilesSection: View {
             Spacer()
             Button("Apply") {
                 applying = true
+                if UserDefaults.standard.object(forKey: ProfileDevice.baselineKey) != nil {
+                    overrideID = id
+                    ProfileDevice.current.activate(in: .standard)
+                }
                 profile.apply()
                 feedback = nil
                 refreshCurrent()
@@ -147,6 +189,7 @@ struct AppearanceProfilesSection: View {
             return
         }
         data = encoded
+        ProfileDevice.current.activate(in: .standard)
         feedback = nil
     }
 }

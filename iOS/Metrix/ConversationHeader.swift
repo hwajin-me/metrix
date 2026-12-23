@@ -50,20 +50,10 @@ private struct ConversationHeader: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.timelineTopInset, nameHeight + extraDrop)
-            // Messages blur away under the bar and the name, as in Messages,
-            // instead of ending at an edge.
             .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black.opacity(0.95), location: 0.7),
-                                                 .init(color: .clear, location: 1)],
-                                         startPoint: .top, endPoint: .bottom))
-                    // In this order it reaches up under the bar and the
-                    // status bar too, and to the sides of a phone on its side.
+                ConversationHeaderFade()
                     .ignoresSafeArea(edges: verticalSizeClass == .compact ? [.top, .horizontal] : .top)
                     .frame(height: nameHeight + Self.avatarDrop + extraDrop)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
             }
             .overlay(alignment: .top) {
                 Button(action: onTap) {
@@ -119,5 +109,19 @@ struct ConversationNamePill: View {
         .padding(.vertical, UIArea.header.gap(5))
         .frame(minWidth: 44)
         .glassEffect(.regular.interactive(), in: .capsule)
+    }
+}
+
+/// Keep the system glass clear by default. Only draw a scrim when requested.
+struct ConversationHeaderFade: View {
+    var body: some View {
+        let strength = AppearanceLayout.shared[.headerFade]
+        if strength > 0 {
+            LinearGradient(colors: [Color(uiColor: .systemBackground), .clear],
+                           startPoint: .top, endPoint: .bottom)
+                .opacity(Double(strength))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 }
