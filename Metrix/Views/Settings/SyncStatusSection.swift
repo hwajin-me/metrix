@@ -94,7 +94,11 @@ struct SyncStatusSection: View {
             switch syncNow.phase {
             case .idle: EmptyView()
             case .running(let step): StatusLine(text: step)
-            case .done(let date): StatusLine(text: String(localized: "Sync active at \(date.formatted(date: .omitted, time: .shortened))"), symbol: "checkmark.circle.fill", tint: .green)
+            case .done(let date):
+                if matrixService.syncState == .running && matrixService.isNetworkConnected {
+                    StatusLine(text: String(localized: "Synced at \(date.formatted(date: .omitted, time: .shortened))"),
+                               symbol: "checkmark.circle.fill", tint: .green)
+                }
             case .failed(let reason): StatusLine(text: reason, symbol: "exclamationmark.triangle.fill", tint: .orange)
             }
         }
@@ -104,12 +108,18 @@ struct SyncStatusSection: View {
     private var fetcher: HistoryFetcher? { (matrixService as? MatrixService)?.historyFetcher }
 
     private var connection: (title: LocalizedStringKey, symbol: String, tint: Color) {
+        if errorReporter.needsSignIn { return ("Session Expired", "person.crop.circle.badge.exclamationmark", .orange) }
         if !isSignedIn { return ("Signed Out", "person.crop.circle.badge.exclamationmark", .orange) }
+        if !matrixService.isNetworkConnected { return ("Network Offline", "wifi.slash", .secondary) }
+        if matrixService.isReconnecting { return ("Reconnecting…", "arrow.triangle.2.circlepath", .orange) }
+        if matrixService.syncState == .offline && matrixService.isSyncFailing {
+            return ("Messages Not Updating", "exclamationmark.triangle.fill", .orange)
+        }
         return switch matrixService.syncState {
         case .running: ("Live", "checkmark.circle.fill", .green)
         case .syncing, .idle: ("Connecting", "arrow.triangle.2.circlepath", .orange)
-        case .offline: ("Offline", "wifi.slash", .secondary)
-        case .error: ("Server Unreachable", "exclamationmark.triangle.fill", .red)
+        case .offline: ("Server Unreachable", "server.rack", .orange)
+        case .error: ("Sync Stopped", "exclamationmark.triangle.fill", .red)
         }
     }
 }
@@ -169,6 +179,9 @@ private struct HistoryRows: View {
                 .accessibilityValue("\(progress.roomsComplete) of \(progress.rooms) rooms")
         }
         LabeledContent("Rooms Remaining", value: progress.roomsRemaining, format: .number)
+        if progress.roomsDeferred > 0 {
+            LabeledContent("Waiting for Retry", value: progress.roomsDeferred, format: .number)
+        }
         // Asked of the server this session; a room that reached its start
         // may have had fewer.
         LabeledContent("Requested This Session", value: progress.eventsFetched, format: .number)

@@ -25,6 +25,7 @@ import ActivityKit
 /// sit in iOS navigation, and what the Mac puts in side columns opens as
 /// sheets.
 struct MainView: View {
+    @AppStorage(CreationAction.key) private var firstAction = CreationAction.message
     @Environment(\.matrixService) private var matrixService
     @Environment(\.errorReporter) private var errorReporter
     @Environment(AppActions.self) private var appActions
@@ -291,18 +292,16 @@ struct MainView: View {
         matrixService.spaces.first { $0.id == selectedSpaceId }
     }
 
-    /// A tap writes to someone; holding it offers what else can be started.
+    /// Hold for the full menu, including actions other than the selected shortcut.
     private var composeButton: some View {
         Menu {
-            Button("New Message", systemImage: "square.and.pencil") { appActions.showNewMessage = true }
-            Button("New Room", systemImage: "person.3") { appActions.showCreateRoom = true }
-            Button("Join Room", systemImage: "number") { appActions.showJoinRoom = true }
-            Button("Public Rooms", systemImage: "globe") { appActions.showRoomDirectory = true }
+            CreationMenuItems(actions: appActions)
         } label: {
-            Label("New Message", systemImage: "square.and.pencil")
+            Label(firstAction.title, systemImage: firstAction.symbol)
         } primaryAction: {
-            appActions.showNewMessage = true
+            firstAction.perform(appActions)
         }
+        .menuOrder(.fixed)
     }
 
     // MARK: - Conversation

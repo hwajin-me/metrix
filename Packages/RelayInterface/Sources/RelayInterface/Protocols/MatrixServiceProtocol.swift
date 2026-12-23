@@ -190,6 +190,9 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// The homeserver answers, but sync has failed several times in a row.
     var isSyncFailing: Bool { get }
 
+    /// A server-requested delay before another connection attempt.
+    var reconnectAllowedAt: Date? { get }
+
     /// Attempts to restore a previously saved session from the keychain.
     func restoreSession() async
 
@@ -964,6 +967,7 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
 
 public extension MatrixServiceProtocol {
     var isSyncFailing: Bool { false }
+    var reconnectAllowedAt: Date? { nil }
 
     var roomsWithFailedSends: Set<String> { [] }
 

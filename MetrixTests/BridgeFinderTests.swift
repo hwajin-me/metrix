@@ -5,6 +5,34 @@ import Testing
 @testable import RelayKit
 
 struct BridgeFinderTests {
+    @MainActor @Test func defaultsPreserveManualRules() {
+        var rule = BridgeNotificationDefaults.Rule(bot: "@smsbot:me.org", level: .mentions)
+        #expect(rule.canUpdate(room: "!room", actual: nil))
+        #expect(!rule.canUpdate(room: "!room", actual: .mute))
+        rule.applied["!room"] = .mentions
+        rule.level = .inherit
+        #expect(rule.canUpdate(room: "!room", actual: .mentionsAndKeywordsOnly))
+        #expect(!rule.canUpdate(room: "!room", actual: .allMessages))
+        #expect(!rule.canUpdate(room: "!other", actual: nil))
+    }
+
+    /// Two devices with the same rule: turned off on one, the other must not
+    /// set it again at its next launch.
+    @MainActor @Test func releasedRoomsStayReleased() throws {
+        var rule = BridgeNotificationDefaults.Rule(bot: "@smsbot:me.org", level: .mute)
+        rule.applied["!room"] = .mute
+        #expect(!rule.canUpdate(room: "!room", actual: nil))
+        rule.applied["!room"] = nil
+        rule.released = ["!room"]
+        rule.others = ["!person"]
+        #expect(!rule.canUpdate(room: "!room", actual: nil))
+        #expect(!rule.canUpdate(room: "!person", actual: nil))
+        #expect(rule.canUpdate(room: "!new", actual: nil))
+        // Saved before these were kept.
+        let old = Data(#"{"bot":"@smsbot:me.org","level":"mute","applied":{"!room":"mute"}}"#.utf8)
+        #expect(try JSONDecoder().decode(BridgeNotificationDefaults.Rule.self, from: old).released == nil)
+    }
+
     @Test("Only accounts of one's own server with a prefix are a bridge's")
     func prefixes() {
         #expect(BridgeFinder.prefix(of: "@whatsapp_4915:me.org", ownServer: "ME.org") == "whatsapp")

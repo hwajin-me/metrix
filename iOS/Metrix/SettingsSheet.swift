@@ -115,19 +115,27 @@ struct SettingsSheet: View {
 /// A title after a white symbol on a coloured tile, as in the system's
 /// settings.
 struct SettingsRowLabel: View {
+    @AppStorage(SettingsIconStyle.key) private var style = SettingsIconStyle.automatic
     let title: LocalizedStringKey
     let symbol: String
     let color: Color
 
     var body: some View {
-        Label {
+        if style == .hidden {
             Text(title)
-        } icon: {
-            Image(systemName: symbol)
-                .font(.system(size: UIArea.pages.size(15)))
-                .foregroundStyle(.white)
-                .frame(width: UIArea.pages.size(29), height: UIArea.pages.size(29))
-                .background(color.gradient, in: .rect(cornerRadius: Radius.small, style: .continuous))
+        } else {
+            Label {
+                Text(title)
+            } icon: {
+                let icon = Image(systemName: symbol).font(.system(size: UIArea.pages.size(15))).frame(width: UIArea.pages.size(29), height: UIArea.pages.size(29))
+                switch style {
+                case .accent: icon.foregroundStyle(.tint)
+                case .monochrome: icon.foregroundStyle(.primary)
+                default:
+                    icon.foregroundStyle(.white)
+                        .background(color.gradient, in: .rect(cornerRadius: Radius.small, style: .continuous))
+                }
+            }
         }
     }
 }

@@ -29,7 +29,7 @@ import XCTest
         capture("sync")
         let button = app.buttons["sync.now"]
         hit(button, "syncNow")
-        XCTAssertTrue(element("Sync active at").waitForExistence(timeout: 10))
+        XCTAssertTrue(element("Synced at").waitForExistence(timeout: 10))
         capture("synced")
     }
 
@@ -42,7 +42,7 @@ import XCTest
         capture("expiredListScrolled")
         app.swipeDown(); app.swipeDown()
         openSettings(pane: "Devices & Sync")
-        XCTAssertTrue(element("Signed Out").waitForExistence(timeout: 8))
+        XCTAssertTrue(element("Session Expired").waitForExistence(timeout: 8))
         XCTAssertFalse(app.buttons["sync.now"].exists)
         XCTAssertTrue(app.buttons["account.signInAgain"].exists)
         capture("expiredSync")
@@ -88,15 +88,6 @@ import XCTest
         capture("uploads")
         hit(app.navigationBars["Uploads"].buttons["Done"], "done")
         XCTAssertTrue(app.navigationBars["Uploads"].waitForNonExistence(timeout: 5))
-    }
-
-    func testClosedAppDeliveryIsDisabled() {
-        fixture()
-        openSettings(pane: "Notifications")
-        for _ in 0..<8 where !element("Ring for Calls").exists { app.swipeUp(velocity: .slow) }
-        XCTAssertTrue(element("Ring for Calls").exists)
-        XCTAssertFalse(app.textFields["push.example.org"].exists)
-        capture("closedApp")
     }
 
     func testPDFStartsAtItsTop() {

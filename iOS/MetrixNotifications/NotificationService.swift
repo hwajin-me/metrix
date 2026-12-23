@@ -23,7 +23,7 @@ import UserNotifications
 /// far as the user's preview setting allows. An event the user's push rules
 /// keep quiet, once decrypted, shows nothing. When anything stands in the
 /// way — the device locked, the network gone, time running out — the
-/// generic banner goes out as it came: a message is never lost to an error.
+/// extension returns a generic banner without room actions.
 final class NotificationService: UNNotificationServiceExtension, @unchecked Sendable {
     /// The banner being prepared, and where to hand it once it is ready.
     private struct Pending: @unchecked Sendable {
@@ -33,9 +33,16 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let roomId: String
         /// The homeserver's count of unread conversations.
         let serverUnread: Int?
+        let presentation: PushPresentation
+        var routingOwner: String?
+        var call: NotificationMessage.Call?
+        // Only for a changed filter while styling. Never copied into userInfo.
+        var focusText: String?
         /// Whether this message is in the app's badge yet: a badge the
         /// gateway put in the push is the server's, and is replaced.
         var counted = false
+        var skipArtwork = false
+        var burstEligible = false
     }
 
     private let pending = Mutex<Pending?>(nil)
@@ -50,16 +57,18 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             return
         }
         let userInfo = request.content.userInfo
-        guard let roomId = userInfo["room_id"] as? String,
-              let eventId = userInfo["event_id"] as? String else {
+        let presentation = PushPresentation(userInfo)
+        presentation.prepare(content)
+        guard let roomId = userInfo["room_id"] as? String, !roomId.isEmpty,
+              let eventId = userInfo["event_id"] as? String, !eventId.isEmpty else {
+            let store = UserDefaults(suiteName: AppGroup.identifier)
+            if store?.string(forKey: FocusAudience.activeKey) != nil || MessageAlert.Filter.current(in: store) != .standard {
+                content.filterCriteria = FocusAudience.suppressed
+                presentation.restrict(content, quiet: true)
+            }
             contentHandler(content)
             return
         }
-
-        // What the app needs to open the room, or send a reply, from the banner.
-        content.threadIdentifier = roomId
-        content.categoryIdentifier = "ROOM_MESSAGE"
-        content.userInfo["roomId"] = roomId
 
         pending.withLock {
             $0 = Pending(
@@ -67,18 +76,34 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 deliver: contentHandler,
                 eventId: eventId,
                 roomId: roomId,
-                serverUnread: userInfo["unread_count"] as? Int
+                serverUnread: userInfo["unread_count"] as? Int, presentation: presentation
             )
         }
 
         let task = Task {
             // The words go into the banner as soon as they are known: if time
             // runs out while its pictures load, it still says them.
-            let fetched = await NotificationMessage.fetch(roomId: roomId, eventId: eventId) { [weak self] message in
-                guard NotificationMessage.preview != .nothing || message.call != nil else { return }
-                self?.pending.withLock { pending in
-                    if let content = pending?.content { message.apply(to: content) }
+            let fetched = await NotificationMessage.fetch(roomId: roomId, eventId: eventId, presentation: presentation) { [weak self] message in
+                let owner = message.call == nil ? message.ownUserId : nil
+                if owner != nil, let store = UserDefaults(suiteName: AppGroup.identifier),
+                   store.data(forKey: NotificationRouting.Session.key) != nil,
+                   !MessageAlert.Filter.restrictsPriority(in: store) {
+                    NSUbiquitousKeyValueStore.default.synchronize()
                 }
+                return self?.pending.withLock { pending in
+                    pending?.routingOwner = owner
+                    pending?.call = message.call
+                    pending?.focusText = message.focusText
+                    guard let content = pending?.content else { return false }
+                    PushPresentation.bind(content, room: roomId, owner: message.ownUserId)
+                    message.apply(to: content)
+                    if owner != nil { content.userInfo["metrixSender"] = message.senderId }
+                    pending?.burstEligible = owner != nil && !message.isMention && message.isNoisy
+                        && !presentation.silent && content.interruptionLevel != .passive
+                    let skip = message.call == nil && (content.interruptionLevel == .passive || presentation.silent)
+                    pending?.skipArtwork = skip
+                    return !skip
+                } ?? false
             }
             switch fetched {
             case .filteredOut:
@@ -87,6 +112,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 // without the message, and with the badge as it was.
                 // Nor a way into the room, or to reply to it.
                 let quiet = UNMutableNotificationContent()
+                quiet.filterCriteria = FocusAudience.suppressed
                 // Not the server's total, which counts muted rooms too.
                 if let badge = UnreadBadge.current { quiet.badge = NSNumber(value: badge) }
                 quiet.interruptionLevel = .passive
@@ -99,7 +125,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 // With previews off, the banner shows nothing of the message. A
                 // call still rings, without saying whose it is.
                 let reveals = NotificationMessage.preview != .nothing
-                if CallPush.ringsClosedApp, let call = message.call, call.rings, !call.hasExpired,
+                if !presentation.silent, CallPush.ringsClosedApp, let call = message.call, call.rings, !call.hasExpired,
                    message.senderId != message.ownUserId, message.isDirect, message.isNoisy {
                     let payload = CallPush(eventId: eventId, roomId: roomId, expiresAt: min(call.expiresAt, .now + CallPush.longestRing),
                                            isVideo: call.isVideo,
@@ -116,7 +142,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                     return
                 }
                 countInBadge()
-                guard reveals || message.call != nil else { break }
+                guard reveals || message.call != nil, !pending.withLock({ $0?.skipArtwork ?? true }) else { break }
                 // A copy to style: the original may be handed over meanwhile,
                 // as time runs out.
                 let content = pending.withLock { pending -> UNMutableNotificationContent? in
@@ -125,7 +151,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                     return content.mutableCopy() as? UNMutableNotificationContent
                 }
                 if reveals, let content {
-                    let styled = await message.communicating(content, roomId: roomId) ?? content
+                    let styled = presentation.showIcon ? await message.communicating(content, roomId: roomId) ?? content : content
                     // Nothing more to write once the banner has gone out.
                     guard pending.withLock({ $0 != nil }) else { return }
                     finish(with: message.attachingPhoto(to: styled))
@@ -149,7 +175,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     /// Counts the banner's conversation in the icon badge, once.
     private func countInBadge() {
         pending.withLock { pending in
-            guard pending?.counted == false, let current = pending else { return }
+            guard pending?.counted == false, let current = pending, !current.presentation.hideBadge else { return }
             pending?.counted = true
             current.content.badge = NSNumber(
                 value: UnreadBadge.adding(current.roomId, eventId: current.eventId, serverUnread: current.serverUnread)
@@ -165,6 +191,61 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             return pending
         }
         guard let ready else { return }
-        ready.deliver(replacement ?? ready.content)
+        let candidate = replacement ?? ready.content
+        // Recheck after media work and on the expiry path. Never turn a
+        // deliberately empty call/duplicate notification into a visible one.
+        let verified = ready.content.userInfo["userId"] != nil
+        let callState: NotificationPreview.CallState? = ready.call.map { call in
+            if call.hasExpired { return .missed }
+            return call.rings ? .incoming : .started
+        }
+        let result = verified && (!candidate.title.isEmpty || !candidate.body.isEmpty)
+            ? NotificationMessage.preview.limitedContent(candidate, call: callState)
+            : candidate
+        let duplicate = ready.routingOwner.map {
+            !MessageDelivery.claim(owner: $0, room: ready.roomId, event: ready.eventId,
+                                   directory: AppGroup.containerURL)
+        } ?? false
+        let store = UserDefaults(suiteName: AppGroup.identifier)
+        // A generic alert has no trusted sender. A verified call has a bound
+        // owner but deliberately no routingOwner and stays outside the filter.
+        let unidentified = ready.content.userInfo["userId"] == nil && replacement == nil
+        // Focus may change while decrypting or loading the avatar.
+        let restricted: Bool
+        let revision = store?.string(forKey: FocusAudience.revisionKey)
+        let matched = ready.content.userInfo[FocusAudience.matchedKey] as? String
+        if let owner = ready.routingOwner {
+            let kind = MessageAlert.allCases.first { $0.criteria == ready.content.filterCriteria }
+            let same = matched != nil && matched == revision
+            restricted = kind?.allowsDelivery(in: store, owner: owner,
+                sender: ready.content.userInfo["metrixSender"] as? String, room: ready.roomId,
+                body: same ? nil : ready.focusText, checkedRevision: matched) != true
+        } else {
+            restricted = unidentified && (store?.string(forKey: FocusAudience.activeKey) != nil
+                || MessageAlert.Filter.current(in: store) != .standard)
+        }
+        var quiet = restricted || duplicate || (ready.routingOwner.map(Self.routeQuietly) ?? false)
+        // A duplicate or routed-away push must not silence the next eligible alert.
+        if !quiet, ready.burstEligible, let owner = ready.routingOwner {
+            quiet = RemoteMessageBurst.followUp(owner: owner, thread: result.threadIdentifier, store: store)
+        }
+        if quiet || ready.presentation.silent || ready.presentation.hideBadge || (ready.routingOwner != nil && matched != revision),
+           let copy = result.mutableCopy() as? UNMutableNotificationContent {
+            if ready.routingOwner != nil { copy.userInfo[FocusAudience.matchedKey] = restricted ? nil : revision }
+            if restricted { copy.filterCriteria = FocusAudience.suppressed }
+            if duplicate { copy.userInfo["metrixDuplicate"] = true }
+            ready.presentation.restrict(copy, quiet: quiet)
+            ready.deliver(copy)
+        } else {
+            ready.deliver(result)
+        }
+    }
+
+    private static func routeQuietly(_ owner: String) -> Bool {
+        let store = UserDefaults(suiteName: AppGroup.identifier)
+        guard !MessageAlert.Filter.restrictsPriority(in: store),
+              let session = NotificationRouting.Session.load(from: store, account: owner) else { return false }
+        let now = Date.now.timeIntervalSince1970
+        return session.receivingAlert(at: now).quiet(store: store, now: now)
     }
 }

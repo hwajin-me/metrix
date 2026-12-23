@@ -1,16 +1,32 @@
 // PushServer.swift
 //
 // The push gateway a homeserver hands this device's notifications to, as
-// chosen in the Notifications settings. None is built in
+// chosen in Notifications or provided by the signed-in homeserver.
 
 import Foundation
 
 public enum PushServer {
-    /// Whether this build uses a push gateway at all. Off until there is one:
-    /// a choice made before is kept, and the homeserver has no pusher.
-    public static let isInUse = false
+    public static let enabledKey = "overlay.pushEnabled"
 
-    /// Where the chosen gateway is kept; empty for none.
+    /// A missing override follows the current homeserver, including its port.
+    /// Never turn an invalid configuration into an instruction to unregister.
+    public static func gateway(chosen: String, homeserver: String?) -> String? {
+        if !chosen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return normalized(chosen) }
+        guard let homeserver, var parts = URLComponents(string: homeserver),
+              parts.scheme?.lowercased() == "https", parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil else { return nil }
+        parts.path = notifyPath
+        return parts.string.flatMap(normalized)
+    }
+
+    /// The gateways the homeserver may hold for this device: the one it took
+    /// last, and any tried since.
+    public static var notedGateways: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "push.notedGateways") ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: "push.notedGateways") }
+    }
+
+    /// Where the chosen gateway is kept; empty for automatic.
     public static let storageKey = "overlay.pushGatewayURL"
 
     /// The path every Matrix push gateway answers on.
@@ -38,7 +54,7 @@ public enum PushServer {
         let path = components.path.hasSuffix("/") ? String(components.path.dropLast()) : components.path
         switch path {
         case "": components.path = notifyPath
-        case notifyPath: break
+        case notifyPath: components.path = notifyPath
         default: return nil
         }
         return components.string

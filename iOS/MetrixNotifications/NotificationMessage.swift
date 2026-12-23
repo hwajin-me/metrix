@@ -23,6 +23,7 @@ struct NotificationMessage: Sendable {
     let senderId: String
     var author: String?
     let body: String?
+    private(set) var focusText: String?
     let isDirect: Bool
     let isNoisy: Bool
     var isMention = false
@@ -77,8 +78,15 @@ struct NotificationMessage: Sendable {
             .bool(forKey: "notifications.mentionsBreakThroughFocus") == true ? .timeSensitive : .active
         content.sound = isNoisy
             ? AlertChoices.load(from: UserDefaults(suiteName: AppGroup.identifier))
-                .sound(room: content.threadIdentifier, sender: senderId)
+                .sound(room: content.userInfo["roomId"] as? String ?? content.threadIdentifier, sender: senderId)
             : nil
+        let store = UserDefaults(suiteName: AppGroup.identifier)
+        let revision = store?.string(forKey: FocusAudience.revisionKey)
+        let included = FocusAudience.allows(in: store, owner: ownUserId, sender: senderId,
+                                            room: content.userInfo["roomId"] as? String ?? "", body: focusText)
+        content.userInfo[FocusAudience.matchedKey] = included ? revision : nil
+        MessageAlert(direct: isDirect, mention: isMention)
+            .apply(to: content, filter: .current(in: store), included: included)
     }
 
     /// A ringing call as a banner that rings: time-sensitive, so it gets
@@ -125,7 +133,7 @@ struct NotificationMessage: Sendable {
     /// `textReady` has the message as soon as its words are known, before
     /// its pictures: the banner says them even if time runs out meanwhile.
     static func fetch(
-        roomId: String, eventId: String, textReady: @Sendable (NotificationMessage) -> Void = { _ in }
+        roomId: String, eventId: String, presentation: PushPresentation, textReady: @Sendable (NotificationMessage) -> Bool
     ) async -> Fetched {
         // Both are out of reach while the device is locked.
         guard case .found(let sessionData) = KeychainService.lookUpSession(),
@@ -160,21 +168,22 @@ struct NotificationMessage: Sendable {
             }
             var message = NotificationMessage(item, currentUserID: stored.userId)
             message.ownUserId = stored.userId
+            // Commit the verified actions before optional profile and media lookups.
+            guard textReady(message) else { return .message(message) }
             // Some servers send no name with the notification: the room's
             // member list has it, as the room list finds it, or failing that
             // the sender's profile.
-            if message.author == message.senderId {
+            if preview != .nothing, message.author == message.senderId {
                 if let name = try? await client.getRoom(roomId: roomId)?.memberDisplayName(userId: message.senderId) {
                     message.author = name
                 } else if let name = try? await client.getProfile(userId: message.senderId).displayName {
                     message.author = name
                 }
             }
-            textReady(message)
             if preview != .nothing {
                 // As with the name, the room's member list or the sender's
                 // profile has the picture when the notification lacks it.
-                if message.senderAvatarUrl == nil {
+                if presentation.showIcon, presentation.icon == nil, message.senderAvatarUrl == nil {
                     if let url = try? await client.getRoom(roomId: roomId)?.memberAvatarUrl(userId: message.senderId) {
                         message.senderAvatarUrl = url
                     } else {
@@ -184,8 +193,8 @@ struct NotificationMessage: Sendable {
                 // The pictures together, and not for long: the banner has its
                 // words already and must not wait on them.
                 let icon = NotificationIcon.chosen
-                if icon != .appIcon {
-                    let space = icon == .space ? Self.spacePicture(of: roomId) : nil
+                if presentation.showIcon, icon != .appIcon {
+                    let space = presentation.icon ?? (icon == .space ? Self.spacePicture(of: roomId) : nil)
                     let sender = message.senderAvatarUrl
                     let room = message.roomAvatarUrl
                     let found = await BannerSupport.withinDeadline(.seconds(4)) {
@@ -196,7 +205,11 @@ struct NotificationMessage: Sendable {
                 }
                 // A photo shows only what the message itself would: with the
                 // message in the banner.
-                if icon == .photo, preview == .nameAndMessage, let source = message.photoSource {
+                if presentation.showImage, preview == .nameAndMessage, let artwork = presentation.image {
+                    message.photo = await BannerSupport.withinDeadline(.seconds(4)) {
+                        await Self.thumbnail(artwork, client: client)
+                    }
+                } else if presentation.showImage, icon == .photo, preview == .nameAndMessage, let source = message.photoSource {
                     message.photo = await BannerSupport.withinDeadline(.seconds(5)) { [size = message.photoSize] in
                         await Self.photo(source, size: size, client: client)
                     }
@@ -292,6 +305,18 @@ struct NotificationMessage: Sendable {
             author = item.senderInfo.displayName ?? senderId
             let content = try? event.content()
             body = content.flatMap(Self.body(of:))
+            if case .messageLike(.roomMessage(let type, _)) = content {
+                switch type {
+                case .text, .notice: focusText = body
+                case .emote(let emote): focusText = emote.body
+                case .image, .video, .audio, .file, .gallery, .location: focusText = ""
+                default: break
+                }
+            } else if case .messageLike(.sticker) = content {
+                focusText = ""
+            } else if case .messageLike(.poll) = content {
+                focusText = ""
+            }
             if case .messageLike(.roomMessage(.image(let image), _)) = content {
                 if let thumbnail = image.info?.thumbnailSource {
                     photoSource = thumbnail

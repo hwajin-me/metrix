@@ -242,7 +242,7 @@ struct TimelineRowView: View, Equatable {
     /// Messages offers its tapbacks, with the full picker one tap further.
     private var quickReactions: some View {
         ControlGroup {
-            ForEach(RecentEmojiStore.shared.recentEmoji.prefix(5), id: \.self) { emoji in
+            ForEach(RecentEmojiStore.shared.recentEmoji.prefix(MenuAppearance.reactions()), id: \.self) { emoji in
                 Button(emoji) {
                     RecentEmojiStore.shared.recordUsage(emoji)
                     actions.toggleReaction(message.eventID, emoji)

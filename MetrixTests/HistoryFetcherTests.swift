@@ -32,6 +32,32 @@ struct HistoryFetcherTests {
         #expect(Set(asked.withLock { $0 }) == ["!a", "!b"])
     }
 
+    @Test("Boosted history continues past the first page and retries deferred rooms")
+    func boostedRetry() async {
+        let account = "@test-\(UUID().uuidString):example.org"
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let fetcher = HistoryFetcher(
+            rooms: { [room("!retry")] }, canFetch: { true },
+            paginate: { _, _ in
+                let count = calls.withLock { $0 += 1; return $0 }
+                return count <= HistoryFetcher.mostFailures ? nil : count == HistoryFetcher.mostFailures + 2
+            }
+        )
+        fetcher.begin(account: account)
+        defer {
+            fetcher.stop()
+            HistoryFetcher.forget(account: account)
+        }
+        await fetcher.fetchBoosted(until: .now + .seconds(45))
+        #expect(fetcher.progress.roomsDeferred == 1)
+        #expect(fetcher.progress.roomsRemaining == 1)
+        #expect(fetcher.progress.roomsComplete == 0)
+        await fetcher.fetchBoosted(until: .now + .seconds(30))
+        #expect(fetcher.progress.roomsDeferred == 0)
+        #expect(fetcher.progress.roomsComplete == 1)
+        #expect(calls.withLock { $0 } == HistoryFetcher.mostFailures + 2)
+    }
+
     @Test("A stopped fetcher writes nothing into the next account's progress")
     func stopIsolatesAccounts() async throws {
         let first = "@one-\(UUID().uuidString):example.org"
@@ -73,11 +99,13 @@ struct HistoryFetcherTests {
         fetcher.isForeground = true
         fetcher.begin(account: account)
         defer { fetcher.stop(); HistoryFetcher.forget(account: account) }
-        for _ in 0..<200 where fetcher.progress.roomsComplete < 1 {
+        for _ in 0..<200 where fetcher.progress.roomsDeferred < 1 {
             fetcher.requestPass()
             try await Task.sleep(for: .milliseconds(50))
         }
-        #expect(fetcher.progress.roomsComplete == 1)
+        // Its history is still missing, so it does not count as complete.
+        #expect(fetcher.progress.roomsDeferred == 1)
+        #expect(fetcher.progress.roomsComplete == 0)
         #expect(asked.withLock { $0 } == HistoryFetcher.mostFailures)
         // Asked for by hand, it is tried again.
         fetcher.fetchNow()

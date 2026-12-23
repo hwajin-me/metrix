@@ -411,6 +411,10 @@ private struct ComposeBarContent<Accessory: View>: View {
     @State private var textViewHeight: CGFloat = MessageTextScale.baseFontSize * 1.2 + 20
     @AppStorage(ConversationGround.FieldDepth.key)
     private var fieldGroundDepth = ConversationGround.FieldDepth.standard
+    private var fieldRadius: CGFloat {
+        let radius = AppearanceLayout.shared[.fieldRadius]
+        return Radius.scaled(compose.attachments.isEmpty ? radius : min(radius, 16))
+    }
     var onSend: () async -> Void
     /// What stands in the field's trailing end.
     @ViewBuilder var accessory: Accessory
@@ -512,14 +516,14 @@ private struct ComposeBarContent<Accessory: View>: View {
                 ConversationGround(depth: fieldGroundDepth)
                     .clipShape(
                         RoundedRectangle(
-                            cornerRadius: Radius.scaled(!compose.attachments.isEmpty ? 16 : 20),
+                            cornerRadius: fieldRadius,
                             style: .continuous
                         )
                     )
             }
         }
         .glassEffect(
-            in: .rect(cornerRadius: Radius.scaled(!compose.attachments.isEmpty ? 16 : 20))
+            in: .rect(cornerRadius: fieldRadius)
         )
         // A hairline so the field reads as somewhere to type. The glass
         // material alone gives no edge, and against a light conversation it
@@ -527,7 +531,7 @@ private struct ComposeBarContent<Accessory: View>: View {
         #if os(macOS)
         .overlay(
             RoundedRectangle(
-                cornerRadius: Radius.scaled(!compose.attachments.isEmpty ? 16 : 20),
+                cornerRadius: fieldRadius,
                 style: .continuous
             )
             .strokeBorder(.separator, lineWidth: 1)
@@ -535,7 +539,7 @@ private struct ComposeBarContent<Accessory: View>: View {
         #endif
         .overlay(
             RoundedRectangle(
-                cornerRadius: Radius.scaled(!compose.attachments.isEmpty ? 18 : 22),
+                cornerRadius: fieldRadius + 2,
                 style: .continuous
             )
             .strokeBorder(Color.accentColor, lineWidth: 2)

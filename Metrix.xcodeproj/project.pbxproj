@@ -226,6 +226,11 @@
 				Models/AlertChoice.swift,
 				Models/CallPush.swift,
 				Models/NotificationPreview.swift,
+				Models/NotificationRouting.swift,
+				Models/PushPresentation.swift,
+				Models/MessageAlerts.swift,
+				Models/FocusAudience.swift,
+				Models/MessageDelivery.swift,
 				Utilities/BannerSupport.swift,
 			);
 			target = 3C105A0000030000001F0EA1 /* MetrixNotifications */;
@@ -1427,6 +1432,9 @@
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
 				INFOPLIST_FILE = iOS/Metrix/Info.plist;
+				METRIX_APNS_ENVIRONMENT = "$(METRIX_APNS_$(ACTION))";
+				METRIX_APNS_build = development;
+				METRIX_APNS_install = production;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1457,6 +1465,9 @@
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_PREVIEWS = YES;
 				INFOPLIST_FILE = iOS/Metrix/Info.plist;
+				METRIX_APNS_ENVIRONMENT = "$(METRIX_APNS_$(ACTION))";
+				METRIX_APNS_build = development;
+				METRIX_APNS_install = production;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

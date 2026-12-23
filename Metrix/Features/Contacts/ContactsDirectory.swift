@@ -249,12 +249,12 @@ final class ContactsDirectory {
     // MARK: - Matrix IDs on the cards
 
     /// Everyone whose card holds a Matrix ID, by name.
-    func matrixCards() -> [(person: ContactPerson, fields: [ContactMatrixField])] {
+    func matrixCards(sorted: Bool = true) -> [(person: ContactPerson, fields: [ContactMatrixField])] {
         _ = revision
         guard enabled, isAuthorized else { return [] }
-        return records.values.filter { !$0.matrixFields.isEmpty }
+        let cards = records.values.filter { !$0.matrixFields.isEmpty }
             .map { (ContactPerson(id: $0.id, name: $0.displayName, hasImage: $0.hasImage), $0.matrixFields) }
-            .sorted { $0.0.name.localizedStandardCompare($1.0.name) == .orderedAscending }
+        return sorted ? cards.sorted { $0.0.name.localizedStandardCompare($1.0.name) == .orderedAscending } : cards
     }
 
     /// Writes a Matrix ID on a contact's card, as an instant message address

@@ -9,6 +9,24 @@ struct RefreshAndBadgeTests {
         override func requestRefresh() async -> Bool { false }
     }
 
+    @Test func offlineRefreshFailsImmediatelyAndCanBeRetried() async throws {
+        let service = PreviewMatrixService()
+        service.isNetworkConnected = false
+        let sync = SyncNow(limit: .seconds(20))
+        sync.start(service) { false }
+        guard case .failed = sync.phase else {
+            Issue.record("Offline refresh should not wait for the timeout")
+            return
+        }
+        service.isNetworkConnected = true
+        sync.start(service) { false }
+        for _ in 0..<400 where sync.isRunning { try await Task.sleep(for: .milliseconds(50)) }
+        guard case .done = sync.phase else {
+            Issue.record("A new request after reconnect should replace the failure")
+            return
+        }
+    }
+
     @Test func rejectedRefreshCannotReportSuccessWhileRunning() async throws {
         let service = RefusingService()
         service.syncState = .running

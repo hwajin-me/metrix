@@ -30,9 +30,18 @@ struct SettingsAppearanceTab: View {
 
     var body: some View {
         Form {
+            AppearanceProfilesSection()
             theme
+            AppearancePalette()
+            #if os(macOS)
+            MenuAppearanceSection()
+            #endif
+            BannerAppearanceSection()
             #if os(iOS)
             Section {
+                AppearanceLink("Menus & Navigation", symbol: "menubar.rectangle", id: "menus") {
+                    MenuAppearanceSection()
+                }
                 AppearanceLink("App Icon", symbol: "app.fill", id: "icon") {
                     Section { AppIconPicker() }
                 }
@@ -147,6 +156,7 @@ struct SettingsAppearanceTab: View {
 
     @ViewBuilder
     private var groundSliders: some View {
+        LayoutSlider("Message Field Corners", .fieldRadius)
         shadeSlider(
             title: "Background",
             value: $groundDepth,
@@ -287,6 +297,10 @@ private struct AppearanceOption: View {
 /// overlapping mini windows. The "Auto" mode renders a split thumbnail: left half
 /// light, right half dark.
 private struct AppearanceThumbnail: View {
+    #if os(iOS)
+    @AppStorage(AppearanceColor.bubbleKey) private var bubble = AppearanceColor.automatic
+    @AppStorage(MessageBubbleStyle.key) private var style = MessageBubbleStyle.standard
+    #endif
     let mode: AppAppearance
 
     #if os(iOS)
@@ -378,7 +392,7 @@ private struct AppearanceThumbnail: View {
             Capsule().fill(received).frame(width: 26, height: 5)
             Spacer(minLength: 0)
             Capsule().fill(received).frame(width: 32, height: 10).frame(maxWidth: .infinity, alignment: .leading)
-            Capsule().fill(Color.accentColor).frame(width: 36, height: 10).frame(maxWidth: .infinity, alignment: .trailing)
+            Capsule().fill(style.previewOutgoingColor(bubble) ?? .clear).frame(width: 36, height: 10).frame(maxWidth: .infinity, alignment: .trailing)
             Capsule().fill(received).frame(width: 24, height: 10).frame(maxWidth: .infinity, alignment: .leading)
             Capsule().strokeBorder(received, lineWidth: 1).frame(height: 10).padding(.top, 3)
         }
@@ -412,17 +426,17 @@ private struct AppearanceThumbnail: View {
 /// A tiny outgoing (right-aligned, accent-colored) bubble for the settings preview.
 private struct MiniOutgoingBubble: View {
     let text: String
-    var color: Color = .accentColor
+    let color: Color?
 
     var body: some View {
         HStack {
             Spacer()
             Text(text)
                 .font(.system(size: 8))
-                .foregroundStyle(.white)
+                .foregroundStyle(color == nil ? Color.primary : .white)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
-                .background(color, in: Capsule())
+                .background(color ?? .clear, in: Capsule())
         }
     }
 }
@@ -495,6 +509,14 @@ extension SettingsAppearanceTab {
 
 // MARK: - Conversation Background Preview
 
+extension MessageBubbleStyle {
+    func previewOutgoingColor(_ choice: AppearanceColor) -> Color? {
+        guard drawsBubble else { return nil }
+        if isSenderColored { return Color(stableColorFor: "@me:example.org") }
+        return choice.color ?? .accentColor
+    }
+}
+
 /// A miniature conversation showing the chosen ground behind real bubbles and a
 /// compose field.
 ///
@@ -503,31 +525,36 @@ extension SettingsAppearanceTab {
 /// no edge of its own, so what matters is whether the field stays legible
 /// against it — which only shows when both are on screen together.
 private struct ConversationGroundPreview: View {
+    @AppStorage(AppearanceColor.bubbleKey) private var bubble = AppearanceColor.automatic
+    @AppStorage(MessageBubbleStyle.key) private var style = MessageBubbleStyle.standard
     let depth: Double
     let fieldDepth: Double
     let barShadow: Double
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            MiniIncomingBubble(text: "Hello", color: Color(PlatformColor.quaternaryLabel), whiteText: false)
+            MiniIncomingBubble(text: "Hello",
+                               color: style.isSenderColored ? Color(stableColorFor: "@mina:example.org")
+                                   : style.drawsBubble ? Color(PlatformColor.quaternaryLabel) : .clear,
+                               whiteText: style.isSenderColored)
             HStack {
                 Spacer()
-                MiniOutgoingBubble(text: "Hi there")
+                MiniOutgoingBubble(text: "Hi there", color: style.previewOutgoingColor(bubble))
             }
 
             // Stands in for the compose bar: the same translucent material over
             // the same ground, with the same hairline.
-            RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
+            RoundedRectangle(cornerRadius: AppearanceLayout.shared[.fieldRadius] / 2, style: .continuous)
                 .fill(.regularMaterial)
                 .background {
                     if fieldDepth > 0 {
                         ConversationGround(depth: fieldDepth)
-                            .clipShape(RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: AppearanceLayout.shared[.fieldRadius] / 2, style: .continuous))
                     }
                 }
                 #if os(macOS)
                 .overlay(
-                    RoundedRectangle(cornerRadius: Radius.small, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppearanceLayout.shared[.fieldRadius] / 2, style: .continuous)
                         .strokeBorder(.separator, lineWidth: 1)
                 )
                 #endif

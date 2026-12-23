@@ -1,0 +1,183 @@
+import SwiftUI
+
+/// Profiles contain presentation choices only. Never restore arbitrary defaults from iCloud.
+struct AppearanceProfile: Codable, Equatable {
+    static let key = "appearance.profiles.v1"
+    typealias Library = [String: AppearanceProfile]
+    var name: String
+    let values: [String: String]
+    let icon: String
+
+    private enum Field {
+        case choice(String, Set<String>)
+        case number(Double, ClosedRange<Double>)
+        case flag
+
+        static func options<T: RawRepresentable & CaseIterable>(_ standard: T) -> Field where T.RawValue == String {
+            .choice(standard.rawValue, Set(T.allCases.map(\.rawValue)))
+        }
+
+        func read(_ key: String, from defaults: UserDefaults) -> String {
+            switch self {
+            case let .choice(standard, choices):
+                guard let value = defaults.string(forKey: key), choices.contains(value) else { return standard }
+                return value
+            case let .number(standard, range):
+                guard let value = defaults.object(forKey: key) as? NSNumber,
+                      range.contains(value.doubleValue) else { return String(standard) }
+                return String(value.doubleValue)
+            case .flag:
+                return String(defaults.object(forKey: key) == nil || defaults.bool(forKey: key))
+            }
+        }
+
+        func decoded(_ value: String) -> Any? {
+            switch self {
+            case let .choice(_, choices): return choices.contains(value) ? value : nil
+            case let .number(_, range):
+                guard let number = Double(value), range.contains(number) else { return nil }
+                return number
+            case .flag: return Bool(value)
+            }
+        }
+    }
+
+    private static let fields: [String: Field] = {
+        var result: [String: Field] = [
+            "appearance.mode": .options(AppAppearance.system),
+            InterfaceStyle.key: .options(InterfaceStyle.standard),
+            InterfaceStyle.tintKey: .number(InterfaceStyle.standardTint, InterfaceStyle.tintRange),
+            AvatarStyle.key: .options(AvatarStyle.standard),
+            AvatarContent.key: .options(AvatarContent.standard),
+            SpaceMark.key: .options(SpaceMark.standard),
+            SpaceMarkCorner.key: .options(SpaceMarkCorner.standard),
+            SpaceBadge.key: .options(SpaceBadge.standard),
+            PinnedStyle.storageKey: .options(PinnedStyle.messages),
+            TimeHeaderSpacing.key: .options(TimeHeaderSpacing.standard),
+            MessageBubbleStyle.key: .options(MessageBubbleStyle.standard),
+            MessageFontStyle.key: .options(MessageFontStyle.system),
+            MessageTextScale.userDefaultsKey: .number(1, Double(MessageTextScale.minScale)...Double(MessageTextScale.maxScale)),
+            ConversationGround.Depth.key: .number(ConversationGround.Depth.standard, ConversationGround.Depth.range),
+            ConversationGround.FieldDepth.key: .number(ConversationGround.FieldDepth.standard, ConversationGround.FieldDepth.range),
+            ConversationGround.BarShadow.key: .number(ConversationGround.BarShadow.standard, ConversationGround.BarShadow.range),
+            CreationAction.key: .options(CreationAction.message),
+            MessageMenuPriority.key: .options(MessageMenuPriority.standard),
+            SettingsIconStyle.key: .options(SettingsIconStyle.automatic),
+            MenuAppearance.symbols: .flag,
+            MenuAppearance.inlineFilters: .flag,
+            MenuAppearance.reactionCount: .number(5, 0...5),
+            "roomSortOrder": .options(RoomSortOrder.lastMessage),
+            "roomSortDirection": .options(RoomSortDirection.descending),
+            ListTextSize.key: .options(ListTextSize.standard),
+            ListNameWeight.key: .options(ListNameWeight.automatic),
+            ListUnreadStyle.key: .options(ListUnreadStyle.automatic),
+            ListTimeStyle.key: .options(ListTimeStyle.automatic),
+            InAppBannerSize.key: .options(InAppBannerSize.standard),
+            InAppBannerDuration.key: .options(InAppBannerDuration.standard),
+            BannerPlacement.key: .options(BannerPlacement.automatic),
+            BannerPlacement.pictureKey: .flag,
+            BannerPlacement.timeKey: .flag,
+            BannerPlacement.countKey: .flag,
+            AppearanceColor.accentKey: .options(AppearanceColor.automatic),
+            AppearanceColor.backgroundKey: .options(AppearanceColor.automatic),
+            AppearanceColor.bubbleKey: .options(AppearanceColor.automatic),
+            AppearanceColor.listFontKey: .options(MessageFontStyle.system)
+        ]
+        for value in LayoutValue.allCases { result[value.key] = .number(value.standard, value.range) }
+        for flag in LayoutFlag.allCases { result[flag.key] = .flag }
+        return result
+    }()
+
+    static var syncedKeys: [String] { fields.keys.sorted() + [key] }
+
+    enum Platform {
+        case mac, mobile
+
+        static var current: Self {
+            #if os(macOS)
+            .mac
+            #else
+            .mobile
+            #endif
+        }
+
+        func supports(_ key: String) -> Bool {
+            Self.owner(of: key).map { $0 == self } ?? true
+        }
+
+        static func owner(of key: String) -> Self? {
+            switch key {
+            case InterfaceStyle.key, InterfaceStyle.tintKey: .mac
+            case LayoutValue.headerPicture.key, LayoutFlag.headerPicture.key, MenuAppearance.reactionCount: .mobile
+            default: nil
+            }
+        }
+    }
+
+    static func capture(_ name: String, icon: AppIconChoice, defaults: UserDefaults = .standard,
+                        platform: Platform = .current, updating previous: Self? = nil) -> Self {
+        // An update on another device keeps settings that only the original device can edit.
+        var values = previous?.values ?? [:]
+        for (key, field) in fields where platform.supports(key) {
+            values[key] = field.read(key, from: defaults)
+        }
+        return Self(name: name, values: values, icon: icon.rawValue)
+    }
+
+    func matches(_ current: Self) -> Bool {
+        icon == current.icon && values.allSatisfy { key, value in
+            current.values[key].map { $0 == value } ?? true
+        }
+    }
+
+    /// Offline devices can independently choose the same name. Resolve for display
+    /// without renaming synced records or taking an existing numbered name.
+    static func displayNames(_ library: Library) -> [String: String] {
+        func folded(_ name: String) -> String {
+            name.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+        }
+        var reserved = Set(library.values.map { folded($0.name) })
+        var used = Set<String>()
+        var result: [String: String] = [:]
+        for id in library.keys.sorted() {
+            guard let name = library[id]?.name else { continue }
+            var label = name
+            if !used.insert(folded(name)).inserted {
+                var number = 2
+                repeat {
+                    label = "\(name) (\(number))"
+                    number += 1
+                } while !reserved.insert(folded(label)).inserted
+            }
+            result[id] = label
+        }
+        return result
+    }
+
+    @discardableResult
+    func apply(to defaults: UserDefaults = .standard, platform: Platform = .current) -> Bool {
+        var textChanged = false
+        for (key, value) in values where platform.supports(key) {
+            guard let field = Self.fields[key], let decoded = field.decoded(value) else { continue }
+            if defaults.object(forKey: key) as? NSObject == decoded as? NSObject { continue }
+            if key == MessageFontStyle.key || key == MessageTextScale.userDefaultsKey {
+                let previous = field.read(key, from: defaults)
+                textChanged = textChanged || field.decoded(previous) as? NSObject != decoded as? NSObject
+            }
+            defaults.set(decoded, forKey: key)
+        }
+        if textChanged && defaults === UserDefaults.standard { Self.refreshText() }
+        return textChanged
+    }
+
+    static func refreshText() {
+        MessageBubbleContent.invalidateParseCaches()
+        NotificationCenter.default.post(name: MessageTextScale.didChangeNotification, object: nil)
+    }
+
+    static func library(_ data: Data) -> Library? {
+        guard let profiles = try? JSONDecoder().decode(Library.self, from: data),
+              profiles.allSatisfy({ UUID(uuidString: $0.key) != nil && !$0.value.name.isEmpty }) else { return nil }
+        return profiles
+    }
+}

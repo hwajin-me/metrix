@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import Foundation
+import UserNotifications
 
 /// What a message notification may reveal.
 ///
@@ -57,6 +58,39 @@ enum NotificationPreview: String, CaseIterable, Identifiable {
     /// The setting as it is stored now.
     static var current: NotificationPreview {
         UserDefaults.standard.string(forKey: key).flatMap(NotificationPreview.init(rawValue:)) ?? .standard
+    }
+
+    /// Rebuild restricted alerts from plain routing fields. A mutable copy of
+    /// a communication notification can still contain the sender and artwork.
+    enum CallState: String {
+        case incoming = "Incoming call", started = "A call started", missed = "Missed call"
+    }
+
+    /// Local alerts record the limit at creation so willPresent can safely
+    /// replace a stale notification without repeatedly scheduling copies.
+    nonisolated static let limitKey = "metrixPreviewLimit"
+    func tightens(_ original: Self) -> Bool {
+        self != original && (self == .nothing || original == .nameAndMessage)
+    }
+
+    func limitedContent(_ source: UNNotificationContent, call: CallState? = nil) -> UNNotificationContent {
+        guard self != .nameAndMessage, !(call != nil && self == .nameOnly) else { return source }
+        let safe = UNMutableNotificationContent()
+        safe.title = self == .nothing ? "Metrix" : source.title
+        safe.body = call?.rawValue ?? "New message"
+        safe.userInfo[Self.limitKey] = rawValue
+        safe.sound = source.sound
+        safe.badge = source.badge
+        safe.categoryIdentifier = source.categoryIdentifier
+        safe.threadIdentifier = source.threadIdentifier
+        safe.filterCriteria = source.filterCriteria
+        safe.interruptionLevel = source.interruptionLevel
+        safe.relevanceScore = source.relevanceScore
+        for key in ["roomId", "userId", "event_id", "room_id", "metrixSender",
+                    "metrixDuplicate", FocusAudience.matchedKey] {
+            safe.userInfo[key] = source.userInfo[key]
+        }
+        return safe
     }
 
     /// The banner's title and body for a message under this setting.

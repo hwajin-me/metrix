@@ -3,7 +3,7 @@ import Foundation
 
 /// Text for banners when an event supplies only formatted HTML.
 enum NotificationBodyText {
-    static func plain(_ body: String, formatted: String?) -> String {
+    nonisolated static func plain(_ body: String, formatted: String?) -> String {
         guard body.isEmpty, let formatted else { return body }
         var text = formatted
             .replacingOccurrences(of: "(?is)<mx-reply\\b[^>]*>.*?</mx-reply\\s*>", with: "", options: .regularExpression)

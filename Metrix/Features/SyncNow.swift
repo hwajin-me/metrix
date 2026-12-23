@@ -33,6 +33,10 @@ final class SyncNow {
     func start(_ service: any MatrixServiceProtocol, needsSignIn: @escaping @MainActor () -> Bool) {
         guard !isRunning, let user = service.userId() else { return }
         account = user
+        guard service.isNetworkConnected, !needsSignIn(), service.reconnectAllowedAt == nil else {
+            phase = .failed(Self.reason(service, needsSignIn: needsSignIn()))
+            return
+        }
         phase = .running(String(localized: "Connecting to the server\u{2026}"))
         work = Task {
             #if os(iOS)
@@ -83,6 +87,11 @@ final class SyncNow {
     private static func reason(_ service: any MatrixServiceProtocol, needsSignIn: Bool) -> String {
         if needsSignIn { return String(localized: "Your session has expired. Sign in again to sync.") }
         if !service.isNetworkConnected { return String(localized: "This device is offline.") }
-        return String(localized: "Could not confirm the refresh. Metrix keeps trying on its own.")
+        if let until = service.reconnectAllowedAt {
+            return String(localized: "The server asked Metrix to wait. Retry after \(until.formatted(date: .omitted, time: .standard)).")
+        }
+        if case .error = service.syncState { return String(localized: "Sync stopped. Select Sync Now to retry.") }
+        if service.syncState == .offline { return String(localized: "Connection lost. Metrix will retry automatically.") }
+        return String(localized: "Could not confirm the refresh. Try Sync Now again.")
     }
 }

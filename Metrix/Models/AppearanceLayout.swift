@@ -3,7 +3,7 @@ import SwiftUI
 /// Numeric layout choices share one store so rows observe only the values they use.
 enum LayoutValue: String, CaseIterable {
     case radius, horizontal, vertical, width, messageGap, senderGap, picture, pictureGap, margin
-    case listPicture, listPadding, previewLines, headerPicture
+    case listPicture, listPadding, previewLines, headerPicture, rowSpacing, fieldRadius, outline
     /// Corners of cards, fields and panels, as a share of the usual.
     case corners
     // Every other part of the app: its elements and the space between them, as
@@ -39,6 +39,9 @@ enum LayoutValue: String, CaseIterable {
         case .listPadding: 0...16
         case .previewLines: 0...3
         case .headerPicture: 28...64
+        case .rowSpacing: 2...24
+        case .fieldRadius: 4...24
+        case .outline: 0...3
         case .corners: 0...1.6
         default: isGap ? 0.4...1.8 : 0.8...1.4
         }
@@ -67,6 +70,14 @@ enum LayoutValue: String, CaseIterable {
             1
             #endif
         case .headerPicture: 46
+        case .rowSpacing:
+            #if os(iOS)
+            12
+            #else
+            10
+            #endif
+        case .fieldRadius: 20
+        case .outline: 0
         default: 1
         }
     }
@@ -79,7 +90,7 @@ enum LayoutValue: String, CaseIterable {
 
 /// What the list and the header show, all of it to begin with.
 enum LayoutFlag: String, CaseIterable {
-    case listSeparators, listTime, headerPicture = "headerVisible"
+    case listSeparators, listTime, listAuthor, senderCorner, headerPicture = "headerVisible"
     var key: String { "appearance.layout." + rawValue }
     func read(_ defaults: UserDefaults) -> Bool { defaults.object(forKey: key) == nil || defaults.bool(forKey: key) }
 }
@@ -105,12 +116,30 @@ enum LayoutFlag: String, CaseIterable {
     subscript(_ flag: LayoutFlag) -> Bool { flags[flag] ?? true }
     func set(_ value: Double, for setting: LayoutValue) { defaults.set(value, forKey: setting.key); refresh() }
     func set(_ value: Bool, for flag: LayoutFlag) { defaults.set(value, forKey: flag.key); refresh() }
+    static func timelineChanged(from old: [LayoutValue: Double], to new: [LayoutValue: Double],
+                                flags: [LayoutFlag: Bool], nextFlags: [LayoutFlag: Bool]) -> Bool {
+        if flags[.senderCorner] != nextFlags[.senderCorner] { return true }
+        return LayoutValue.allCases.contains { setting in
+            switch setting {
+            case .listPicture, .listPadding, .previewLines, .headerPicture, .rowSpacing, .fieldRadius,
+                 .listSize, .listGap, .pinsSize, .pinsGap, .searchSize, .searchGap, .sendMenuSize, .sendMenuGap,
+                 .infoSize, .infoGap, .spacesSize, .spacesGap, .pagesSize, .pagesGap:
+                return false
+            default:
+                return old[setting] != new[setting]
+            }
+        }
+    }
+
     private func refresh() {
         let next = Dictionary(uniqueKeysWithValues: LayoutValue.allCases.map { ($0, $0.read(defaults)) })
         let nextFlags = Dictionary(uniqueKeysWithValues: LayoutFlag.allCases.map { ($0, $0.read(defaults)) })
         guard next != values || nextFlags != flags else { return }
+        let remeasure = !values.isEmpty && Self.timelineChanged(from: values, to: next,
+                                                                flags: flags, nextFlags: nextFlags)
         values = next
         flags = nextFlags
+        guard remeasure else { return }
         // The open conversation measures every row again: once a dragged
         // slider rests, not at each step of it.
         pending?.cancel()

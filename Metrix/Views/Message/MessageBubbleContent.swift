@@ -165,7 +165,9 @@ struct MessageBubbleContent: View {
                 messageText(parsedBody)
             }
             .modifier(BubbleSurface(fill: style.backgroundColor, outgoing: message.isOutgoing,
-                                    glass: bubbleStyle == .glass, endsRun: bubbleEndsRun))
+                                    glass: bubbleStyle == .glass, endsRun: bubbleEndsRun,
+                                    customColor: bubbleStyle.drawsBubble && !bubbleStyle.isSenderColored,
+                                    drawsBubble: bubbleStyle.drawsBubble))
 
             if message.isEdited {
                 Text("edited")

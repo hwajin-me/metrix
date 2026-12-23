@@ -33,9 +33,12 @@ struct NearbyMessage: Codable, Equatable, Sendable {
         case activity
         /// The spaces chosen to be shown together, and when.
         case spaces
+        case priority
     }
 
     var kind: Kind
+    var supportsPriority: Bool?
+    var priority: NotificationRouting.Pulse?
     var userId: String?
     var homeserver: String?
     var deviceName: String?
@@ -668,6 +671,7 @@ final class NearbyDevices {
 
     private func greet(_ link: NearbyLink) {
         var hello = NearbyMessage(kind: .hello, deviceName: Self.deviceName)
+        hello.supportsPriority = true
         if userId != nil, let account = (service as? MatrixService)?.knownAccount() {
             hello.userId = account.userId
             hello.homeserver = account.homeserver
@@ -738,6 +742,9 @@ final class NearbyDevices {
                 offeredAccount = account
             }
             if isSameAccount(link) { sendSnapshot(to: link) }
+        case .priority:
+            guard isSameAccount(link), let userId, let pulse = message.priority else { return }
+            NotificationPriority.receive(pulse, account: userId)
         case .activity:
             guard isSameAccount(link) else { return }
             apply(message)
@@ -789,9 +796,22 @@ final class NearbyDevices {
         ActivityEntry(room).map(NearbyMessage.init)
     }
 
+    func sharePriority() {
+        guard isOn, greetedAs == .some(userId) else { return }
+        for link in links.values where link.isReady && isSameAccount(link) { sendPriority(to: link) }
+    }
+
+    private func sendPriority(to link: NearbyLink) {
+        guard link.hello?.supportsPriority == true, let current = NotificationPriority.current, current.account == userId else { return }
+        var message = NearbyMessage(kind: .priority)
+        message.priority = current.pulse
+        link.send(message)
+    }
+
     private func sendSnapshot(to link: NearbyLink) {
         guard isOn, !link.isClosed, !link.sentSnapshot, let service else { return }
         link.sentSnapshot = true
+        sendPriority(to: link)
         for entry in ActivityEntry.newest(in: service.rooms, limit: Self.batchSize) {
             link.send(NearbyMessage(entry))
         }
@@ -821,7 +841,9 @@ final class NearbyDevices {
             shared = [:]
             sharedFor = userId
         }
-        let isNews = service.syncState == .running
+        let receivers = links.values.filter { $0.isReady && isSameAccount($0) }
+        // With no peers, advance the baseline without sorting a backlog every tick.
+        let isNews = !receivers.isEmpty && service.syncState == .running
         var changed: [RoomSummary] = []
         for room in service.rooms {
             guard let time = room.lastMessageTimestamp else { continue }
@@ -832,13 +854,13 @@ final class NearbyDevices {
                 shared[room.id] = time
             }
         }
-        let receivers = links.values.filter { $0.isReady && isSameAccount($0) }
+        guard !changed.isEmpty else { return }
         let batch = changed
             .sorted { ($0.lastMessageTimestamp ?? .distantPast) > ($1.lastMessageTimestamp ?? .distantPast) }
             .prefix(Self.batchSize)
         for room in batch {
             shared[room.id] = room.lastMessageTimestamp
-            guard !receivers.isEmpty, let message = activity(of: room) else { continue }
+            guard let message = activity(of: room) else { continue }
             for link in receivers { link.send(message) }
         }
     }

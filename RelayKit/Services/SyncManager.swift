@@ -56,7 +56,7 @@ import RelayInterface
 @MainActor
 final class SyncManager {
     private var consecutiveRebuildFailures = 0
-    private var retryNotBefore = Date.distantPast
+    private(set) var retryNotBefore = Date.distantPast
 
     var reconnectDelay: TimeInterval { max(0, retryNotBefore.timeIntervalSinceNow) }
 
@@ -65,10 +65,6 @@ final class SyncManager {
     }
 
     nonisolated static func retryAfter(header: String?, body: Data? = nil, now: Date = .now) -> TimeInterval? {
-        if let body {
-            guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-                  json["errcode"] as? String == "M_LIMIT_EXCEEDED" else { return nil }
-        }
         var delays: [TimeInterval] = []
         if let header {
             if let seconds = Double(header), seconds.isFinite { delays.append(seconds) }
@@ -81,6 +77,7 @@ final class SyncManager {
             }
         }
         if let body, let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           json["errcode"] as? String == "M_LIMIT_EXCEEDED",
            let milliseconds = json["retry_after_ms"] as? Double, milliseconds.isFinite {
             delays.append(milliseconds / 1000)
         }
@@ -371,6 +368,7 @@ final class SyncManager {
     }
 
     func retryNow() {
+        guard reconnectDelay == 0 else { return }
         guard syncState == .offline, !requiresSignIn, !suspended, networkMonitor.isConnected,
               phase == .offline || phase == .pendingRestore else { return }
         cancelRetry()
@@ -486,6 +484,15 @@ final class SyncManager {
         startPathObservation()
         startEventLoop()
         schedulePendingRestoreRetry()
+    }
+
+    func finishPendingRestore() {
+        guard phase == .pendingRestore else { return }
+        cancelRetry()
+        onPendingOnlineRestore = nil
+        reconnectAttempt = 0
+        transitionPhase(to: .idle)
+        syncState = .idle
     }
 
     func schedulePendingRestoreRetry() {

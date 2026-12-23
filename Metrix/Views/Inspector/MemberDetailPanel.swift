@@ -114,6 +114,7 @@ struct MemberDetailPanel: View {
                 }
                 if matrixService.userId() != nil, !contactLinks.isEmpty { contactSection }
                 AlertChoiceSection(target: .person(profile.userId))
+                FocusListShortcut(target: .person(profile.userId))
                 actionsSection
             }
         }

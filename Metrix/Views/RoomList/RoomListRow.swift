@@ -18,6 +18,11 @@ import SwiftUI
 /// A single room row in the sidebar list, showing the avatar, name, last message preview,
 /// unread indicator, and notification mode state.
 struct RoomListRow: View {
+    @AppStorage(AppearanceColor.listFontKey) private var listFont = MessageFontStyle.system
+    @AppStorage(ListTextSize.key) private var listSize = ListTextSize.standard
+    @AppStorage(ListNameWeight.key) private var nameWeight = ListNameWeight.automatic
+    @AppStorage(ListUnreadStyle.key) private var unreadStyle = ListUnreadStyle.automatic
+    @AppStorage(ListTimeStyle.key) private var timeStyle = ListTimeStyle.automatic
     let room: RoomSummary
     /// How many other conversations with the same person are folded into this row.
     var foldedCount = 0
@@ -57,11 +62,7 @@ struct RoomListRow: View {
     }
 
     /// Whether the trailing unread badge should be visible.
-    private var showBadge: Bool {
-        if room.isMarkedUnread { return true }
-        guard !room.isMuted else { return false }
-        return room.notificationCount > 0
-    }
+    private var showBadge: Bool { unreadStyle != .hidden && hasVisibleUnread }
 
     /// The color of the unread notification badge.
     ///
@@ -78,13 +79,14 @@ struct RoomListRow: View {
 
     var body: some View {
         #if os(iOS)
-        phoneBody
+        phoneBody.fontDesign(listFont.design)
         #else
         // One view whatever is in it, with nothing animated around it: the
         // list would otherwise make every row to learn how many there are.
         ZStack {
             if isCompact { compactBody } else { fullBody }
         }
+        .fontDesign(listFont.design)
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { newValue in
@@ -99,11 +101,11 @@ struct RoomListRow: View {
     private var phoneBody: some View {
         let avatar = (layout[.listPicture] * min(max(textScale, 0.95), 1.25)).rounded()
         let gutter: CGFloat = 22
-        let gap: CGFloat = 12
+        let gap = UIArea.list.gap(layout[.rowSpacing])
         return HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 0) {
             ZStack {
                 Color.clear
-                if showBadge {
+                if showBadge && unreadStyle != .count {
                     Image(systemName: room.highlightCount > 0 && !room.isDirect ? "at.circle.fill" : "circle.fill")
                         .font(.system(size: room.highlightCount > 0 && !room.isDirect ? 14 : 10))
                         .foregroundStyle(badgeColor)
@@ -124,30 +126,32 @@ struct RoomListRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: UIArea.list.gap(5)) {
                     spaceNameIcon
                     ContactNameText(room: room)
-                        .font(.headline)
+                        .font(listSize.nameFont)
+                        .fontWeight(nameWeight.weight(unread: hasVisibleUnread))
                         .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                     foldedButton
                     if layout[.previewLines] == 0 { mutedMark }
                     Spacer(minLength: 8)
                     if layout[.listTime], !typeSize.isAccessibilitySize, let time = room.lastMessageTimestamp {
-                        Text(Self.formatTimestamp(time))
+                        timeStyle.text(time)
                             .font(.subheadline.monospacedDigit())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .layoutPriority(1)
                     }
+                    if unreadStyle == .count { notificationBadge }
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
                 }
                 if layout[.listTime], typeSize.isAccessibilitySize, let time = room.lastMessageTimestamp {
-                    Text(Self.formatTimestamp(time))
+                    timeStyle.text(time)
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 if layout[.previewLines] > 0 { HStack(alignment: .top, spacing: UIArea.list.gap(8)) {
                     Text(phonePreview)
-                        .font(.subheadline)
+                        .font(listSize.previewFont)
                         .foregroundStyle(.secondary)
                         // The room both lines take, so the row does not grow
                         // when the message arrives.
@@ -182,6 +186,7 @@ struct RoomListRow: View {
         let preview = String(message.characters.prefix(320))
             .split(whereSeparator: { $0.isNewline }).joined(separator: " ")
         let text = AttributedString(preview.isEmpty ? " " : preview)
+        guard layout[.listAuthor] else { return text }
         if let sender = room.lastSenderId, sender == matrixService.userId() {
             return room.isDirect ? text : AttributedString("You: ") + text
         }
@@ -207,7 +212,9 @@ struct RoomListRow: View {
             .overlay(alignment: .bottomLeading) { failedSendBadge }
             .spaceBadge(space, corner: spaceCorner, size: UIArea.list.size(60))
             .overlay(alignment: statusCorner(hasBadge: space != nil)) {
-                if showBadge {
+                if unreadStyle == .count {
+                    notificationBadge
+                } else if showBadge {
                     Circle()
                         .fill(badgeColor)
                         .frame(width: UIArea.list.size(12), height: UIArea.list.size(12))
@@ -223,7 +230,7 @@ struct RoomListRow: View {
     }
 
     private var fullBody: some View {
-        HStack(spacing: UIArea.list.gap(10)) {
+        HStack(spacing: UIArea.list.gap(layout[.rowSpacing])) {
             ContactAvatarView(room: room, size: layout[.listPicture] - 2)
                 .overlay(alignment: .bottomLeading) { failedSendBadge }
                 .spaceBadge(spaceMark == .badge ? space : nil, corner: spaceCorner, size: layout[.listPicture] - 2)
@@ -236,8 +243,8 @@ struct RoomListRow: View {
                 HStack {
                     spaceNameIcon
                     ContactNameText(room: room)
-                        .font(.headline)
-                        .fontWeight(hasVisibleUnread ? .semibold : .regular)
+                        .font(listSize.nameFont)
+                        .fontWeight(nameWeight.weight(unread: hasVisibleUnread))
                         .lineLimit(1)
 
                     foldedButton
@@ -246,7 +253,7 @@ struct RoomListRow: View {
 
                     // swiftlint:disable:next identifier_name
                     if layout[.listTime], let ts = room.lastMessageTimestamp {
-                        Text(Self.formatTimestamp(ts))
+                        timeStyle.text(ts)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -256,9 +263,9 @@ struct RoomListRow: View {
                     if layout[.previewLines] == 0 {
                         EmptyView()
                     } else if let msg = room.lastMessage {
-                        let author = RoomListRow.formatAuthor(room.lastAuthor)
+                        let author = layout[.listAuthor] ? RoomListRow.formatAuthor(room.lastAuthor) : AttributedString("")
                         Text(author + msg.visualizeLinksOnly())
-                            .font(.subheadline)
+                            .font(listSize.previewFont)
                             .foregroundStyle(.secondary)
                             .lineLimit(Int(layout[.previewLines]))
                             .truncationMode(.tail)
@@ -267,7 +274,7 @@ struct RoomListRow: View {
                         // The line the last message will take, so the row
                         // does not grow when it arrives.
                         Text(verbatim: " ")
-                            .font(.subheadline)
+                            .font(listSize.previewFont)
                             .accessibilityHidden(true)
                         #endif
                     }
@@ -340,10 +347,10 @@ struct RoomListRow: View {
     /// A numeric badge at the trailing edge of the row showing the notification count.
     @ViewBuilder
     private var notificationBadge: some View {
-        if showBadge && room.notificationCount == 0 {
+        if showBadge && (room.notificationCount == 0 || unreadStyle == .dot) {
             // Marked unread with nothing to count: Messages' plain dot.
             Circle()
-                .fill(Color.accentColor)
+                .fill(badgeColor)
                 .frame(width: UIArea.list.size(10), height: UIArea.list.size(10))
                 .frame(minWidth: 18, minHeight: 18)
         } else if showBadge {

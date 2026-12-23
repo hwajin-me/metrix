@@ -1,77 +1,112 @@
-// PushServerSection.swift
-//
-// "Push Server" in the Notifications settings, on iPhone and iPad: which push
-// gateway the homeserver sends this device's notifications to
-
+import RelayInterface
 import RelayKit
 import SwiftUI
 
 struct PushServerSection: View {
     #if os(iOS)
+    @Environment(\.matrixService) private var service
+    @AppStorage(PushServer.enabledKey) private var enabled = true
     @AppStorage(PushServer.storageKey) private var chosen = ""
     @State private var text = ""
     @State private var isInvalid = false
+    private let push = PushRegistration.shared
 
     var body: some View {
-        if PushServer.isInUse { server } else { notInUse }
-    }
-
-    /// What would work with the app closed, said rather than left out.
-    private var notInUse: some View {
         Section {
-            LabeledContent("Push Server", value: String(localized: "Disabled"))
-            LabeledContent("Ring for Calls", value: String(localized: "Disabled"))
+            Toggle("Push Notifications", isOn: $enabled)
+                .accessibilityIdentifier("push.enabled")
+            LabeledContent("Registration") { status }
+            if let destination = APNsDestination.configured {
+                LabeledContent("APNs environment") {
+                    Text(destination == .production ? "Production" : "Sandbox")
+                }
+            }
+            if enabled {
+                LabeledContent("Matrix connection") {
+                    if !service.isNetworkConnected { Text("Offline") }
+                    else if service.syncState == .running { Text("Syncing") }
+                    else { Text("Sync paused") }
+                }
+            }
+            if enabled, push.state == .registered {
+                LabeledContent("Gateway") {
+                    if !chosen.isEmpty { Text("Custom") }
+                    else if push.gatewayActive == false { Text("Inactive") }
+                    else if push.gatewayActive == nil { Text("Status unavailable") }
+                    else { Text("Active") }
+                }
+            }
+            if enabled && push.registrationMissing {
+                Button("Register This Device Again", action: push.retryRegistration)
+            } else if enabled && (push.tokenFailed || push.state == .retrying || push.state == .waiting || push.state == .unsupported) {
+                Button("Retry Registration", action: push.retryRegistration)
+            } else if !enabled && push.state == .retrying {
+                Button("Retry Removal", action: push.retryRegistration)
+            }
+            if enabled {
+                LabeledContent(chosen.isEmpty ? "Homeserver" : "Custom Gateway") {
+                    Text(PushServer.gateway(chosen: chosen, homeserver: service.homeserverAddress())
+                        .flatMap { URL(string: $0)?.host } ?? "Unavailable")
+                        .textSelection(.enabled)
+                }
+                DisclosureGroup("Custom Push Gateway") {
+                    TextField("push.example.org", text: $text)
+                        .textContentType(.URL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onChange(of: text) { isInvalid = false }
+                        .onSubmit(save)
+                    if isInvalid {
+                        Text("Enter a host name or HTTPS Matrix push gateway URL.").foregroundStyle(.red)
+                    }
+                    Button("Use Custom Gateway", action: save)
+                        .disabled(text.isEmpty || text == chosen)
+                    Button("Use Homeserver") {
+                        text = ""
+                        chosen = ""
+                        isInvalid = false
+                    }
+                    .disabled(chosen.isEmpty && text.isEmpty)
+                }
+            }
         } header: {
             Text("While Metrix Is Closed")
         } footer: {
-            Text("Not used in this build. Without a push server, new messages show when iOS lets Metrix refresh in the background, and calls ring only while Metrix is running.")
-        }
-        .foregroundStyle(.secondary)
-        .disabled(true)
-    }
-
-    private var server: some View {
-        Section {
-            TextField("push.example.org", text: $text)
-                .textContentType(.URL)
-                .keyboardType(.URL)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .onSubmit(save)
-            HStack {
-                Button("Use", action: save).disabled(text == chosen)
-                Spacer()
-                Button("Turn Off") {
-                    text = ""
-                    save()
-                }
-                .disabled(chosen.isEmpty)
-            }
-        } header: {
-            Text("Push Server")
-        } footer: {
-            if isInvalid {
-                Text("Enter a host name or an https address of a Matrix push gateway.").foregroundStyle(.red)
-            } else {
-                Text("With the app closed, notifications arrive only through a push gateway, which your homeserver calls and which passes them to Apple. None is built in: enter the one your server's operator runs for this build of Metrix (its app ID and APNs key). Empty: no push notifications while Metrix is closed.")
-            }
+            Text("Show Without Sound keeps the banner. Background Refresh Only asks iOS to sync without an alert and may be delayed. Use Block Push to stop message alerts.")
+            Text("Standard alerts are on by default for all bridges. Metrix applies your preview settings on this device. The gateway receives your push token, room and event IDs, and unread count.")
         }
         .onAppear { text = chosen }
     }
 
+    @ViewBuilder private var status: some View {
+        if APNsDestination.configured == nil {
+            Text("Missing APNs build configuration")
+        } else if !enabled && push.state == .waiting && push.tokenFailed {
+            Text("Removal unconfirmed. Waiting for Apple.")
+        } else if push.tokenFailed {
+            Text("Apple registration failed")
+        } else if push.registrationMissing {
+            Text("Not registered on server")
+        } else {
+            switch push.state {
+            case .waiting: Text(enabled ? "Waiting for device token" : "Off")
+            case .registering: Text("Registering…")
+            case .registered: Text("Registered")
+            case .removing: Text("Turning off…")
+            case .disabled: Text("Off")
+            case .invalid: Text("Check gateway address")
+            case .unsupported: Text("Not available on this homeserver")
+            case .retrying: Text("Could not update. Retrying…")
+            }
+        }
+    }
+
     private func save() {
-        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            chosen = ""
-            isInvalid = false
-            return
-        }
-        guard let url = PushServer.normalized(text) else {
-            isInvalid = true
-            return
-        }
-        isInvalid = false
+        guard let url = PushServer.normalized(text) else { isInvalid = true; return }
         chosen = url
         text = url
+        isInvalid = false
     }
     #else
     var body: some View { EmptyView() }

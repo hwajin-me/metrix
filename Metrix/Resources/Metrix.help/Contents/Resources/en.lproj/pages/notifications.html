@@ -29,6 +29,22 @@
     <p>macOS keeps notifications in its own database, outside the encryption Metrix applies to your messages, until you clear them. With <strong>Name and Message</strong>, that includes the decrypted text of messages from encrypted rooms.</p>
     <p><strong>No Name or Message</strong> also stops Metrix from suggesting your conversations in the Share menu, and withdraws the suggestions it has already made: they would give macOS the same names.</p>
 
+    <h2>Apple Focus</h2>
+    <p>In System Settings, choose Focus, select a Focus, then add the Metrix filter. Choose all messages, mentions and direct messages, mentions only, or silence messages. Each Focus has its own rule. System permissions still apply. When a filter limits messages, Metrix pauses device priority on that device.</p>
+    <p>In Metrix, open Settings &rsaquo; Notifications &rsaquo; Apple Focus &rsaquo; New Focus List. Name the list and select the whole receiving account, allow selected messages, or silence selected messages. Choose a direct message contact, a linked contact, a Matrix ID from a contact card, or a conversation. You can also paste a Matrix ID or start from a member or room inspector.</p>
+    <p>In the system Focus filter, choose a message type and your optional list. Only the receiving account shown in the list can alert. Either a selected sender or a selected conversation matches. For example, allow a project room and one colleague to hear from that colleague in other rooms too. A list cannot override a muted room or system restrictions.</p>
+    <p>Selections are local snapshots of Matrix IDs. Updating a contact does not change the list. Signing out removes the lists for that account. An unavailable list silences messages until you choose another one or remove the list in Focus settings. Calls and verification stay separate.</p>
+    <h2>Busy conversations</h2>
+    <p>Choose Off, 5, 10, 30, or 60 seconds. The first local system alert arrives immediately. Extra messages from that conversation produce one quiet summary at the end of the interval. Mentions and calls stay separate. On iOS, turn on Group by Room in push settings for quiet follow-ups in the same remote notification thread.</p>
+    <h2>Device priority</h2>
+    <p>In <strong>Settings</strong> &rsaquo; <strong>Notifications</strong>, choose the same rule on your Mac and iPhone or iPad, or sync settings with iCloud. Allow alerts on both devices and set up push notifications on iOS. Both devices alert by default.</p>
+    <ul>
+        <li><strong>Mac until idle</strong> moves alerts to iOS after the selected time without mouse or keyboard activity on your Mac.</li>
+        <li><strong>iPhone or iPad when recently active</strong> gives iOS priority while Metrix is in front and for the selected time afterward.</li>
+        <li>The combined rule gives iOS priority when either condition is met.</li>
+    </ul>
+    <p>Priority shares activity times through iCloud and, when Nearby Devices is enabled, Bonjour. Devices need the same Matrix account and iCloud Keychain. Messages routed to your Mac may still appear quietly in iOS Notification Center. If activity information is missing or delayed, both devices may alert. Calls and room mute settings are unchanged.</p>
+
     <h2>Per-room notification mode</h2>
     <p>In the room inspector's <strong>Notifications</strong> tab, override the default for individual rooms:</p>
     <ul>

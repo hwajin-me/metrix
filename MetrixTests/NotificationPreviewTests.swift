@@ -14,12 +14,52 @@
 
 import Foundation
 import Testing
+import UserNotifications
 
 @testable import Metrix
 
 /// Pins what each notification setting lets out of Metrix.
 @MainActor
 struct NotificationPreviewTests {
+
+    @Test func finalDeliveryDropsPreviouslyPreparedContent() {
+        let original = UNMutableNotificationContent()
+        original.title = "Alice"
+        original.subtitle = "Mentioned you"
+        original.body = "Private message"
+        original.userInfo = ["userId": "owner", "roomId": "room", "unexpected": "Private message"]
+        original.interruptionLevel = .passive
+        original.categoryIdentifier = "ROOM_MESSAGE"
+        let names = NotificationPreview.nameOnly.limitedContent(original)
+        #expect(names.title == "Alice")
+        #expect(names.body == "New message")
+        let hidden = NotificationPreview.nothing.limitedContent(original)
+        #expect(hidden.title == "Metrix")
+        #expect(hidden.body == "New message")
+        #expect(hidden.subtitle.isEmpty && hidden.attachments.isEmpty)
+        #expect(hidden.userInfo["unexpected"] == nil)
+        #expect(hidden.userInfo["roomId"] as? String == "room")
+        #expect(hidden.interruptionLevel == .passive)
+        #expect(hidden.categoryIdentifier == "ROOM_MESSAGE")
+        #expect(NotificationPreview.nothing.limitedContent(original, call: .missed).body == "Missed call")
+        #expect(NotificationPreview.nothing.limitedContent(original, call: .started).body == "A call started")
+        #expect(NotificationPreview.nothing.limitedContent(original, call: .incoming).body == "Incoming call")
+        #expect(NotificationPreview.nothing.tightens(.nameOnly))
+        #expect(NotificationPreview.nameOnly.tightens(.nameAndMessage))
+        #expect(!NotificationPreview.nameOnly.tightens(.nothing))
+        #expect(!NotificationPreview.nothing.tightens(.nothing))
+    }
+
+    @Test func bannerPrivacyOnlyGetsStricterWhileWaiting() {
+        let incoming = InAppMessage(roomId: "room", title: "Alice", body: "Private message",
+                                    pictureName: "Alice", pictureURL: "photo", pictureID: "id", isMention: false)
+        let hidden = incoming.limited(to: .nothing)
+        #expect(hidden.title == "Metrix" && hidden.body == "New message")
+        #expect(hidden.pictureURL == nil && hidden.pictureID == nil && hidden.pictureName == "Metrix")
+        #expect(hidden.limited(to: .nameAndMessage) == hidden)
+        #expect(incoming.limited(to: .nameOnly).body == "New message")
+        #expect(incoming.limited(to: .nameOnly).title == "Alice")
+    }
 
     private func banner(_ preview: NotificationPreview, isDirect: Bool = false) -> (title: String, body: String) {
         preview.banner(roomName: "Book Club", author: "Alice", message: "the secret", isDirect: isDirect)

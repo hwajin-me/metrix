@@ -47,8 +47,11 @@ final class UploadActivity {
         guard worker == nil else { return }
         worker = Task {
             repeat {
-                await tick()
-                if UploadTracker.shared.snapshot().count == 0 { break }
+                let snapshot = UploadTracker.shared.snapshot()
+                await tick(snapshot)
+                // A completion during an ActivityKit await still needs a final cleanup tick.
+                if snapshot.count == 0 { break }
+                if UploadTracker.shared.snapshot().count == 0 { continue }
                 try? await Task.sleep(for: .seconds(1))
             } while !Task.isCancelled
             worker = nil
@@ -56,8 +59,7 @@ final class UploadActivity {
         }
     }
 
-    private func tick() async {
-        let snapshot = UploadTracker.shared.snapshot()
+    private func tick(_ snapshot: UploadTracker.Snapshot) async {
         if snapshot.count == 0 {
             expired = false
             releaseHold()

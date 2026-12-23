@@ -36,7 +36,7 @@ enum SettingsMerge {
     }
     static func merge(local: [String: NSObject], baseline: [String: NSObject],
                       known: Times?, cloud: [String: NSObject], remote: Times,
-                      now: Double) -> Result {
+                      now: Double, expireMissing: Bool = false) -> Result {
         func valid(_ stamp: Stamp?) -> Stamp? {
             guard let stamp, stamp.time.isFinite, stamp.time >= 0, stamp.time < 4102444800 else { return nil }
             return stamp
@@ -73,8 +73,9 @@ enum SettingsMerge {
                         pending.awaitedSince = now
                     }
                     if let since = pending.awaitedSince, now - since > 86400,
-                       let value = cloud[key] ?? local[key] {
-                        let stamp = Stamp(time: rt + 0.001, deleted: false, hash: valueHash(value))
+                       expireMissing || cloud[key] != nil || local[key] != nil {
+                        let value = cloud[key] ?? local[key]
+                        let stamp = Stamp(time: rt + 0.001, deleted: value == nil, hash: value.map(valueHash))
                         values[key] = value
                         times[key] = stamp
                         uploaded[key] = stamp
@@ -103,8 +104,10 @@ enum SettingsMerge {
         return Result(values: values, times: times, remote: uploaded, awaitingValues: !awaited.isEmpty, awaitedKeys: awaited,
                       publishable: values.filter { !awaited.contains($0.key) })
     }
+    static let deletionLifetime: Double = 90 * 86400
+
     static func prune(_ times: Times, now: Double, cap: Int = 300) -> Times {
-        let kept = times.filter { !$0.value.deleted || $0.value.time >= now - 90 * 86400 }
+        let kept = times.filter { !$0.value.deleted || $0.value.time >= now - deletionLifetime }
         let deleted = kept.filter { $0.value.deleted }.sorted {
             $0.value.time == $1.value.time ? $0.key < $1.key : $0.value.time > $1.value.time
         }.prefix(cap)

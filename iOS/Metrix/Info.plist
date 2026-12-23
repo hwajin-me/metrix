@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>MetrixAPNSEnvironment</key>
+	<string>$(METRIX_APNS_ENVIRONMENT)</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -90,6 +92,7 @@
 		<string>audio</string>
 		<string>voip</string>
 		<string>fetch</string>
+		<string>remote-notification</string>
 		<string>processing</string>
 	</array>
 	<key>UILaunchScreen</key>

@@ -395,12 +395,17 @@ extension Flow {
         capture("appearance")
         for (page, title) in [("icon", "appIconPage"), ("pictures", "picturesPage"), ("list", "listPage"),
                               ("background", "backgroundPage")] {
-            hit(app.descendants(matching: .any)["appearance." + page].firstMatch, page)
+            let row = app.descendants(matching: .any)["appearance." + page].firstMatch
+            for _ in 0..<6 where !row.isHittable { app.swipeUp() }
+            hit(row, page)
             Thread.sleep(forTimeInterval: 0.8)
             capture(title)
             app.navigationBars.buttons.firstMatch.tap()
         }
-        hit(app.descendants(matching: .any)["appearance.messages"].firstMatch, "messages")
+        let messages = app.descendants(matching: .any)["appearance.messages"].firstMatch
+        for _ in 0..<6 where !messages.isHittable { app.swipeUp() }
+        for _ in 0..<6 where !messages.isHittable { app.swipeDown() }
+        hit(messages, "messages")
         Thread.sleep(forTimeInterval: 0.8)
         capture("messagesPage")
         // The largest of everything on screen, seen in the preview and the room.
@@ -573,12 +578,91 @@ extension Flow {
         capture("left")
     }
 
+    func testMessageDefaults() {
+        fixture()
+        hit(element("Account and Spaces"), "account")
+        hit(app.buttons["Settings"], "settings")
+        hit(element("Notifications"), "notifications")
+        let type = app.descendants(matching: .any)["notifications.default.type"].firstMatch
+        for _ in 0..<4 where !type.isHittable { app.swipeUp() }
+        hit(type, "defaultType")
+        hit(app.buttons["Mentions only"].firstMatch, "mentionsOnly")
+        let reset = app.buttons["notifications.default.reset"].firstMatch
+        for _ in 0..<3 where !reset.waitForExistence(timeout: 2) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["notifications.default.list"].firstMatch.exists)
+        capture("messageDefaults")
+        hit(reset, "resetDefaults")
+        XCTAssertTrue(reset.waitForNonExistence(timeout: 5))
+    }
+
+    func testFocusListSettings() {
+        fixture()
+        hit(element("Account and Spaces"), "account")
+        hit(app.buttons["Settings"], "settings")
+        hit(element("Notifications"), "notifications")
+        let add = app.buttons["notifications.focus.new"].firstMatch
+        for _ in 0..<3 where !add.isHittable { app.swipeUp() }
+        hit(add, "newFocusList")
+        let type = app.descendants(matching: .any)["notifications.focus.type"].firstMatch
+        hit(type, "listType")
+        hit(app.buttons["Mentions only"].firstMatch, "listMentions")
+        let name = app.textFields["notifications.focus.name"].firstMatch
+        hit(name, "name")
+        let label = "Example " + UUID().uuidString.prefix(6)
+        name.typeText(String(label))
+        let search = app.textFields["notifications.focus.search"].firstMatch
+        hit(search, "matrix")
+        search.typeText("@alice:example.test")
+        hit(element("Add @alice:example.test"), "addSender")
+        XCTAssertTrue(element("Selected senders (1)").waitForExistence(timeout: 5))
+        hit(app.buttons["Save"].firstMatch, "save")
+        hit(element(String(label)), "editList")
+        XCTAssertTrue(element("Selected senders (1)").waitForExistence(timeout: 5))
+        capture("focusList")
+        hit(app.textFields["notifications.focus.name"].firstMatch, "editName")
+        app.textFields["notifications.focus.name"].firstMatch.typeText(" update")
+        hit(app.buttons["Cancel"].firstMatch, "cancel")
+        hit(app.buttons["Discard Changes"].firstMatch, "discard")
+        XCTAssertTrue(element(String(label)).waitForExistence(timeout: 5))
+        capture("focusSettings")
+        hit(app.buttons.matching(NSPredicate(format: "label == %@", "Delete " + String(label))).firstMatch, "deleteList")
+        hit(app.buttons["Delete"].firstMatch, "confirmDelete")
+        XCTAssertTrue(element(String(label)).waitForNonExistence(timeout: 5))
+    }
+
+    func testPushAndBridgeSettings() {
+        fixture()
+        hit(element("Account and Spaces"), "account")
+        hit(app.buttons["Settings"], "settings")
+        hit(element("Notifications"), "notifications")
+        let enabled = app.switches["push.enabled"]
+        XCTAssertTrue(enabled.waitForExistence(timeout: 10))
+        XCTAssertEqual(enabled.value as? String, "1")
+        XCTAssertTrue(element("Device priority").waitForExistence(timeout: 6))
+        capture("pushDefault")
+        let bridge = app.buttons["notifications.bridges"]
+        for _ in 0..<4 where !bridge.isHittable { app.swipeUp() }
+        hit(bridge, "bridgeStatus")
+        XCTAssertTrue(element("WhatsApp").waitForExistence(timeout: 10))
+        let picker = app.descendants(matching: .any)["bridge.notifications.whatsapp"].firstMatch
+        if !picker.isHittable { app.swipeUp() }
+        hit(picker, "bridgeLevel")
+        hit(element("Mentions Only"), "mentions")
+        XCTAssertTrue(element("Mentions Only").waitForExistence(timeout: 5) || (picker.value as? String) == "Mentions Only")
+        capture("bridgeStatus")
+        hit(app.buttons["Done"], "close")
+        XCTAssertTrue(app.navigationBars["Notifications"].waitForExistence(timeout: 5))
+    }
+
     func testAppIconAndNotificationSettings() {
         fixture()
         hit(element("Account and Spaces"), "account")
         hit(app.buttons["Settings"], "settings")
         hit(element("Appearance"), "appearance")
-        hit(app.descendants(matching: .any)["appearance.icon"].firstMatch, "icons")
+        let icons = app.descendants(matching: .any)["appearance.icon"].firstMatch
+        for _ in 0..<12 where !icons.isHittable { app.swipeUp(velocity: .slow) }
+        hit(icons, "icons")
         XCTAssertTrue(element("Ocean").waitForExistence(timeout: 8))
         capture("appIcons")
         app.navigationBars.buttons.firstMatch.tap()

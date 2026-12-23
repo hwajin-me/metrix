@@ -33,6 +33,8 @@ struct SignInPage: View {
     @Environment(\.matrixService) private var matrixService
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
     @Environment(\.errorReporter) private var errorReporter
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var editedLogin = false
     @State private var matrixID = MatrixID()
     @State private var matrixIDText = ""
     @State private var matrixIDError: String?
@@ -59,6 +61,9 @@ struct SignInPage: View {
         .onAppear(perform: prefillForTesting)
         #endif
         .onAppear(perform: prefillFromOtherDevices)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { prefillFromOtherDevices() }
+        }
         .onChange(of: NearbyDevices.shared.offeredAccount) { prefillFromOtherDevices() }
     }
 
@@ -69,6 +74,7 @@ struct SignInPage: View {
             VStack(spacing: UIArea.pages.gap(12)) {
                 MatrixIDField(
                     text: Binding(get: { matrixIDText }, set: { value in
+                        editedLogin = true
                         if let prefilledID, value != prefilledID {
                             self.prefilledID = nil
                             customHomeserver = ""
@@ -83,6 +89,8 @@ struct SignInPage: View {
                 )
                 if takesPassword {
                     SecureField("Password", text: $password)
+                        .textContentType(.password)
+                        .onChange(of: password) { editedLogin = true }
                         .loginField()
                         .onSubmit(signIn)
                 }
@@ -91,6 +99,7 @@ struct SignInPage: View {
                     TextField("Homeserver URL (optional)", text: Binding(
                         get: { customHomeserver },
                         set: { value in
+                            editedLogin = true
                             if value != customHomeserver { password = "" }
                             customHomeserver = value
                         }
@@ -169,7 +178,7 @@ struct SignInPage: View {
 
     /// The account of the person's other devices, when those sync settings.
     private func prefillFromOtherDevices() {
-        guard matrixIDText.isEmpty else { return }
+        guard !editedLogin, matrixIDText.isEmpty, password.isEmpty, customHomeserver.isEmpty else { return }
         if let hint {
             prefilledID = hint.userID
             matrixIDText = hint.userID
@@ -427,6 +436,7 @@ private struct MatrixIDField: View {
 
     var body: some View {
         TextField("@user:home.server", text: $text)
+            .textContentType(.username)
             .loginField()
             .focused(isFocused)
             .autocorrectionDisabled()

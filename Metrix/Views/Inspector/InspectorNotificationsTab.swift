@@ -55,6 +55,7 @@ struct InspectorNotificationsTab: View {
             }
         }
         AlertChoiceSection(target: .room(viewModel.roomId))
+        FocusListShortcut(target: .room(viewModel.roomId))
         if !viewModel.isNotificationDefault {
             Section {
                 Button("Restore Default", systemImage: "arrow.uturn.backward") {
