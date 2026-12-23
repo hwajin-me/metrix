@@ -335,7 +335,7 @@ struct TimelineRowView: View, Equatable {
     // MARK: - Unread Marker
 
     private var unreadMarker: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: UIArea.message.gap(8)) {
             VStack { Divider() }
             Text("New")
                 .font(.caption2)
@@ -343,7 +343,7 @@ struct TimelineRowView: View, Equatable {
                 .foregroundStyle(.red)
             VStack { Divider() }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, UIArea.message.gap(4))
         .transition(.opacity)
     }
 

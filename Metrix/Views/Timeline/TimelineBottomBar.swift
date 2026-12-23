@@ -68,7 +68,7 @@ struct TimelineBottomBar: View {
                 }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.capsule)
-                .padding(.vertical, 4)
+                .padding(.vertical, UIArea.message.gap(4))
                 .accessibilityHint("Shows the messages waiting on this device")
                 .accessibilityIdentifier("scheduled.open")
             }
@@ -156,16 +156,16 @@ struct TimelineBottomBar: View {
                     }
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, UIArea.message.gap(16))
             .padding(.top, TimelineMetrics.composeBarSpacing)
-            .padding(.bottom, 8)
+            .padding(.bottom, UIArea.message.gap(8))
         }
     }
 
     // MARK: - Room Upgraded Banner
 
     private var roomUpgradedBanner: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: UIArea.message.gap(12)) {
             Label("This room has been upgraded.", systemImage: "arrow.up.circle.fill")
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -185,7 +185,7 @@ struct TimelineBottomBar: View {
                     }
                 }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: UIArea.message.gap(6)) {
                     if isJoiningSuccessor {
                         ProgressView()
                             .controlSize(.small)
@@ -197,11 +197,11 @@ struct TimelineBottomBar: View {
             .buttonBorderShape(.capsule)
             .disabled(isJoiningSuccessor)
         }
-        .padding(.leading, 18)
-        .padding(.trailing, 10)
-        .padding(.vertical, 10)
-        .glassEffect(.regular, in: .rect(cornerRadius: 24))
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+        .padding(.leading, UIArea.message.gap(18))
+        .padding(.trailing, UIArea.message.gap(10))
+        .padding(.vertical, UIArea.message.gap(10))
+        .glassEffect(.regular, in: .rect(cornerRadius: Radius.scaled(24)))
+        .padding(.horizontal, UIArea.message.gap(16))
+        .padding(.bottom, UIArea.message.gap(8))
     }
 }

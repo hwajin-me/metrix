@@ -97,7 +97,7 @@ private struct ServerAdminView: View {
         }
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
         .safeAreaInset(edge: .bottom) {
-            if let version { Text(version).font(.caption).foregroundStyle(.secondary).padding(6) }
+            if let version { Text(version).font(.caption).foregroundStyle(.secondary).padding(UIArea.pages.gap(6)) }
         }
         .environment(\.isTuwunelExtended, isExtended)
         .task {
@@ -221,9 +221,9 @@ private struct AdminUsers: View {
             try await service.adminUsers(search: $0, from: $1)
         }, includes: { filter.includes($0) }) { user in
             NavigationLink { AdminUserPage(service: service, userId: user.id) { revision += 1 } } label: {
-                HStack(spacing: 12) {
+                HStack(spacing: UIArea.pages.gap(12)) {
                     AdminAvatar(title: user.title, symbol: "person")
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: UIArea.pages.gap(4)) {
                         Text(user.title).font(.headline).lineLimit(1)
                         if user.id != user.title {
                             Text(user.id).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -236,7 +236,7 @@ private struct AdminUsers: View {
                         }
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, UIArea.pages.gap(4))
                 .opacity(user.isDeactivated ? 0.55 : 1)
 
             }
@@ -501,9 +501,9 @@ private struct AdminRooms: View {
             try await service.adminRooms(search: $0, from: $1)
         } row: { room in
             NavigationLink { AdminRoomPage(service: service, room: room) { revision += 1 } } label: {
-                HStack(spacing: 12) {
+                HStack(spacing: UIArea.pages.gap(12)) {
                     AdminAvatar(title: room.name ?? room.alias ?? "", symbol: "bubble.left.and.bubble.right")
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: UIArea.pages.gap(4)) {
                         Text(room.name ?? room.alias ?? room.id).font(.headline).lineLimit(1)
                         if room.name != nil || room.alias != nil {
                             Text(room.alias ?? room.id).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -517,7 +517,7 @@ private struct AdminRooms: View {
                         }
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, UIArea.pages.gap(4))
 
             }
         }

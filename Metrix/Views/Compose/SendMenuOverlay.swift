@@ -115,9 +115,56 @@ struct SendButtonLabel: View {
 
     var body: some View {
         Image(systemName: "arrow.up")
-            .font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
-            .frame(width: 36, height: 30)
+            .font(.system(size: UIArea.sendMenu.size(15), weight: .bold)).foregroundStyle(.white)
+            .frame(width: UIArea.sendMenu.size(36), height: UIArea.sendMenu.size(30))
             .background(isReady ? Color.accentColor : Color.secondary.opacity(0.45), in: .capsule)
+    }
+}
+
+/// The menu itself, which Settings shows too.
+struct SendMenuPanel: View {
+    let canEdit: Bool
+    let canSchedule: Bool
+    let pick: (SendMenuChoice) -> Void
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            rows
+            ScrollView { rows }
+        }
+        .frame(maxWidth: UIArea.sendMenu.size(280))
+        .glassEffect(.regular, in: .rect(cornerRadius: Radius.scaled(28)))
+        .contentShape(.rect(cornerRadius: Radius.scaled(28)))
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            row("Voice Message", icon: "waveform", color: .red) { pick(.voice) }
+            row("Text Input", icon: "text.alignleft", color: .blue) { pick(.editor) }
+                .disabled(!canEdit)
+            if !canEdit {
+                Text("Text Input unavailable with mentions").font(.caption).foregroundStyle(.secondary)
+                    .padding(.leading, UIArea.sendMenu.gap(44)).padding(.bottom, UIArea.sendMenu.gap(6))
+            }
+            row("Send Later", icon: "clock", color: .orange) { pick(.schedule) }
+                .disabled(!canSchedule)
+        }
+        .padding(.horizontal, UIArea.sendMenu.gap(18)).padding(.vertical, UIArea.sendMenu.gap(10))
+    }
+
+    private func row(_ label: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: UIArea.sendMenu.gap(14)) {
+                Image(systemName: icon).font(.system(size: UIArea.sendMenu.size(14), weight: .medium)).foregroundStyle(.white)
+                    .frame(width: UIArea.sendMenu.size(30), height: UIArea.sendMenu.size(30)).background(color, in: .circle)
+                Text(label).font(.body).foregroundStyle(.primary)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 48)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 }
 
@@ -152,9 +199,9 @@ private struct SendMenuOverlay: View {
                     .scaleEffect(shown || reduceMotion ? 1 : 0.6, anchor: .bottomTrailing)
                     .opacity(shown ? 1 : 0)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                    .padding(.leading, 12)
+                    .padding(.leading, UIArea.sendMenu.gap(12))
                     .padding(.trailing, max(12, direction == .rightToLeft ? anchor.minX : space.size.width - anchor.maxX))
-                    .padding(.top, 60)
+                    .padding(.top, UIArea.sendMenu.gap(60))
                     .padding(.bottom, max(12, space.size.height - anchor.minY + 6))
             }
             // Turned or resized, the button is elsewhere.
@@ -166,44 +213,8 @@ private struct SendMenuOverlay: View {
     }
 
     private var menu: some View {
-        ViewThatFits(in: .vertical) {
-            rows
-            ScrollView { rows }
-        }
-        .frame(maxWidth: 280)
-        .glassEffect(.regular, in: .rect(cornerRadius: 28))
-        .contentShape(.rect(cornerRadius: 28))
-        .simultaneousGesture(DragGesture().onEnded { if $0.translation.height > 35 { close(nil) } })
-    }
-
-    private var rows: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            row("Voice Message", icon: "waveform", color: .red) { close(.voice) }
-            row("Text Input", icon: "text.alignleft", color: .blue) { close(.editor) }
-                .disabled(!canEdit)
-            if !canEdit {
-                Text("Text Input unavailable with mentions").font(.caption).foregroundStyle(.secondary)
-                    .padding(.leading, 44).padding(.bottom, 6)
-            }
-            row("Send Later", icon: "clock", color: .orange) { close(.schedule) }
-                .disabled(!canSchedule)
-        }
-        .padding(.horizontal, 18).padding(.vertical, 10)
-    }
-
-    private func row(_ label: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                Image(systemName: icon).font(.system(size: 14, weight: .medium)).foregroundStyle(.white)
-                    .frame(width: 30, height: 30).background(color, in: .circle)
-                Text(label).font(.body).foregroundStyle(.primary)
-                Spacer(minLength: 0)
-            }
-            .frame(minHeight: 48)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        SendMenuPanel(canEdit: canEdit, canSchedule: canSchedule) { close($0) }
+            .simultaneousGesture(DragGesture().onEnded { if $0.translation.height > 35 { close(nil) } })
     }
 
     private func close(_ choice: SendMenuChoice?) {

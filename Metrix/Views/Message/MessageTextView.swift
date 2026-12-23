@@ -355,8 +355,8 @@ private struct BubblePreview: View {
             attributedString: NSAttributedString(matrixMarkdown: text),
             isOutgoing: isOutgoing
         )
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.horizontal, UIArea.message.gap(12))
+        .padding(.vertical, UIArea.message.gap(7))
         .background(isOutgoing ? .accentColor : Color(.systemGray).opacity(0.2))
         .clipShape(.rect(cornerRadius: Radius.large, style: .continuous))
     }
@@ -375,8 +375,8 @@ private struct HTMLBubblePreview: View {
                     .foregroundStyle(.red)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.horizontal, UIArea.message.gap(12))
+        .padding(.vertical, UIArea.message.gap(7))
         .background(isOutgoing ? .accentColor : Color(.systemGray).opacity(0.2))
         .clipShape(.rect(cornerRadius: Radius.large, style: .continuous))
     }

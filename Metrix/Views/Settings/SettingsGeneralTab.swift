@@ -105,7 +105,7 @@ private struct StatusValue: View {
 
     var body: some View {
         // The color is on the symbol: colored text is hard to read.
-        HStack(spacing: 6) {
+        HStack(spacing: UIArea.pages.gap(6)) {
             Image(systemName: symbol).foregroundStyle(tint)
             Text(title)
         }
@@ -185,7 +185,7 @@ private struct BridgeRow: View {
     @Environment(\.matrixService) private var matrixService
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: UIArea.pages.gap(4)) {
             HStack {
                 Text(bridge.name).fontWeight(.medium)
                 Spacer()

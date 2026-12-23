@@ -20,7 +20,7 @@ struct HomeDashboardView: View {
         let digest = feed.snapshot
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: UIArea.spaces.gap(24)) {
                 header(unread: digest.unreadCount)
 
                 DashboardTiles {
@@ -30,7 +30,7 @@ struct HomeDashboardView: View {
                     DashboardTile(title: "Conversations", value: digest.joinedCount, symbol: "person.2.fill", color: .green)
                 }
 
-                HStack(spacing: 12) {
+                HStack(spacing: UIArea.spaces.gap(12)) {
                     Button("New Message", systemImage: "square.and.pencil") { appActions.showNewMessage = true }
                     Button("Join Room", systemImage: "plus.bubble") { appActions.showJoinRoom = true }
                     Button("Explore", systemImage: "safari") { appActions.showRoomDirectory = true }
@@ -54,7 +54,7 @@ struct HomeDashboardView: View {
                 }
                 DashboardSection(title: "Recent", rooms: digest.recent, selectedRoomId: $selectedRoomId)
             }
-            .padding(24)
+            .padding(UIArea.spaces.gap(24))
             .frame(maxWidth: 760, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
@@ -67,7 +67,7 @@ struct HomeDashboardView: View {
     }
 
     private func header(unread: Int) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: UIArea.spaces.gap(4)) {
             Text(Self.greeting(at: .now))
                 .font(.largeTitle)
                 .bold()

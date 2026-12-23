@@ -37,23 +37,23 @@ struct SpaceIconPicker: View {
             }
         ) {
             ScrollView {
-                VStack(spacing: 20) {
+                VStack(spacing: UIArea.spaces.gap(20)) {
                     SpaceIcon(symbol: symbol, color: color)
-                        .frame(width: 96, height: 96)
-                        .clipShape(.rect(cornerRadius: 96 * 0.28, style: .continuous))
+                        .frame(width: UIArea.spaces.size(96), height: UIArea.spaces.size(96))
+                        .clipShape(.rect(cornerRadius: Radius.scaled(96) * 0.28, style: .continuous))
                         .shadow(color: color.opacity(0.35), radius: 12, y: 6)
-                        .padding(.top, 8)
+                        .padding(.top, UIArea.spaces.gap(8))
                         .accessibilityHidden(true)
 
                     ScrollView(.horizontal) {
-                        HStack(spacing: 10) {
+                        HStack(spacing: UIArea.spaces.gap(10)) {
                             ForEach(Self.colors, id: \.self) { option in
                                 Button { color = option } label: {
                                     Circle().fill(option.gradient)
-                                        .frame(width: 28, height: 28)
-                                        .padding(3)
+                                        .frame(width: UIArea.spaces.size(28), height: UIArea.spaces.size(28))
+                                        .padding(UIArea.spaces.gap(3))
                                         .overlay { Circle().strokeBorder(.primary, lineWidth: option == color ? 2 : 0) }
-                                        .frame(width: 44, height: 44)
+                                        .frame(width: UIArea.spaces.size(44), height: UIArea.spaces.size(44))
                                         .contentShape(.rect)
                                 }
                                 .buttonStyle(.plain)
@@ -65,12 +65,12 @@ struct SpaceIconPicker: View {
                     }
                     .scrollIndicators(.hidden)
 
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 10)], spacing: 10) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: UIArea.spaces.gap(10))], spacing: UIArea.spaces.gap(10)) {
                         ForEach(Self.symbols, id: \.self) { option in
                             Button { symbol = option } label: {
                                 Image(systemName: option)
                                     .font(.title3)
-                                    .frame(width: 44, height: 44)
+                                    .frame(width: UIArea.spaces.size(44), height: UIArea.spaces.size(44))
                                     .foregroundStyle(option == symbol ? AnyShapeStyle(SpaceIcon.foreground(color)) : AnyShapeStyle(.primary))
                                     .background(
                                         option == symbol ? AnyShapeStyle(color.gradient) : AnyShapeStyle(.fill.tertiary),

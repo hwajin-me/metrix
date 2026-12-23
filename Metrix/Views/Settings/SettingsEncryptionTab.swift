@@ -206,7 +206,7 @@ private struct RecoveryKeySheet: View {
             cancelTitle: nil
         ) {
             ScrollView {
-                VStack(spacing: 20) {
+                VStack(spacing: UIArea.pages.gap(20)) {
                     SheetStep(
                         symbol: "key.fill",
                         title: "Keep It Somewhere Safe",
@@ -215,11 +215,11 @@ private struct RecoveryKeySheet: View {
                     Text(recoveryKey)
                         .font(.body.monospaced())
                         .textSelection(.enabled)
-                        .padding(14)
+                        .padding(UIArea.pages.gap(14))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(.fill.tertiary, in: .rect(cornerRadius: Radius.large, style: .continuous))
                 }
-                .padding(24)
+                .padding(UIArea.pages.gap(24))
             }
             .scrollBounceBehavior(.basedOnSize)
         }
@@ -248,7 +248,7 @@ private struct EnterRecoveryKeySheet: View {
             )
         ) {
             ScrollView {
-                VStack(spacing: 20) {
+                VStack(spacing: UIArea.pages.gap(20)) {
                     SheetStep(
                         symbol: "key.fill",
                         title: "Unlock Your History",
@@ -264,7 +264,7 @@ private struct EnterRecoveryKeySheet: View {
                         Text(failure).foregroundStyle(.red)
                     }
                 }
-                .padding(24)
+                .padding(UIArea.pages.gap(24))
             }
             .scrollBounceBehavior(.basedOnSize)
         }

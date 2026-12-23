@@ -23,7 +23,7 @@ struct WelcomePage: View {
     @Binding var step: LoginStep
 
     var body: some View {
-        VStack(spacing: 28) {
+        VStack(spacing: UIArea.pages.gap(28)) {
             Spacer(minLength: 0)
             WelcomeHero()
             WelcomeHighlights()
@@ -33,7 +33,7 @@ struct WelcomePage: View {
             #else
             // Together in a tall window, not at its foot.
             WelcomeActions(step: $step)
-                .padding(.top, 12)
+                .padding(.top, UIArea.pages.gap(12))
             Spacer(minLength: 0)
             #endif
         }
@@ -53,7 +53,7 @@ struct WelcomePage: View {
 /// The product mark and title.
 private struct WelcomeHero: View {
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: UIArea.pages.gap(14)) {
             // Hidden from VoiceOver because the title beneath it says the
             // same thing.
             Image(.welcomeEnvelope)
@@ -62,7 +62,7 @@ private struct WelcomeHero: View {
                 .frame(width: 132)
                 .accessibilityHidden(true)
 
-            VStack(spacing: 6) {
+            VStack(spacing: UIArea.pages.gap(6)) {
                 Text("Welcome to Metrix")
                     .font(.largeTitle)
                     .bold()
@@ -81,9 +81,9 @@ private struct WelcomeHero: View {
 private struct WelcomeHighlights: View {
     var body: some View {
         #if os(iOS)
-        VStack(alignment: .leading, spacing: 18) { highlights }
+        VStack(alignment: .leading, spacing: UIArea.pages.gap(18)) { highlights }
         #else
-        HStack(alignment: .top, spacing: 20) { highlights }
+        HStack(alignment: .top, spacing: UIArea.pages.gap(20)) { highlights }
         #endif
     }
 
@@ -110,15 +110,15 @@ private struct WelcomeHighlight: View {
 
     var body: some View {
         #if os(iOS)
-        HStack(alignment: .top, spacing: 14) {
-            icon.frame(width: 34)
+        HStack(alignment: .top, spacing: UIArea.pages.gap(14)) {
+            icon.frame(width: UIArea.pages.size(34))
             VStack(alignment: .leading, spacing: 2) { text }
         }
         .accessibilityElement(children: .combine)
         #else
-        VStack(spacing: 8) {
-            icon.frame(height: 26)
-            VStack(spacing: 3) { text }
+        VStack(spacing: UIArea.pages.gap(8)) {
+            icon.frame(height: UIArea.pages.size(26))
+            VStack(spacing: UIArea.pages.gap(3)) { text }
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
@@ -147,8 +147,8 @@ private struct WelcomeActions: View {
     @Binding var step: LoginStep
 
     var body: some View {
-        VStack(spacing: 18) {
-            VStack(spacing: 12) {
+        VStack(spacing: UIArea.pages.gap(18)) {
+            VStack(spacing: UIArea.pages.gap(12)) {
                 Button { step = .pickServer } label: {
                     Text("Get Started").frame(maxWidth: .infinity)
                 }

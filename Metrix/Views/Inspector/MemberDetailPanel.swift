@@ -223,18 +223,18 @@ struct MemberDetailPanel: View {
             .buttonStyle(.borderless)
             Spacer()
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.horizontal, UIArea.info.gap(16))
+        .padding(.vertical, UIArea.info.gap(8))
     }
 
     // MARK: - Header
 
     private var headerSection: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: UIArea.info.gap(12)) {
             Button {
                 Task { await openAvatarViewer() }
             } label: {
-                AvatarView(name: name, mxcURL: profile.avatarURL, size: 68, colorID: profile.userId)
+                AvatarView(name: name, mxcURL: profile.avatarURL, size: UIArea.info.size(68), colorID: profile.userId)
             }
             .buttonStyle(.plain)
             // Not `disabled`, which would dim the initials.
@@ -243,7 +243,7 @@ struct MemberDetailPanel: View {
             .help(profile.avatarURL == nil ? "" : "View Picture")
             .accessibilityLabel("View Picture")
 
-            VStack(spacing: 4) {
+            VStack(spacing: UIArea.info.gap(4)) {
                 Text(name)
                     .font(.title2)
                     .bold()
@@ -253,7 +253,7 @@ struct MemberDetailPanel: View {
             }
 
             if !isSelf {
-                HStack(spacing: 8) {
+                HStack(spacing: UIArea.info.gap(8)) {
                     if let onMessageTap {
                         InspectorAction(title: "Message", symbol: "bubble.left.fill", action: onMessageTap)
                     }
@@ -264,7 +264,7 @@ struct MemberDetailPanel: View {
                 }
             }
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, UIArea.info.gap(8))
     }
 
     /// What the person may do here; a button for those who can change it.
@@ -273,7 +273,7 @@ struct MemberDetailPanel: View {
         let badge = MemberRoleBadge(role: profile.role ?? .user, isCreator: profile.isCreator)
         if canEditRoles, !isSelf, !profile.isCreator {
             Button { showRoleChangeDialog = true } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: UIArea.info.gap(4)) {
                     badge
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.caption2)
@@ -488,10 +488,10 @@ private struct ModerationButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: UIArea.info.gap(8)) {
                 Image(systemName: icon)
                     .foregroundStyle(color)
-                    .frame(width: 20)
+                    .frame(width: UIArea.info.size(20))
                 Text(label)
 
                 Spacer()

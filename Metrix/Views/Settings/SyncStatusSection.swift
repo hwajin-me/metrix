@@ -36,7 +36,7 @@ struct SyncStatusSection: View {
             LabeledContent("Connection") {
                 // A plain row, not a Label: in a form that one stretches the
                 // row. The color is on the symbol: colored text is hard to read.
-                HStack(spacing: 6) {
+                HStack(spacing: UIArea.pages.gap(6)) {
                     Image(systemName: connection.symbol).foregroundStyle(connection.tint)
                     Text(connection.title)
                 }
@@ -82,7 +82,7 @@ struct SyncStatusSection: View {
     }
 
     private var syncRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: UIArea.pages.gap(4)) {
             Button {
                 syncNow.start(matrixService) { [errorReporter] in errorReporter.needsSignIn }
             } label: {
@@ -121,8 +121,8 @@ private struct ActionRow: View {
     let isRunning: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol).frame(width: 22)
+        HStack(spacing: UIArea.pages.gap(10)) {
+            Image(systemName: symbol).frame(width: UIArea.pages.size(22))
             Text(title)
             Spacer(minLength: 0)
             if isRunning { ProgressView().controlSize(.small) }
@@ -138,7 +138,7 @@ private struct StatusLine: View {
     var tint = Color.secondary
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
+        HStack(alignment: .firstTextBaseline, spacing: UIArea.pages.gap(4)) {
             if let symbol { Image(systemName: symbol).foregroundStyle(tint) }
             Text(text).foregroundStyle(.secondary).monospacedDigit()
         }
@@ -193,7 +193,7 @@ private struct HistoryRows: View {
     #if os(iOS)
     /// Goes on after the person leaves the app, as a Live Activity.
     private var fetchRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: UIArea.pages.gap(6)) {
             HStack {
                 Button { background.startContinuedFetch() } label: {
                     ActionRow(title: background.isContinuing ? "Fetching\u{2026}" : "Fetch Now",
@@ -218,7 +218,7 @@ private struct HistoryRows: View {
     }
     #else
     private var fetchRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: UIArea.pages.gap(4)) {
             Button { fetcher.fetchNow() } label: {
                 ActionRow(title: "Fetch Now", symbol: "arrow.down.circle", isRunning: isSignedIn && fetcher.progress.current != nil)
             }

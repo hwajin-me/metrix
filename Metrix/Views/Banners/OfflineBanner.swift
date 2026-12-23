@@ -132,8 +132,8 @@ struct OfflineBanner: View {
     }
 
     private var regularContent: some View {
-        HStack(spacing: 10) {
-            statusIcon(size: 17)
+        HStack(spacing: UIArea.banners.gap(10)) {
+            statusIcon(size: UIArea.banners.size(17))
             Text(titleText)
                 .font(.callout.weight(.semibold))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -142,8 +142,8 @@ struct OfflineBanner: View {
     }
 
     private var compactContent: some View {
-        VStack(spacing: 6) {
-            statusIcon(size: 24)
+        VStack(spacing: UIArea.banners.gap(6)) {
+            statusIcon(size: UIArea.banners.size(24))
             retryButton
 
             Text(titleText)

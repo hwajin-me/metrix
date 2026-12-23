@@ -56,3 +56,19 @@ import Testing
         }
     }
 }
+
+@MainActor struct UIAreaTests {
+    @Test func usualSizesAreUnchanged() {
+        for area in UIArea.allCases {
+            #expect(area.sizeSetting != area.gapSetting)
+            #expect(area.sizeSetting.standard == 1 && area.gapSetting.standard == 1)
+            #expect(area.sizeSetting.isShare && area.gapSetting.isShare)
+        }
+        #expect(Set(UIArea.allCases.flatMap { [$0.sizeSetting, $0.gapSetting] }).count == UIArea.allCases.count * 2)
+        #expect(!LayoutValue.radius.isShare)
+    }
+    /// iCloud's store takes keys of 64 bytes at most.
+    @Test func cloudKeysFit() {
+        for key in SettingsSync.perPlatform { #expect("ios.\(key)".utf8.count <= 64) }
+    }
+}

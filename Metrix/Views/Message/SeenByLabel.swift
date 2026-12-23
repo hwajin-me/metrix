@@ -48,17 +48,17 @@ struct SeenByLabel: View {
         Button(action: show) {
             HStack(spacing: -3) {
                 ForEach(userIds.prefix(3), id: \.self) { id in
-                    profiles.avatar(id, size: 17)
+                    profiles.avatar(id, size: UIArea.message.size(17))
                         .overlay(Circle().stroke(.background, lineWidth: 1))
                 }
                 if userIds.count > 3 {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary).padding(.leading, 7)
+                        .font(.system(size: UIArea.message.size(11), weight: .semibold))
+                        .foregroundStyle(.secondary).padding(.leading, UIArea.message.gap(7))
                 }
             }
             .frame(minWidth: 32, minHeight: 24)
-            .padding(.horizontal, 5)
+            .padding(.horizontal, UIArea.message.gap(5))
             // Taller to a finger than it looks.
             .contentShape(Rectangle().inset(by: -10))
         }
@@ -77,14 +77,14 @@ struct ReaderList: View {
     var body: some View {
         SheetStack(title: "Read By", message: "^[\(ids.count) person](inflect: true)", cancelTitle: "Done") {
             List(ids, id: \.self) { id in
-                HStack(spacing: 12) {
-                    profiles.avatar(id, size: 36)
-                    VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: UIArea.message.gap(12)) {
+                    profiles.avatar(id, size: UIArea.message.size(36))
+                    VStack(alignment: .leading, spacing: UIArea.message.gap(3)) {
                         Text(profiles.name(id))
                         Text(id).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, UIArea.message.gap(4))
             }
             .listStyle(.inset)
             .overlay {

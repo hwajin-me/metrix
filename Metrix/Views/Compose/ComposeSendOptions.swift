@@ -21,7 +21,7 @@ struct ComposeSendOptions: View {
         Button {
             if !menu.isShown && compose.hasContent { onSend() }
         } label: { SendButtonLabel(isReady: compose.hasContent)
-            .frame(width: 48, height: 44).contentShape(Rectangle())
+            .frame(width: UIArea.compose.size(48), height: UIArea.compose.size(44)).contentShape(Rectangle())
         }.buttonStyle(.plain)
             .simultaneousGesture(LongPressGesture(minimumDuration: 0.35).onEnded { _ in
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()

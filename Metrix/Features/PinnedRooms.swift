@@ -58,7 +58,7 @@ nonisolated enum PinnedStyle: String, CaseIterable {
         }
     }
 
-    func avatarSize(tileWidth: CGFloat) -> CGFloat {
+    func avatarSize(tileWidth: CGFloat, scale: CGFloat = 1) -> CGFloat {
         let largest: CGFloat = switch self {
         case .messages: 112
         case .three: 68
@@ -66,17 +66,17 @@ nonisolated enum PinnedStyle: String, CaseIterable {
         case .one: 84
         case .strip, .list: 48
         }
-        return max(32, min(largest, tileWidth - 12))
+        return max(32, min(largest * scale, tileWidth - 12))
     }
 
     /// Changes with the height of the tiles. On the Mac a list keeps the height
     /// this row first had, so a new height needs a new row.
-    func layoutID(count: Int, width: CGFloat, mark: SpaceMark) -> String {
+    func layoutID(count: Int, width: CGFloat, mark: SpaceMark, scale: CGFloat = 1, gap: CGFloat = 1) -> String {
         guard width > 0 else { return "unmeasured" }
         let columns = columns(count: count, width: width)
         // In steps, so that dragging the sidebar does not make a row for every point.
-        let size = (avatarSize(tileWidth: width / CGFloat(columns)) / 8).rounded(.up)
-        return "\(rawValue) \(columns) \((count + columns - 1) / columns) \(size) \(mark)"
+        let size = (avatarSize(tileWidth: width / CGFloat(columns), scale: scale) / 8).rounded(.up)
+        return "\(rawValue) \(columns) \((count + columns - 1) / columns) \(size) \(mark) \(scale) \(gap)"
     }
 
     func pages<Element>(_ items: [Element]) -> [[Element]] {
@@ -134,14 +134,14 @@ struct PinnedRooms<MenuItems: View>: View {
     @State private var page: Int?
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: UIArea.pins.gap(4)) {
             // An avatar loads its picture for the size it first has.
             if width > 0 { layout }
         }
         // The least lets it follow a sidebar narrower than the tiles it has.
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .padding(.vertical, 6)
+        .padding(.vertical, UIArea.pins.gap(6))
         .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
         .listRowSeparator(.hidden)
         .listRowBackground(Color.clear)
@@ -181,7 +181,7 @@ struct PinnedRooms<MenuItems: View>: View {
         let columns = style.columns(count: self.rooms.count, width: width)
         let tileWidth = width / CGFloat(columns)
         let rows = stride(from: 0, to: rooms.count, by: columns).map { Array(rooms[$0..<min($0 + columns, rooms.count)]) }
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: UIArea.pins.gap(8)) {
             ForEach(rows, id: \.first?.id) { row in
                 HStack(alignment: .top, spacing: 0) {
                     ForEach(row) { tile($0, width: tileWidth) }
@@ -197,7 +197,7 @@ struct PinnedRooms<MenuItems: View>: View {
         let room = min(20, width / CGFloat(count))
         if room < 11 {
             // More pages than there is room for dots.
-            HStack(spacing: 8) {
+            HStack(spacing: UIArea.pins.gap(8)) {
                 Button("Previous Page", systemImage: "chevron.left") { withAnimation { page = current - 1 } }
                     .disabled(current == 0)
                 Text("\(current + 1) of \(count)")
@@ -209,7 +209,7 @@ struct PinnedRooms<MenuItems: View>: View {
             .buttonStyle(.plain)
             .font(.caption)
             .foregroundStyle(.secondary)
-            .frame(height: 24)
+            .frame(height: UIArea.pins.size(24))
         } else {
             dotRow(count, current: current, spacing: room)
         }
@@ -236,7 +236,7 @@ struct PinnedRooms<MenuItems: View>: View {
         let shown = rooms.map(\.id)
         return Button { selectedRoomId = room.id } label: {
             PinnedTile(
-                room: room, style: style, avatarSize: style.avatarSize(tileWidth: width),
+                room: room, style: style, avatarSize: style.avatarSize(tileWidth: width, scale: AppearanceLayout.shared[.pinsSize]),
                 isSelected: selectedRoomId == room.id, space: spaces.space(of: room)
             )
             .frame(width: width)
@@ -277,7 +277,7 @@ private struct PinnedTile: View {
         Group {
             if style == .one { card } else { stack }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, UIArea.pins.gap(6))
         .background(isSelected ? Color.accentColor.opacity(0.2) : .clear, in: .rect(cornerRadius: Radius.medium, style: .continuous))
         .opacity(room.successorRoomId != nil ? 0.5 : 1)
         .accessibilityElement(children: .ignore)
@@ -286,7 +286,7 @@ private struct PinnedTile: View {
     }
 
     private var stack: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: UIArea.pins.gap(4)) {
             avatar
                 .overlay(alignment: .top) {
                     if let message = newMessage {
@@ -294,24 +294,24 @@ private struct PinnedTile: View {
                         Text(message.visualizeLinksOnly())
                             .font(.caption)
                             .lineLimit(2)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
+                            .padding(.horizontal, UIArea.pins.gap(10))
+                            .padding(.vertical, UIArea.pins.gap(5))
                             .background(.regularMaterial, in: .rect(cornerRadius: Radius.medium, style: .continuous))
                             .frame(maxWidth: avatarSize + 8)
                             .offset(y: -4)
                     }
                 }
-            HStack(spacing: 4) {
-                if let space, spaceMark == .icon || spaceMark == .label { SpaceAvatar(space: space, size: 13) }
+            HStack(spacing: UIArea.pins.gap(4)) {
+                if let space, spaceMark == .icon || spaceMark == .label { SpaceAvatar(space: space, size: UIArea.pins.size(13)) }
                 ContactNameText(room: room)
                     .font(style == .messages ? .footnote : .caption2)
                     .fontWeight(isUnread ? .semibold : .regular)
                     .foregroundStyle(isUnread ? .primary : .secondary)
                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, UIArea.pins.gap(4))
             if let space, spaceMark == .name {
-                Text(space.name).font(.caption2).foregroundStyle(.secondary).lineLimit(1).padding(.horizontal, 4)
+                Text(space.name).font(.caption2).foregroundStyle(.secondary).lineLimit(1).padding(.horizontal, UIArea.pins.gap(4))
             }
         }
         .help(room.name)
@@ -319,12 +319,12 @@ private struct PinnedTile: View {
 
     /// One at a time leaves room for what a row says, and more of it.
     private var card: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: UIArea.pins.gap(14)) {
             avatar
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: UIArea.pins.gap(4)) {
                 if let space, spaceMark.hasLine { SpaceMarkLine(space: space, mark: spaceMark) }
-                HStack(spacing: 5) {
-                    if let space, spaceMark == .icon { SpaceAvatar(space: space, size: 16) }
+                HStack(spacing: UIArea.pins.gap(5)) {
+                    if let space, spaceMark == .icon { SpaceAvatar(space: space, size: UIArea.pins.size(16)) }
                     Text(room.name).font(.headline).lineLimit(2)
                 }
                 if let message = room.lastMessage {
@@ -339,7 +339,7 @@ private struct PinnedTile: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, UIArea.pins.gap(8))
     }
 
     /// What is said over the picture until it is read.
@@ -356,19 +356,19 @@ private struct PinnedTile: View {
             .overlay(alignment: badgeCorner == .bottomTrailing && spaceMark == .badge && space != nil ? .topTrailing : .bottomTrailing) {
                 if room.isMuted {
                     Image(systemName: "bell.slash.fill")
-                        .font(.system(size: 9))
+                        .font(.system(size: UIArea.pins.size(9)))
                         .foregroundStyle(.white)
-                        .frame(width: 18, height: 18)
+                        .frame(width: UIArea.pins.size(18), height: UIArea.pins.size(18))
                         .background(.gray, in: .circle)
                 } else if room.notificationCount > 0 {
                     Text(room.notificationCount, format: .number)
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .font(.system(size: UIArea.pins.size(11), weight: .semibold, design: .rounded))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
+                        .padding(.horizontal, UIArea.pins.gap(5))
                         .frame(minWidth: 18, minHeight: 18)
                         .background(badgeColor, in: .capsule)
                 } else if room.isMarkedUnread {
-                    Circle().fill(Color.accentColor).frame(width: 14, height: 14)
+                    Circle().fill(Color.accentColor).frame(width: UIArea.pins.size(14), height: UIArea.pins.size(14))
                 }
             }
     }

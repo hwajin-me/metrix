@@ -75,7 +75,7 @@ struct SettingsSessionsTab: View {
                 Section {
                     ProgressView()
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, UIArea.pages.gap(8))
                 }
             } else if viewModel.devices.isEmpty {
                 Section {
@@ -223,7 +223,7 @@ private struct PasswordForSignOutSheet: View {
             message: explanation,
             action: SheetAction(title: "Sign Out", role: .destructive, isDisabled: password.isEmpty, perform: send)
         ) {
-            VStack(spacing: 16) {
+            VStack(spacing: UIArea.pages.gap(16)) {
                 #if os(iOS)
                 Text(explanation).foregroundStyle(.secondary)
                 #endif
@@ -234,8 +234,8 @@ private struct PasswordForSignOutSheet: View {
                     .onSubmit(send)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
+            .padding(.horizontal, UIArea.pages.gap(20))
+            .padding(.top, UIArea.pages.gap(12))
         }
         .sheetFrame(width: 440, height: 230)
         .onAppear { isFieldFocused = true }
@@ -275,27 +275,27 @@ private struct DeviceRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: UIArea.pages.gap(12)) {
             Image(systemName: iconName)
                 .font(.title2)
                 .foregroundStyle(iconColor)
-                .frame(width: 32)
+                .frame(width: UIArea.pages.size(32))
 
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
+                HStack(spacing: UIArea.pages.gap(6)) {
                     Text(device.displayName ?? "Unknown device")
                         .fontWeight(.medium)
                     if device.isCurrentDevice {
                         Text("This device")
                             .font(.caption)
                             .foregroundStyle(.green)
-                            .padding(.horizontal, 6)
+                            .padding(.horizontal, UIArea.pages.gap(6))
                             .padding(.vertical, 1)
                             .background(.green.opacity(0.12), in: .capsule)
                     }
                 }
 
-                HStack(spacing: 4) {
+                HStack(spacing: UIArea.pages.gap(4)) {
                     Text(device.id)
                         .font(.caption)
                         .foregroundStyle(.tertiary)
@@ -326,7 +326,7 @@ private struct DeviceRow: View {
             }
             #endif
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, UIArea.pages.gap(4))
     }
 }
 

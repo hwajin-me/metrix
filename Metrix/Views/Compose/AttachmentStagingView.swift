@@ -25,7 +25,7 @@ struct AttachmentStagingView: View {
 
     var body: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 10) {
+            HStack(spacing: UIArea.compose.gap(10)) {
                 ForEach(compose.attachments) { attachment in
                     AttachmentThumbnail(
                         attachment: attachment,
@@ -53,9 +53,9 @@ struct AttachmentStagingView: View {
                     )
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 10)
-            .padding(.bottom, 6)
+            .padding(.horizontal, UIArea.compose.gap(14))
+            .padding(.top, UIArea.compose.gap(10))
+            .padding(.bottom, UIArea.compose.gap(6))
         }
         .scrollIndicators(.hidden)
     }
@@ -79,7 +79,7 @@ struct AttachmentThumbnail: View {
     private var isImage: Bool { attachment.thumbnail != nil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: UIArea.compose.gap(4)) {
             ZStack(alignment: .topTrailing) {
                 thumbnailContent
 
@@ -88,7 +88,7 @@ struct AttachmentThumbnail: View {
                     .buttonStyle(.plain)
                     .font(.title3)
                     .foregroundStyle(.white, .black.opacity(0.6))
-                    .padding(4)
+                    .padding(UIArea.compose.gap(4))
                     #if os(iOS)
                     .frame(minWidth: 44, minHeight: 44, alignment: .topTrailing)
                     .contentShape(.rect)
@@ -111,7 +111,7 @@ struct AttachmentThumbnail: View {
                 .frame(maxWidth: 80, maxHeight: 80)
                 .clipShape(.rect(cornerRadius: Radius.medium, style: .continuous))
         } else {
-            VStack(spacing: 4) {
+            VStack(spacing: UIArea.compose.gap(4)) {
                 Image(systemName: ComposeViewModel.iconName(for: attachment.url))
                     .font(.title)
                     .foregroundStyle(.secondary)
@@ -121,7 +121,7 @@ struct AttachmentThumbnail: View {
                     .truncationMode(.middle)
                     .multilineTextAlignment(.center)
             }
-            .frame(width: 80, height: 80)
+            .frame(width: UIArea.compose.size(80), height: UIArea.compose.size(80))
             .background(.fill.tertiary, in: .rect(cornerRadius: Radius.medium, style: .continuous))
         }
     }

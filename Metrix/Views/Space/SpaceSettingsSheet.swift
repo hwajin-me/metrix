@@ -172,7 +172,7 @@ struct SpaceSettingsSheet: View {
             AvatarView(
                 name: name,
                 mxcURL: initialDetails.avatarURL,
-                size: 64,
+                size: UIArea.spaces.size(64),
                 shape: AnyShape(.rect(cornerRadius: Radius.large, style: .continuous)), symbol: "square.grid.2x2.fill"
             )
 

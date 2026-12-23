@@ -123,8 +123,8 @@ private struct LeaveSpaceChildRow: View {
             get: { isSelected },
             set: { onToggle($0) }
         )) {
-            HStack(spacing: 10) {
-                AvatarView(name: child.name, mxcURL: child.avatarURL, size: 28, symbol: "person.2.fill")
+            HStack(spacing: UIArea.pages.gap(10)) {
+                AvatarView(name: child.name, mxcURL: child.avatarURL, size: UIArea.pages.size(28), symbol: "person.2.fill")
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(child.name)

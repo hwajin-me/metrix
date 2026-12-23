@@ -68,7 +68,7 @@ struct PinnedMessagesView: View {
         if scrollable {
             ScrollView {
                 content
-                    .padding(8)
+                    .padding(UIArea.search.gap(8))
             }
             .frame(width: 340)
             .frame(maxHeight: 400)
@@ -85,7 +85,7 @@ struct PinnedMessagesView: View {
             AvatarView(
                 name: message.displayName,
                 mxcURL: message.senderAvatarURL,
-                size: 30,
+                size: UIArea.search.size(30),
                 colorID: message.senderID
             )
             .padding(.top, 2)
@@ -110,8 +110,8 @@ struct PinnedMessagesView: View {
                     .multilineTextAlignment(.leading)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, UIArea.search.gap(10))
+        .padding(.vertical, UIArea.search.gap(8))
         .contentShape(.rect(cornerRadius: Radius.medium, style: .continuous))
 
         if let onSelectMessage {

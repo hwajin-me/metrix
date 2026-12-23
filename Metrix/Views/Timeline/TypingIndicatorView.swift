@@ -32,13 +32,13 @@ struct TypingIndicatorRowView: View {
     var isAnimating = true
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 6) {
+        HStack(alignment: .bottom, spacing: UIArea.message.gap(6)) {
             avatarStack
             typingBubble
         }
         .frame(maxWidth: 500, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
+        .padding(.horizontal, UIArea.message.gap(16))
+        .padding(.top, UIArea.message.gap(8))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Typing: \(users.map(\.displayName).formatted(.list(type: .and)))"))
         .accessibilityIdentifier("timeline.typing")
@@ -55,7 +55,7 @@ struct TypingIndicatorRowView: View {
                 AvatarView(
                     name: user.displayName,
                     mxcURL: user.avatarURL,
-                    size: 28,
+                    size: UIArea.message.size(28),
                     colorID: user.id
                 )
                 .offset(x: CGFloat(index) * 16)
@@ -76,7 +76,7 @@ struct TypingIndicatorRowView: View {
     private var typingBubble: some View {
         TypingBubble(colors: userColors, isAnimating: isAnimating)
             .padding(.horizontal, BubbleStyle.horizontalPadding)
-            .padding(.vertical, 12)
+            .padding(.vertical, UIArea.message.gap(12))
             .background {
                 BreathingColorBackground(colors: userColors, isAnimating: isAnimating)
                     .clipShape(BubbleStyle.shape)
@@ -130,12 +130,12 @@ struct TypingBubble: View {
             let userIndex = max(0, min(Int(max(0, progress) * Double(max(colors.count, 1))), max(colors.count - 1, 0)))
             let dotColor = colors.isEmpty ? Color.secondary : colors[userIndex]
 
-            HStack(spacing: 5) {
+            HStack(spacing: UIArea.message.gap(5)) {
                 ForEach((0..<3).reversed(), id: \.self) { index in
                     let phase = dotPhase(elapsed: elapsed, index: index)
                     Circle()
                         .fill(dotColor)
-                        .frame(width: 8, height: 8)
+                        .frame(width: UIArea.message.size(8), height: UIArea.message.size(8))
                         .scaleEffect(0.6 + 0.4 * phase)
                         .opacity(0.4 + 0.6 * phase)
                 }

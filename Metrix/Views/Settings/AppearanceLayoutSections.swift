@@ -26,6 +26,7 @@ struct LayoutSlider: View {
         case .previewLines where number == 0: String(localized: "None")
         case .previewLines: Int(number).formatted()
         case .width: number.formatted(.percent.precision(.fractionLength(0)))
+        case _ where setting.isShare: number.formatted(.percent.precision(.fractionLength(0)))
         default: "\(Int(number)) pt"
         }
     }

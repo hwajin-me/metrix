@@ -19,10 +19,43 @@ struct SettingsSyncTests {
     private let cloud = FakeCloud()
     private let alice = KnownAccount(userId: "@alice:example.org", homeserver: "https://matrix.example.org")
 
-    private func device(on: Bool = true) -> (SettingsSync, UserDefaults) {
+    private func device(on: Bool = true, platform: String = "mac") -> (SettingsSync, UserDefaults) {
         let defaults = UserDefaults(suiteName: "sync-\(UUID().uuidString)")!
         defaults.set(on, forKey: SettingsSync.enabledKey)
-        return (SettingsSync(cloud: cloud, defaults: defaults), defaults)
+        return (SettingsSync(cloud: cloud, defaults: defaults, platform: platform), defaults)
+    }
+
+    @Test func sizesStayOnTheirPlatform() {
+        let key = LayoutValue.composeSize.key
+        let (mac, macStore) = device()
+        mac.begin(account: alice)
+        let (phone, phoneStore) = device(platform: "ios")
+        phone.begin(account: alice)
+        let (pad, padStore) = device(platform: "ios")
+        pad.begin(account: alice)
+        macStore.set(1.2, forKey: key)
+        mac.push()
+        phoneStore.set(0.9, forKey: key)
+        phone.push()
+        for device in [mac, phone, pad] { device.pull() }
+        #expect(macStore.double(forKey: key) == 1.2)
+        #expect(phoneStore.double(forKey: key) == 0.9)
+        #expect(padStore.double(forKey: key) == 0.9)
+    }
+
+    /// Up to build 34 both platforms wrote one key.
+    @Test func sharedSizesAreKeptWhenTheySplit() throws {
+        let key = LayoutValue.radius.key
+        cloud.values[key] = 9.0
+        let (updated, store) = device()
+        store.set(9.0, forKey: key)
+        store.set(["account": alice.userId, "values": [key: 9.0]] as [String: Any], forKey: "settingsSync.agreed")
+        updated.begin(account: alice)
+        #expect(store.double(forKey: key) == 9)
+        #expect(cloud.values["mac." + key] as? Double == 9)
+        let (fresh, freshStore) = device(platform: "ios")
+        fresh.begin(account: alice)
+        #expect(freshStore.double(forKey: key) == 9)
     }
 
     @Test func mergesRoomsAndKeepsDeletionAcrossRestart() throws {

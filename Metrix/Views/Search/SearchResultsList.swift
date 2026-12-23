@@ -47,7 +47,7 @@ struct SearchResultsList: View {
     #if os(macOS)
     /// Each as wide as its name, where equal segments would not fit a sidebar.
     private var scopeChips: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: UIArea.search.gap(4)) {
             ForEach(SearchViewModel.Scope.allCases, id: \.self) { item in
                 let isSelected = scope == item
                 Button { searchModel.scope = item } label: {
@@ -55,8 +55,8 @@ struct SearchResultsList: View {
                         .font(.callout.weight(isSelected ? .semibold : .regular))
                         .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                         .lineLimit(1)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
+                        .padding(.horizontal, UIArea.search.gap(10))
+                        .padding(.vertical, UIArea.search.gap(4))
                         .background(isSelected ? AnyShapeStyle(.fill.secondary) : AnyShapeStyle(.clear), in: .capsule)
                         .contentShape(.capsule)
                 }
@@ -86,8 +86,8 @@ struct SearchResultsList: View {
                 #endif
             }
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, UIArea.search.gap(12))
+            .padding(.vertical, UIArea.search.gap(8))
             #if os(iOS)
             .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea(edges: .top))
             #endif
@@ -173,12 +173,12 @@ struct SearchResultsList: View {
             }
         }
         .textCase(nil)
-        .padding(.trailing, 8)
+        .padding(.trailing, UIArea.search.gap(8))
     }
 
     private func roomRow(_ room: RoomSummary) -> some View {
-        HStack(spacing: 10) {
-            AvatarView(name: room.name, mxcURL: room.avatarURL, size: 32, symbol: room.avatarSymbol)
+        HStack(spacing: UIArea.search.gap(10)) {
+            AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.search.size(32), symbol: room.avatarSymbol)
             VStack(alignment: .leading, spacing: 1) {
                 Text(SearchHighlight.mark(searchModel.searchText, in: room.name))
                     .lineLimit(1)
@@ -202,7 +202,7 @@ struct SearchResultsList: View {
             }
             #endif
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, UIArea.search.gap(3))
         .contentShape(.rect)
         .tag(room.id)
     }
@@ -211,7 +211,7 @@ struct SearchResultsList: View {
 
     @ViewBuilder
     private func failureRow(_ failure: SearchViewModel.Failure) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: UIArea.search.gap(8)) {
             if failure == .expired || errorReporter.needsSignIn {
                 Label("Session expired", systemImage: "person.crop.circle.badge.exclamationmark")
                     .font(.headline)
@@ -237,7 +237,7 @@ struct SearchResultsList: View {
                 .controlSize(.large)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, UIArea.search.gap(4))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -246,7 +246,7 @@ struct SearchResultsList: View {
         let messages = searchModel.messageResults.filter { roomNames[$0.roomId] != nil }
         Section {
             if searchModel.isSearchingMessages {
-                HStack(spacing: 10) {
+                HStack(spacing: UIArea.search.gap(10)) {
                     ProgressView().controlSize(.small)
                     Text("Searching…").font(.callout)
                 }

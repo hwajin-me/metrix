@@ -250,8 +250,8 @@ struct CustomAlertsSection: View {
         Section {
             ForEach(items) { item in
                 Button { editing = item } label: {
-                    HStack(spacing: 10) {
-                        AvatarView(name: item.name, mxcURL: item.avatarURL, size: 28, symbol: item.symbol)
+                    HStack(spacing: UIArea.banners.gap(10)) {
+                        AvatarView(name: item.name, mxcURL: item.avatarURL, size: UIArea.banners.size(28), symbol: item.symbol)
                         Text(item.name).lineLimit(1).foregroundStyle(Color.primary)
                         Spacer()
                         Text(Self.summary(AlertStore.shared.choices[item.target]))
@@ -371,8 +371,8 @@ struct AlertTargetPicker: View {
             Section(title) {
                 ForEach(items) { item in
                     Button { picked = item } label: {
-                        HStack(spacing: 10) {
-                            AvatarView(name: item.name, mxcURL: item.avatarURL, size: 28, symbol: item.symbol)
+                        HStack(spacing: UIArea.banners.gap(10)) {
+                            AvatarView(name: item.name, mxcURL: item.avatarURL, size: UIArea.banners.size(28), symbol: item.symbol)
                             Text(item.name).lineLimit(1).foregroundStyle(Color.primary)
                             Spacer()
                             Text(CustomAlertsSection.summary(AlertStore.shared.choices[item.target]))

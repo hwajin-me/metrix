@@ -208,8 +208,8 @@ private struct PersonRow<Actions: View>: View {
     @ViewBuilder var actions: Actions
 
     var body: some View {
-        HStack(spacing: 8) {
-            AvatarView(name: person.name, mxcURL: person.avatarURL, size: 28)
+        HStack(spacing: UIArea.info.gap(8)) {
+            AvatarView(name: person.name, mxcURL: person.avatarURL, size: UIArea.info.size(28))
             VStack(alignment: .leading, spacing: 1) {
                 Text(person.name).lineLimit(1)
                 // The name is the person's own choice; the ID is not.

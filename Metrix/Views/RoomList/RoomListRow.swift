@@ -121,7 +121,7 @@ struct RoomListRow: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 spaceLine
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: UIArea.list.gap(5)) {
                     spaceNameIcon
                     ContactNameText(room: room)
                         .font(.headline)
@@ -145,7 +145,7 @@ struct RoomListRow: View {
                     Text(Self.formatTimestamp(time))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
-                if layout[.previewLines] > 0 { HStack(alignment: .top, spacing: 8) {
+                if layout[.previewLines] > 0 { HStack(alignment: .top, spacing: UIArea.list.gap(8)) {
                     Text(phonePreview)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -194,7 +194,7 @@ struct RoomListRow: View {
     private var failedSendBadge: some View {
         if matrixService.roomsWithFailedSends.contains(room.id) {
             Image(systemName: "exclamationmark.circle.fill")
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: UIArea.list.size(16), weight: .semibold))
                 .foregroundStyle(.red)
                 .background(.background, in: Circle())
                 .accessibilityLabel("Message not sent")
@@ -203,27 +203,27 @@ struct RoomListRow: View {
 
     private var compactBody: some View {
         // With no name beside the picture, its corner is the one place for a Space.
-        ContactAvatarView(room: room, size: 60)
+        ContactAvatarView(room: room, size: UIArea.list.size(60))
             .overlay(alignment: .bottomLeading) { failedSendBadge }
-            .spaceBadge(space, corner: spaceCorner, size: 60)
+            .spaceBadge(space, corner: spaceCorner, size: UIArea.list.size(60))
             .overlay(alignment: statusCorner(hasBadge: space != nil)) {
                 if showBadge {
                     Circle()
                         .fill(badgeColor)
-                        .frame(width: 12, height: 12)
+                        .frame(width: UIArea.list.size(12), height: UIArea.list.size(12))
                         .padding(1)
                         .background(.background, in: .circle)
                 }
                 muteIndicator
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
+            .padding(.vertical, UIArea.list.gap(4))
             .opacity(room.successorRoomId != nil ? 0.5 : 1)
             .help(room.name)
     }
 
     private var fullBody: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: UIArea.list.gap(10)) {
             ContactAvatarView(room: room, size: layout[.listPicture] - 2)
                 .overlay(alignment: .bottomLeading) { failedSendBadge }
                 .spaceBadge(spaceMark == .badge ? space : nil, corner: spaceCorner, size: layout[.listPicture] - 2)
@@ -231,7 +231,7 @@ struct RoomListRow: View {
                     muteIndicator
                 }
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: UIArea.list.gap(4)) {
                 spaceLine
                 HStack {
                     spaceNameIcon
@@ -277,7 +277,7 @@ struct RoomListRow: View {
                     notificationBadge
                 }
             }
-            .padding(4)
+            .padding(UIArea.list.gap(4))
             .transition(.opacity)
         }
         .padding(.vertical, layout[.listPadding])
@@ -298,7 +298,7 @@ struct RoomListRow: View {
     @ViewBuilder
     private var spaceNameIcon: some View {
         if let space, spaceMark == .icon {
-            SpaceAvatar(space: space, size: 16)
+            SpaceAvatar(space: space, size: UIArea.list.size(16))
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
                 .help(space.name)
                 .accessibilityElement(children: .ignore)
@@ -315,7 +315,7 @@ struct RoomListRow: View {
                 Text("+\(foldedCount)")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
+                    .padding(.horizontal, UIArea.list.gap(5))
                     .padding(.vertical, 1)
                     .background(.fill.tertiary, in: .capsule)
             }
@@ -330,9 +330,9 @@ struct RoomListRow: View {
     private var muteIndicator: some View {
         if room.isMuted {
             Image(systemName: "bell.slash.fill")
-                .font(.system(size: 8))
+                .font(.system(size: UIArea.list.size(8)))
                 .foregroundStyle(.white)
-                .frame(width: 14, height: 14)
+                .frame(width: UIArea.list.size(14), height: UIArea.list.size(14))
                 .background(.gray, in: .circle)
         }
     }
@@ -344,13 +344,13 @@ struct RoomListRow: View {
             // Marked unread with nothing to count: Messages' plain dot.
             Circle()
                 .fill(Color.accentColor)
-                .frame(width: 10, height: 10)
+                .frame(width: UIArea.list.size(10), height: UIArea.list.size(10))
                 .frame(minWidth: 18, minHeight: 18)
         } else if showBadge {
             Text(room.notificationCount, format: .number)
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .font(.system(size: UIArea.list.size(11), weight: .semibold, design: .rounded))
                 .foregroundStyle(.white)
-                .padding(.horizontal, 5)
+                .padding(.horizontal, UIArea.list.gap(5))
                 .frame(minWidth: 18, minHeight: 18)
                 .background(badgeColor, in: .capsule)
         }

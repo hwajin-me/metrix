@@ -691,7 +691,7 @@ struct TuwunelMedia: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if let problem = task.problem { Text(problem).foregroundStyle(.red).padding(6) }
+            if let problem = task.problem { Text(problem).foregroundStyle(.red).padding(UIArea.pages.gap(6)) }
         }
         .disabled(task.isWorking)
         .toolbar {

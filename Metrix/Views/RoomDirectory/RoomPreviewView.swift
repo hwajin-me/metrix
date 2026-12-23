@@ -70,7 +70,7 @@ struct RoomPreviewView: View {
     // MARK: - Header
 
     private var previewHeader: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: UIArea.search.gap(12)) {
             Button("Back", systemImage: "chevron.left") {
                 onClose()
             }
@@ -84,7 +84,7 @@ struct RoomPreviewView: View {
             AvatarView(
                 name: viewModel?.roomName ?? room.name ?? room.roomId,
                 mxcURL: viewModel?.roomAvatarURL ?? room.avatarURL,
-                size: 32
+                size: UIArea.search.size(32)
             )
 
             VStack(alignment: .leading, spacing: 1) {
@@ -92,7 +92,7 @@ struct RoomPreviewView: View {
                     .fontWeight(.semibold)
                     .lineLimit(1)
 
-                HStack(spacing: 6) {
+                HStack(spacing: UIArea.search.gap(6)) {
                     if let alias = viewModel?.canonicalAlias ?? room.alias {
                         Text(alias)
                             .font(.caption)
@@ -107,18 +107,18 @@ struct RoomPreviewView: View {
 
             Spacer()
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.horizontal, UIArea.search.gap(16))
+        .padding(.vertical, UIArea.search.gap(10))
     }
 
     // MARK: - Invite Banner
 
     private var inviteBanner: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: UIArea.search.gap(10)) {
             AvatarView(
                 name: inviterName ?? "Unknown",
                 mxcURL: inviterAvatarURL,
-                size: 28
+                size: UIArea.search.size(28)
             )
 
             VStack(alignment: .leading, spacing: 2) {
@@ -131,12 +131,12 @@ struct RoomPreviewView: View {
 
             Spacer()
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, UIArea.search.gap(14))
+        .padding(.vertical, UIArea.search.gap(10))
         .background(.background.secondary, in: .rect(cornerRadius: Radius.extraLarge, style: .continuous))
         .frame(maxWidth: 560)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.horizontal, UIArea.search.gap(16))
+        .padding(.vertical, UIArea.search.gap(8))
     }
 
     // MARK: - Content
@@ -178,14 +178,14 @@ struct RoomPreviewView: View {
     /// Shows room metadata when no timeline messages are available.
     private func roomInfoPanel(_ viewModel: any RoomPreviewViewModelProtocol) -> some View {
         ScrollView {
-            VStack(spacing: 20) {
+            VStack(spacing: UIArea.search.gap(20)) {
                 AvatarView(
                     name: viewModel.roomName ?? room.roomId,
                     mxcURL: viewModel.roomAvatarURL,
-                    size: 80
+                    size: UIArea.search.size(80)
                 )
 
-                VStack(spacing: 4) {
+                VStack(spacing: UIArea.search.gap(4)) {
                     Text(viewModel.roomName ?? room.roomId)
                         .font(.title2)
                         .fontWeight(.semibold)
@@ -202,7 +202,7 @@ struct RoomPreviewView: View {
                         .font(.body)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                        .padding(.horizontal, 40)
+                        .padding(.horizontal, UIArea.search.gap(40))
                 }
 
                 Label("^[\(viewModel.memberCount) member](inflect: true)", systemImage: "person.2")
@@ -213,9 +213,9 @@ struct RoomPreviewView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .padding(.top, 8)
+                    .padding(.top, UIArea.search.gap(8))
             }
-            .padding(.vertical, 40)
+            .padding(.vertical, UIArea.search.gap(40))
             .frame(maxWidth: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -224,7 +224,7 @@ struct RoomPreviewView: View {
     // MARK: - Join Bar
 
     private var joinBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: UIArea.search.gap(12)) {
             if let onDecline {
                 Button("Decline", role: .destructive, action: onDecline)
                     .buttonStyle(.bordered)
@@ -236,8 +236,8 @@ struct RoomPreviewView: View {
         }
         .buttonBorderShape(.capsule)
         .controlSize(.extraLarge)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .padding(.horizontal, UIArea.search.gap(16))
+        .padding(.vertical, UIArea.search.gap(16))
     }
 }
 

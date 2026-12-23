@@ -55,8 +55,8 @@ struct ReactionPickerCapsule: View {
             .buttonStyle(.plain)
             .accessibilityLabel("More Emoji")
         }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 4)
+        .padding(.horizontal, UIArea.reactions.gap(4))
+        .padding(.vertical, UIArea.reactions.gap(4))
         .glassEffect(.regular, in: .capsule)
         .fixedSize(horizontal: true, vertical: true)
         .background {

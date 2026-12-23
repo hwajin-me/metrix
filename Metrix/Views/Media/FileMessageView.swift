@@ -79,11 +79,11 @@ struct FileMessageView: View {
     #endif
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: UIArea.media.gap(10)) {
             fileIcon
                 .resizable()
                 .scaledToFit()
-                .frame(width: 40, height: 40)
+                .frame(width: UIArea.media.size(40), height: UIArea.media.size(40))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(mediaInfo.filename)

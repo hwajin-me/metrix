@@ -13,8 +13,8 @@ struct DashboardTiles<Content: View>: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) { content }
-            LazyVGrid(columns: Array(repeating: GridItem(spacing: 10), count: 2), spacing: 10) { content }
+            HStack(spacing: UIArea.spaces.gap(10)) { content }
+            LazyVGrid(columns: Array(repeating: GridItem(spacing: UIArea.spaces.gap(10)), count: 2), spacing: UIArea.spaces.gap(10)) { content }
         }
     }
 }
@@ -37,12 +37,12 @@ struct DashboardTile: View {
     }
 
     private var tile: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: UIArea.spaces.gap(6)) {
             HStack {
                 Image(systemName: symbol)
                     .font(.title3)
                     .foregroundStyle(value > 0 ? AnyShapeStyle(color) : AnyShapeStyle(.tertiary))
-                    .frame(height: 24)
+                    .frame(height: UIArea.spaces.size(24))
                     .accessibilityHidden(true)
                 Spacer()
                 Text(value, format: .number)
@@ -56,7 +56,7 @@ struct DashboardTile: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
         }
-        .padding(12)
+        .padding(UIArea.spaces.gap(12))
         .frame(minWidth: 124, maxWidth: .infinity)
         .groupedCard()
         .contentShape(.rect(cornerRadius: Radius.large, style: .continuous))
@@ -71,7 +71,7 @@ struct DashboardCard<Accessory: View, Rows: View>: View {
     @ViewBuilder let rows: Rows
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: UIArea.spaces.gap(8)) {
             HStack {
                 Text(title)
                     .font(.headline)
@@ -79,9 +79,9 @@ struct DashboardCard<Accessory: View, Rows: View>: View {
                 Spacer()
                 accessory
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, UIArea.spaces.gap(4))
             LazyVStack(spacing: 0) { rows }
-                .padding(4)
+                .padding(UIArea.spaces.gap(4))
                 .groupedCard()
         }
     }
@@ -113,8 +113,8 @@ struct DashboardRowStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
+            .padding(.horizontal, UIArea.spaces.gap(8))
+            .padding(.vertical, UIArea.spaces.gap(7))
             .contentShape(.rect)
             .background(
                 configuration.isPressed ? AnyShapeStyle(.fill.secondary)
@@ -130,8 +130,8 @@ struct DashboardRoomRow: View {
     let room: RoomSummary
 
     var body: some View {
-        HStack(spacing: 12) {
-            AvatarView(name: room.name, mxcURL: room.avatarURL, size: 36, symbol: room.avatarSymbol)
+        HStack(spacing: UIArea.spaces.gap(12)) {
+            AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.spaces.size(36), symbol: room.avatarSymbol)
             VStack(alignment: .leading, spacing: 2) {
                 Text(room.name)
                     .font(.body.weight(.medium))
@@ -176,7 +176,7 @@ struct RoomStatus: View {
     let room: RoomSummary
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: UIArea.spaces.gap(8)) {
             if let date = room.lastMessageTimestamp {
                 Text(date, format: .relative(presentation: .named, unitsStyle: .abbreviated))
                     .font(.caption)
@@ -187,7 +187,7 @@ struct RoomStatus: View {
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, UIArea.spaces.gap(7))
                     .padding(.vertical, 2)
                     .background(
                         room.highlightCount > 0 ? Color.red : room.isMuted ? Color.gray : Color.accentColor, in: .capsule

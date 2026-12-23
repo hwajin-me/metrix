@@ -99,7 +99,7 @@ struct SettingsAccountTab: View {
     var body: some View {
         Form {
             Section {
-                VStack(spacing: 8) {
+                VStack(spacing: UIArea.pages.gap(8)) {
                     AvatarView(
                         name: resolvedDisplayName,
                         mxcURL: avatarURL,
@@ -122,10 +122,10 @@ struct SettingsAccountTab: View {
                                 if updatingAvatar { ProgressView().controlSize(.small) }
                                 else { Image(systemName: "pencil").font(.body.weight(.medium)) }
                             }
-                            .frame(width: 34, height: 34)
+                            .frame(width: UIArea.pages.size(34), height: UIArea.pages.size(34))
                             .foregroundStyle(.white)
                             .background(Color.accentColor, in: .circle)
-                            .frame(width: 44, height: 44).contentShape(.circle)
+                            .frame(width: UIArea.pages.size(44), height: UIArea.pages.size(44)).contentShape(.circle)
                         }
                         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                         .disabled(updatingAvatar)
@@ -154,14 +154,14 @@ struct SettingsAccountTab: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
+                .padding(.vertical, UIArea.pages.gap(8))
             }
 
             Section {
 
                 LabeledContent("Display Name") {
                     if isEditingDisplayName {
-                        HStack(spacing: 6) {
+                        HStack(spacing: UIArea.pages.gap(6)) {
                             TextField("Display Name", text: $editedDisplayName)
                                 .labelsHidden()
                                 .sheetField()
@@ -175,7 +175,7 @@ struct SettingsAccountTab: View {
                             .foregroundStyle(.tint)
                         }
                     } else {
-                        HStack(spacing: 6) {
+                        HStack(spacing: UIArea.pages.gap(6)) {
                             Text(resolvedDisplayName)
                                 .foregroundStyle(displayName.isEmpty ? .secondary : .primary)
 
@@ -393,7 +393,7 @@ private struct CopyableLabeledContent: View {
 
     var body: some View {
         LabeledContent(label) {
-            HStack(spacing: 6) {
+            HStack(spacing: UIArea.pages.gap(6)) {
                 Text(value)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)

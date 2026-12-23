@@ -60,7 +60,16 @@ final class SettingsSync {
         "behavior.animateGIFs", "behavior.showMembershipEvents", "behavior.showStateEvents", LinkPreviewSetting.key, ContactGrouping.key, SpaceBadge.key,
         "safety.mediaPreviewMode", "timeline.timeHeaders", "safety.sendReadReceipts", "safety.sendTypingNotifications", NotificationPreview.key,
         InAppNotificationStyle.key, InAppNotificationStyle.soundKey, InAppNotificationStyle.hapticKey, InAppBannerSize.key, InAppBannerDuration.key
-    ] + LayoutValue.allCases.map(\.key) + LayoutFlag.allCases.map(\.key)
+    ] + perPlatform
+    /// Sizes and spacing: the same on every iPhone and iPad, and on every Mac,
+    /// but not the same on both, whose screens and pointers differ.
+    static let perPlatform = LayoutValue.allCases.map(\.key) + LayoutFlag.allCases.map(\.key) + [MessageTextScale.userDefaultsKey]
+    #if os(iOS)
+    static let platform = "ios"
+    #else
+    static let platform = "mac"
+    #endif
+    private static let splitKey = "settingsSync.perPlatform"
     /// Settings keyed by room IDs, which belong to one account.
     static let perAccount = [PinnedOrder.storageKey, RoomBehaviorStore.storageKey, AlertChoices.key]
 
@@ -75,6 +84,7 @@ final class SettingsSync {
     @ObservationIgnored private let cloud: any SettingsCloud
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let currentTime: () -> Double
+    @ObservationIgnored private let platform: String
     @ObservationIgnored private var account: KnownAccount?
     /// What both sides had when they last agreed, by key.
     @ObservationIgnored private var times: [String: SettingsMerge.Times] = [:]
@@ -83,10 +93,12 @@ final class SettingsSync {
     @ObservationIgnored private var pending: Task<Void, Never>?
 
     init(cloud: any SettingsCloud = NSUbiquitousKeyValueStore.default, defaults: UserDefaults = .standard,
+         platform: String = SettingsSync.platform,
          currentTime: @escaping () -> Double = { Date.now.timeIntervalSince1970 }) {
         self.cloud = cloud
         self.defaults = defaults
         self.currentTime = currentTime
+        self.platform = platform
         isOn = defaults.bool(forKey: Self.enabledKey)
         isAvailable = cloud.flush()
     }
@@ -156,7 +168,24 @@ final class SettingsSync {
         agreed = before
         lastRound = [:]
         times = (kept["account"] as? String == account?.userId ? kept["times"] as? Data : nil).flatMap { try? JSONDecoder().decode([String: SettingsMerge.Times].self, from: $0) } ?? [:]
+        splitPlatforms()
         push()
+    }
+
+    /// Up to build 34 both platforms wrote the same sizes. What they agreed on
+    /// then says nothing about the new keys: without this, their absence would
+    /// read as a deletion. A device without a choice starts from the shared one.
+    private func splitPlatforms() {
+        guard isOn, account != nil, !defaults.bool(forKey: Self.splitKey) else { return }
+        for key in Self.perPlatform {
+            agreed[key] = nil
+            times[key] = nil
+            if defaults.object(forKey: key) == nil, cloud.value("\(platform).\(key)") == nil,
+               let shared = cloud.value(key) as? NSNumber, shared.doubleValue.isFinite {
+                defaults.set(shared, forKey: key)
+            }
+        }
+        defaults.set(true, forKey: Self.splitKey)
     }
 
     private func keepAgreed() {
@@ -302,6 +331,9 @@ final class SettingsSync {
                         if defaults === UserDefaults.standard {
                             if local == RoomBehaviorStore.storageKey { RoomBehaviorStore.shared.reload() }
                             if local == AlertChoices.key { AlertStore.shared.reload() }
+                            if local == MessageTextScale.userDefaultsKey {
+                                NotificationCenter.default.post(name: MessageTextScale.didChangeNotification, object: nil)
+                            }
                             if local.hasPrefix(Self.moreSpacesKey), let account { CombinedSpaces.shared.reloadExtra(account: account.userId) }
                             InterfaceStyle.migrateAppearance(in: defaults)
                         }
@@ -410,7 +442,7 @@ final class SettingsSync {
     }
 
     private var mapped: [(local: String, remote: String)] {
-        Self.general.map { ($0, $0) } + Self.perAccount.compactMap { key in cloudKey(key).map { (key, $0) } }
+        Self.general.map { ($0, Self.perPlatform.contains($0) ? "\(platform).\($0)" : $0) } + Self.perAccount.compactMap { key in cloudKey(key).map { (key, $0) } }
             + (account.flatMap { account in cloudKey(Self.moreSpacesKey).map { [(CombinedSpaces.extraKey(account.userId), $0)] } } ?? [])
     }
 
@@ -465,6 +497,8 @@ final class SettingsSync {
             times = [:]
             lastRound = [:]
             quotaTotal = nil
+            defaults.removeObject(forKey: Self.splitKey)
+            splitPlatforms()
             pull()
             push()
         default:
@@ -543,7 +577,7 @@ struct SettingsSyncSection: View {
             Text("iCloud")
         } footer: {
             Text(sync.isAvailable
-                 ? "Your conversation list, pins' order, per-room behavior, appearance and other settings stay the same on your devices, and a new device knows your Matrix ID and server. Turn this on on each device that is signed in to your iCloud account. The IDs of rooms are part of this. Passwords and keys are not, and messages only if you share them below. Links to contacts and keyboard choices stay on this device."
+                 ? "Your conversation list, pins' order, per-room behavior, appearance and other settings stay the same on your devices. Sizes and spacing are shared among your iPhones and iPads, and separately among your Macs. A new device knows your Matrix ID and server. Turn this on on each device that is signed in to your iCloud account. The IDs of rooms are part of this. Passwords and keys are not, and messages only if you share them below. Links to contacts and keyboard choices stay on this device."
                  : "This build of Metrix was not signed for iCloud.")
             if sync.isOn, sync.isFull {
                 Label("iCloud has no room for more settings of Metrix. What you change here stays on this device.", systemImage: "exclamationmark.triangle")

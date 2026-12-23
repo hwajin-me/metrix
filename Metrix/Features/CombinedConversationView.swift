@@ -45,14 +45,14 @@ struct CombinedConversationView: View {
         let all = entries
         let names = sourceNames
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 6) {
+            LazyVStack(alignment: .leading, spacing: UIArea.message.gap(6)) {
                 if models.values.contains(where: { !$0.hasReachedStart }) {
                     Button("Load Earlier Messages", systemImage: "arrow.up.circle") {
                         Task { await loadEarlier() }
                     }
                     .buttonStyle(.borderless)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, UIArea.message.gap(8))
                 }
                 ForEach(all) { entry in
                     VStack(alignment: entry.message.isOutgoing ? .trailing : .leading, spacing: 2) {
@@ -60,15 +60,15 @@ struct CombinedConversationView: View {
                         Text(names[entry.roomId] ?? "")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, UIArea.message.gap(12))
                     }
                     .frame(maxWidth: .infinity, alignment: entry.message.isOutgoing ? .trailing : .leading)
                     // The space it came through is read with the message.
                     .accessibilityElement(children: .combine)
                 }
             }
-            .padding(.vertical, 12)
-            .padding(.horizontal, 8)
+            .padding(.vertical, UIArea.message.gap(12))
+            .padding(.horizontal, UIArea.message.gap(8))
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -203,19 +203,19 @@ private struct CombinedComposer: View {
     @State private var sendFailed = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: UIArea.message.gap(4)) {
             if let target {
                 Text("Replying through \(target.name)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            HStack(spacing: 8) {
+            HStack(spacing: UIArea.message.gap(8)) {
                 TextField("Message", text: $draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...5)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(.fill.tertiary, in: .rect(cornerRadius: 18, style: .continuous))
+                    .padding(.horizontal, UIArea.message.gap(12))
+                    .padding(.vertical, UIArea.message.gap(8))
+                    .background(.fill.tertiary, in: .rect(cornerRadius: Radius.scaled(18), style: .continuous))
                     .onSubmit(submit)
                 Button("Send", systemImage: "arrow.up.circle.fill", action: submit)
                     .labelStyle(.iconOnly)
@@ -226,8 +226,8 @@ private struct CombinedComposer: View {
                     .keyboardShortcut(.return, modifiers: .command)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.horizontal, UIArea.message.gap(12))
+        .padding(.vertical, UIArea.message.gap(6))
         .alert("Message not sent", isPresented: $sendFailed) {
             Button("OK", role: .cancel) {}
         }

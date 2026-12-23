@@ -67,7 +67,7 @@ struct SpaceRail: View {
         let snapshot = SpaceUnreadIndex.shared.snapshot
         let unread = snapshot.bySpace
         ScrollView {
-            VStack(spacing: 4) {
+            VStack(spacing: UIArea.spaces.gap(4)) {
                 homeButton
                 ForEach(CombinedSpaces.shared.groups) { combinedButton($0, unread: snapshot.together($0.spaces)) }
 
@@ -96,10 +96,10 @@ struct SpaceRail: View {
                     onCreateSpace?()
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .medium))
+                        .font(.system(size: UIArea.spaces.size(16), weight: .medium))
                         .foregroundStyle(.secondary)
-                        .frame(width: 36, height: 36)
-                        .background(.fill.quaternary, in: .rect(cornerRadius: 36 * 0.28, style: .continuous))
+                        .frame(width: UIArea.spaces.size(36), height: UIArea.spaces.size(36))
+                        .background(.fill.quaternary, in: .rect(cornerRadius: Radius.scaled(36) * 0.28, style: .continuous))
                         .contentShape(.rect(cornerRadius: Radius.medium, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -111,8 +111,8 @@ struct SpaceRail: View {
             // in the room list, which sits lower because of the list's own row
             // insets. Tuned by eye against that alignment — if the room row's
             // padding changes, this needs revisiting.
-            .padding(.top, 14)
-            .padding(.bottom, 8)
+            .padding(.top, UIArea.spaces.gap(14))
+            .padding(.bottom, UIArea.spaces.gap(8))
             .animation(.easeInOut(duration: 0.25), value: selectedSpaceId)
         }
         .scrollIndicators(.hidden)
@@ -133,12 +133,12 @@ struct SpaceRail: View {
             selectedSpaceId = nil
         } label: {
             Image(systemName: "house.fill")
-                .font(.system(size: 16, weight: .medium))
+                .font(.system(size: UIArea.spaces.size(16), weight: .medium))
                 .foregroundStyle(selectedSpaceId == nil ? .white : .secondary)
-                .frame(width: 36, height: 36)
+                .frame(width: UIArea.spaces.size(36), height: UIArea.spaces.size(36))
                 .background(
                     selectedSpaceId == nil ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary),
-                    in: .rect(cornerRadius: 36 * 0.28, style: .continuous)
+                    in: .rect(cornerRadius: Radius.scaled(36) * 0.28, style: .continuous)
                 )
                 .animation(.easeInOut(duration: 0.15), value: selectedSpaceId == nil)
         }
@@ -158,12 +158,12 @@ struct SpaceRail: View {
             selectedSpaceId = group.id
         } label: {
             Image(systemName: "square.stack.3d.down.right.fill")
-                .font(.system(size: 15, weight: .medium))
+                .font(.system(size: UIArea.spaces.size(15), weight: .medium))
                 .foregroundStyle(isSelected ? .white : .secondary)
-                .frame(width: 36, height: 36)
+                .frame(width: UIArea.spaces.size(36), height: UIArea.spaces.size(36))
                 .background(
                     isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary),
-                    in: .rect(cornerRadius: 36 * 0.28, style: .continuous)
+                    in: .rect(cornerRadius: Radius.scaled(36) * 0.28, style: .continuous)
                 )
         }
         .overlay(alignment: .topTrailing) { spaceUnreadBadge(unread) }
@@ -192,7 +192,7 @@ struct SpaceRail: View {
             onSpaceTapped?()
             selectedSpaceId = space.id
         } label: {
-            SpaceAvatar(space: space, size: 36)
+            SpaceAvatar(space: space, size: UIArea.spaces.size(36))
         }
         .help(space.name)
         .accessibilityElement(children: .ignore)
@@ -221,12 +221,12 @@ struct SpaceRail: View {
 
     private func subSpaceButton(_ space: RoomSummary, unread: SpaceUnread?) -> some View {
         SpaceRailButton(
-            isSelected: selectedSpaceId == space.id, size: 26
+            isSelected: selectedSpaceId == space.id, size: UIArea.spaces.size(26)
         ) {
             onSpaceTapped?()
             selectedSpaceId = space.id
         } label: {
-            SpaceAvatar(space: space, size: 26)
+            SpaceAvatar(space: space, size: UIArea.spaces.size(26))
         }
         .help(space.name)
         .accessibilityElement(children: .ignore)
@@ -274,7 +274,7 @@ struct SpaceRailButton<Label: View>: View {
     var body: some View {
         Button(action: action) {
             label
-                .padding(4)
+                .padding(UIArea.spaces.gap(4))
                 .overlay {
                     RoundedRectangle(cornerRadius: (size + 8) * 0.28, style: .continuous)
                         .strokeBorder(.tint, lineWidth: 2)

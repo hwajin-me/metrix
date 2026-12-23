@@ -67,19 +67,7 @@ private struct ConversationHeader: ViewModifier {
             }
             .overlay(alignment: .top) {
                 Button(action: onTap) {
-                    HStack(spacing: 3) {
-                        ContactNameText(room: room)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .frame(minWidth: 44)
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                    ConversationNamePill(room: room)
                     .frame(minHeight: 44, alignment: .top)
                     .contentShape(Rectangle())
                 }
@@ -110,5 +98,26 @@ private struct ConversationHeader: ViewModifier {
                     }
                 }
             }
+    }
+}
+
+/// The name under the picture, on glass. Settings shows it too.
+struct ConversationNamePill: View {
+    let room: RoomSummary
+
+    var body: some View {
+        HStack(spacing: UIArea.header.gap(3)) {
+            ContactNameText(room: room)
+                .lineLimit(1)
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+        .font(.footnote.weight(.semibold))
+        .foregroundStyle(.primary)
+        .padding(.horizontal, UIArea.header.gap(12))
+        .padding(.vertical, UIArea.header.gap(5))
+        .frame(minWidth: 44)
+        .glassEffect(.regular.interactive(), in: .capsule)
     }
 }

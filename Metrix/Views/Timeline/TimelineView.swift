@@ -452,7 +452,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                             .fill(.ultraThinMaterial)
                             .ignoresSafeArea()
 
-                        VStack(spacing: 8) {
+                        VStack(spacing: UIArea.message.gap(8)) {
                             Image(systemName: "square.and.arrow.down")
                                 .font(.largeTitle)
                                 .foregroundStyle(.secondary)
@@ -910,9 +910,9 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         if viewModel.isLoadingMore {
             ProgressView()
                 .controlSize(.small)
-                .padding(8)
+                .padding(UIArea.message.gap(8))
                 .glassEffect(.regular, in: .circle)
-                .padding(.vertical, 8)
+                .padding(.vertical, UIArea.message.gap(8))
                 .frame(maxWidth: .infinity)
         }
     }
@@ -931,13 +931,13 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             } label: {
                 Image(systemName: viewModel.timelineFocus != .live ? "arrow.uturn.down" : "arrow.down")
                     .font(.body.weight(.semibold))
-                    .frame(width: 28, height: 28)
+                    .frame(width: UIArea.message.size(28), height: UIArea.message.size(28))
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
             .accessibilityLabel(viewModel.timelineFocus != .live ? "Return to Latest Messages" : "Scroll to Latest Messages")
             .padding(.bottom, max(56, composeBarHeight + 16))
-            .padding(.trailing, 16)
+            .padding(.trailing, UIArea.message.gap(16))
             .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
     }

@@ -47,7 +47,7 @@ struct AudioMessageView: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: UIArea.media.gap(10)) {
             playButton
 
             if mediaInfo.isVoiceMessage {
@@ -83,14 +83,14 @@ struct AudioMessageView: View {
     /// nothing and make every recording look alike. The waveform identifies it
     /// instead — two messages of the same length have different silhouettes.
     private var voiceBody: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: UIArea.media.gap(5)) {
             WaveformView(
                 amplitudes: waveform ?? Self.flatWaveform,
                 progress: playback.progress(messageID),
                 usesWhiteText: style.usesWhiteText,
                 onSeek: { playback.seek($0, for: messageID) }
             )
-            .frame(height: 26)
+            .frame(height: UIArea.media.size(26))
 
             Text(displayedTime)
                 .font(.caption)
@@ -108,7 +108,7 @@ struct AudioMessageView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
 
-            HStack(spacing: 6) {
+            HStack(spacing: UIArea.media.gap(6)) {
                 if let duration = mediaInfo.duration, duration > 0 {
                     Text(playback.isLoaded(messageID) ? displayedTime : duration.formattedDuration)
                         .font(.caption)
@@ -171,7 +171,7 @@ struct AudioMessageView: View {
             ZStack {
                 Circle()
                     .fill(style.usesWhiteText ? Color.white.opacity(0.2) : Color.accentColor.opacity(0.15))
-                    .frame(width: 40, height: 40)
+                    .frame(width: UIArea.media.size(40), height: UIArea.media.size(40))
 
                 if isPreparingPlayback {
                     ProgressView()

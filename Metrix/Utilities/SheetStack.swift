@@ -84,8 +84,8 @@ struct SheetStack<Content: View>: View {
 
     #if os(macOS)
     private var header: some View {
-        HStack(alignment: .top, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
+        HStack(alignment: .top, spacing: UIArea.pages.gap(12)) {
+            VStack(alignment: .leading, spacing: UIArea.pages.gap(4)) {
                 Text(title)
                     .font(.title2.bold())
                     .accessibilityAddTraits(.isHeader)
@@ -105,14 +105,14 @@ struct SheetStack<Content: View>: View {
                     .help("Close")
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 20)
-        .padding(.bottom, 8)
+        .padding(.horizontal, UIArea.pages.gap(20))
+        .padding(.top, UIArea.pages.gap(20))
+        .padding(.bottom, UIArea.pages.gap(8))
     }
 
     private func footer(_ action: SheetAction) -> some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
+        GlassEffectContainer(spacing: UIArea.pages.gap(10)) {
+            HStack(spacing: UIArea.pages.gap(10)) {
                 Spacer()
                 if let cancelTitle {
                     Button(cancelTitle, role: .cancel, action: cancel)
@@ -127,13 +127,13 @@ struct SheetStack<Content: View>: View {
             .buttonBorderShape(.capsule)
             .controlSize(.large)
         }
-        .padding(20)
+        .padding(UIArea.pages.gap(20))
     }
     #else
     /// Two ways on, where a navigation bar has room for one.
     private func choices(_ action: SheetAction, _ other: SheetAction) -> some View {
-        GlassEffectContainer(spacing: 12) {
-            VStack(spacing: 12) {
+        GlassEffectContainer(spacing: UIArea.pages.gap(12)) {
+            VStack(spacing: UIArea.pages.gap(12)) {
                 button(action, isDefault: true).buttonStyle(.glassProminent)
                 button(other).buttonStyle(.glass)
             }
@@ -163,7 +163,7 @@ struct SheetSearchField: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: UIArea.pages.gap(6)) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
@@ -178,11 +178,11 @@ struct SheetSearchField: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 32)
+        .padding(.horizontal, UIArea.pages.gap(12))
+        .frame(height: UIArea.pages.size(32))
         .background(.fill.tertiary, in: .capsule)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
+        .padding(.horizontal, UIArea.pages.gap(20))
+        .padding(.vertical, UIArea.pages.gap(8))
         .onAppear { isFocused = true }
     }
 }
@@ -199,7 +199,7 @@ struct SheetStep: View {
     @ScaledMetric(relativeTo: .largeTitle) private var symbolSize = 44
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: UIArea.pages.gap(12)) {
             if let symbol {
                 Image(systemName: symbol)
                     .font(.system(size: symbolSize))
@@ -224,8 +224,8 @@ extension View {
     /// A text field standing by itself, outside the rows of a form.
     func sheetField() -> some View {
         textFieldStyle(.plain)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.horizontal, UIArea.pages.gap(14))
+            .padding(.vertical, UIArea.pages.gap(8))
             .background(.fill.tertiary, in: .rect(cornerRadius: Radius.large, style: .continuous))
     }
 }

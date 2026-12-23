@@ -17,9 +17,9 @@ struct MediaSearchPane: View {
         let room = rooms.first { $0.id == (picked ?? initialRoom) }
         VStack(spacing: 0) {
             Button { choosing = true } label: {
-                HStack(spacing: 10) {
+                HStack(spacing: UIArea.search.gap(10)) {
                     if let room {
-                        AvatarView(name: room.name, mxcURL: room.avatarURL, size: 22, symbol: room.avatarSymbol)
+                        AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.search.size(22), symbol: room.avatarSymbol)
                     } else {
                         Image(systemName: "bubble.left.and.bubble.right")
                     }
@@ -27,11 +27,11 @@ struct MediaSearchPane: View {
                     Spacer()
                     Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold))
                 }
-                .padding(.horizontal, 4)
+                .padding(.horizontal, UIArea.search.gap(4))
             }
             .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
             .accessibilityIdentifier("media.chooseRoom")
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            .padding(.horizontal, UIArea.search.gap(12)).padding(.vertical, UIArea.search.gap(8))
             .disabled(rooms.isEmpty)
             .sheet(isPresented: $choosing) {
                 MediaRoomPicker(rooms: rooms, selected: room?.id) { picked = $0 }
@@ -68,8 +68,8 @@ private struct MediaRoomPicker: View {
                     select(room.id)
                     dismiss()
                 } label: {
-                    HStack(spacing: 12) {
-                        AvatarView(name: room.name, mxcURL: room.avatarURL, size: 36, symbol: room.avatarSymbol)
+                    HStack(spacing: UIArea.search.gap(12)) {
+                        AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.search.size(36), symbol: room.avatarSymbol)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(room.name).font(.headline).lineLimit(1)
                             Text(room.topic ?? room.directUserId ?? room.canonicalAlias ?? room.id)
@@ -331,10 +331,10 @@ private struct RoomMediaResults: View {
         case .audio: "waveform"
         default: "doc"
         }
-        return HStack(spacing: 10) {
+        return HStack(spacing: UIArea.search.gap(10)) {
             Image(systemName: icon).font(.title3).foregroundStyle(.tint)
-                .frame(width: 38, height: 42).background(.tint.opacity(0.1), in: .rect(cornerRadius: Radius.medium, style: .continuous))
-            VStack(alignment: .leading, spacing: 3) {
+                .frame(width: UIArea.search.size(38), height: UIArea.search.size(42)).background(.tint.opacity(0.1), in: .rect(cornerRadius: Radius.medium, style: .continuous))
+            VStack(alignment: .leading, spacing: UIArea.search.gap(3)) {
                 Text(message.mediaInfo?.filename ?? message.body).font(.headline).lineLimit(1)
                 Text("\(message.displayName) · \(message.timestamp.formatted(date: .abbreviated, time: .shortened))")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -345,7 +345,7 @@ private struct RoomMediaResults: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.vertical, 4).contentShape(.rect)
+        .padding(.vertical, UIArea.search.gap(4)).contentShape(.rect)
     }
 }
 

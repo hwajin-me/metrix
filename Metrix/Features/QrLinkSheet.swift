@@ -34,10 +34,10 @@ struct QrLinkSheet: View {
             cancelTitle: isDone ? nil : "Cancel"
         ) {
             ScrollView {
-                VStack(spacing: 20) { content }
+                VStack(spacing: UIArea.pages.gap(20)) { content }
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: .infinity)
-                    .padding(24)
+                    .padding(UIArea.pages.gap(24))
             }
             .scrollBounceBehavior(.basedOnSize)
         }
@@ -148,12 +148,12 @@ struct QrLinkSheet: View {
                 #if os(iOS)
                 .keyboardType(.numberPad)
                 #endif
-                .padding(.vertical, 8)
+                .padding(.vertical, UIArea.pages.gap(8))
                 .sheetField()
                 .frame(maxWidth: 160)
         case .showDigits(let code):
             Text("Enter these digits on your other device.")
-            Text(code).font(.system(size: 64, weight: .semibold, design: .rounded).monospacedDigit())
+            Text(code).font(.system(size: UIArea.pages.size(64), weight: .semibold, design: .rounded).monospacedDigit())
         case .waitingForApproval(let code):
             SheetStep(
                 title: "Waiting for Approval",
@@ -232,8 +232,8 @@ struct MoreWaysInButtons: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 20) { buttons }
-            VStack(spacing: 14) { buttons }
+            HStack(spacing: UIArea.pages.gap(20)) { buttons }
+            VStack(spacing: UIArea.pages.gap(14)) { buttons }
         }
         .font(.callout)
         .buttonStyle(.borderless)

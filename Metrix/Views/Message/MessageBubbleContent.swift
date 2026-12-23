@@ -42,7 +42,7 @@ struct MessageBubbleContent: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
+        VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: UIArea.message.gap(4)) {
             content
             if message.isOutgoing {
                 if case .sendingFailed = message.sendState {
@@ -57,7 +57,7 @@ struct MessageBubbleContent: View {
                             .transaction { if reduceMotion { $0.animation = nil } }
                     }
                     if pendingIsStale {
-                        HStack(spacing: 8) {
+                        HStack(spacing: UIArea.message.gap(8)) {
                             Text("Still sending…")
                                 .foregroundStyle(.secondary)
                             Button("Cancel") { actions.cancelSend(message.id) }
@@ -161,7 +161,7 @@ struct MessageBubbleContent: View {
 
     private var textContent: some View {
         VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 2) {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: UIArea.message.gap(4)) {
                 messageText(parsedBody)
             }
             .modifier(BubbleSurface(fill: style.backgroundColor, outgoing: message.isOutgoing,
@@ -184,11 +184,11 @@ struct MessageBubbleContent: View {
                 if case .sendingFailed(let reason) = message.sendState { return reason }; return nil
             }(), isText: message.kind == .text
         )
-        return VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 4) {
+        return VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: UIArea.message.gap(4)) {
             Label(display.label, systemImage: "exclamationmark.circle")
                 .lineLimit(3)
                 .foregroundStyle(.red)
-            HStack(spacing: 8) {
+            HStack(spacing: UIArea.message.gap(8)) {
                 if let retry = display.retryTitle {
                     Button(retry) { actions.retrySend(message.id) }
                 }

@@ -573,10 +573,10 @@ private struct ElsewhereDot: View {
         // Always a view, empty or not, so the task below runs.
         ZStack {
             Color.clear
-            UnreadDot(unread: unread, size: 10)
+            UnreadDot(unread: unread, size: UIArea.list.size(10))
             if unread.color != nil { Circle().stroke(.background, lineWidth: 1.5) }
         }
-        .frame(width: 10, height: 10)
+        .frame(width: UIArea.list.size(10), height: UIArea.list.size(10))
         .offset(x: 2, y: -2)
             .accessibilityElement()
             .accessibilityLabel(unread.roomCount > 0 ? Text("New messages in other spaces") : Text(""))
@@ -594,7 +594,7 @@ private struct AccountAvatar: View {
 
     var body: some View {
         AvatarView(name: name.isEmpty ? (matrixService.userId() ?? "?") : name,
-                   mxcURL: avatarURL, size: 30, colorID: matrixService.userId())
+                   mxcURL: avatarURL, size: UIArea.list.size(30), colorID: matrixService.userId())
             .accessibilityLabel("Account and Spaces")
             // Again as sync comes and goes, so a photo changed in the
             // settings or on another device shows up.
@@ -621,10 +621,10 @@ private struct SpacePickerSheet: View {
         NavigationStack {
             List {
                 Section {
-                    Button { perform(.profile) } label: { HStack(spacing: 14) {
+                    Button { perform(.profile) } label: { HStack(spacing: UIArea.list.gap(14)) {
                         let id = service.userId() ?? ""
-                        AvatarView(name: name.isEmpty ? id : name, mxcURL: avatar, size: 44, colorID: id)
-                        VStack(alignment: .leading, spacing: 3) {
+                        AvatarView(name: name.isEmpty ? id : name, mxcURL: avatar, size: UIArea.list.size(44), colorID: id)
+                        VStack(alignment: .leading, spacing: UIArea.list.gap(3)) {
                             Text(name.isEmpty ? id : name).font(.headline).lineLimit(2)
                             if !name.isEmpty {
                                 Text(id).font(.subheadline).foregroundStyle(.secondary)
@@ -655,7 +655,7 @@ private struct SpacePickerSheet: View {
                     // Laid out as the rows above it, not as a list label,
                     // whose symbol and title sit elsewhere.
                     Button { perform(.create) } label: {
-                        HStack(spacing: 12) {
+                        HStack(spacing: UIArea.list.gap(12)) {
                             Image(systemName: "plus").fontWeight(.medium).frame(width: Self.picture, height: Self.picture)
                             Text("New Space…")
                             Spacer(minLength: 0)
@@ -710,7 +710,7 @@ private struct SpacePickerSheet: View {
             selected = group.id
             dismiss()
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: UIArea.list.gap(12)) {
                 Image(systemName: "square.stack.3d.down.right.fill").foregroundStyle(.tint)
                     .frame(width: Self.picture, height: Self.picture)
                 Text(CombinedSpaces.shared.title(of: group, spaces: service.spaces))
@@ -733,7 +733,7 @@ private struct SpacePickerSheet: View {
             selected = space?.id
             dismiss()
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: UIArea.list.gap(12)) {
                 if let space {
                     AvatarView(name: space.name, mxcURL: space.avatarURL, size: Self.picture, symbol: space.avatarSymbol)
                 } else {
@@ -877,7 +877,7 @@ private struct UploadsSheet: View {
                     Text("All uploads are over.")
                 } else {
                     ForEach(tracker.running) { upload in
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: UIArea.list.gap(8)) {
                             HStack {
                                 Text(roomName(of: upload.id)).lineLimit(1)
                                 Spacer(minLength: 8)

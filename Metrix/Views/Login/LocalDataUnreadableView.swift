@@ -37,16 +37,16 @@ struct LocalDataUnreadableView: View {
     @State private var confirmReset = false
 
     var body: some View {
-        VStack(spacing: 24) {
+        VStack(spacing: UIArea.pages.gap(24)) {
             Spacer()
 
             Image(systemName: "lock.trianglebadge.exclamationmark")
-                .font(.system(size: 56))
+                .font(.system(size: UIArea.pages.size(56)))
                 .foregroundStyle(.tint)
                 .symbolRenderingMode(.hierarchical)
                 .accessibilityHidden(true)
 
-            VStack(spacing: 10) {
+            VStack(spacing: UIArea.pages.gap(10)) {
                 Text("This \(PlatformActions.deviceName) can no longer read its saved messages")
                     .font(.title2)
                     .bold()
@@ -58,7 +58,7 @@ struct LocalDataUnreadableView: View {
                     .multilineTextAlignment(.center)
             }
 
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: UIArea.pages.gap(12)) {
                 explanation(
                     "key.slash",
                     "Metrix encrypts everything it stores on this \(PlatformActions.deviceName) with a key kept in your "
@@ -84,7 +84,7 @@ struct LocalDataUnreadableView: View {
             }
             .frame(maxWidth: 460, alignment: .leading)
 
-            VStack(spacing: 8) {
+            VStack(spacing: UIArea.pages.gap(8)) {
                 Button {
                     confirmReset = true
                 } label: {
@@ -111,8 +111,8 @@ struct LocalDataUnreadableView: View {
 
             Spacer()
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 28)
+        .padding(.horizontal, UIArea.pages.gap(24))
+        .padding(.vertical, UIArea.pages.gap(28))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .scrollableLoginPage()
     }
@@ -124,10 +124,10 @@ struct LocalDataUnreadableView: View {
     }
 
     private func explanation(_ symbol: String, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: UIArea.pages.gap(10)) {
             Image(systemName: symbol)
                 .foregroundStyle(.secondary)
-                .frame(width: 20)
+                .frame(width: UIArea.pages.size(20))
                 .accessibilityHidden(true)
             Text(text)
                 .font(.callout)

@@ -40,7 +40,7 @@ struct MessageReactionBadges: View {
                 }
             }
         } label: {
-            HStack(spacing: 3) {
+            HStack(spacing: UIArea.reactions.gap(3)) {
                 Text(reactions.prefix(2).map(\.key).joined())
                 Text(reactions.reduce(0) { $0 + $1.count }, format: .number)
                     .font(.caption2.bold()).monospacedDigit()
@@ -49,7 +49,7 @@ struct MessageReactionBadges: View {
                 }
             }
             .font(.caption)
-            .padding(.horizontal, 6).padding(.vertical, 3)
+            .padding(.horizontal, UIArea.reactions.gap(6)).padding(.vertical, UIArea.reactions.gap(3))
             .background(.regularMaterial, in: .capsule)
             .fixedSize()
             .frame(minWidth: 44, minHeight: 44)
@@ -66,7 +66,7 @@ struct MessageReactionBadges: View {
             }
         }
         #else
-        FlowLayout(spacing: 4) {
+        FlowLayout(spacing: UIArea.reactions.gap(4)) {
             ForEach(reactions) { reaction in
                 ReactionChip(reaction: reaction) { onToggle(reaction.key) }
             }
@@ -93,7 +93,7 @@ private struct ReactionChip: View {
 
     var body: some View {
         Button(action: onToggle) {
-            HStack(spacing: 4) {
+            HStack(spacing: UIArea.reactions.gap(4)) {
                 Text(reaction.key)
                 if reaction.count > 1 {
                     Text(reaction.count, format: .number)
@@ -102,7 +102,7 @@ private struct ReactionChip: View {
                 }
             }
             .font(.callout)
-            .padding(.horizontal, 8)
+            .padding(.horizontal, UIArea.reactions.gap(8))
             .frame(minWidth: 32, minHeight: 24)
             .background(fill, in: .capsule)
             // Solid below, since it lies on the edge of the bubble.

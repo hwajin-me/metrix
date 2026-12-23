@@ -63,7 +63,7 @@ struct MentionSuggestionView: View {
                         }
                     }
                 }
-                .padding(6)
+                .padding(UIArea.compose.gap(6))
             }
             .scrollPosition($scrollPosition)
             .frame(
@@ -94,11 +94,11 @@ private struct MentionRow: View {
         Button {
             onSelect()
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: UIArea.compose.gap(8)) {
                 AvatarView(
                     name: member.displayName ?? member.userId,
                     mxcURL: member.avatarURL,
-                    size: 30,
+                    size: UIArea.compose.size(30),
                     colorID: member.userId
                 )
 
@@ -122,7 +122,7 @@ private struct MentionRow: View {
                         .font(.caption)
                         .bold()
                         .foregroundStyle(member.role == .administrator ? .orange : .blue)
-                        .padding(.horizontal, 5)
+                        .padding(.horizontal, UIArea.compose.gap(5))
                         .padding(.vertical, 1)
                         .background(
                             (member.role == .administrator ? Color.orange : Color.blue)
@@ -131,8 +131,8 @@ private struct MentionRow: View {
                         )
                 }
             }
-            .padding(.horizontal, 10)
-            .frame(height: 44)
+            .padding(.horizontal, UIArea.compose.gap(10))
+            .frame(height: UIArea.compose.size(44))
             .contentShape(.rect)
         }
         .buttonStyle(MentionRowButtonStyle(isSelected: isSelected))

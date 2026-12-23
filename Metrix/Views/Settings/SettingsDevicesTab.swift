@@ -63,11 +63,11 @@ struct MyDevicesSection: View {
 
     private func row(_ device: DeviceInfo) -> some View {
         let isNearby = nearby.peers.contains { $0.matrixDeviceId == device.id }
-        return HStack(spacing: 12) {
+        return HStack(spacing: UIArea.pages.gap(12)) {
             Image(systemName: Self.symbol(for: device.displayName))
                 .font(.title3)
                 .foregroundStyle(.secondary)
-                .frame(width: 28)
+                .frame(width: UIArea.pages.size(28))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.displayName ?? device.id)

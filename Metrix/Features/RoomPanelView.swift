@@ -41,7 +41,7 @@ struct RoomPanelFrame<Content: View, Action: View>: View {
     var body: some View {
         #if os(macOS)
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: UIArea.info.gap(8)) {
                 if let onBack {
                     Button("Back", systemImage: "chevron.left", action: onBack)
                         .help("Back")
@@ -57,8 +57,8 @@ struct RoomPanelFrame<Content: View, Action: View>: View {
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
-            .padding(.horizontal, 16)
-            .frame(height: 40)
+            .padding(.horizontal, UIArea.info.gap(16))
+            .frame(height: UIArea.info.size(40))
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

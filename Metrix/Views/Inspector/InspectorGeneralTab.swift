@@ -175,9 +175,9 @@ struct InspectorGeneralTab: View {
     // MARK: - Header Section
 
     private func headerSection(_ details: RoomDetails) -> some View {
-        VStack(spacing: 12) {
+        VStack(spacing: UIArea.info.gap(12)) {
             AvatarView(
-                name: details.name, mxcURL: details.avatarURL, size: 68,
+                name: details.name, mxcURL: details.avatarURL, size: UIArea.info.size(68),
                 shape: isSpace ? AnyShape(.rect(cornerRadius: Radius.extraLarge, style: .continuous)) : AnyShape(.circle)
             )
             if isEditing {
@@ -193,7 +193,7 @@ struct InspectorGeneralTab: View {
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                 }
-                VStack(spacing: 8) { editingFields(details) }
+                VStack(spacing: UIArea.info.gap(8)) { editingFields(details) }
                 HStack {
                     Button("Cancel", role: .cancel) { isEditing = false }
                         .buttonStyle(.bordered)
@@ -204,7 +204,7 @@ struct InspectorGeneralTab: View {
                 }
                 .buttonBorderShape(.capsule)
             } else {
-                VStack(spacing: 4) {
+                VStack(spacing: UIArea.info.gap(4)) {
                     Text(details.name)
                         .font(.title2)
                         .bold()
@@ -218,18 +218,18 @@ struct InspectorGeneralTab: View {
                             .multilineTextAlignment(.center)
                             .lineLimit(4)
                             .textSelection(.enabled)
-                            .padding(.top, 4)
+                            .padding(.top, UIArea.info.gap(4))
                     }
                 }
                 quickActions(details)
             }
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, UIArea.info.gap(8))
     }
 
     /// Whether the conversation is private and protected, at a glance.
     private func statusLine(_ details: RoomDetails) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: UIArea.info.gap(10)) {
             if !isSpace {
                 Label(
                     details.isEncrypted ? "Encrypted" : "Not Encrypted",
@@ -245,7 +245,7 @@ struct InspectorGeneralTab: View {
     }
 
     private func quickActions(_ details: RoomDetails) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: UIArea.info.gap(8)) {
             if let onShowMembers {
                 InspectorAction(title: "Members", symbol: "person.2", action: onShowMembers)
             }
@@ -382,7 +382,7 @@ struct InspectorGeneralTab: View {
         // Join Rule
         Section {
             if canEditJoinRules {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: UIArea.info.gap(8)) {
                     Picker("Join Rule", selection: $editJoinRule) {
                         Label("Anyone Can Join", systemImage: "globe").tag("public")
                         Label("Invite Only", systemImage: "envelope").tag("invite")
@@ -394,7 +394,7 @@ struct InspectorGeneralTab: View {
                     Text(RoomAccessLabels.joinRuleDescription(editJoinRule, entityName: entityName))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 24)
+                        .padding(.leading, UIArea.info.gap(24))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 2)
@@ -448,7 +448,7 @@ struct InspectorGeneralTab: View {
         // History Visibility
         Section {
             if canEditHistoryVisibility {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: UIArea.info.gap(8)) {
                     Picker("History Visibility", selection: $editHistoryVisibility) {
                         Label("Since Joined", systemImage: "person.badge.key").tag("joined")
                         Label("Since Invited", systemImage: "envelope").tag("invited")
@@ -461,7 +461,7 @@ struct InspectorGeneralTab: View {
                     Text(RoomAccessLabels.historyDescription(editHistoryVisibility))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 24)
+                        .padding(.leading, UIArea.info.gap(24))
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 2)
@@ -588,7 +588,7 @@ private struct InspectorAliasSection: View {
     // MARK: - Alias Row
 
     private func aliasRow(_ alias: String) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: UIArea.info.gap(6)) {
             if alias == canonicalAlias {
                 Image(systemName: "star.fill")
                     .foregroundStyle(.yellow)
@@ -620,8 +620,8 @@ private struct InspectorAliasSection: View {
     // MARK: - Add Alias Field
 
     private var addAliasField: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
+        VStack(alignment: .leading, spacing: UIArea.info.gap(4)) {
+            HStack(spacing: UIArea.info.gap(4)) {
                 Text("#")
                     .font(.callout.monospaced())
                     .foregroundStyle(.secondary)
@@ -638,7 +638,7 @@ private struct InspectorAliasSection: View {
                 }
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: UIArea.info.gap(6)) {
                 Button("Cancel") {
                     isAddingAlias = false
                     aliasError = nil
@@ -806,18 +806,18 @@ struct InspectorActionLabel: View {
     let symbol: String
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: UIArea.info.gap(4)) {
             Image(systemName: symbol)
                 .font(.title3)
                 .foregroundStyle(.tint)
-                .frame(height: 22)
+                .frame(height: UIArea.info.size(22))
             Text(title)
                 .font(.caption2.weight(.medium))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
+        .padding(.vertical, UIArea.info.gap(8))
         .background(.fill.tertiary, in: .rect(cornerRadius: Radius.medium, style: .continuous))
         .contentShape(.rect(cornerRadius: Radius.medium, style: .continuous))
     }
@@ -833,7 +833,7 @@ struct InspectorInfoRow: View {
 
     var body: some View {
         if isCopyable {
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: UIArea.info.gap(8)) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(label)
                         .font(.caption)

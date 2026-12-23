@@ -139,17 +139,17 @@ struct MessageSelectionSheet: View {
             action: SheetAction(title: "Copy", isDisabled: selectedRange.length == 0, perform: copy)
         ) {
             SelectableMessageText(text: text, selection: $selectedRange)
-                .padding(8)
+                .padding(UIArea.message.gap(8))
                 .background(.fill.quaternary, in: .rect(cornerRadius: Radius.large, style: .continuous))
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
+                .padding(.horizontal, UIArea.message.gap(20))
+                .padding(.top, UIArea.message.gap(8))
         }
         .sheetFrame(width: 500, height: 380)
         #else
         NavigationStack {
             SelectableMessageText(text: text, selection: $selectedRange)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
+                .padding(.horizontal, UIArea.message.gap(16))
+                .padding(.vertical, UIArea.message.gap(8))
                 .navigationTitle("Select Text")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

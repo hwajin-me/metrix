@@ -178,8 +178,8 @@ struct TimelineInspectorView: View {
 
     private var tabBar: some View {
         InspectorTabBar(selection: $selectedTab, tabs: availableTabs)
-            .padding(.horizontal, 10)
-            .padding(.top, 8)
+            .padding(.horizontal, UIArea.info.gap(10))
+            .padding(.top, UIArea.info.gap(8))
     }
 
     // MARK: - Tab Content

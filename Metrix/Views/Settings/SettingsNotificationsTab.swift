@@ -146,7 +146,7 @@ struct SettingsNotificationsTab: View {
                 Section {
                     ProgressView()
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, UIArea.pages.gap(8))
                 }
             } else {
                 if viewModel.hasConfigurationMismatch {
@@ -181,7 +181,7 @@ struct SettingsNotificationsTab: View {
 
     private var configurationMismatchSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: UIArea.pages.gap(8)) {
                 Label("Inconsistent Notification Settings", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
                     .fontWeight(.medium)
@@ -198,7 +198,7 @@ struct SettingsNotificationsTab: View {
                 }
                 .disabled(viewModel.isFixingMismatch)
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, UIArea.pages.gap(4))
         }
     }
 
@@ -206,7 +206,7 @@ struct SettingsNotificationsTab: View {
 
     private var systemPermissionSection: some View {
         Section {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: UIArea.pages.gap(8)) {
                 Label("System Notifications Disabled", systemImage: "bell.slash.fill")
                     .foregroundStyle(.red)
                     .fontWeight(.medium)
@@ -221,7 +221,7 @@ struct SettingsNotificationsTab: View {
                     PlatformActions.openNotificationSettings()
                 }
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, UIArea.pages.gap(4))
         }
     }
 
@@ -282,8 +282,8 @@ struct SettingsNotificationsTab: View {
         Section {
             ForEach(viewModel.roomsWithCustomSettings, id: \.self) { roomId in
                 if let room = matrixService.rooms.first(where: { $0.id == roomId }) {
-                    HStack(spacing: 10) {
-                        AvatarView(name: room.name, mxcURL: room.avatarURL, size: 24, symbol: room.avatarSymbol)
+                    HStack(spacing: UIArea.pages.gap(10)) {
+                        AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.pages.size(24), symbol: room.avatarSymbol)
                         Text(room.name)
                             .lineLimit(1)
                         Spacer()
@@ -391,7 +391,7 @@ private struct KeywordsEditor: View {
     @State private var newKeyword = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: UIArea.pages.gap(8)) {
             HStack {
                 TextField("Add keyword…", text: $newKeyword)
                     .labelsHidden()
@@ -405,7 +405,7 @@ private struct KeywordsEditor: View {
             }
 
             if !keywords.isEmpty {
-                FlowLayout(spacing: 6) {
+                FlowLayout(spacing: UIArea.pages.gap(6)) {
                     ForEach(keywords, id: \.self) { keyword in
                         KeywordTag(keyword: keyword) {
                             onRemove(keyword)
@@ -432,7 +432,7 @@ private struct KeywordTag: View {
     let onRemove: () -> Void
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: UIArea.pages.gap(4)) {
             Text(keyword)
                 .font(.callout)
 
@@ -440,9 +440,9 @@ private struct KeywordTag: View {
                 Image(systemName: "xmark")
                     .font(.caption)
                     #if os(iOS)
-                    .frame(width: 44, height: 44)
+                    .frame(width: UIArea.pages.size(44), height: UIArea.pages.size(44))
                     #else
-                    .frame(width: 24, height: 24)
+                    .frame(width: UIArea.pages.size(24), height: UIArea.pages.size(24))
                     #endif
                     .contentShape(.rect)
             }
@@ -451,8 +451,8 @@ private struct KeywordTag: View {
                 .foregroundStyle(.secondary)
                 .labelStyle(.iconOnly)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.horizontal, UIArea.pages.gap(8))
+        .padding(.vertical, UIArea.pages.gap(4))
         .background(.quaternary, in: .capsule)
     }
 }

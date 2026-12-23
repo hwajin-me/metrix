@@ -169,13 +169,13 @@ struct MessageView: View {
                             .scaledChromeFont(.caption1, weight: .medium)
                             .foregroundStyle(.secondary)
                             .padding(.leading, BubbleStyle.horizontalPadding)
-                            .padding(.bottom, 4)
+                            .padding(.bottom, UIArea.message.gap(4))
                     }
 
                     if !replyIsAdjacentSameSide, let reply = message.replyDetail {
                         ReplyPreviewBubble(reply: reply)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 4)
+                            .padding(.horizontal, UIArea.message.gap(4))
+                            .padding(.vertical, UIArea.message.gap(4))
                     }
 
                     #if os(iOS)
@@ -200,7 +200,7 @@ struct MessageView: View {
                     if !message.reactions.isEmpty {
                         // Over the bubble's lower edge, which ties them to it.
                         reactionBadges
-                            .padding(.horizontal, 10)
+                            .padding(.horizontal, UIArea.message.gap(10))
                             .padding(.top, -6)
                             .zIndex(1)
                     }
@@ -228,7 +228,7 @@ struct MessageView: View {
     private var bridgeDeliveryLabel: some View {
         if message.isOutgoing, message.kind != .redacted, let status = message.bridgeStatus {
             let network = message.bridgeNetwork ?? "bridge"
-            VStack(alignment: .trailing, spacing: 3) {
+            VStack(alignment: .trailing, spacing: UIArea.message.gap(3)) {
                 switch status {
                 case .pending:
                     if message.sendState == nil || message.sendState == .sent {
