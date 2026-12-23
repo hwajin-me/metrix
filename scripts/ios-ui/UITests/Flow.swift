@@ -395,12 +395,17 @@ extension Flow {
         capture("appearance")
         for (page, title) in [("icon", "appIconPage"), ("pictures", "picturesPage"), ("list", "listPage"),
                               ("background", "backgroundPage")] {
-            hit(app.descendants(matching: .any)["appearance." + page].firstMatch, page)
+            let row = app.descendants(matching: .any)["appearance." + page].firstMatch
+            for _ in 0..<6 where !row.isHittable { app.swipeUp() }
+            hit(row, page)
             Thread.sleep(forTimeInterval: 0.8)
             capture(title)
             app.navigationBars.buttons.firstMatch.tap()
         }
-        hit(app.descendants(matching: .any)["appearance.messages"].firstMatch, "messages")
+        let messages = app.descendants(matching: .any)["appearance.messages"].firstMatch
+        for _ in 0..<6 where !messages.isHittable { app.swipeUp() }
+        for _ in 0..<6 where !messages.isHittable { app.swipeDown() }
+        hit(messages, "messages")
         Thread.sleep(forTimeInterval: 0.8)
         capture("messagesPage")
         // The largest of everything on screen, seen in the preview and the room.
