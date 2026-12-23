@@ -155,11 +155,29 @@ struct PendingRoomLeavesTests {
 
     @Test func aHangingServerDoesNotHoldUpASignOut() async throws {
         let service = Service(); let leaves = attached(service)
-        service.beforeAnswer = { try? await Task.sleep(for: .seconds(30)) }
+        // Check cancellation directly. Other suites can occupy the main actor
+        // long after the timeout fires on a shared runner.
+        let (responses, response) = AsyncStream<Bool>.makeStream()
+        let watchdog = Task.detached {
+            try? await Task.sleep(for: .seconds(35))
+            response.finish()
+        }
+        defer { watchdog.cancel() }
+        service.beforeAnswer = {
+            do {
+                try await Task.sleep(for: .seconds(30))
+                response.yield(false)
+            } catch {
+                response.yield(error is CancellationError)
+            }
+            response.finish()
+        }
         try leaves.leave(roomId: "!a", name: "A", account: account)
-        let start = ContinuousClock.now
         await leaves.finish(limit: .milliseconds(100))
-        #expect(ContinuousClock.now - start < .seconds(20) && leaves.items.isEmpty)
+        #expect(leaves.items.isEmpty)
+        var iterator = responses.makeAsyncIterator()
+        let cancelled = await iterator.next()
+        #expect(cancelled == true)
     }
 
     @Test func anUnsavableChoiceChangesNothing() throws {
