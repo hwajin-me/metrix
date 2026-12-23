@@ -81,6 +81,7 @@ struct RoomListRow: View {
     var body: some View {
         #if os(iOS)
         phoneBody.fontDesign(listFont.design)
+            .modifier(ConversationVisibility(room: room))
         #else
         // One view whatever is in it, with nothing animated around it: the
         // list would otherwise make every row to learn how many there are.

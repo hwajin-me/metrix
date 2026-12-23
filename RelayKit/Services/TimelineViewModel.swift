@@ -186,7 +186,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
     private func openLiveTimeline() async {
         if isSuspended {
-            await resume()
+            await resumeLiveTimeline()
             return
         }
         guard sdkTimeline == nil else { return }
@@ -1063,6 +1063,13 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         resumeRetry = nil
         needsResume = false
         suspends &+= 1
+        // A resume queued on the main actor can still be waiting to start.
+        if isSuspended, let openingLiveTimeline {
+            openingLiveTimeline.cancel()
+            self.openingLiveTimeline = nil
+            setupGeneration &+= 1
+            return
+        }
         guard !isSuspended, sdkTimeline != nil || openingLiveTimeline != nil || pendingSetups > 0 else { return }
         openingLiveTimeline?.cancel()
         openingLiveTimeline = nil
@@ -1110,6 +1117,12 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// resume does not show a loading spinner — the existing ``messages`` remain
     /// visible until fresh data arrives via the normal diff pipeline.
     func resume() async {
+        guard isSuspended else { return }
+        // A reconnect and a tap share the same in-flight SDK setup.
+        await loadTimeline()
+    }
+
+    private func resumeLiveTimeline() async {
         paginationPermanentlyFailed = false
         guard isSuspended else { return }
         let label = roomLabel
@@ -1123,6 +1136,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             roomId: roomId
         )
         isSuspended = false
+        // A speculative open may have been suspended before its first page.
+        isLoading = messages.isEmpty
         let suspendsBefore = suspends
 
         do {
@@ -1156,6 +1171,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             )
             // Put away meanwhile on purpose: stays so.
             guard suspends == suspendsBefore else { return }
+            isLoading = false
             // Left suspended, so a later resume tries again: a conversation
             // whose timeline failed to open would otherwise never show a new
             // message until it was opened again. Tried again here too.

@@ -684,6 +684,15 @@ extension Flow {
     }
 }
 extension Flow {
+    func testVisibleRoomPreparedBeforeOpening() {
+        start(["-metrix-ui-fixture", "-metrix-reader-fixture", "-metrix-prepare-fixture"])
+        hit(element("서울 디자인 회의"), "openVisibleRoom")
+        let newest = element("Prepared message 40")
+        XCTAssertTrue(newest.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.frame.intersects(newest.frame))
+        capture("preparedRoom")
+    }
+
     func testColdRoomAndAccountCircle() {
         for size in ["22", "36"] {
             start(["-metrix-ui-fixture", "-metrix-reader-fixture", "-appearance.layout.profileSize", size])

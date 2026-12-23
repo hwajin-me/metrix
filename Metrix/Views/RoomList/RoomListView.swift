@@ -58,6 +58,9 @@ struct RoomListView: View {
     @State private var rowLimit = RoomListSections.windowStep
     @State private var feed = RoomFeed<RoomListQuery, RoomListSnapshot>(isSame: RoomListSnapshot.sameOrder)
     @State private var holds = RoomListHolds()
+    #if os(iOS)
+    @State private var preparation = VisibleConversations()
+    #endif
     @State private var inviteToDecline: RoomSummary?
     @State private var showDeclineConfirmation = false
     /// A conversation the user is about to report as spam.
@@ -120,15 +123,23 @@ struct RoomListView: View {
         .pullToRefresh { @MainActor in await matrixService.refreshNow() }
         // Rows stay where they are while the list moves; new places come after.
         .onScrollPhaseChange { _, phase in
+            #if os(iOS)
+            preparation.scrolling = phase.isScrolling
+            #endif
             holds.isScrolling = phase.isScrolling
             feed.hold(holds.isHeld)
         }
         // A list that goes away mid-scroll never says it stopped.
         .onDisappear {
+            #if os(iOS)
+            preparation.scrolling = false
+            #endif
             holds.release()
             feed.hold(false)
         }
         #if os(iOS)
+        .environment(\.visibleConversations, preparation)
+        .background { ConversationPreparation(rooms: preparation) }
         // Nor under a finger: a row that moved would lose its tap.
         .gesture(TouchHold { down in
             holds.touch(down) { feed.hold(holds.isHeld) }
@@ -1265,3 +1276,54 @@ enum SpamReport {
         return String(localized: "\(room.name) is reported to your server's admins as spam, \(who) is blocked so you no longer see their messages or invites, and \(leaving).")
     }
 }
+
+#if os(iOS)
+/// Observe only the rows on screen. The list itself never depends on these
+/// changes, so scrolling does not rebuild or re-sort the room list.
+@Observable @MainActor
+final class VisibleConversations {
+    var scrolling = false
+    private var visible: [UUID: String] = [:]
+
+    func update(_ token: UUID, roomID: String?) {
+        if visible[token] != roomID { visible[token] = roomID }
+    }
+
+    var candidates: [String] {
+        scrolling ? [] : Set(visible.values).sorted()
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var visibleConversations: VisibleConversations?
+}
+
+struct ConversationVisibility: ViewModifier {
+    let room: RoomSummary
+    @Environment(\.visibleConversations) private var rooms
+    @State private var token = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollVisibilityChange(threshold: 0.2) { visible in
+                rooms?.update(token, roomID: visible && room.membership == .joined && !room.isSpace ? room.id : nil)
+            }
+            .onDisappear { rooms?.update(token, roomID: nil) }
+    }
+}
+
+private struct ConversationPreparation: View {
+    let rooms: VisibleConversations
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.matrixService) private var service
+
+    var body: some View {
+        let ids = scene == .active ? rooms.candidates : []
+        Color.clear.allowsHitTesting(false)
+            .task(id: ids) {
+                guard !ids.isEmpty, !Task.isCancelled else { return }
+                await service.prewarmTimelines(roomIds: ids)
+            }
+    }
+}
+#endif

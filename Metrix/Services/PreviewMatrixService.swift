@@ -113,6 +113,18 @@ class PreviewMatrixService: MatrixServiceProtocol {
     func userId() -> String? { "@preview:matrix.org" }
     #if DEBUG && os(iOS) && targetEnvironment(simulator)
     private var fixturePhotos: [String: NSImage] = [:]
+
+    func prewarmTimelines(roomIds: [String]) async {
+        guard ProcessInfo.processInfo.arguments.contains("-metrix-prepare-fixture"),
+              roomIds.contains("!seoul:example.org"), roomIds.contains("!design:matrix.org"),
+              let loadTimeline else { return }
+        await loadTimeline.loadTimeline()
+        // Only an already populated timeline can supply this row at selection.
+        guard !Task.isCancelled, !loadTimeline.messages.isEmpty else { return }
+        loadTimeline.messages[loadTimeline.messages.count - 1].body = "Prepared message 40"
+        loadTimeline.messagesVersion &+= 1
+    }
+
     func cachedAvatar(mxcURL: String) -> NSImage? { fixturePhotos[mxcURL] }
     #endif
 

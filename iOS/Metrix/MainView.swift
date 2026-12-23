@@ -156,17 +156,6 @@ struct MainView: View {
         .onChange(of: selectedRoomId) {
             openThread = nil
         }
-        // Once the rooms are known, the latest ones and those with unread
-        // messages load in the background, so they open at once too.
-        .task(id: matrixService.rooms.isEmpty) {
-            guard !matrixService.rooms.isEmpty else { return }
-            let rooms = matrixService.rooms.lazy.filter { !$0.isSpace && !$0.isInvited }
-            let unread = Array(rooms.filter { $0.notificationCount > 0 || $0.highlightCount > 0 || $0.isMarkedUnread }.prefix(9).map(\.id))
-            let recent = Array(rooms.prefix(6).map(\.id))
-            var seen = Set<String>()
-            let ids = (recent + unread).filter { $0 != selectedRoomId && seen.insert($0).inserted }
-            await matrixService.prewarmTimelines(roomIds: ids)
-        }
         // Initial too: a share picked up at launch sets it before this view exists.
         .onChange(of: appActions.profileDestination) { _, target in
             guard let target else { return }

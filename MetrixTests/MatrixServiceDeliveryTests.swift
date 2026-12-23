@@ -3,6 +3,28 @@ import Testing
 @testable import RelayKit
 
 struct MatrixServiceDeliveryTests {
+    @Test func visibleRoomsShareOnePreparationAndReserveAnOpenSlot() {
+        let plan = MatrixService.preparationPlan(visible: ["a", "a", "b", "c", "d"],
+                                                 cached: ["a"], prepared: [], capacity: 4)
+        #expect(plan.drop.isEmpty)
+        #expect(plan.load == ["b", "c"])
+    }
+
+    @Test func scrollingReplacesOnlyUnopenedOffscreenRooms() {
+        let plan = MatrixService.preparationPlan(visible: ["stay", "next", "another"],
+                                                 cached: ["open", "gone", "stay"],
+                                                 prepared: ["gone", "stay"], capacity: 4)
+        #expect(plan.drop == ["gone"])
+        #expect(plan.load == ["next"])
+    }
+
+    @Test func fullCacheProtectsOpenedRooms() {
+        let plan = MatrixService.preparationPlan(visible: ["other"], cached: ["a", "b", "c"],
+                                                 prepared: ["a"], capacity: 3)
+        #expect(plan.load.isEmpty)
+        #expect(plan.drop.isEmpty)
+    }
+
     @Test func emptyReceiptBatch() {
         #expect(MatrixService.receiptBatch(keys: [], cursor: 42).isEmpty)
     }

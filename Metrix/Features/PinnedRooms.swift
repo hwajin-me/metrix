@@ -243,6 +243,9 @@ struct PinnedRooms<MenuItems: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        #if os(iOS)
+        .modifier(ConversationVisibility(room: room))
+        #endif
         .contextMenu {
             if room.id != shown.first {
                 Button("Move Earlier", systemImage: "arrow.backward") { move(room, by: -1) }
