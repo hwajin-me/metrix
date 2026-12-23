@@ -1,0 +1,27 @@
+<div align="center">
+  <img src=".github/assets/logo.png" width="104" alt="Metrix app icon">
+  <h1>Metrix</h1>
+  <p>A Matrix client for iPhone, iPad, and Mac.</p>
+  <p>iOS or iPadOS 26 · macOS 26.5 or later · <a href="../../releases">GitHub Releases</a></p>
+  <img src=".github/assets/screenshots/ipad.png" width="640" alt="Metrix on iPad showing the room list and a conversation with sample messages">
+</div>
+
+## Get started
+
+- **Mac** — See [GitHub Releases](../../releases) for Mac downloads. Extract the ZIP and move Metrix to Applications.
+- **iPhone and iPad** — Install through TestFlight when you have access to a Metrix beta.
+
+Sign in with an account on your Matrix homeserver, or open the demo from the sign-in screen to explore Metrix with sample conversations.
+
+## Features
+
+- Chat in Matrix rooms and direct messages, including end-to-end encrypted conversations.
+- Search messages, reply in threads, and react with emoji.
+- Organize rooms into lists and customize the interface with appearance profiles.
+- Use the split view on iPad and Mac to keep your room list beside the conversation.
+
+## Support and license
+
+[Support](https://metrix.myong.us/support/) · [Privacy policy](https://metrix.myong.us/privacy/)
+
+Metrix is based on [Plic](https://github.com/denisflorentmediagroup/plic), a fork of [Relay](https://github.com/subpop/Relay). See [LICENSE](LICENSE) and [NOTICE](NOTICE) for licensing and attribution.
