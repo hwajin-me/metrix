@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import AppKit
 import Intents
 import os
 import RelayKit
@@ -56,6 +57,7 @@ struct MetrixMacApp: App {
     /// Held here so playback outlives every timeline rebuild below it.
     @State private var audioPlayback = AudioPlaybackCoordinator()
     @State private var showClearCacheConfirmation = false
+    @State private var checkingForMacUpdate = false
     private var macBackground = MacBackground.shared
 
     @Environment(\.openWindow) private var openWindow
@@ -63,6 +65,47 @@ struct MetrixMacApp: App {
     @AppStorage("selectedRoomId") private var selectedRoomId: String?
     @State private var catchUpDigest = CatchUpDigest()
     @AppStorage(NotificationPreview.key) private var notificationPreview = NotificationPreview.standard
+
+    @MainActor
+    private func checkForMacUpdate() async {
+        guard !checkingForMacUpdate else { return }
+        checkingForMacUpdate = true
+        defer { checkingForMacUpdate = false }
+
+        struct Release: Decodable {
+            let tag_name: String
+        }
+        let alert = NSAlert()
+        do {
+            let feed = URL(string: "https://raw.githubusercontent.com/hwajin-me/homebrew-tap/main/updates/metrix.json")!
+            let (data, response) = try await URLSession.shared.data(from: feed)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  let release = try? JSONDecoder().decode(Release.self, from: data),
+                  release.tag_name.wholeMatch(of: /v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+/) != nil,
+                  let installedVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+                  let installedBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String else {
+                throw URLError(.cannotParseResponse)
+            }
+            let available = String(release.tag_name.dropFirst())
+            let installed = "\(installedVersion)-\(installedBuild)"
+            guard available.compare(installed, options: .numeric) == .orderedDescending else {
+                alert.messageText = String(localized: "Metrix is up to date.")
+                alert.runModal()
+                return
+            }
+            alert.messageText = String(localized: "A Metrix update is available.")
+            alert.informativeText = available
+            alert.addButton(withTitle: String(localized: "View Release"))
+            alert.addButton(withTitle: String(localized: "Later"))
+            if alert.runModal() == .alertFirstButtonReturn,
+               let url = URL(string: "https://github.com/hwajin-me/homebrew-tap/releases/tag/metrix-\(release.tag_name)") {
+                NSWorkspace.shared.open(url)
+            }
+        } catch {
+            alert.messageText = String(localized: "Could not check for updates.")
+            alert.runModal()
+        }
+    }
 
     private var mainCommandsEnabled: Bool {
         if case .loggedIn = shownService.authState { return true }
@@ -85,6 +128,12 @@ struct MetrixMacApp: App {
                 SidebarCommands()
                 InspectorCommands()
                 TextSizeCommands()
+            }
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") {
+                    Task { await checkForMacUpdate() }
+                }
+                .disabled(checkingForMacUpdate)
             }
             CommandGroup(before: .appTermination) {
                 Button("Clear Cache…") {
