@@ -82,7 +82,9 @@ codesign -dv --verbose=2 "$app" 2>&1 | grep '^Authority=Developer ID Application
 xcrun stapler validate -q "$app" || { echo "no notarization ticket on the app" >&2; exit 1; }
 spctl --assess --type execute "$app" || { echo "Gatekeeper refuses the app" >&2; exit 1; }
 
-zip="$direct/Metrix-$version-$build.zip"
+app_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Info.plist")
+[[ "$app_build" =~ ^[0-9]+$ ]] || { echo "Invalid signed app build number" >&2; exit 1; }
+zip="$direct/Metrix-$version-$app_build.zip"
 rm -f "$zip"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
 (cd "$direct" && shasum -a 256 "$(basename "$zip")" > "$(basename "$zip").sha256")
@@ -90,11 +92,11 @@ echo "mac: signed, notarized and stapled ($zip)"
 
 [[ "$release" != none ]] || exit 0
 repo=hwajin-me/homebrew-tap
-tag="metrix-v$version-$build"
+tag="metrix-v$version-$app_build"
 if draft=$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft 2>/dev/null); then
   [[ "$draft" == true ]] || { echo "$tag is already published" >&2; exit 1; }
 else
-  gh release create "$tag" --repo "$repo" --draft --title "Metrix $version ($build)" --notes-file "${NOTES_FILE:?Set NOTES_FILE to the Metrix release notes}"
+  gh release create "$tag" --repo "$repo" --draft --title "Metrix $version ($app_build)" --notes-file "${NOTES_FILE:?Set NOTES_FILE to the Metrix release notes}"
 fi
 gh release upload "$tag" --repo "$repo" "$zip" "$zip.sha256" --clobber
 [[ "$release" != public ]] || gh release edit "$tag" --repo "$repo" --draft=false --latest=false
