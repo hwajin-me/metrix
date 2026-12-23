@@ -193,10 +193,8 @@ struct AreaPreview: View {
                 .padding(12)
         case .sendMenu:
             #if os(iOS)
-            VStack(alignment: .trailing, spacing: 8) {
-                SendMenuPanel(canEdit: true, canSchedule: true) { _ in }
-                SendButtonLabel(isReady: true)
-            }
+            SendButtonLabel()
+                .accessibilityLabel("Send")
             .padding(16)
             #endif
         case .message:

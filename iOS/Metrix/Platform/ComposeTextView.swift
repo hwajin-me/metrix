@@ -256,7 +256,6 @@ struct ComposeTextView: UIViewRepresentable {
         }
 
         func composeTextViewDidPressEscape(_ textView: ComposeInputTextView) {
-            if SendMenuPresenter.hideCurrent() { return }
             if parent.mentionQuery != nil {
                 parent.mentionQuery = nil
             } else {

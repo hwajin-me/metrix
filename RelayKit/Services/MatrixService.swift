@@ -15,9 +15,60 @@
 
 import AuthenticationServices
 import CoreGraphics
+import struct CryptoKit.SHA256
 import Foundation
 import RelayInterface
 import Synchronization
+
+/// Device-local preferences use a separate namespace for every account and room.
+public nonisolated enum ConversationPreferences {
+    public static func key(account: String, room: String) -> String {
+        accountPrefix(account) + digest(room)
+    }
+
+    private static func digest(_ value: String) -> String {
+        let hex = Array("0123456789abcdef".utf8)
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(64)
+        for byte in SHA256.hash(data: Data(value.utf8)) {
+            bytes.append(hex[Int(byte >> 4)])
+            bytes.append(hex[Int(byte & 15)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func accountPrefix(_ account: String) -> String {
+        "conversation." + digest(account) + "."
+    }
+
+    public static func photoURL(key: String) -> URL {
+        URL.applicationSupportDirectory.appending(path: "ConversationPhotos", directoryHint: .isDirectory)
+            .appendingPathComponent(key + ".jpg")
+    }
+
+    static func forget(account: String) {
+        let prefix = accountPrefix(account)
+        let store = UserDefaults.standard
+        for name in store.dictionaryRepresentation().keys where name.hasPrefix(prefix) {
+            store.removeObject(forKey: name)
+        }
+        let folder = photoURL(key: prefix).deletingLastPathComponent()
+        for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            where url.lastPathComponent.hasPrefix(prefix) && url.pathExtension == "jpg" {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    public static func publicReceipts(account: String?, room: String, defaults: UserDefaults = .standard) -> Bool {
+        guard let account, !account.isEmpty else { return false }
+        let choice = defaults.string(forKey: key(account: account, room: room) + ".receipts")
+        switch choice {
+        case "on": return true
+        case "off": return false
+        default: return defaults.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
+        }
+    }
+}
 
 /// The concrete implementation of ``MatrixServiceProtocol`` backed by the Matrix Rust SDK.
 ///
@@ -681,6 +732,7 @@ public final class MatrixService: MatrixServiceProtocol {
     private func signingOut(_ work: @escaping @MainActor () async -> Void) async {
         if case let .loggedIn(userId: account) = authState {
             ScheduledMessages.shared.removeAccount(account)
+            ConversationPreferences.forget(account: account)
         }
         UploadTracker.shared.reset()
         sessionGeneration = UUID()
@@ -2120,7 +2172,7 @@ public final class MatrixService: MatrixServiceProtocol {
     private func maySendPublicly(roomId: String) -> Bool {
         Self.sendsPublicly(
             asked: pendingReadReceipts[roomId] ?? true,
-            allowed: UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true)
+            allowed: ConversationPreferences.publicReceipts(account: userId(), room: roomId))
     }
 
     @discardableResult
@@ -2176,7 +2228,8 @@ public final class MatrixService: MatrixServiceProtocol {
         }
 
         // One that waited follows the setting as it is now.
-        let isPublic = isRetry ? maySendPublicly(roomId: roomId) : sendPublicReceipt
+        let isPublic = isRetry ? maySendPublicly(roomId: roomId)
+            : sendPublicReceipt && ConversationPreferences.publicReceipts(account: userId(), room: roomId)
         let receiptType: ReceiptType = isPublic ? .read : .readPrivate
         do {
             try await room.markAsRead(receiptType: receiptType)

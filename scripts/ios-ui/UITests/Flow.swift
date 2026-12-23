@@ -57,8 +57,7 @@ extension Flow {
         let input = app.textViews.firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 8))
         let send = app.buttons["Send"]
-        XCTAssertTrue(send.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Record a voice message"].exists)
+        XCTAssertTrue(app.buttons["Record a voice message"].waitForExistence(timeout: 5))
         capture("sendEmpty")
         hit(input, "draft")
         input.typeText("Menu check")
@@ -68,10 +67,8 @@ extension Flow {
         XCTAssertTrue(app.buttons["Voice Message"].exists)
         XCTAssertTrue(app.buttons["Text Input"].exists)
         XCTAssertEqual(input.value as? String, "Menu check")
-        // The menu is over the keyboard, which stays, and goes at a tap beside it.
-        XCTAssertTrue(app.keyboards.firstMatch.exists)
         capture("sendMenu")
-        app.buttons["sendMenu.backdrop"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
         XCTAssertTrue(later.waitForNonExistence(timeout: 5))
         XCTAssertEqual(input.value as? String, "Menu check")
         send.press(forDuration: 0.8)

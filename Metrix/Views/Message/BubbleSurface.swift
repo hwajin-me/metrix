@@ -29,6 +29,8 @@ struct BubbleSurface: ViewModifier {
     let glass: Bool
     /// Whether the corner nearest the sender is tightened.
     var endsRun = false
+    var whiteText = false
+    @Environment(\.colorSchemeContrast) private var contrast
     private var layout: AppearanceLayout { .shared }
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -37,8 +39,13 @@ struct BubbleSurface: ViewModifier {
         let padded = content.padding(.horizontal, layout[.horizontal]).padding(.vertical, layout[.vertical])
         // Only what was sent is glass: a received bubble without a color of its
         // own would be lost on a see-through window.
-        if glass && outgoing && !reduceTransparency {
-            padded.glassEffect(.regular.tint(.accentColor), in: shape)
+        if contrast == .increased && whiteText {
+            padded.background(Color.accentColor.mix(with: .black, by: 0.55), in: shape)
+        } else if glass && outgoing && !reduceTransparency {
+            padded.background {
+                shape.fill(.regularMaterial)
+                    .overlay { shape.fill(Color.accentColor.opacity(0.94)) }
+            }
         } else {
             padded.background(fill, in: shape)
         }

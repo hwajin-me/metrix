@@ -13,6 +13,9 @@
 // limitations under the License.
 
 import RelayInterface
+import enum RelayKit.ConversationPreferences
+import PhotosUI
+import ImageIO
 import SwiftUI
 
 /// The Behavior tab of the timeline inspector, showing per-room overrides for
@@ -35,6 +38,10 @@ struct InspectorBehaviorTab: View {
 
     var body: some View {
         Form {
+            if let owner = matrixService.userId() {
+                let key = ConversationPreferences.key(account: owner, room: roomId)
+                RoomPersonalization(key: key, owner: owner).id(key)
+            }
             mediaSection
             timelineEventsSection
             resetSection
@@ -109,7 +116,7 @@ struct InspectorBehaviorTab: View {
     private var resetSection: some View {
         if !overrides.isEmpty {
             Section {
-                Button("Restore All Defaults", systemImage: "arrow.uturn.backward") {
+                Button("Restore Media & Timeline Defaults", systemImage: "arrow.uturn.backward") {
                     overrides = RoomBehaviorOverrides()
                 }
             }
@@ -149,4 +156,101 @@ private struct OverridePicker<Value: Hashable>: View {
 #Preview {
     InspectorBehaviorTab(roomId: "!design:matrix.org")
         .frame(width: 280, height: 600)
+}
+
+private struct RoomPersonalization: View {
+    let key: String
+    let owner: String
+    @Environment(\.matrixService) private var service
+    @AppStorage("safety.sendReadReceipts") private var globalReceipts = true
+    @AppStorage private var receipts: String
+    @AppStorage private var background: String
+    @AppStorage private var visible: Bool
+    @AppStorage private var photoVersion: String
+    @State private var picked: PhotosPickerItem?
+    @State private var failed = false
+
+    init(key: String, owner: String) {
+        self.key = key
+        self.owner = owner
+        _receipts = AppStorage(wrappedValue: "default", key + ".receipts")
+        _background = AppStorage(wrappedValue: "", key + ".background")
+        _visible = AppStorage(wrappedValue: true, key + ".visible")
+        _photoVersion = AppStorage(wrappedValue: "", key + ".photo")
+    }
+
+    var body: some View {
+        Section {
+            Picker("Send Read Receipts", selection: $receipts) {
+                Text(globalReceipts ? "Default (On)" : "Default (Off)").tag("default")
+                Text("On").tag("on")
+                Text("Off").tag("off")
+            }
+        } footer: {
+            Text("Applies to this conversation on this device, including Mark as Read from notifications.")
+        }
+        Section {
+            Toggle("Show Custom Background", isOn: $visible)
+            Picker("Background", selection: $background) {
+                Text("Default").tag("")
+                ForEach(RoomBackdropColor.allCases, id: \.self) { color in
+                    Text(LocalizedStringKey(color.rawValue)).tag(color.rawValue)
+                }
+                if !photoVersion.isEmpty { Text("Photo").tag("photo") }
+            }
+            .disabled(!visible)
+            PhotosPicker(selection: $picked, matching: .images) {
+                Label("Choose Photo", systemImage: "photo")
+            }
+            .disabled(picked != nil)
+            if picked != nil { ProgressView("Preparing Photo…") }
+            if !photoVersion.isEmpty {
+                Button("Remove Photo", role: .destructive) {
+                    do {
+                        let url = ConversationPreferences.photoURL(key: key)
+                        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+                        if background == "photo" { background = "" }
+                        photoVersion = ""
+                    } catch { failed = true }
+                }
+                .disabled(picked != nil)
+            }
+        } header: { Text("Conversation Background") } footer: {
+            Text("Only visible on this device. Signing out removes this conversation’s settings and photo.")
+        }
+        .task(id: picked) {
+            guard let item = picked else { return }
+            defer { if picked == item { picked = nil } }
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self),
+                      let jpeg = await Self.thumbnail(data) else { throw CocoaError(.fileReadCorruptFile) }
+                guard !Task.isCancelled, service.userId() == owner else { return }
+                let url = ConversationPreferences.photoURL(key: key)
+                var folder = url.deletingLastPathComponent()
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try folder.setResourceValues(values)
+                try jpeg.write(to: url, options: .atomic)
+                photoVersion = UUID().uuidString
+                background = "photo"
+                visible = true
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+        .alert("Couldn’t Update Background", isPresented: $failed) { Button("OK") {} }
+    }
+
+    @concurrent private static func thumbnail(_ data: Data) async -> Data? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 1600
+        ]
+        let result = NSMutableData()
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              let target = CGImageDestinationCreateWithData(result, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(target, image, nil)
+        return CGImageDestinationFinalize(target) ? result as Data : nil
+    }
 }

@@ -788,7 +788,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
             }
             if response.actionIdentifier == Self.markReadActionIdentifier {
                 guard let roomId else { return }
-                let sendReceipt = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
+                let sendReceipt = ConversationPreferences.publicReceipts(account: owner, room: roomId)
                 guard await matrixService?.markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: sendReceipt) == true else { return }
                 let delivered = await center.deliveredNotifications()
                 center.removeDeliveredNotifications(withIdentifiers: delivered

@@ -18,6 +18,7 @@ import AppKit
 
 import OSLog
 import RelayInterface
+import enum RelayKit.ConversationPreferences
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -184,7 +185,9 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         TimelineUpdate(version: viewModel.messagesVersion, newest: cachedMessageRows.last?.newestEventID)
     }
 
-    @AppStorage("safety.sendReadReceipts") private var sendReadReceipts = true
+    private var sendReadReceipts: Bool {
+        ConversationPreferences.publicReceipts(account: matrixService.userId(), room: roomId)
+    }
     @Environment(\.scenePhase) private var typingScenePhase
     @AppStorage("safety.sendTypingNotifications") private var sendTypingNotifications = true
     @AppStorage(MediaPreviewMode.key) private var mediaPreviewMode = MediaPreviewMode.standard
@@ -332,6 +335,12 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             //
             .background {
                 ConversationGround(depth: conversationGroundDepth)
+                    .overlay {
+                        if let owner = matrixService.userId() {
+                            let key = ConversationPreferences.key(account: owner, room: roomId)
+                            RoomBackdrop(key: key).id(key)
+                        }
+                    }
                     .reachesUnderBars()
                     #if os(macOS)
                     .onChange(of: usesGlassTheme, initial: true) { tableProxy.setToolbarFade(usesGlassTheme) }
