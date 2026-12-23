@@ -287,10 +287,11 @@ struct MetrixMacApp: App {
                 .alert("Clear Cache", isPresented: $showClearCacheConfirmation) {
                     Button("Cancel", role: .cancel) {}
                     Button("Clear Cache", role: .destructive) {
+                        MessageBubbleContent.invalidateParseCaches()
                         Task { await matrixService.clearLocalData() }
                     }
                 } message: {
-                    Text("This will delete all locally cached data and resync from the server. You will remain logged in.")
+                    Text("This clears cached events, media, avatars and the share sheet room list, then syncs again. You stay signed in. Archives, the search index and pending shares are kept.")
                 }
                 .windowTheme(isMain: true)
         }
@@ -786,7 +787,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
             }
             if response.actionIdentifier == Self.markReadActionIdentifier {
                 guard let roomId else { return }
-                let sendReceipt = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
+                let sendReceipt = ConversationPreferences.publicReceipts(account: owner, room: roomId)
                 guard await matrixService?.markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: sendReceipt) == true else { return }
                 guard await MainActor.run(body: {
                     guard matrixService?.userId() == owner else { return false }

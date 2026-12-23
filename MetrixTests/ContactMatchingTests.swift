@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Metrix
 
@@ -102,5 +103,47 @@ nonisolated struct ContactMatchingTests {
         ])
         #expect(matcher.match(roomName: nil, directUserId: "@Alice:example.org", directDisplayName: nil) == "a")
         #expect(matcher.match(roomName: nil, directUserId: "@alice:example.org", directDisplayName: nil) == nil)
+    }
+}
+
+extension ContactMatchingTests {
+    @Test func parentRulesIntersectAndCannotEnableDisabledFields() {
+        let rules = ["a": ContactLinkFields.all.subtracting(.phoneNumbers).rawValue,
+                     "b": ContactLinkFields.all.subtracting(.matrixIDs).rawValue]
+        let allowed = ContactLinkFields.allowed(in: ["a", "b", "other"], rules: rules)
+        #expect(allowed == .emailAddresses)
+        #expect(ContactLinkFields.allowed(in: [], rules: rules) == .all)
+        let matcher = ContactMatcher(records: [alice])
+        #expect(matcher.match(roomName: alice.phones.first, directUserId: alice.matrixIDs.first,
+                              directDisplayName: nil, allowed: allowed) == nil)
+        #expect(matcher.match(roomName: alice.emails.first, directUserId: nil,
+                              directDisplayName: nil, allowed: allowed) == alice.id)
+        let restricted = ContactMatcher(records: [alice], fields: .phoneNumbers)
+        #expect(restricted.match(roomName: alice.emails.first, directUserId: nil,
+                                 directDisplayName: nil, allowed: allowed) == nil)
+    }
+
+    @Test func legacyAndFieldLinksRemainIndependent() throws {
+        let data = Data(#"{"phone":"123","imessage":"","kakao":"","linkedIn":"","spaceID":"a","roomID":"old"}"#.utf8)
+        var links = try JSONDecoder().decode(PeerContactLinks.self, from: data)
+        links.setRoom("one", space: "a", field: .phone)
+        links.setRoom("two", space: "b", field: .phone)
+        links.setRoom(nil, space: "a", field: .phone)
+        let saved = try JSONDecoder().decode(PeerContactLinks.self, from: JSONEncoder().encode(links))
+        #expect(saved.rooms(for: .profile) == ["a": "old"])
+        #expect(saved.rooms(for: .phone) == ["b": "two"])
+        #expect(saved.rooms(for: .imessage).isEmpty)
+    }
+
+    @Test func dialNumberRequiresDigits() {
+        var links = PeerContactLinks()
+        for invalid in [" ", "+- ()", "++123", "12+3"] {
+            links.phone = invalid
+            #expect(!links.isValid)
+            #expect(links.dialNumber.isEmpty)
+        }
+        links.phone = "+1 (555) 010-1234"
+        #expect(links.isValid)
+        #expect(links.dialNumber == "+15550101234")
     }
 }

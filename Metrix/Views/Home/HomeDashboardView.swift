@@ -21,7 +21,7 @@ struct HomeDashboardView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: UIArea.spaces.gap(24)) {
-                header(unread: digest.unreadCount)
+                header(unread: digest.unreadRooms)
 
                 DashboardTiles {
                     DashboardTile(title: "Unread", value: digest.unreadCount, symbol: "bubble.left.fill", color: .blue)
@@ -39,6 +39,9 @@ struct HomeDashboardView: View {
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
 
+                if let account = matrixService.userId() {
+                    MessageHistoryButton(account: account)
+                }
                 if !digest.invites.isEmpty {
                     DashboardSection(title: "Invitations", rooms: digest.invites, selectedRoomId: $selectedRoomId)
                 }
@@ -104,7 +107,7 @@ private struct HomeFeedKey: Equatable {
 struct HomeDigest: Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.inviteCount == rhs.inviteCount && lhs.mentionCount == rhs.mentionCount
-            && lhs.unreadCount == rhs.unreadCount && lhs.joinedCount == rhs.joinedCount
+            && lhs.unreadRooms == rhs.unreadRooms && lhs.unreadCount == rhs.unreadCount && lhs.joinedCount == rhs.joinedCount
             && lhs.invites.elementsEqual(rhs.invites, by: { $0 === $1 })
             && lhs.mentions.elementsEqual(rhs.mentions, by: { $0 === $1 })
             && lhs.unread.elementsEqual(rhs.unread, by: { $0 === $1 })
@@ -120,6 +123,7 @@ struct HomeDigest: Equatable {
     private(set) var inviteCount = 0
     private(set) var mentionCount = 0
     private(set) var unreadCount = 0
+    private(set) var unreadRooms = 0
     private(set) var joinedCount = 0
 
     init() {}
@@ -138,15 +142,16 @@ struct HomeDigest: Equatable {
                 continue
             }
             result.joinedCount += 1
-            let isMention = room.highlightCount > 0
+            let isMention = room.unreadMentionTotal > 0
             let isMuted = room.isMuted
-            let hasNew = room.notificationCount > 0 || room.isMarkedUnread
+            let hasNew = room.isUnreadForBadge
             if isMention {
-                result.mentionCount += 1
+                result.mentionCount += room.unreadMentionTotal
                 if result.mentions.count < 5 { result.mentions.append(room) }
             }
             if !isMuted, hasNew {
-                result.unreadCount += 1
+                result.unreadCount += room.unreadMessageTotal
+                result.unreadRooms += 1
                 if !isMention, result.unread.count < 8 { result.unread.append(room) }
             }
             guard !isMention, isMuted || !hasNew, let time = room.lastMessageTimestamp else { continue }

@@ -15,9 +15,60 @@
 
 import AuthenticationServices
 import CoreGraphics
+import struct CryptoKit.SHA256
 import Foundation
 import RelayInterface
 import Synchronization
+
+/// Device-local preferences use a separate namespace for every account and room.
+public nonisolated enum ConversationPreferences {
+    public static func key(account: String, room: String) -> String {
+        accountPrefix(account) + digest(room)
+    }
+
+    private static func digest(_ value: String) -> String {
+        let hex = Array("0123456789abcdef".utf8)
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(64)
+        for byte in SHA256.hash(data: Data(value.utf8)) {
+            bytes.append(hex[Int(byte >> 4)])
+            bytes.append(hex[Int(byte & 15)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func accountPrefix(_ account: String) -> String {
+        "conversation." + digest(account) + "."
+    }
+
+    public static func photoURL(key: String) -> URL {
+        URL.applicationSupportDirectory.appending(path: "ConversationPhotos", directoryHint: .isDirectory)
+            .appendingPathComponent(key + ".jpg")
+    }
+
+    static func forget(account: String) {
+        let prefix = accountPrefix(account)
+        let store = UserDefaults.standard
+        for name in store.dictionaryRepresentation().keys where name.hasPrefix(prefix) {
+            store.removeObject(forKey: name)
+        }
+        let folder = photoURL(key: prefix).deletingLastPathComponent()
+        for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+            where url.lastPathComponent.hasPrefix(prefix) && url.pathExtension == "jpg" {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    public static func publicReceipts(account: String?, room: String, defaults: UserDefaults = .standard) -> Bool {
+        guard let account, !account.isEmpty else { return false }
+        let choice = defaults.string(forKey: key(account: account, room: room) + ".receipts")
+        switch choice {
+        case "on": return true
+        case "off": return false
+        default: return defaults.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
+        }
+    }
+}
 
 /// The concrete implementation of ``MatrixServiceProtocol`` backed by the Matrix Rust SDK.
 ///
@@ -327,7 +378,14 @@ public final class MatrixService: MatrixServiceProtocol {
                 MainActor.assumeIsolated { () -> Void in
                     self?.auth.saveUnsavedSession()
                     self?.historyFetcher.isForeground = name == activeName
-                    if name == activeName { self?.resumeOnActivation() }
+                    if name == activeName {
+                        self?.resumeOnActivation()
+                    } else if let account = self?.currentClient?.userID {
+                        self?.archiveMaintenance?.cancel()
+                        self?.archiveMaintenance = nil
+                        // Bypass the batching delay before the process may be suspended.
+                        Task(priority: .utility) { await ContentArchive.shared.flush(account: account) }
+                    }
                 }
             }
         }
@@ -358,6 +416,25 @@ public final class MatrixService: MatrixServiceProtocol {
         }
         syncManager.storesReady = { [weak self] in await self?.storeSuspension.ready() ?? true }
         #endif
+    }
+
+    // A background launch may never become active. Use the same local
+    // recovery as foreground activation, without starting an interactive login.
+    private func prepareBackgroundSession(until deadline: ContinuousClock.Instant) async -> String? {
+        guard !Task.isCancelled, .now < deadline, logoutInFlight == nil else { return nil }
+        if let recovery { _ = await recovery.value }
+        guard !Task.isCancelled, .now < deadline, logoutInFlight == nil, !isTearingDown else { return nil }
+        let action = ActivationAction.background(authState, needsSignIn: errorReporter.needsSignIn)
+        guard action != .none else { return nil }
+        auth.saveUnsavedSession()
+        switch action {
+        case .retryKeychain: await restoreSession()
+        case .checkLocalSession: await sessionRefused(by: client)
+        case .resumeSync, .none: break
+        }
+        guard case .loggedIn(let account) = authState, !errorReporter.needsSignIn,
+              logoutInFlight == nil, !isTearingDown, !Task.isCancelled, .now < deadline else { return nil }
+        return account
     }
 
     #if os(iOS)
@@ -392,9 +469,15 @@ public final class MatrixService: MatrixServiceProtocol {
         guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
         return await withStores {
             guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
-            // Started for this, or deferred earlier while data was locked.
-            if authState == .unknown || authState == .keychainUnavailable { await restoreSession() }
-            guard case let .loggedIn(userId: account) = authState, !errorReporter.needsSignIn, !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+            // The SDK refreshes MAS credentials during normal sync. Retry
+            // persistence before suspension, including on timeout or cancellation.
+            defer { auth.saveUnsavedSession() }
+            guard let account = await prepareBackgroundSession(until: deadline) else { return false }
+            let generation = sessionGeneration
+            @MainActor func stillSignedIn() -> Bool {
+                generation == sessionGeneration && authState == .loggedIn(userId: account)
+                    && !errorReporter.needsSignIn && logoutInFlight == nil && !isTearingDown
+            }
             // Asked again: it may have been put to sleep while waiting.
             let needsWake = syncManager.isSleeping || syncManager.suspended
             let needsRebuild = wasAsleep || needsWake || syncManager.isRebuilding
@@ -402,10 +485,10 @@ public final class MatrixService: MatrixServiceProtocol {
             startSyncIfNeeded()
             // Not for ever: offline, iOS would see a task that does nothing.
             let syncDeadline = min(deadline, ContinuousClock.now + .seconds(30))
-            while !Task.isCancelled, ContinuousClock.now < syncDeadline, (syncState != .running || (needsRebuild && syncManager.completedRebuildGeneration == rebuild)) {
+            while stillSignedIn(), !Task.isCancelled, ContinuousClock.now < syncDeadline, (syncState != .running || (needsRebuild && syncManager.completedRebuildGeneration == rebuild)) {
                 try? await Task.sleep(for: .milliseconds(500))
             }
-            guard authState == .loggedIn(userId: account), syncState == .running, !Task.isCancelled,
+            guard stillSignedIn(), syncState == .running, !Task.isCancelled,
                   !needsRebuild || syncManager.completedRebuildGeneration != rebuild,
                   ContinuousClock.now < deadline else { return false }
             if history {
@@ -414,9 +497,9 @@ public final class MatrixService: MatrixServiceProtocol {
                 // What came while away arrives with the first answers: a few
                 // seconds once running, not the whole time iOS allows.
                 let settled = min(deadline, ContinuousClock.now + .seconds(5))
-                while !Task.isCancelled, ContinuousClock.now < settled { try? await Task.sleep(for: .seconds(1)) }
+                while stillSignedIn(), !Task.isCancelled, ContinuousClock.now < settled { try? await Task.sleep(for: .seconds(1)) }
             }
-            guard !Task.isCancelled, authState == .loggedIn(userId: account), syncState == .running else { return false }
+            guard !Task.isCancelled, stillSignedIn(), syncState == .running else { return false }
             backgroundFetchGeneration &+= 1
             return true
         }
@@ -434,6 +517,11 @@ public final class MatrixService: MatrixServiceProtocol {
     enum ActivationAction: Equatable {
         case none, retryKeychain, resumeSync, checkLocalSession
 
+        static func background(_ state: AuthState, needsSignIn: Bool) -> Self {
+            // No login view drives restoration on a background-only launch.
+            state == .unknown ? .retryKeychain : choose(state, needsSignIn: needsSignIn, busy: false)
+        }
+
         static func choose(_ state: AuthState, needsSignIn: Bool, busy: Bool) -> Self {
             guard !busy else { return .none }
             switch state {
@@ -450,6 +538,9 @@ public final class MatrixService: MatrixServiceProtocol {
         switch ActivationAction.choose(authState, needsSignIn: errorReporter.needsSignIn, busy: busy) {
         case .none: break
         case .resumeSync:
+            if let account = currentClient?.userID {
+                startArchiveMaintenance(account)
+            }
             if syncState == .offline || syncManager.isSleeping { startSyncIfNeeded() }
         case .retryKeychain:
             Task { [weak self] in
@@ -467,6 +558,25 @@ public final class MatrixService: MatrixServiceProtocol {
         }
     }
 
+    // Device-local. Turning off automatic sign-in keeps the saved device
+    // identity but requires confirmation before the first restore in a process.
+    public static let keepSignedInKey = "session.keepSignedIn"
+    public private(set) var awaitingSessionConfirmation = false
+    @ObservationIgnored private var confirmedLaunch = false
+
+    static func shouldConfirmLaunch(in defaults: UserDefaults, saved: () -> KeychainService.Lookup) -> Bool {
+        guard defaults.object(forKey: keepSignedInKey) as? Bool == false else { return false }
+        if case .notFound = saved() { return false }
+        return true
+    }
+
+    public func continueSavedSession() async {
+        guard awaitingSessionConfirmation, authState == .unknown else { return }
+        confirmedLaunch = true
+        awaitingSessionConfirmation = false
+        await restoreSession()
+    }
+
     public func restoreSession() async {
         if let restoreInFlight {
             await restoreInFlight.value
@@ -478,12 +588,14 @@ public final class MatrixService: MatrixServiceProtocol {
               authState != .loggedOut, authState != .loggingIn, client == nil else { return }
         let generation = sessionGeneration
         let restore = Task {
+            // Clear before a waiter can resume and tap Continue. Otherwise
+            // that tap could join the task that only presented the prompt.
+            defer { restoreInFlight = nil }
             guard generation == sessionGeneration else { return }
             await performRestoreSession()
         }
         restoreInFlight = restore
         await restore.value
-        restoreInFlight = nil
     }
 
     private func performRestoreSession() async {
@@ -498,6 +610,14 @@ public final class MatrixService: MatrixServiceProtocol {
             || NSClassFromString("XCTestCase") != nil {
             authState = .loggedOut
             return
+        }
+
+        if authState == .unknown, !confirmedLaunch {
+            guard !awaitingSessionConfirmation else { return }
+            if Self.shouldConfirmLaunch(in: .standard, saved: { auth.sessionForRestore() }) {
+                awaitingSessionConfirmation = true
+                return
+            }
         }
 
         // Start the network monitor early so `AuthenticationService` can
@@ -742,6 +862,7 @@ public final class MatrixService: MatrixServiceProtocol {
     private func signingOut(_ work: @escaping @MainActor () async -> Void) async {
         if case let .loggedIn(userId: account) = authState {
             ScheduledMessages.shared.removeAccount(account)
+            ConversationPreferences.forget(account: account)
         }
         UploadTracker.shared.reset()
         sessionGeneration = UUID()
@@ -875,6 +996,11 @@ public final class MatrixService: MatrixServiceProtocol {
         // Delete only the rebuildable cache (sync state, timeline events).
         // The data directory (crypto store, device identity) is preserved
         // so the session remains verified after restart.
+        roomCacheWriteTask?.cancel()
+        roomCacheWriteTask = nil
+        shareAvatarData.removeAll()
+        lastWrittenShareableRooms = nil
+        PendingShareStore.removeRoomCache()
         AuthenticationService.resetCacheData()
 
         // Restore the session from the keychain, rebuilding the client
@@ -1062,9 +1188,10 @@ public final class MatrixService: MatrixServiceProtocol {
     private func recoverWithKeychainTokens() async -> Bool {
         guard case .loggedIn = authState, logoutInFlight == nil, !triedKeychainTokens,
               !isTearingDown, let client, let current = try? client.session(),
-              case .found(let data) = KeychainService.lookUpSession(),
+              case .found(let data) = auth.sessionForRestore(),
               let stored = try? JSONDecoder().decode(StoredSession.self, from: data),
               stored.userId == current.userId, stored.deviceId == current.deviceId,
+              stored.homeserverUrl == current.homeserverUrl,
               stored.accessToken != current.accessToken || stored.refreshToken != current.refreshToken else { return false }
         triedKeychainTokens = true
         _activityLog.log(
@@ -1080,6 +1207,8 @@ public final class MatrixService: MatrixServiceProtocol {
 
     /// Cancels all background tasks, stops sync, and resets all in-memory state.
     private func teardown() async {
+        archiveMaintenance?.cancel()
+        archiveMaintenance = nil
         sessionGeneration = UUID()
         profileTask?.cancel()
         profileTask = nil
@@ -1167,8 +1296,27 @@ public final class MatrixService: MatrixServiceProtocol {
         }
     }
 
+    @ObservationIgnored private var archiveMaintenance: Task<Void, Never>?
+
+    private func startArchiveMaintenance(_ account: String) {
+        archiveMaintenance?.cancel()
+        archiveMaintenance = Task(priority: .utility) { [weak self] in
+            while !Task.isCancelled, self?.client?.userID == account {
+                let ran = await ContentArchive.shared.maintain(account: account)
+                if ran {
+                    await self?.media.maintainAvatars()
+                }
+                do { try await Task.sleep(for: .seconds(min(900, ContentArchive.interval(.standard)))) }
+                catch { return }
+            }
+        }
+    }
+
+    public func trimAvatarCache() async { await media.maintainAvatars() }
+
     private func performSync(generation: UInt) async {
         guard let client = currentClient else { return }
+        startArchiveMaintenance(client.userID)
 
         _activityLog.log(
             category: .sync, severity: .info, source: "MatrixService",
@@ -1416,7 +1564,16 @@ public final class MatrixService: MatrixServiceProtocol {
     /// through all rooms and updates their `parentSpaceIds` accordingly.
     private func observeSpaceDescendants() {
         spaceListManager.onDescendantsChanged = { [weak self] in
-            self?.applySpaceDescendantsToRooms()
+            guard let self else { return }
+            applySpaceDescendantsToRooms()
+            guard let owner = currentClient?.userID, !spaceListManager.spaces.isEmpty else { return }
+            let graph = spaceListManager.spaceDescendants
+            let rows = spaceListManager.spaces.map {
+                ContentArchive.Space(id: $0.id, name: $0.name, topic: $0.topic, avatar: $0.avatarURL,
+                                     rooms: (graph[$0.id] ?? []).sorted())
+            }
+            let snapshot = ContentArchive.Snapshot(updated: Date(), spaces: rows)
+            Task(priority: .utility) { await ContentArchive.shared.store(snapshot, kind: .spaces, account: owner) }
         }
         roomListManager.onPreviewsUpdated = { [weak self] in self?.scheduleRoomCacheWrite() }
         roomListManager.onRoomsRebuilt = { [weak self] in
@@ -1471,6 +1628,7 @@ public final class MatrixService: MatrixServiceProtocol {
                         avatarData = known
                     } else {
                         avatarData = await self.media.cachedAvatarData(mxcURL: mxcURL, size: 48)
+                        guard !Task.isCancelled else { return }
                         if avatarData != nil { self.shareAvatarData[mxcURL] = avatarData }
                     }
                 }
@@ -1582,7 +1740,19 @@ public final class MatrixService: MatrixServiceProtocol {
     /// the conversations already on this device.
     private func loadProfile(of client: ClientProxy) {
         profileTask?.cancel()
-        profileTask = Task { await client.loadProfile() }
+        profileTask = Task { [weak self] in
+            await client.loadProfile()
+            guard !Task.isCancelled, client.displayName != nil || client.avatarURL != nil else { return }
+            self?.archiveProfile(client)
+        }
+    }
+
+    private func archiveProfile(_ owner: ClientProxy) {
+        guard currentClient === owner else { return }
+        let snapshot = ContentArchive.Snapshot(updated: Date(), name: owner.displayName, avatar: owner.avatarURL?.absoluteString)
+        Task(priority: .utility) { [account = owner.userID] in
+            await ContentArchive.shared.store(snapshot, kind: .profile, account: account)
+        }
     }
 
     public func userDisplayName() async -> String? {
@@ -1594,6 +1764,7 @@ public final class MatrixService: MatrixServiceProtocol {
     public func setDisplayName(_ name: String) async throws {
         guard let client = currentClient else { return }
         try await client.setDisplayName(name)
+        archiveProfile(client)
     }
 
     public func userAvatarURL() async -> String? {
@@ -1605,11 +1776,13 @@ public final class MatrixService: MatrixServiceProtocol {
     public func uploadUserAvatar(mimeType: String, data: Data) async throws {
         guard let client = currentClient else { return }
         try await client.uploadAvatar(mimeType: mimeType, data: data)
+        archiveProfile(client)
     }
 
     public func removeUserAvatar() async throws {
         guard let client = currentClient else { return }
         try await client.removeAvatar()
+        archiveProfile(client)
     }
 
     private var pendingHomeserver: String?
@@ -2210,7 +2383,7 @@ public final class MatrixService: MatrixServiceProtocol {
     private func maySendPublicly(roomId: String) -> Bool {
         Self.sendsPublicly(
             asked: pendingReadReceipts[roomId] ?? true,
-            allowed: UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true)
+            allowed: ConversationPreferences.publicReceipts(account: userId(), room: roomId))
     }
 
     @discardableResult
@@ -2266,7 +2439,8 @@ public final class MatrixService: MatrixServiceProtocol {
         }
 
         // One that waited follows the setting as it is now.
-        let isPublic = isRetry ? maySendPublicly(roomId: roomId) : sendPublicReceipt
+        let isPublic = isRetry ? maySendPublicly(roomId: roomId) : Self.sendsPublicly(
+            asked: sendPublicReceipt, allowed: ConversationPreferences.publicReceipts(account: userId(), room: roomId))
         let receiptType: ReceiptType = isPublic ? .read : .readPrivate
         do {
             try await room.markAsRead(receiptType: receiptType)
@@ -2374,13 +2548,22 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     public func saveDraft(roomId: String, text: String) async {
+        await saveDraft(roomId: roomId, text: text, html: nil)
+    }
+
+    public func saveDraft(roomId: String, text: String, html: String?) async {
         guard let room = room(id: roomId) else { return }
         if text.isEmpty {
             try? await room.clearComposerDraft(threadRoot: nil)
         } else {
-            let draft = ComposerDraft(plainText: text, htmlText: nil, draftType: .newMessage, attachments: [])
+            let draft = ComposerDraft(plainText: text, htmlText: html, draftType: .newMessage, attachments: [])
             try? await room.saveComposerDraft(draft: draft, threadRoot: nil)
         }
+    }
+
+    public func loadFormattedDraft(roomId: String) async -> (text: String, html: String?)? {
+        guard let room = room(id: roomId), let draft = try? await room.loadComposerDraft(threadRoot: nil) else { return nil }
+        return (draft.plainText, draft.htmlText)
     }
 
     public func loadDraft(roomId: String) async -> String? {

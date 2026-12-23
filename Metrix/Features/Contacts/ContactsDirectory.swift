@@ -82,10 +82,10 @@ final class ContactsDirectory {
         await reload()
     }
 
-    func person(roomName: String?, directUserId: String?, directDisplayName: String?) -> ContactPerson? {
+    func person(roomName: String?, directUserId: String?, directDisplayName: String?, allowed: ContactLinkFields = .all) -> ContactPerson? {
         _ = revision
         guard enabled, isAuthorized,
-              let id = matcher.match(roomName: roomName, directUserId: directUserId, directDisplayName: directDisplayName),
+              let id = matcher.match(roomName: roomName, directUserId: directUserId, directDisplayName: directDisplayName, allowed: allowed),
               let record = records[id] else { return nil }
         return ContactPerson(id: id, name: record.displayName, hasImage: record.hasImage)
     }
@@ -263,8 +263,10 @@ final class ContactsDirectory {
     func addMatrixID(_ matrixID: String, to id: ContactRecord.ID) async throws {
         guard let matrixID = ContactMatcher.matrixID(matrixID) else { throw CardError.notAMatrixID }
         let label = customLabel
+        let active: ContactLinkFields = linkFields.contains(.instantMessage) ? .instantMessage : .labelled
         try await edit(id) { card in
-            guard !card.instantMessageAddresses.contains(where: { ContactMatcher.matrixID($0.value.username) == matrixID }) else { return }
+            guard !Self.matrixFields(of: card, fields: active, label: label)
+                .contains(where: { $0.kind == .instantMessage && $0.matrixID == matrixID }) else { return }
             card.instantMessageAddresses.append(CNLabeledValue(
                 label: label, value: CNInstantMessageAddress(username: matrixID, service: ContactLinkFields.standardLabel)))
         }

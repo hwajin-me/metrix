@@ -47,6 +47,8 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
         var changed = true
         /// Nil means row structure may have changed.
         var changedIDs: Set<String>? = nil
+        /// Only the final values touched in this batch, even for structural updates.
+        var archiveRows: [TimelineMessage] = []
     }
 
     enum ItemPatch: Sendable {
@@ -68,7 +70,23 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
             case .reset(let items): .reset(items.map { mapItem($0) })
             }
         }
-        return state.apply(mapped)
+        var result = state.apply(mapped)
+        guard result.changed else { return result }
+        var touched = Set<String>()
+        for patch in mapped {
+            switch patch {
+            case .reset:
+                result.archiveRows = result.messages
+                return result
+            case .append(let rows):
+                for case let row? in rows { touched.insert(row.message.id) }
+            case .insert(_, let row), .set(_, let row):
+                if let row { touched.insert(row.message.id) }
+            case .remove: break
+            }
+        }
+        result.archiveRows = touched.compactMap { result.cache[$0] }
+        return result
     }
 
     /// Retain one state per timeline. Patches use SDK item indices, including hidden items.

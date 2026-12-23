@@ -32,6 +32,7 @@ struct ComposeTextView: UIViewRepresentable {
     @AppStorage(MessageTextScale.userDefaultsKey) private var liveTextScale = 1.0
     @AppStorage(MessageFontStyle.key) private var liveMessageFont = ""
     @Binding var text: String
+    @Binding var mentions: [Mention]
     @Binding var mentionQuery: String?
     @Binding var insertMentionHandler: ((_ userId: String, _ displayName: String) -> Void)?
     @Binding var insertTextHandler: ((String) -> Void)?
@@ -111,10 +112,11 @@ struct ComposeTextView: UIViewRepresentable {
         }
         // Timeline diffs must not rebuild the attributed draft or interrupt
         // marked Korean/Japanese text. A coalesced send still clears the field.
-        if coordinator.displayedText != text, textView.markedTextRange == nil || text.isEmpty {
+        if coordinator.displayedText != text || coordinator.displayedMentions != mentions, textView.markedTextRange == nil || text.isEmpty {
             coordinator.displayedText = text
+            coordinator.displayedMentions = mentions
             let font = Coordinator.composeFontForText(text)
-            textView.attributedText = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: UIColor.label])
+            textView.attributedText = Mention.attributed(text, mentions: mentions, attributes: [.font: font, .foregroundColor: UIColor.label])
             textView.typingAttributes = [.font: font, .foregroundColor: UIColor.label]
             textView.updatePlaceholder()
             coordinator.reportHeight()
@@ -127,6 +129,7 @@ struct ComposeTextView: UIViewRepresentable {
         var parent: ComposeTextView
         weak var textView: ComposeInputTextView?
         var displayedText = ""
+        var displayedMentions: [Mention] = []
         private var lastReportedHeight: CGFloat = 0
         /// The font and size the text is set in, by name: the text's own font
         /// is the one its script fell back to.
@@ -147,19 +150,6 @@ struct ComposeTextView: UIViewRepresentable {
 
         init(parent: ComposeTextView) {
             self.parent = parent
-        }
-
-        /// The text as the compose model holds it: pills replaced by user IDs.
-        func plainText(from storage: NSTextStorage) -> String {
-            var result = ""
-            storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attributes, range, _ in
-                if let pill = attributes[.attachment] as? PillTextAttachment {
-                    result += pill.userId
-                } else {
-                    result += (storage.string as NSString).substring(with: range)
-                }
-            }
-            return result
         }
 
         private static let emojiFontSize: CGFloat = 40
@@ -186,7 +176,9 @@ struct ComposeTextView: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             guard let textView = textView as? ComposeInputTextView else { return }
             let storage = textView.textStorage
-            let newText = plainText(from: storage)
+            let (newText, pills) = Mention.extract(storage)
+            if parent.mentions != pills { parent.mentions = pills }
+            displayedMentions = pills
             displayedText = newText
             parent.text = newText
 
@@ -256,7 +248,6 @@ struct ComposeTextView: UIViewRepresentable {
         }
 
         func composeTextViewDidPressEscape(_ textView: ComposeInputTextView) {
-            if SendMenuPresenter.hideCurrent() { return }
             if parent.mentionQuery != nil {
                 parent.mentionQuery = nil
             } else {

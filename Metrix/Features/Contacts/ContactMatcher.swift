@@ -12,6 +12,12 @@ nonisolated struct ContactLinkFields: OptionSet, Sendable, Hashable {
     static let labelled = Self(rawValue: 1 << 5)
     static let all: Self = [.phoneNumbers, .emailAddresses, .instantMessage, .socialProfiles, .urls, .labelled]
     static let matrixIDs: Self = [.instantMessage, .socialProfiles, .urls, .labelled]
+    static func allowed(in spaces: Set<String>, rules: [String: Int]) -> Self {
+        spaces.reduce(Self.all) { fields, space in
+            fields.intersection(Self(rawValue: rules[space] ?? Self.all.rawValue))
+        }
+    }
+
     static let labelKey = "contacts.customLabel"
     static let standardLabel = "Matrix"
     /// The label, or the service, that marks a Matrix ID on a card.
@@ -93,10 +99,10 @@ nonisolated struct ContactMatcher: Sendable {
         }
     }
 
-    func match(roomName: String?, directUserId: String?, directDisplayName: String?) -> ContactRecord.ID? {
+    func match(roomName: String?, directUserId: String?, directDisplayName: String?, allowed: ContactLinkFields = .all) -> ContactRecord.ID? {
         var matches: Set<ContactRecord.ID> = []
         for value in [roomName, directUserId, directDisplayName].compactMap({ $0 }) {
-            for key in keys(for: value) {
+            for key in keys(for: value, allowed: allowed) {
                 if let ids = index[key] { matches.formUnion(ids) }
             }
         }
@@ -113,9 +119,10 @@ nonisolated struct ContactMatcher: Sendable {
         for key in keys { index[key, default: []].insert(id) }
     }
 
-    private func keys(for value: String) -> [String] {
+    private func keys(for value: String, allowed: ContactLinkFields) -> [String] {
+        let fields = self.fields.intersection(allowed)
         var keys: [String] = []
-        if let identity = Self.matrixID(value) { keys.append("m:" + identity) }
+        if !fields.isDisjoint(with: .matrixIDs), let identity = Self.matrixID(value) { keys.append("m:" + identity) }
         var candidate = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if candidate.hasPrefix("@"), let colon = candidate.firstIndex(of: ":") {
             candidate = String(candidate[candidate.index(after: candidate.startIndex)..<colon])

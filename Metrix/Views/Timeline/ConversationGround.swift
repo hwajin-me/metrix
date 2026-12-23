@@ -13,6 +13,8 @@
 // limitations under the License.
 
 import SwiftUI
+import ImageIO
+import enum RelayKit.ConversationPreferences
 
 /// The surface the conversation sits on.
 ///
@@ -127,4 +129,50 @@ struct ConversationGround: View {
         }
     }
     .frame(width: 220)
+}
+
+struct RoomBackdrop: View {
+    let key: String
+    @AppStorage private var background: String
+    @AppStorage private var visible: Bool
+    @AppStorage private var photoVersion: String
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var image: CGImage?
+
+    init(key: String) {
+        self.key = key
+        _background = AppStorage(wrappedValue: "", key + ".background")
+        _visible = AppStorage(wrappedValue: true, key + ".visible")
+        _photoVersion = AppStorage(wrappedValue: "", key + ".photo")
+    }
+
+    var body: some View {
+        let version = visible && background == "photo" ? photoVersion : ""
+        ZStack {
+            if visible, let color = AppearanceColor(rawValue: background)?.color {
+                color.opacity(contrast == .increased ? 0.08 : 0.2)
+            }
+            if !version.isEmpty, let image {
+                GeometryReader { size in
+                    Image(decorative: image, scale: 1)
+                        .resizable().scaledToFill()
+                        .frame(width: size.size.width, height: size.size.height)
+                        .clipped().opacity(contrast == .increased ? 0.1 : 0.34)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: version) {
+            image = nil
+            guard !version.isEmpty else { return }
+            let loaded = await Self.load(ConversationPreferences.photoURL(key: key))
+            if !Task.isCancelled { image = loaded }
+        }
+    }
+
+    @concurrent private static func load(_ url: URL) async -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }
 }

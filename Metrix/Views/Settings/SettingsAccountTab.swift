@@ -13,6 +13,8 @@
 // limitations under the License.
 
 import RelayInterface
+import class RelayKit.MatrixService
+import class RelayKit.ContentArchive
 import SwiftUI
 import UniformTypeIdentifiers
 import ImageIO
@@ -38,6 +40,7 @@ struct SettingsAccountTab: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotos = false
     #endif
+    @AppStorage(MatrixService.keepSignedInKey) private var keepSignedIn = true
     @State private var showLogoutConfirmation = false
     @State private var showClearCacheConfirmation = false
     @State private var profileURL: URL?
@@ -210,6 +213,9 @@ struct SettingsAccountTab: View {
             }
 
             SyncStatusSection()
+            ArchiveSettings(account: matrixService.userId()) {
+                await (matrixService as? MatrixService)?.trimAvatarCache()
+            }
 
             Section("Search Index") {
                 LabeledContent("Status", value: matrixService.searchIndexStatus)
@@ -222,6 +228,14 @@ struct SettingsAccountTab: View {
             }
 
             AccountSecuritySection()
+
+            if matrixService is MatrixService {
+                Section {
+                    Toggle("Keep Me Signed In", isOn: $keepSignedIn)
+                } footer: {
+                    Text("Automatically resume your saved session on this device, including during background refresh. When off, Metrix waits for you to tap Continue after launch. Log out to remove the session. Your server may require sign-in again.")
+                }
+            }
 
             Section { SignInAgainButton() }
 
@@ -242,7 +256,8 @@ struct SettingsAccountTab: View {
             let previousAvatar = avatarURL
             let name = await matrixService.userDisplayName()
             guard !Task.isCancelled, account == userId else { return }
-            if !isEditingDisplayName, savedDisplayName == previousName, let name {
+            if !isEditingDisplayName, savedDisplayName == previousName, account != nil {
+                let name = name ?? ""
                 displayName = name
                 savedDisplayName = name
             }
@@ -295,16 +310,17 @@ struct SettingsAccountTab: View {
                 Task { await matrixService.logout() }
             }
         } message: {
-            Text("Logging out removes local messages and encryption keys from this device. Make sure you have your recovery key or another verified device before continuing.")
+            Text("Logging out removes session data and encryption keys. Unencrypted local and iCloud archives are kept. Make sure you have your recovery key or another verified device before continuing.")
         }
         .alert("Clear Cache", isPresented: $showClearCacheConfirmation) {
             Button("Cancel", role: .cancel) {}
             Button("Clear Cache", role: .destructive) {
+                MessageBubbleContent.invalidateParseCaches()
                 Task { await matrixService.clearLocalData() }
             }
         } message: {
             Text(
-                "This will delete all locally cached data and resync from the server. You will remain logged in."
+                "This clears cached events, media, avatars and the share sheet room list, then syncs again. You stay signed in. Archives, the search index and pending shares are kept."
             )
         }
     }
@@ -498,7 +514,7 @@ struct SignInAgainButton: View {
                     }
                 }
             } message: {
-                Text("This logs you out and removes local messages and encryption keys from this device before opening sign-in. Have your recovery key or another verified device ready to restore encrypted history.")
+                Text("This removes session data and encryption keys before opening sign-in. Unencrypted local and iCloud archives are kept. Have your recovery key or another verified device ready to restore encrypted history.")
             }
     }
 }
@@ -554,5 +570,362 @@ nonisolated struct AvatarUpload: Sendable {
         guard CGImageDestinationFinalize(destination) else { throw CocoaError(.fileWriteUnknown) }
         mimeType = png ? "image/png" : "image/jpeg"
         data = output as Data
+    }
+}
+
+private struct ArchiveSettings: View {
+    let account: String?
+    let trim: @MainActor () async -> Void
+    @AppStorage(ContentArchive.enabledKey) private var enabled = true
+    @AppStorage(ContentArchive.driveKey) private var drive = true
+    @AppStorage(ContentArchive.optimizeKey) private var optimize = true
+    @State private var status: ContentArchive.Status?
+    @State private var revision = 0
+    @State private var browsing = false
+    @State private var managing = false
+
+    var body: some View {
+        Section {
+            Toggle("Keep Account and Conversation Archives", isOn: $enabled)
+            if let account {
+                Button("Storage and Retention…") { managing = true }
+                    .sheet(isPresented: $managing, onDismiss: {
+                        revision += 1
+                        Task {
+                            await trim()
+                            if enabled && !drive { _ = await ContentArchive.shared.reconcile(account: account) }
+                        }
+                    }) {
+                        ArchiveManagement(account: account, drive: drive, optimize: optimize, trim: trim).id(account)
+                    }
+            }
+            if enabled {
+                Toggle("Save Archive to iCloud Drive", isOn: Binding(
+                    get: { drive },
+                    set: { value in
+                        if value { ContentArchive.chooseCurrentDrive() }
+                        drive = value
+                    }
+                ))
+                #if os(iOS)
+                if drive {
+                    Toggle("Optimize iPhone Storage", isOn: $optimize)
+                    if optimize {
+                        Text("Local copies can be removed after the selected period once iCloud copies are verified. Opening them again may require a connection.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                #endif
+                if let account {
+                    Button("Browse Archived Messages") { browsing = true }
+                        .sheet(isPresented: $browsing) { ArchiveHistory(account: account).id(account) }
+                }
+                if drive, let account {
+                    Button("Sync Archive Now") { revision += 1 }
+                        .disabled(status == nil)
+                    Group {
+                        switch status {
+                        case .none: Text("Checking iCloud Drive…")
+                        case .local: Text("Saved on this device")
+                        case .queued: Text("iCloud Drive manages upload progress.")
+                        case .unavailable: Text("iCloud Drive unavailable. Keeping local copies.")
+                        case .incomplete: Text("Some items could not be saved. Check storage and try again.")
+                        }
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                    .task(id: "\(account)-\(optimize)-\(revision)") {
+                        status = nil
+                        let result = await ContentArchive.shared.reconcile(account: account)
+                        if !Task.isCancelled { status = result }
+                    }
+                }
+            }
+        } header: {
+            Text("Storage and iCloud")
+        } footer: {
+            Text("Profiles, spaces, reading positions, loaded messages and downloaded originals are archived without app encryption, including content from encrypted rooms. Sign-out and Clear Cache keep archives. Only the retention settings remove expired copies. Session data and the search index stay encrypted.")
+        }
+    }
+}
+
+struct MessageHistoryButton: View {
+    let account: String
+    var roomIDs: Set<String>? = nil
+    @State private var presented = false
+
+    var body: some View {
+        Button("Message History", systemImage: "clock.arrow.circlepath") { presented = true }
+            .sheet(isPresented: $presented) {
+                ArchiveHistory(account: account, roomIDs: roomIDs).id(account)
+            }
+    }
+}
+
+private struct ArchiveHistory: View {
+    let account: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var date = Date()
+    @State private var query = ""
+    var roomIDs: Set<String>? = nil
+    @State private var filter = 0
+    @State private var rows: [ContentArchive.Entry]?
+    @State private var incomplete = false
+    @State private var failed = false
+    @State private var retry = 0
+
+    var body: some View {
+        NavigationStack {
+            VStack {
+                DatePicker("Date", selection: $date, in: ...Date(), displayedComponents: .date)
+                    .padding(.horizontal)
+                if failed {
+                    ContentUnavailableView {
+                        Label("Archive Unavailable", systemImage: "icloud.slash")
+                    } description: {
+                        Text("Some files may still be downloading from iCloud Drive.")
+                    } actions: {
+                        Button("Try Again") { retry += 1 }
+                    }
+                } else if let rows {
+                    if incomplete {
+                        HStack {
+                            Text("Some archive files are unavailable. Showing available messages.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Button("Try Again") { retry += 1 }
+                        }
+                        .padding(.horizontal)
+                    }
+                    let received = rows.count { $0.received == true }
+                    let mentions = rows.count { $0.highlighted == true }
+                    Picker("Messages", selection: $filter) {
+                        Text("All").tag(0)
+                        Text("Received (\(received))").tag(1)
+                        Text("Mentions (\(mentions))").tag(2)
+                    }.pickerStyle(.segmented).padding(.horizontal)
+                    Text("Counts cover archived messages for this day. Mentions include keyword highlights. Older entries without counts appear under All.")
+                        .font(.caption).foregroundStyle(.secondary).padding(.horizontal)
+                    let matches = rows.filter {
+                        (filter == 0 || (filter == 1 ? $0.received == true : $0.highlighted == true)) &&
+                        (query.isEmpty || $0.body.localizedCaseInsensitiveContains(query) || $0.sender.localizedCaseInsensitiveContains(query))
+                    }
+                    List(matches.indices, id: \.self) { index in
+                        let row = matches[index]
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(row.sender).bold()
+                            Text(row.body).textSelection(.enabled)
+                            HStack {
+                                Text(row.room).lineLimit(1)
+                                Spacer()
+                                Text(row.timestamp, style: .time)
+                            }.font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .overlay {
+                        if matches.isEmpty && !incomplete { ContentUnavailableView("No Messages", systemImage: "tray") }
+                    }
+                } else {
+                    Spacer()
+                    ProgressView()
+                    Spacer()
+                }
+            }
+            .navigationTitle("Archived Messages")
+            .searchable(text: $query, prompt: "Search this day")
+            .toolbar { Button("Done") { dismiss() } }
+            .task(id: "\(date.timeIntervalSince1970)-\(retry)") {
+                rows = nil
+                failed = false
+                do {
+                    let result = try await ContentArchive.shared.history(account: account, day: date)
+                    guard !Task.isCancelled else { return }
+                    incomplete = result.incomplete
+                    rows = result.rows.filter { roomIDs?.contains($0.room) ?? true }
+                } catch {
+                    if !Task.isCancelled { failed = true }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 480, minHeight: 460)
+        #endif
+    }
+}
+
+private struct ArchiveManagement: View {
+    typealias Kind = ContentArchive.Category
+    let account: String
+    let drive, optimize: Bool
+    let trim: @MainActor () async -> Void
+    @AppStorage(ContentArchive.maintenanceKey) private var interval = 60
+    @AppStorage(ContentArchive.avatarLimitKey) private var avatarLimit = 256
+    @AppStorage(ContentArchive.avatarDaysKey) private var avatarDays = 0
+    @Environment(\.dismiss) private var dismiss
+    @State private var sizes: [Kind: Int64]?
+    @State private var profile: ContentArchive.Snapshot?
+    @State private var spaces: ContentArchive.Snapshot?
+    @State private var working = false
+    @State private var result: ContentArchive.Status?
+    @State private var revision = 0
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if let sizes {
+                        LabeledContent("Local Archive", value: sizes.values.reduce(0, +).formatted(.byteCount(style: .file)))
+                    }
+                    Button("Check Storage and Apply Policies") { revision += 1 }
+                        .disabled(working)
+                    if working { ProgressView() }
+                    if result == .incomplete { Text("Some items could not be processed. Try again.") }
+                    if result == .unavailable { Text("iCloud unavailable. Local copies remain on this device.") }
+                } footer: {
+                    Text("Sizes show local archive files only. Cache periods free local space after iCloud verification. Archive periods delete expired copies on this device and in the connected iCloud archive. These settings apply to this account on this device.")
+                }
+                Section {
+                    Picker("Maintenance Interval", selection: $interval) {
+                        ForEach(ContentArchive.intervals, id: \.self) { minutes in
+                            if minutes < 60 { Text("\(minutes) minutes").tag(minutes) }
+                            else if minutes == 60 { Text("1 hour").tag(minutes) }
+                            else { Text("\(minutes / 60) hours").tag(minutes) }
+                        }
+                    }
+                    Picker("Avatar Disk Limit", selection: $avatarLimit) {
+                        ForEach(ContentArchive.avatarLimits, id: \.self) { Text("\($0) MiB").tag($0) }
+                    }
+                    Picker("Keep Cached Avatars", selection: $avatarDays) {
+                        ForEach(ContentArchive.periods, id: \.self) { days in
+                            if days == 0 { Text("Until Space Is Needed").tag(0) }
+                            else { Text("\(days) days").tag(days) }
+                        }
+                    }
+                } header: { Text("Device Cache") } footer: {
+                    Text("Maintenance runs while the app is active and when it resumes. The oldest avatars are removed first when the size limit is exceeded.")
+                }
+                ForEach(Kind.allCases, id: \.self) { kind in
+                    ArchiveRuleSection(kind: kind, account: account, drive: drive, optimize: optimize,
+                                       bytes: sizes?[kind] ?? 0)
+                }
+                if let profile {
+                    Section("Saved Profile") {
+                        Text(profile.name ?? account)
+                        if let avatar = profile.avatar { Text(avatar).font(.caption).textSelection(.enabled) }
+                        Text(profile.updated, style: .date)
+                    }
+                }
+                if let saved = spaces?.spaces {
+                    Section("Saved Spaces") {
+                        ForEach(saved, id: \.id) { space in
+                            DisclosureGroup(space.name) {
+                                if let topic = space.topic { Text(topic) }
+                                ForEach(space.rooms, id: \.self) { Text($0).textSelection(.enabled) }
+                            }
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Storage and Retention")
+            .toolbar { Button("Done") { dismiss() } }
+            .task(id: revision) {
+                working = true
+                let archive = ContentArchive.shared
+                if revision > 0 {
+                    await trim()
+                    result = await archive.reconcile(account: account)
+                }
+                sizes = try? await archive.localBytes(account: account)
+                profile = await archive.snapshot(.profile, account: account)
+                spaces = await archive.snapshot(.spaces, account: account)
+                working = false
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 510, minHeight: 520)
+        #endif
+    }
+}
+
+private struct ArchiveRuleSection: View {
+    typealias Kind = ContentArchive.Category
+    let kind: Kind
+    let drive, optimize: Bool
+    let bytes: Int64
+    @AppStorage private var enabled: Bool
+    @AppStorage private var cloud: Bool
+    @AppStorage private var cache: Int
+    @AppStorage private var retention: Int
+    @State private var proposed = 0
+    @State private var confirming = false
+
+    init(kind: Kind, account: String, drive: Bool, optimize: Bool, bytes: Int64) {
+        self.kind = kind
+        self.drive = drive
+        self.optimize = optimize
+        self.bytes = bytes
+        func key(_ field: String) -> String { ContentArchive.preference(kind, account: account, field: field) }
+        _enabled = AppStorage(wrappedValue: true, key("enabled"))
+        _cloud = AppStorage(wrappedValue: true, key("drive"))
+        #if os(iOS)
+        _cache = AppStorage(wrappedValue: 30, key("cache"))
+        #else
+        _cache = AppStorage(wrappedValue: 0, key("cache"))
+        #endif
+        _retention = AppStorage(wrappedValue: 0, key("retention"))
+    }
+
+    private var title: LocalizedStringKey {
+        switch kind {
+        case .profile: "User Profile"
+        case .spaces: "Spaces"
+        case .position: "Reading Positions"
+        case .messages: "Messages"
+        case .media: "Media and Files"
+        }
+    }
+
+    private var options: some View {
+        ForEach(ContentArchive.periods, id: \.self) { days in
+            if days == 0 { Text("Forever").tag(0) }
+            else { Text("\(days) days").tag(days) }
+        }
+    }
+
+    var body: some View {
+        Section {
+            Toggle("Archive on This Device", isOn: $enabled)
+            if enabled {
+                Toggle("Sync with iCloud Drive", isOn: $cloud).disabled(!drive)
+                if drive && cloud && optimize {
+                    Picker("Keep Downloaded", selection: $cache) { options }
+                }
+                Picker("Keep in Archive", selection: Binding(get: { retention }, set: { days in
+                    if days == 0 || (retention > 0 && days >= retention) { retention = days }
+                    else { proposed = days; confirming = true }
+                })) { options }
+            }
+        } header: {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(bytes.formatted(.byteCount(style: .file)))
+            }
+        } footer: {
+            if enabled {
+                if kind == .messages {
+                    Text("Message retention starts at the end of the message’s UTC day. Local cache age starts at the last file update.")
+                } else if kind == .media {
+                    Text("Media age is measured from the last use of each copy. Removing a local download keeps the verified iCloud copy.")
+                } else {
+                    Text("Periods start at the last saved update. Only the latest version is kept.")
+                }
+            }
+        }
+        .alert("Shorten Archive Retention?", isPresented: $confirming) {
+            Button("Cancel", role: .cancel) {}
+            Button("Keep for \(proposed) Days", role: .destructive) { retention = proposed }
+        } message: {
+            Text("Existing copies older than the selected period will be deleted from this device and, when sync is enabled, from iCloud Drive during maintenance. This cannot be undone. Matrix server history is unaffected.")
+        }
     }
 }

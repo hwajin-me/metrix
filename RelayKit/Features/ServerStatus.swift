@@ -218,3 +218,44 @@ extension MatrixService {
         }
     }
 }
+
+/// A bridge's formatting declaration is not a remote delivery receipt.
+public nonisolated struct RoomMentionSupport: Sendable, Equatable {
+    public enum Level: Int, Sendable {
+        case rejected = -2, dropped = -1, unsupported = 0, partial = 1, supported = 2
+    }
+    public let userLink: Level?
+    public let everyone: Level?
+
+    static func parse(_ state: [[String: Any]], server: String) -> Self? {
+        let bots = Set(state.compactMap { BridgeFinder.describe([$0], ownServer: server)?.bot })
+        guard bots.count == 1, let bot = bots.first else { return nil }
+        let events = state.filter {
+            $0["type"] as? String == "com.beeper.room_features" && $0["sender"] as? String == bot
+        }
+        guard events.count == 1, let content = events.first?["content"] as? [String: Any],
+              !content.isEmpty else { return nil }
+        let formatting = content["formatting"] as? [String: Any]
+        func level(_ key: String) -> Level? {
+            guard let value = formatting?[key] else {
+                return formatting == nil && content["formatting"] != nil ? nil : .unsupported
+            }
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  let integer = value as? Int else { return nil }
+            return Level(rawValue: integer)
+        }
+        return Self(userLink: level("user_link"), everyone: level("at_room_mention"))
+    }
+}
+
+extension MatrixService {
+    public func bridgeMentionSupport(roomID: String, owner: String) async throws -> RoomMentionSupport? {
+        guard userId() == owner, let colon = owner.firstIndex(of: ":"), room(id: roomID) != nil else {
+            throw RoomToolError.unavailable
+        }
+        let server = String(owner[owner.index(after: colon)...])
+        return try await http { http in
+            RoomMentionSupport.parse(try await http.list(["v3", "rooms", roomID, "state"]), server: server)
+        }
+    }
+}

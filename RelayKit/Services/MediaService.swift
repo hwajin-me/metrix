@@ -32,8 +32,7 @@ private let logger = Logger(subsystem: "RelayKit", category: "Media")
 /// 1. **In-memory** – `NSCache` for instant access to recently used images and data.
 /// 2. **On-disk, avatars only** – `~/Library/Caches/Relay/avatar-cache/`, for persistence
 ///    across launches. Avatars are small (~2–10 KB each), rarely change, and are not
-///    end-to-end encrypted. Message media persists in the SDK's own encrypted store
-///    instead, and is never written to disk in the clear.
+///    end-to-end encrypted. Full downloads also use the optional persistent archive.
 ///
 /// Additionally, in-flight request deduplication ensures that multiple concurrent requests
 /// for the same resource share a single network download rather than firing redundant requests
@@ -73,6 +72,7 @@ final class MediaService {
     /// room member see them — so a plain copy on disk exposes nothing new.
     /// Message media is the opposite, and is kept in memory here and in the
     /// SDK's encrypted store, never in this directory.
+    private let budget = AvatarCacheBudget()
     private let diskCacheURL: URL = {
         #if DEBUG
         let subdirectory = "Relay/avatar-cache-debug"
@@ -102,7 +102,13 @@ final class MediaService {
     @concurrent
     private func readDiskCache(key: String) async -> Data? {
         let path = diskCacheURL.appending(path: diskFileName(for: key))
-        return try? Data(contentsOf: path)
+        guard let date = try? path.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+              date >= (AvatarCacheBudget.expiry() ?? .distantPast),
+              let data = try? Data(contentsOf: path) else { return nil }
+        if Date().timeIntervalSince(date) > 60 {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: path.path)
+        }
+        return data
     }
 
     /// Writes data to the on-disk cache. Errors are silently ignored.
@@ -112,35 +118,19 @@ final class MediaService {
         // one is shown but not kept, and the folder as a whole has a ceiling.
         guard data.count <= Self.diskCacheItemLimit else { return }
         let path = diskCacheURL.appending(path: diskFileName(for: key))
-        try? data.write(to: path, options: .atomic)
-        if Int.random(in: 0..<Self.diskCacheTrimInterval) == 0 {
-            Self.trimDiskCache(at: diskCacheURL, to: Self.diskCacheLimit)
-        }
+        guard !Task.isCancelled, (try? data.write(to: path, options: .atomic)) != nil else { return }
+        await budget.charge(data.count, in: diskCacheURL)
+    }
+
+    func maintainAvatars() async {
+        await budget.charge(0, in: diskCacheURL, force: true)
     }
 
     nonisolated static let diskCacheItemLimit = 2 * 1024 * 1024
     nonisolated static let diskCacheLimit = 256 * 1024 * 1024
-    /// One write in this many checks the folder's size.
-    nonisolated static let diskCacheTrimInterval = 64
 
-    /// Removes the files used longest ago until the folder holds at most
-    /// `limit` bytes.
     nonisolated static func trimDiskCache(at directory: URL, to limit: Int) {
-        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
-        guard let urls = try? FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: Array(keys), options: .skipsHiddenFiles
-        ) else { return }
-        var files: [(url: URL, size: Int, date: Date)] = urls.compactMap { url in
-            guard let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true else { return nil }
-            return (url, values.fileSize ?? 0, values.contentModificationDate ?? .distantPast)
-        }
-        var total = files.reduce(0) { $0 + $1.size }
-        guard total > limit else { return }
-        files.sort { $0.date < $1.date }
-        for file in files where total > limit {
-            try? FileManager.default.removeItem(at: file.url)
-            total -= file.size
-        }
+        _ = AvatarCacheBudget.trim(directory, limit: limit, expiry: nil)
     }
 
     /// Returns cached avatar image data from the on-disk cache, if available.
@@ -305,7 +295,11 @@ final class MediaService {
                 PerformanceSignposts.MediaName.mediaContent,
                 "memory hit: \(cached.count) bytes"
             )
-            return cached as Data
+            let data = cached as Data
+            Task(priority: .utility) { [account = client.userID] in
+                await ContentArchive.shared.reused(cacheKey, account: account, data: data)
+            }
+            return data
         }
 
         return await mediaInflight.fetch(cacheKey) { [weak self] in
@@ -317,12 +311,15 @@ final class MediaService {
                 "loading"
             )
 
-            // 3a. Fetch through the SDK, which keeps its own media store
-            //     encrypted with the store key — persistence is covered there.
-            //     Nothing is written to disk here: a second copy would be the
-            //     same content decrypted, in the clear.
+            let account = client.userID
+            if let data = await ContentArchive.shared.read(cacheKey, account: account), !Task.isCancelled {
+                self.mediaCache.setObject(data as NSData, forKey: cacheKey as NSString, cost: data.count)
+                PerformanceSignposts.media.endInterval(PerformanceSignposts.MediaName.mediaContent, state, "archive")
+                return data
+            }
             do {
                 let source = try Self.makeMediaSource(mxcURL: mxcURL, json: mediaSourceJSON)
+                try Task.checkCancellation()
                 let data = try await client.getMediaContent(mediaSource: source)
                 guard data.count <= MediaDownloadLimits.contentBytes else {
                     throw NSError(domain: "MediaLimit", code: 1, userInfo: [NSLocalizedDescriptionKey: "Media exceeds the 50 MB decoding limit."])
@@ -335,6 +332,9 @@ final class MediaService {
                     )
                     return nil
                 }
+                Task(priority: .utility) {
+                    await ContentArchive.shared.save(cacheKey, account: account, data: data)
+                }
                 self.mediaCache.setObject(data as NSData, forKey: cacheKey as NSString, cost: data.count)
 
                 PerformanceSignposts.media.endInterval(
@@ -346,6 +346,13 @@ final class MediaService {
             } catch {
                 if !Task.isCancelled, ErrorReporter.rejectedRefresh(error.localizedDescription) {
                     self.errorReporter?.sessionDoubted()
+                }
+                if !Task.isCancelled,
+                   let restored = await ContentArchive.shared.read(cacheKey, account: account, waitForDrive: true),
+                   !Task.isCancelled {
+                    self.mediaCache.setObject(restored as NSData, forKey: cacheKey as NSString, cost: restored.count)
+                    PerformanceSignposts.media.endInterval(PerformanceSignposts.MediaName.mediaContent, state, "restored")
+                    return restored
                 }
                 PerformanceSignposts.media.endInterval(
                     PerformanceSignposts.MediaName.mediaContent,
@@ -390,10 +397,8 @@ final class MediaService {
                 "thumb loading: \(width)x\(height)"
             )
 
-            // Fetched through the SDK's encrypted media store, like
-            // ``mediaContent(mxcURL:mediaSourceJSON:client:)``, and for the same
-            // reason never written to disk here: a thumbnail of an encrypted
-            // image is that image, decrypted.
+            // Derived thumbnails stay in memory and the SDK cache.
+            // Only full downloads enter the persistent archive.
             do {
                 let source = try Self.makeMediaSource(mxcURL: mxcURL, json: mediaSourceJSON)
                 let data = try await client.getMediaThumbnail(mediaSource: source, width: width, height: height)
@@ -545,7 +550,16 @@ final class MediaDownloads {
 /// Owns the SDK temporary file until its last consumer releases it.
 public final class DownloadedMediaFile: Sendable {
     public let url: URL
-    private let handle: MediaFileHandle
+    private let handle: MediaFileHandle?
+
+    init(archived url: URL) {
+        self.url = url
+        handle = nil
+    }
+
+    deinit {
+        if handle == nil { try? FileManager.default.removeItem(at: url) }
+    }
 
     init(handle: MediaFileHandle) throws {
         self.handle = handle
@@ -556,15 +570,43 @@ public final class DownloadedMediaFile: Sendable {
 extension MatrixService {
     public func attachmentFile(mxcURL: String, mediaSourceJSON: String?, filename: String, mimeType: String?) async throws -> DownloadedMediaFile {
         guard let client = currentClient else { throw URLError(.userAuthenticationRequired) }
+        let key = MediaService.mediaKey(mxcURL, mediaSourceJSON)
+        let account = client.userID
+        if let url = await ContentArchive.shared.preview(key, account: account, filename: filename) {
+            let copy = DownloadedMediaFile(archived: url)
+            try Task.checkCancellation()
+            guard currentClient === client else { throw CancellationError() }
+            return copy
+        }
+        try Task.checkCancellation()
+        guard currentClient === client else { throw CancellationError() }
         let source: MediaSource
         if let json = mediaSourceJSON {
             source = try MediaSource.fromJson(json: json)
         } else {
             source = try MediaSource.fromUrl(url: mxcURL)
         }
-        let handle = try await client.getMediaFile(mediaSource: source, filename: filename,
-                                                  mimeType: mimeType ?? "application/octet-stream")
+        let handle: MediaFileHandle
+        do {
+            handle = try await client.getMediaFile(mediaSource: source, filename: filename,
+                                                   mimeType: mimeType ?? "application/octet-stream")
+        } catch {
+            guard !Task.isCancelled, currentClient === client,
+                  let url = await ContentArchive.shared.preview(key, account: account, filename: filename, waitForDrive: true)
+            else { throw error }
+            let copy = DownloadedMediaFile(archived: url)
+            try Task.checkCancellation()
+            guard currentClient === client else { throw CancellationError() }
+            return copy
+        }
         try Task.checkCancellation()
-        return try DownloadedMediaFile(handle: handle)
+        guard currentClient === client else { throw CancellationError() }
+        let downloaded = try DownloadedMediaFile(handle: handle)
+        // Keep the SDK handle alive even if Quick Look closes before the copy finishes.
+        Task(priority: .utility) {
+            defer { withExtendedLifetime(downloaded) {} }
+            await ContentArchive.shared.save(key, account: account, source: downloaded.url)
+        }
+        return downloaded
     }
 }

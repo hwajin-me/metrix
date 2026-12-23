@@ -21,7 +21,7 @@ import Foundation
 import Observation
 
 /// Byte limits shared by the SDK proxy and media cache.
-enum MediaDownloadLimits {
+nonisolated enum MediaDownloadLimits {
     static let contentBytes = 50 * 1024 * 1024
     static let imageBytes = 50 * 1024 * 1024
 }

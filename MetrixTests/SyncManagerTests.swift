@@ -22,6 +22,27 @@ import Foundation
 /// Pins the sync state machine: what each phase does with each input, and
 /// how long it waits before trying again.
 struct SyncManagerTests {
+    @Test func conversationReceiptsRespectAccountAndRoom() throws {
+        let suite = "receipts-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = ConversationPreferences.key(account: "a", room: "one") + ".receipts"
+        func sends(_ account: String?, _ room: String) -> Bool {
+            ConversationPreferences.publicReceipts(account: account, room: room, defaults: defaults)
+        }
+        defaults.set(false, forKey: "safety.sendReadReceipts")
+        defaults.set("on", forKey: key)
+        #expect(sends("a", "one"))
+        #expect(!sends("b", "one"))
+        #expect(!sends("a", "two"))
+        defaults.set(true, forKey: "safety.sendReadReceipts")
+        defaults.set("off", forKey: key)
+        #expect(!sends("a", "one"))
+        #expect(!sends(nil, "one"))
+        defaults.set("default", forKey: key)
+        #expect(sends("a", "one"))
+    }
+
     @Test func retryAfterParsing() {
         #expect(SyncManager.retryAfter(header: nil, body: Data("Rust error retry_after_ms: 4500".utf8)) == nil)
         #expect(SyncManager.retryAfter(header: nil, body: Data("HTTP Retry-After: 12".utf8)) == nil)

@@ -33,6 +33,7 @@ struct BubbleSurface: ViewModifier {
     var customColor = false
     var drawsBubble = true
     private var layout: AppearanceLayout { .shared }
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
@@ -40,7 +41,9 @@ struct BubbleSurface: ViewModifier {
         let padded = content.padding(.horizontal, layout[.horizontal]).padding(.vertical, layout[.vertical])
         let color = customColor && outgoing ? bubble.color : nil
         Group {
-            if glass && outgoing && !reduceTransparency {
+            if contrast == .increased && customColor && outgoing && drawsBubble {
+                padded.background((color ?? .accentColor).mix(with: .black, by: 0.55), in: shape)
+            } else if glass && outgoing && !reduceTransparency {
                 padded.background {
                     shape.fill(.regularMaterial)
                         .overlay { shape.fill((color ?? .accentColor).opacity(0.94)) }

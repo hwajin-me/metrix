@@ -281,7 +281,8 @@ struct TimelineTableRefreshTests {
         #expect(digest.recent.map { Int($0.lastMessageTimestamp!.timeIntervalSince1970) } == Array((12...19).reversed()))
         #expect(digest.mentions.map(\.id) == ["mention"])
         #expect(digest.unread.map(\.id) == ["new"])
-        #expect(digest.unreadCount == 2)
+        #expect(digest.unreadRooms == 2)
+        #expect(digest.unreadCount == 3)
         #expect(digest.joinedCount == 22)
     }
 }

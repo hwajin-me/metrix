@@ -35,6 +35,7 @@ import SwiftUI
 struct ComposeTextView: NSViewRepresentable {
     @AppStorage(ComposeSendKey.key) private var sendKey = ComposeSendKey.return
     @Binding var text: String
+    @Binding var mentions: [Mention]
     @Binding var mentionQuery: String?
     /// Set by the representable on creation; the owner can call this closure
     /// to insert a mention pill at the current `@query` position.
@@ -183,22 +184,14 @@ struct ComposeTextView: NSViewRepresentable {
         }
 
         guard let textView = scrollView.linkedTextView else { return }
-        guard !context.coordinator.didPushTextChange else {
-            context.coordinator.didPushTextChange = false
-            return
-        }
-
-        // Only update if the plain text actually differs (e.g. cleared after send).
         guard let storage = textView.textStorage else { return }
-        let currentPlain = context.coordinator.plainText(from: storage)
-        if currentPlain != text {
+        if coordinator.displayedText != text || coordinator.displayedMentions != mentions {
+            coordinator.displayedText = text
+            coordinator.displayedMentions = mentions
             let font = Coordinator.composeFontForText(text)
             storage.beginEditing()
-            storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: text)
-            storage.setAttributes([
-                .font: font,
-                .foregroundColor: NSColor.textColor,
-            ], range: NSRange(location: 0, length: storage.length))
+            storage.setAttributedString(Mention.attributed(text, mentions: mentions,
+                attributes: [.font: font, .foregroundColor: NSColor.textColor]))
             storage.endEditing()
             textView.typingAttributes = [
                 .font: font,
@@ -221,9 +214,8 @@ struct ComposeTextView: NSViewRepresentable {
         var parent: ComposeTextView
         weak var textView: ComposeInputTextView?
 
-        /// Set to `true` when the coordinator pushes a text change to prevent
-        /// `updateNSView` from re-setting the text storage (avoiding crashes).
-        var didPushTextChange = false
+        var displayedText = ""
+        var displayedMentions: [Mention] = []
 
         init(parent: ComposeTextView) {
             self.parent = parent
@@ -286,22 +278,6 @@ struct ComposeTextView: NSViewRepresentable {
             storage.endEditing()
         }
 
-        // MARK: - Plain Text Extraction
-
-        /// Extracts plain text from the text storage, replacing pill attachments
-        /// with their user ID.
-        func plainText(from storage: NSTextStorage) -> String {
-            var result = ""
-            storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attrs, range, _ in
-                if let attachment = attrs[.attachment] as? PillTextAttachment {
-                    result += attachment.userId
-                } else {
-                    result += (storage.string as NSString).substring(with: range)
-                }
-            }
-            return result
-        }
-
         // MARK: - NSTextViewDelegate
 
         /// The font size used for emoji-only compose text.
@@ -311,8 +287,10 @@ struct ComposeTextView: NSViewRepresentable {
             guard let textView, let storage = textView.textStorage else { return }
 
             // Sync plain text to the binding.
-            didPushTextChange = true
-            let newText = plainText(from: storage)
+            let (newText, pills) = Mention.extract(storage)
+            displayedText = newText
+            displayedMentions = pills
+            if parent.mentions != pills { parent.mentions = pills }
             parent.text = newText
 
             // Switch to a larger font when the draft is emoji-only.

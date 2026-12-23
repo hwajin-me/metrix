@@ -458,8 +458,24 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             if reportsErrors { errorReporter.report(.messageSendFailed(reason)) }
             return false
         }
-        let msg = SlashCommand.content(for: text)
-            .withMentions(mentions: Mentions(userIds: mentionedUserIds, room: false))
+        // A plain @room in pasted text must not trigger a room-wide alert.
+        let broadcast = text.hasPrefix("/notifyroom ") || text == "/notifyroom"
+        let body: String
+        if broadcast {
+            let argument = SlashCommand.split(text).argument
+            guard !argument.isEmpty, let levels = try? await room.getPowerLevels(),
+                  levels.canOwnUserTriggerRoomNotification(), !Task.isCancelled else {
+                let reason = "Use /notifyroom followed by a message in a room where you can notify everyone."
+                onFailure?(reason)
+                if reportsErrors { errorReporter.report(.messageSendFailed(reason)) }
+                return false
+            }
+            body = "@room " + argument
+        } else {
+            body = text
+        }
+        let msg = SlashCommand.content(for: body)
+            .withMentions(mentions: Mentions(userIds: mentionedUserIds, room: broadcast))
         do {
             if let eventId {
                 try await sdkTimeline.sendReply(msg: msg, eventId: eventId)
@@ -2118,6 +2134,11 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                     active[id] = progress
                 }
                 uploadProgressByTransaction = active
+            }
+            if let account = currentUserId, !mapping.archiveRows.isEmpty {
+                Task(priority: .utility) { [roomId, rows = mapping.archiveRows] in
+                    await ContentArchive.shared.record(rows, room: roomId, account: account)
+                }
             }
             messages = projected
             messagesVersion &+= 1

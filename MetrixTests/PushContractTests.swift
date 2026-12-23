@@ -7,6 +7,108 @@ import UserNotifications
 /// Synthetic responses from the native tuwunel-ext push policy endpoint.
 /// PUT replaces the entire policy, including scopes the editor never opened.
 struct PushContractTests {
+    @MainActor @Test(.timeLimit(.minutes(1))) func pushDeadlineLeavesSharedRestoreRunning() async {
+        // Release the restore only after the timed waiter returns. This checks
+        // ordering without relying on spare CPU time on a busy build host.
+        let (stream, gate) = AsyncStream<Bool>.makeStream()
+        let shared = Task {
+            for await value in stream { return value }
+            return false
+        }
+        defer { gate.finish(); shared.cancel() }
+        let success = await BackgroundFetchPolicy.syncBefore(.now + .milliseconds(30)) {
+            await shared.value
+        }
+        #expect(!success)
+        #expect(!shared.isCancelled)
+        gate.yield(true)
+        #expect(await shared.value)
+        let fast = await BackgroundFetchPolicy.syncBefore(.now + .seconds(2)) { true }
+        #expect(fast)
+        let expired = await BackgroundFetchPolicy.syncBefore(.now - .seconds(1)) {
+            Issue.record("No work should start after the deadline")
+            return true
+        }
+        #expect(!expired)
+    }
+
+    @Test func silentWakeCountsOnlyNewEvents() {
+        let held = ["a": ["1", "2"], "b": ["3"]]
+        #expect(!BackgroundFetchPolicy.receivedEvents(before: held, after: held))
+        #expect(!BackgroundFetchPolicy.receivedEvents(before: held, after: ["a": ["2"]]))
+        #expect(!BackgroundFetchPolicy.receivedEvents(before: held, after: [:]))
+        #expect(BackgroundFetchPolicy.receivedEvents(before: held, after: ["a": ["2", "4"]]))
+        #expect(BackgroundFetchPolicy.receivedEvents(before: held, after: ["c": ["5"]]))
+    }
+
+    @Test func historyNeedsKnownCompleteRooms() {
+        #expect(!BackgroundFetchPolicy.historyComplete(rooms: 0, completed: 0))
+        #expect(!BackgroundFetchPolicy.historyComplete(rooms: 5, completed: 4))
+        #expect(BackgroundFetchPolicy.historyComplete(rooms: 5, completed: 5))
+    }
+
+    @Test func cacheDetectsChangesWithoutRevisionBump() throws {
+        let original = try snapshot(background: false, ready: true)
+        var changed = try snapshot(background: false, ready: true)
+        #expect(original == changed)
+        changed.policy.defaults.hideIcon.toggle()
+        #expect(original != changed)
+        let unavailable = try snapshot(background: false, ready: false)
+        #expect(original != unavailable)
+    }
+
+    #if os(iOS)
+    @MainActor @Test func identicalPolicyDoesNotRewriteDefaults() throws {
+        let name = "push-cache-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let registration = PushRegistration(store: defaults)
+        var value = try snapshot(background: false, ready: false)
+        registration.receive(value, owner: "one")
+        let saved = try #require(defaults.data(forKey: PushRegistration.savedKey))
+        registration.receive(value, owner: "one")
+        #expect(defaults.data(forKey: PushRegistration.savedKey) == saved)
+        value.policy.defaults.silent.toggle()
+        registration.receive(value, owner: "one")
+        #expect(defaults.data(forKey: PushRegistration.savedKey) != saved)
+    }
+    #endif
+
+    @Test func syncWakeRequiresBothSettingsAndSilentPayload() {
+        func accepted(_ extra: [String: Any] = [:], push: Bool = true, background: Bool = true) -> Bool {
+            let aps = extra.merging(["content-available": 1]) { old, _ in old }
+            return PushServer.acceptsSyncWake(["com.tuwunel.sync": 1, "aps": aps],
+                                              pushEnabled: push, backgroundEnabled: background)
+        }
+        #expect(accepted())
+        #expect(!accepted(push: false))
+        #expect(!accepted(background: false))
+        #expect(!accepted(["content-available": 0]))
+        for key in ["badge", "sound", "alert"] { #expect(!accepted([key: 1])) }
+        #expect(!PushServer.acceptsSyncWake(["aps": ["content-available": 1]],
+                                           pushEnabled: true, backgroundEnabled: true))
+    }
+
+    @Test func missingRegistrationNeedsConfirmationAndBacksOff() {
+        var repair = PushServer.RegistrationRepair()
+        let start = ContinuousClock.now
+        func retry(_ offset: Int, owner: String = "one", id: String = "device", ids: [String]? = []) -> Bool {
+            repair.shouldRetry(owner: owner, identifier: id, registered: ids, now: start + .seconds(offset))
+        }
+        #expect(!retry(0))
+        #expect(!retry(10))
+        #expect(!retry(60, ids: nil))
+        #expect(!retry(120))
+        #expect(retry(180))
+        #expect(!retry(240))
+        #expect(!retry(300))
+        #expect(retry(1080))
+        #expect(!retry(1140, owner: "two"))
+        #expect(!retry(1200, owner: "two", id: "new"))
+        #expect(!retry(1260, owner: "two", id: "new", ids: ["new"]))
+        #expect(!retry(1320, owner: "two", id: "new"))
+    }
+
     @Test func productionAndSandboxStaySeparate() {
         let dev = APNsDestination.development
         let prod = APNsDestination.production

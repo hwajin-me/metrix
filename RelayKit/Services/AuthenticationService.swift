@@ -310,6 +310,15 @@ final class AuthenticationService {
     /// session's tokens in the keychain.
     private var sessionDelegate = KeychainSessionDelegate()
 
+    func sessionForRestore() -> KeychainService.Lookup {
+        sessionDelegate.sessionForRestore()
+    }
+
+    /// Writes refreshed tokens the Keychain refused before.
+    func saveUnsavedSession() {
+        sessionDelegate.saveUnsaved()
+    }
+
     // MARK: - Builder Helpers
 
     /// Creates a ``ClientBuilderProxy`` with common configuration applied.
@@ -323,11 +332,6 @@ final class AuthenticationService {
     /// - Throws: ``KeychainUnavailableError`` when the Keychain will not supply
     ///   the store key. There is no unencrypted fallback: a store anyone with
     ///   the disk could read is the one outcome worse than not starting.
-    /// Writes refreshed tokens the Keychain refused before.
-    func saveUnsavedSession() {
-        sessionDelegate.saveUnsaved()
-    }
-
     /// - Parameter carryingUnsaved: false for a new sign-in, which must not
     ///   take another session's tokens along.
     func makeBuilder(carryingUnsaved: Bool = true) throws -> ClientBuilderProxy {
@@ -402,7 +406,7 @@ final class AuthenticationService {
         let data: Data
         // Tokens this process was issued and the Keychain refused: the saved
         // ones were spent getting them.
-        switch sessionDelegate.newestUnsaved().map({ KeychainService.Lookup.found($0) }) ?? KeychainService.lookUpSession() {
+        switch sessionForRestore() {
         case .found(let saved):
             data = saved
         case .notFound:
@@ -1073,6 +1077,13 @@ final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable 
         case false?: state.unsaved = nil
         case true?: if write?(data) == true { state.unsaved = nil }
         }
+    }
+
+    // Use the same winner for recovery and cold starts. A failed write can
+    // leave a spent refresh token on disk while the current one is in memory.
+    func sessionForRestore() -> KeychainService.Lookup {
+        if let data = newestUnsaved() { return .found(data) }
+        return read()
     }
 
     /// The kept tokens, while they still are the newest. Only read: the

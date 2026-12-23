@@ -182,6 +182,12 @@ public enum PendingShareStore: Sendable {
 
     // MARK: - Room Cache
 
+    /// Clearing the room list must leave unconsumed shares and their files alone.
+    static func removeRoomCache(in container: URL? = AppGroup.containerURL) {
+        guard let container else { return }
+        try? FileManager.default.removeItem(at: container.appending(path: roomCacheFilename))
+    }
+
     /// Writes the shareable room list cache to the app group container.
     ///
     /// Called by the main app after the room list is loaded or updated so the

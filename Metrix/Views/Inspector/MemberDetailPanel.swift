@@ -15,13 +15,54 @@
 import RelayInterface
 import SwiftUI
 
-private struct PeerContactLinks: Codable {
+nonisolated struct PeerContactLinks: Codable {
     var phone = ""
     var imessage = ""
     var kakao = ""
     var linkedIn = ""
-    var spaceID: String?
-    var roomID: String?
+    enum Field: String, CaseIterable, Identifiable {
+        case profile = "Profile", phone = "Phone", imessage = "iMessage", kakao = "KakaoTalk", linkedIn = "LinkedIn"
+        var id: String { rawValue }
+    }
+
+    // Explicit destinations only. The same field can have one room in each space.
+    private var destinations: [String: [String: String]]?
+    private var spaceID: String?
+    private var roomID: String?
+
+    init() {}
+
+    func rooms(for field: Field) -> [String: String] {
+        if field == .profile, let spaceID, let roomID, destinations == nil {
+            return [spaceID: roomID]
+        }
+        return destinations?[field.rawValue] ?? [:]
+    }
+
+    mutating func setRoom(_ room: String?, space: String, field: Field) {
+        var all = destinations ?? [Field.profile.rawValue: rooms(for: .profile)]
+        all[field.rawValue, default: [:]][space] = room
+        destinations = all
+        spaceID = nil
+        roomID = nil
+    }
+
+    func hasValue(_ field: Field) -> Bool {
+        switch field {
+        case .profile: true
+        case .phone: !dialNumber.isEmpty
+        case .imessage: !imessage.isEmpty
+        case .kakao: !kakao.isEmpty
+        case .linkedIn: !linkedIn.isEmpty
+        }
+    }
+
+    var dialNumber: String {
+        let digits = phone.filter { $0.isNumber || $0 == "+" }
+        guard digits.contains(where: { $0.isNumber }), !digits.dropFirst().contains("+"),
+              phone.allSatisfy({ $0.isNumber || "+- ()".contains($0) }) else { return "" }
+        return digits
+    }
 
     private func validLink(_ text: String, domains: [String]) -> Bool {
         if text.isEmpty { return true }
@@ -31,11 +72,11 @@ private struct PeerContactLinks: Codable {
     }
 
     var isEmpty: Bool {
-        [phone, imessage, kakao, linkedIn].allSatisfy(\.isEmpty) && roomID == nil
+        [phone, imessage, kakao, linkedIn].allSatisfy(\.isEmpty) && rooms(for: .profile).isEmpty
     }
 
     var isValid: Bool {
-        phone.allSatisfy { $0.isNumber || "+- ()".contains($0) }
+        (phone.isEmpty || !dialNumber.isEmpty)
             && imessage.allSatisfy { $0.isLetter || $0.isNumber || "+-_.@".contains($0) }
             && validLink(kakao, domains: ["open.kakao.com", "pf.kakao.com", "talk.kakao.com"])
             && validLink(linkedIn, domains: ["linkedin.com", "www.linkedin.com", "kr.linkedin.com", "jp.linkedin.com"])
@@ -81,6 +122,8 @@ struct MemberDetailPanel: View {
     @State private var contactLinks = PeerContactLinks()
     @Environment(AppActions.self) private var appActions
     @State private var draftLinks = PeerContactLinks()
+    @State private var selectedField = PeerContactLinks.Field.profile
+    @State private var editingKey = ""
     @State private var editingContacts = false
     @Environment(\.openURL) private var openURL
 
@@ -125,6 +168,7 @@ struct MemberDetailPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .disabled(isPerformingAction || isLoadingAvatar)
         .task(id: contactKey) {
+            editingContacts = false
             contactLinks = (try? JSONDecoder().decode(PeerContactLinks.self,
                 from: UserDefaults.standard.data(forKey: contactKey) ?? Data())) ?? PeerContactLinks()
             // Another person: not the one before's answer meanwhile.
@@ -153,8 +197,14 @@ struct MemberDetailPanel: View {
                 title: "Contact Details",
                 action: SheetAction(
                     title: "Save",
-                    isDisabled: !draftLinks.isValid || (draftLinks.spaceID != nil && draftLinks.roomID == nil)
+                    isDisabled: !draftLinks.isValid || editingKey != contactKey
                 ) {
+                    guard editingKey == contactKey, matrixService.userId() != nil else { return }
+                    for field in PeerContactLinks.Field.allCases where !draftLinks.hasValue(field) {
+                        for space in draftLinks.rooms(for: field).keys {
+                            draftLinks.setRoom(nil, space: space, field: field)
+                        }
+                    }
                     if let data = try? JSONEncoder().encode(draftLinks) {
                         contactLinks = draftLinks
                         UserDefaults.standard.set(data, forKey: contactKey)
@@ -173,21 +223,7 @@ struct MemberDetailPanel: View {
                                 .font(.caption).foregroundStyle(.red)
                         }
                     }
-                    Section("Linked conversation") {
-                        Picker("Space", selection: $draftLinks.spaceID) {
-                            Text("None").tag(String?.none)
-                            ForEach(matrixService.spaces) { space in Text(space.name).tag(Optional(space.id)) }
-                        }
-                        .onChange(of: draftLinks.spaceID) { draftLinks.roomID = nil }
-                        if let space = draftLinks.spaceID {
-                            Picker("Conversation", selection: $draftLinks.roomID) {
-                                Text("Choose a conversation").tag(String?.none)
-                                ForEach(matrixService.rooms.filter { !$0.isInvited && !$0.isSpace && $0.parentSpaceIds.contains(space) }) { room in
-                                    Text(room.name).tag(Optional(room.id))
-                                }
-                            }
-                        }
-                    }
+                    conversationEditor
                     Text("Saved on this device for this Matrix account and profile.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -258,7 +294,7 @@ struct MemberDetailPanel: View {
                     if let onMessageTap {
                         InspectorAction(title: "Message", symbol: "bubble.left.fill", action: onMessageTap)
                     }
-                    if !contactLinks.phone.isEmpty, let url = URL(string: "tel:\(phoneDigits)") {
+                    if !phoneDigits.isEmpty, let url = URL(string: "tel:\(phoneDigits)") {
                         InspectorAction(title: "Call", symbol: "phone.fill") { openURL(url) }
                     }
                     InspectorAction(title: "Contact", symbol: "person.text.rectangle", action: editContacts)
@@ -290,9 +326,47 @@ struct MemberDetailPanel: View {
         }
     }
 
-    private var phoneDigits: String { contactLinks.phone.filter { $0.isNumber || $0 == "+" } }
+    private var phoneDigits: String { contactLinks.dialNumber }
+
+    private var conversationEditor: some View {
+        Section("Linked conversations") {
+            Picker("Contact field", selection: $selectedField) {
+                ForEach(PeerContactLinks.Field.allCases) { field in
+                    Text(field.rawValue).tag(field)
+                }
+            }
+            if draftLinks.hasValue(selectedField) {
+                ForEach(matrixService.spaces.filter { !$0.isInvited }) { space in
+                    roomPicker(space, field: selectedField)
+                }
+                if matrixService.spaces.isEmpty { Text("No spaces available.") }
+            } else {
+                Text("Enter the contact detail above to link conversations. Clearing it removes its links when saved.")
+            }
+        }
+    }
+
+    private func roomPicker(_ space: RoomSummary, field: PeerContactLinks.Field) -> some View {
+        let rooms = matrixService.rooms.filter {
+            !$0.isInvited && !$0.isSpace && $0.parentSpaceIds.contains(space.id)
+        }
+        let selected = draftLinks.rooms(for: field)[space.id]
+        return Picker(space.name, selection: Binding<String?>(
+            get: { draftLinks.rooms(for: field)[space.id] },
+            set: { draftLinks.setRoom($0, space: space.id, field: field) }
+        )) {
+            Text("None").tag(String?.none)
+            if let selected, !rooms.contains(where: { $0.id == selected }) {
+                Text("Unavailable").tag(Optional(selected))
+            }
+            ForEach(rooms) { room in Text(room.name).tag(Optional(room.id)) }
+        }
+    }
 
     private func editContacts() {
+        guard matrixService.userId() != nil else { return }
+        editingKey = contactKey
+        selectedField = .profile
         draftLinks = contactLinks
         editingContacts = true
     }
@@ -301,7 +375,7 @@ struct MemberDetailPanel: View {
 
     private var contactSection: some View {
         Section {
-            if !contactLinks.phone.isEmpty {
+            if !phoneDigits.isEmpty {
                 contactAction("Call", icon: "phone", value: "tel:\(phoneDigits)")
                 contactAction("SMS", icon: "message", value: "sms:\(phoneDigits)")
             }
@@ -310,11 +384,19 @@ struct MemberDetailPanel: View {
             }
             if !contactLinks.kakao.isEmpty { contactAction("KakaoTalk", icon: "bubble.left.and.bubble.right", value: contactLinks.kakao) }
             if !contactLinks.linkedIn.isEmpty { contactAction("LinkedIn", icon: "person.crop.rectangle", value: contactLinks.linkedIn) }
-            if let spaceID = contactLinks.spaceID, let roomID = contactLinks.roomID,
-               let space = matrixService.spaces.first(where: { $0.id == spaceID }),
-               let room = matrixService.rooms.first(where: { $0.id == roomID && !$0.isInvited && $0.parentSpaceIds.contains(spaceID) }) {
-                Button("\(space.name) · \(room.name)", systemImage: "bubble.left.and.bubble.right") {
-                    appActions.profileDestination = .init(space: spaceID, room: roomID)
+            ForEach(PeerContactLinks.Field.allCases) { field in
+                if contactLinks.hasValue(field) {
+                    ForEach(contactLinks.rooms(for: field).keys.sorted(), id: \.self) { spaceID in
+                        if let roomID = contactLinks.rooms(for: field)[spaceID],
+                           let space = matrixService.spaces.first(where: { $0.id == spaceID && !$0.isInvited }),
+                           let room = matrixService.rooms.first(where: {
+                               $0.id == roomID && !$0.isInvited && !$0.isSpace && $0.parentSpaceIds.contains(spaceID)
+                           }) {
+                            Button("\(field.rawValue) · \(space.name) · \(room.name)", systemImage: "bubble.left.and.bubble.right") {
+                                appActions.profileDestination = .init(space: spaceID, room: roomID)
+                            }
+                        }
+                    }
                 }
             }
             Button("Edit Contact Links\u{2026}", systemImage: "pencil", action: editContacts)

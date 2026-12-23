@@ -286,6 +286,9 @@ struct MetrixApp: App {
                         // A foreground refresh must not undo a newer save in Settings.
                         if generation == push.preferenceGeneration {
                             push.receive(rules, owner: request.userId)
+                            if request.enabled, request.isAutomatic {
+                                push.checkRegistration(owner: request.userId)
+                            }
                         }
                         // A custom gateway on a server without these rules.
                         if isUnsupported { return }

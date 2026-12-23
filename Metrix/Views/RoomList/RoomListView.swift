@@ -604,7 +604,7 @@ extension RoomListView {
     private func leadingSwipeButtons(_ room: RoomSummary) -> some View {
         if room.notificationCount > 0 || room.highlightCount > 0 || room.isMarkedUnread {
             Button("Read", systemImage: "envelope.open") {
-                let sendReceipt = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
+                let sendReceipt = ConversationPreferences.publicReceipts(account: matrixService.userId(), room: room.id)
                 Task { await matrixService.markAsRead(roomId: room.id, sendPublicReceipt: sendReceipt) }
             }
             .tint(.blue)
@@ -644,7 +644,7 @@ extension RoomListView {
     private func roomFlagMenuItems(_ room: RoomSummary) -> some View {
         if room.isMarkedUnread || room.notificationCount > 0 || room.highlightCount > 0 {
             Button("Mark as Read", systemImage: "envelope.open") {
-                let sendReceipt = UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true
+                let sendReceipt = ConversationPreferences.publicReceipts(account: matrixService.userId(), room: room.id)
                 Task { await matrixService.markAsRead(roomId: room.id, sendPublicReceipt: sendReceipt) }
             }
             // Offline nothing can be marked read.

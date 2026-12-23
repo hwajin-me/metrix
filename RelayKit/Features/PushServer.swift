@@ -8,6 +8,47 @@ import Foundation
 public enum PushServer {
     public static let enabledKey = "overlay.pushEnabled"
 
+    /// The gateway's wake-only message. Visible notifications have a separate delivery path.
+    public static func acceptsSyncWake(_ payload: [AnyHashable: Any], pushEnabled: Bool,
+                                       backgroundEnabled: Bool) -> Bool {
+        guard pushEnabled, backgroundEnabled, payload["com.tuwunel.sync"] as? Int == 1,
+              let aps = payload["aps"] as? [String: Any],
+              aps["content-available"] as? Int == 1 else { return false }
+        return aps["alert"] == nil && aps["sound"] == nil && aps["badge"] == nil
+    }
+
+    /// Two missing reports avoid reacting to registration propagation delays.
+    /// A gateway that keeps returning an empty list must not cause a retry loop.
+    public struct RegistrationRepair {
+        private var owner: String?
+        private var identifier: String?
+        private var missingSince: ContinuousClock.Instant?
+        private var retryAfter: ContinuousClock.Instant?
+
+        public init() {}
+
+        public mutating func shouldRetry(owner: String, identifier: String, registered: [String]?,
+                                         now: ContinuousClock.Instant = .now) -> Bool {
+            if self.owner != owner || self.identifier != identifier {
+                self = Self()
+                self.owner = owner
+                self.identifier = identifier
+            }
+            guard let registered, !registered.contains(identifier) else {
+                missingSince = nil
+                return false
+            }
+            guard let since = missingSince else {
+                missingSince = now
+                return false
+            }
+            guard now - since >= .seconds(60), retryAfter.map({ now >= $0 }) ?? true else { return false }
+            missingSince = nil
+            retryAfter = now + .seconds(900)
+            return true
+        }
+    }
+
     /// A missing override follows the current homeserver, including its port.
     /// Never turn an invalid configuration into an instruction to unregister.
     public static func gateway(chosen: String, homeserver: String?) -> String? {
@@ -58,5 +99,48 @@ public enum PushServer {
         default: return nil
         }
         return components.string
+    }
+}
+
+
+/// Decisions shared by scheduled work and notification-driven refreshes.
+public enum BackgroundFetchPolicy {
+    public static func historyComplete(rooms: Int, completed: Int) -> Bool {
+        rooms > 0 && completed >= rooms
+    }
+
+    public static func receivedEvents(before: [String: [String]], after: [String: [String]]) -> Bool {
+        // Per-room lists are bounded. Eviction alone is not a delivery.
+        for (room, ids) in after {
+            guard let newest = ids.last else { continue }
+            if before[room]?.contains(newest) != true { return true }
+        }
+        return false
+    }
+
+    /// A structured task group would wait for a shared restore even after cancellation.
+    /// Cancel only this fetch's waiter. The app may still need the restore.
+    @MainActor public static func syncBefore(_ deadline: ContinuousClock.Instant,
+                                            operation: @escaping @MainActor () async -> Bool) async -> Bool {
+        guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+        let (stream, result) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let worker = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            let success = await operation()
+            if !Task.isCancelled { result.yield(success) }
+            result.finish()
+        }
+        let timer = Task {
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            result.finish()
+        }
+        defer {
+            worker.cancel()
+            timer.cancel()
+            result.finish()
+        }
+        var iterator = stream.makeAsyncIterator()
+        let success = await iterator.next()
+        return success == true && !Task.isCancelled && ContinuousClock.now < deadline
     }
 }

@@ -36,6 +36,7 @@ struct RoomListRow: View {
     @Environment(\.hasSpaceRail) private var hasSpaceRail
     @Environment(\.matrixService) private var matrixService
     /// The picture grows with the text beside it.
+    @ScaledMetric(relativeTo: .caption2) private var badgeSize: CGFloat = 11
     @ScaledMetric(relativeTo: .headline) private var textScale: CGFloat = 1
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var rowWidth: CGFloat = 0
@@ -355,7 +356,7 @@ struct RoomListRow: View {
                 .frame(minWidth: 18, minHeight: 18)
         } else if showBadge {
             Text(room.notificationCount, format: .number)
-                .font(.system(size: UIArea.list.size(11), weight: .semibold, design: .rounded))
+                .font(.system(size: UIArea.list.size(badgeSize), weight: .semibold, design: .rounded))
                 .foregroundStyle(.white)
                 .padding(.horizontal, UIArea.list.gap(5))
                 .frame(minWidth: 18, minHeight: 18)

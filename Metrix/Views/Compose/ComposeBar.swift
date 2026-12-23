@@ -73,9 +73,7 @@ struct ComposeBar: View {
                     recordingStrip
                 } else {
                     #if os(iOS)
-                    // Level with the field, which is 4 points taller.
-                    ComposeAttachButton(compose: compose)
-                        .padding(.bottom, 2)
+                    ComposeAttachButton(compose: compose, onVoice: startVoice)
                     composeContent
                     #else
                     composeContent
@@ -201,15 +199,17 @@ struct ComposeBar: View {
     // MARK: - Action Buttons
 
     private var actionButtons: some View {
-        ComposeBarActions(compose: compose, onSchedule: onSchedule, onSend: { Task { await onSend() } }) {
-            if !recorder.start() {
-                errorReporter.report(
-                    .attachmentSendFailed(
-                        filename: "voice message",
-                        reason: "Could not start recording. Check microphone access in System Settings."
-                    )
+        ComposeBarActions(compose: compose, onSchedule: onSchedule, onSend: { Task { await onSend() } }, onStartRecording: startVoice)
+    }
+
+    private func startVoice() {
+        if !recorder.start() {
+            errorReporter.report(
+                .attachmentSendFailed(
+                    filename: "voice message",
+                    reason: "Could not start recording. Check microphone access in System Settings."
                 )
-            }
+            )
         }
     }
 
@@ -421,6 +421,10 @@ private struct ComposeBarContent<Accessory: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if compose.text.hasPrefix("/notifyroom ") {
+                Label("Notifies this room only, if permitted. Other rooms in the Space are not included.", systemImage: "at")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if !compose.attachments.isEmpty {
                 AttachmentStagingView(compose: compose)
             }
@@ -451,6 +455,7 @@ private struct ComposeBarContent<Accessory: View>: View {
             HStack(alignment: .bottom, spacing: 0) {
                 ComposeTextView(
                     text: Binding(get: { compose.text }, set: { compose.userEditedText($0) }),
+                    mentions: $compose.mentions,
                     mentionQuery: $compose.mentionQuery,
                     insertMentionHandler: $compose.insertMentionHandler,
                     insertTextHandler: $compose.insertTextHandler,
@@ -564,7 +569,7 @@ private struct ComposeBarContent<Accessory: View>: View {
 }
 
 /// The buttons on the right side of the compose bar: on the Mac attach,
-/// record and emoji; on iOS an always-visible send button with more options.
+/// record and emoji; on iOS the microphone or native send menu.
 private struct ComposeBarActions: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var compose: ComposeViewModel
@@ -614,9 +619,16 @@ private struct ComposeBarActions: View {
 /// Opens the menu of what can go into a message: photos, files, a poll.
 private struct ComposeAttachButton: View {
     @Bindable var compose: ComposeViewModel
+    var onVoice: (() -> Void)? = nil
 
     @ViewBuilder
     private var attachMenuItems: some View {
+        if compose.editingMessage == nil && compose.text.isEmpty {
+            Button("Mention Everyone in This Room", systemImage: "at") {
+                compose.text = "/notifyroom "
+                compose.focusHandler?()
+            }
+        }
         Button("Attach File…", systemImage: "paperclip") {
             compose.isShowingFilePicker = true
         }
@@ -636,7 +648,7 @@ private struct ComposeAttachButton: View {
         // As tall as a one-line field beside it.
         Image(systemName: "plus")
             .font(.system(size: UIArea.compose.size(20), weight: .medium))
-            .frame(width: UIArea.compose.size(40), height: UIArea.compose.size(40))
+            .frame(width: UIArea.compose.size(44), height: UIArea.compose.size(44))
             .contentShape(Circle())
         #else
         Image(systemName: "paperclip")
@@ -658,6 +670,7 @@ private struct ComposeAttachButton: View {
                 Button("Photo Library", systemImage: "photo.on.rectangle") {
                     compose.isShowingPhotoPicker = true
                 }
+                if let onVoice { Button("Voice Message", systemImage: "waveform", action: onVoice) }
                 attachMenuItems
             } label: {
                 attachLabel
