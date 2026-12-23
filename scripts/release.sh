@@ -180,7 +180,7 @@ fi
 export_archive() {
   local log="$3-export.log"
   PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" xcodebuild -exportArchive -archivePath "$out/$1.xcarchive" -exportPath "$3" \
-    -exportOptionsPlist "$2" -allowProvisioningUpdates "${xcode_auth[@]}" > "$log" 2>&1 \
+    -exportOptionsPlist "$2" -allowProvisioningUpdates ${xcode_auth[@]+"${xcode_auth[@]}"} > "$log" 2>&1 \
     || { grep -E 'error|Error' "$log" | sort -u | tail -20 >&2 || true; echo "the log is $log" >&2; exit 1; }
 }
 
@@ -193,7 +193,7 @@ archive() { # name, then xcodebuild arguments
   fi
   echo "==> $name $version ($number)"
   xcodebuild archive "$@" -configuration Release -archivePath "$out/$name.xcarchive" \
-    -allowProvisioningUpdates "${xcode_auth[@]}" -clonedSourcePackagesDirPath "$packages" DEVELOPMENT_TEAM="$team" \
+    -allowProvisioningUpdates ${xcode_auth[@]+"${xcode_auth[@]}"} -clonedSourcePackagesDirPath "$packages" DEVELOPMENT_TEAM="$team" \
     MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$number" > "$log" 2>&1 \
     || {
       if grep -qE 'errSecInternalComponent|User interaction is not allowed' "$log"; then
