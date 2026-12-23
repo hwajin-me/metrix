@@ -3,7 +3,7 @@ import RelayInterface
 import SwiftUI
 import UserNotifications
 
-extension MessageAlert.Filter: AppEnum {
+extension MessageAlert.Filter: nonisolated AppEnum {
     nonisolated static var typeDisplayRepresentation: TypeDisplayRepresentation { "Message alerts" }
     nonisolated static var caseDisplayRepresentations: [Self: DisplayRepresentation] {
         [.standard: "All messages", .personal: "Mentions and direct messages",
