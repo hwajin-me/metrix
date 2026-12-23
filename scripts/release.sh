@@ -19,10 +19,15 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-upload=false internal=false preview=false targets=()
+upload=false internal=false preview=false archive_only=false targets=()
+xcode_auth=()
+if [[ -n "${ASC_KEY_PATH:-}" ]]; then
+  xcode_auth=(-authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "${ASC_KEY_ID:?}" -authenticationKeyIssuerID "${ASC_ISSUER_ID:?}")
+fi
 for arg in "$@"; do
   case "$arg" in
     --numbers) preview=true ;;
+    --archive-only) archive_only=true ;;
     --upload) upload=true ;;
     --internal) upload=true internal=true ;;
     ios|mac) targets+=("$arg") ;;
@@ -85,6 +90,7 @@ done
 mkdir -p "$out"
 destination="export"
 ! $upload || destination="upload"
+if $archive_only && $upload; then echo "--archive-only cannot upload" >&2; exit 1; fi
 cat > "$out/ExportOptions.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -174,7 +180,7 @@ fi
 export_archive() {
   local log="$3-export.log"
   PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" xcodebuild -exportArchive -archivePath "$out/$1.xcarchive" -exportPath "$3" \
-    -exportOptionsPlist "$2" -allowProvisioningUpdates > "$log" 2>&1 \
+    -exportOptionsPlist "$2" -allowProvisioningUpdates "${xcode_auth[@]}" > "$log" 2>&1 \
     || { grep -E 'error|Error' "$log" | sort -u | tail -20 >&2 || true; echo "the log is $log" >&2; exit 1; }
 }
 
@@ -187,7 +193,7 @@ archive() { # name, then xcodebuild arguments
   fi
   echo "==> $name $version ($number)"
   xcodebuild archive "$@" -configuration Release -archivePath "$out/$name.xcarchive" \
-    -allowProvisioningUpdates -clonedSourcePackagesDirPath "$packages" DEVELOPMENT_TEAM="$team" \
+    -allowProvisioningUpdates "${xcode_auth[@]}" -clonedSourcePackagesDirPath "$packages" DEVELOPMENT_TEAM="$team" \
     MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$number" > "$log" 2>&1 \
     || {
       if grep -qE 'errSecInternalComponent|User interaction is not allowed' "$log"; then
@@ -199,6 +205,7 @@ archive() { # name, then xcodebuild arguments
       exit 1
     }
   symbolize "$out/$name.xcarchive"
+  if $archive_only; then return; fi
   # The system's tools first: packaging runs /usr/bin/rsync, which fails when
   # it finds another rsync (Homebrew's) on the PATH to talk to.
   if [[ "$name" == ios ]]; then
