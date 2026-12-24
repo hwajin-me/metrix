@@ -140,7 +140,36 @@ final class NotificationSettingsViewModel {
 
 /// The Notifications tab of the Settings window, providing controls for default
 /// notification modes, mention and keyword settings, and other notification toggles.
+struct TimelineUnreadBadge: View {
+    let count: UInt
+    let style: ListUnreadStyle
+    let rgb: Int
+
+    var body: some View {
+        let tint = Color(cgColor: TimelineArrivalPreferences.color(rgb))
+        if style.showsCount {
+            Text(verbatim: ListUnreadStyle.label(count))
+                .font(.caption2.bold().monospacedDigit())
+                .foregroundStyle(TimelineArrivalPreferences.darkText(rgb) ? Color.black : Color.white)
+                .padding(.horizontal, 5)
+                .frame(minWidth: 19, minHeight: 19)
+                .background(tint, in: Capsule())
+                .fixedSize()
+        } else if style == .dot {
+            Circle().fill(tint).frame(width: 9, height: 9)
+        }
+    }
+}
+
 enum TimelineArrivalPreferences {
+    static let styleKey = "notifications.timelineArrival.style"
+    static func darkText(_ rgb: Int) -> Bool {
+        func linear(_ byte: Int) -> Double {
+            let v = Double(byte & 255) / 255
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(rgb >> 16) + 0.7152 * linear(rgb >> 8) + 0.0722 * linear(rgb) > 0.179
+    }
     static let previewKey = "notifications.timelineArrival.preview"
     static let colorKey = "notifications.timelineArrival.dotRGB"
     static let defaultColor = 0xC66B70
@@ -162,6 +191,7 @@ enum TimelineArrivalPreferences {
 }
 
 struct SettingsNotificationsTab: View {
+    @AppStorage(TimelineArrivalPreferences.styleKey) private var timelineBadge = ListUnreadStyle.count
     @AppStorage(TimelineArrivalPreferences.previewKey) private var showTimelinePreview = true
     @AppStorage(TimelineArrivalPreferences.colorKey) private var timelineDotRGB = TimelineArrivalPreferences.defaultColor
     @Environment(\.scenePhase) private var scenePhase
@@ -187,10 +217,18 @@ struct SettingsNotificationsTab: View {
             MessageAlertSettings()
             Section("While Reading Older Messages") {
                 Toggle("Show New Message Preview", isOn: $showTimelinePreview)
-                ColorPicker("New Message Dot", selection: Binding(
-                    get: { TimelineArrivalPreferences.color(timelineDotRGB) },
-                    set: { if let rgb = TimelineArrivalPreferences.rgb($0) { timelineDotRGB = rgb } }
-                ), supportsOpacity: false)
+                Picker("Unread Indicator", selection: $timelineBadge) {
+                    Text("Count").tag(ListUnreadStyle.count)
+                    Text("Dot").tag(ListUnreadStyle.dot)
+                    Text("Hidden").tag(ListUnreadStyle.hidden)
+                }
+                HStack {
+                    TimelineUnreadBadge(count: 123, style: timelineBadge, rgb: timelineDotRGB)
+                    ColorPicker("Badge Color", selection: Binding(
+                        get: { TimelineArrivalPreferences.color(timelineDotRGB) },
+                        set: { if let rgb = TimelineArrivalPreferences.rgb($0) { timelineDotRGB = rgb } }
+                    ), supportsOpacity: false)
+                }
             }
             Section {
                 Button("Bridge Notifications & Status", systemImage: "arrow.triangle.branch") {

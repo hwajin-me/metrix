@@ -284,6 +284,7 @@ private struct PinnedTile: View {
     @AppStorage(SpaceMark.key) private var spaceMark = SpaceMark.standard
     @AppStorage(SpaceMarkCorner.key) private var spaceCorner = SpaceMarkCorner.standard
 
+    @AppStorage(ListUnreadStyle.key) private var unreadStyle = ListUnreadStyle.automatic
     private var isUnread: Bool { !room.isMuted && (room.notificationCount > 0 || room.isMarkedUnread) }
 
     private var badgeColor: Color { room.highlightCount > 0 ? .red : .accentColor }
@@ -363,7 +364,7 @@ private struct PinnedTile: View {
     }
 
     /// A new message covers the top of the picture, and the count its bottom right.
-    private var badgeCorner: SpaceMarkCorner { newMessage == nil ? spaceCorner : .bottomLeading }
+    private var badgeCorner: SpaceMarkCorner { newMessage == nil && !(isUnread && spaceCorner == .bottomTrailing) ? spaceCorner : .bottomLeading }
 
     private var avatar: some View {
         ContactAvatarView(room: room, size: avatarSize)
@@ -376,14 +377,14 @@ private struct PinnedTile: View {
                         .foregroundStyle(.white)
                         .frame(width: UIArea.pins.size(18), height: UIArea.pins.size(18))
                         .background(.gray, in: .circle)
-                } else if room.notificationCount > 0 {
-                    Text(room.notificationCount, format: .number)
+                } else if unreadStyle.showsCount && room.notificationCount > 0 {
+                    Text(verbatim: ListUnreadStyle.label(room.notificationCount))
                         .font(.system(size: UIArea.pins.size(11), weight: .semibold, design: .rounded))
                         .foregroundStyle(.white)
                         .padding(.horizontal, UIArea.pins.gap(5))
                         .frame(minWidth: 18, minHeight: 18)
                         .background(badgeColor, in: .capsule)
-                } else if room.isMarkedUnread {
+                } else if unreadStyle != .hidden && isUnread {
                     Circle().fill(Color.accentColor).frame(width: UIArea.pins.size(14), height: UIArea.pins.size(14))
                 }
             }
@@ -455,6 +456,7 @@ struct PersonPinButton: View {
 }
 
 struct PinnedPeopleRow: View {
+    let spaces: SpaceMarks
     let owner: String
     @Binding var selection: String?
     @AppStorage private var data: Data
@@ -463,7 +465,8 @@ struct PinnedPeopleRow: View {
     @State private var confirm: PinnedPerson?
     @State private var opening = false
 
-    init(owner: String, selection: Binding<String?>) {
+    init(owner: String, spaces: SpaceMarks, selection: Binding<String?>) {
+        self.spaces = spaces
         self.owner = owner
         _selection = selection
         _data = AppStorage(wrappedValue: Data(), PinnedPerson.key(owner))
@@ -476,15 +479,22 @@ struct PinnedPeopleRow: View {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(people) { person in
+                            let conversation = direct(person)
                             PinTileControl {
                                 guard service.userId() == owner else { return }
-                                if let room = direct(person) { selection = room.id }
+                                if let room = conversation { selection = room.id }
                                 else { confirm = person }
                             } label: {
-                                VStack(spacing: 5) {
-                                    AvatarView(name: person.name, mxcURL: direct(person)?.avatarURL,
-                                               size: 52, colorID: person.id)
-                                    Text(person.name).font(.caption).lineLimit(1)
+                                Group {
+                                    if let room = conversation {
+                                        PinnedTile(room: room, style: .messages, avatarSize: 52,
+                                                   isSelected: selection == room.id, space: spaces.space(of: room))
+                                    } else {
+                                        VStack(spacing: 5) {
+                                            AvatarView(name: person.name, mxcURL: nil, size: 52, colorID: person.id)
+                                            Text(person.name).font(.caption).lineLimit(1)
+                                        }
+                                    }
                                 }
                                 .frame(width: 80)
                                 .contentShape(Rectangle())

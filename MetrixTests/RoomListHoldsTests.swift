@@ -2,6 +2,19 @@ import Testing
 @testable import Metrix
 
 @MainActor struct RoomListHoldsTests {
+    @Test func unreadBadgeChoicesAndLimits() {
+        #expect(ListUnreadStyle.automatic.showsCount)
+        #expect(ListUnreadStyle.count.showsCount)
+        #expect(!ListUnreadStyle.dot.showsCount)
+        #expect(!ListUnreadStyle.hidden.showsCount)
+        #expect(ListUnreadStyle.label(1) == "1")
+        #expect(ListUnreadStyle.label(99) == "99")
+        #expect(ListUnreadStyle.label(100) == "99+")
+        #expect(ListUnreadStyle.label(.max) == "99+")
+        #expect(TimelineArrivalPreferences.darkText(0xFFFFFF))
+        #expect(!TimelineArrivalPreferences.darkText(0))
+    }
+
     /// Waits for what comes in time, however busy the computer is.
     private func wait(until isDone: () -> Bool) async throws {
         for _ in 0..<400 where !isDone() { try await Task.sleep(for: .milliseconds(50)) }

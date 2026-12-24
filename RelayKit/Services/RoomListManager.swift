@@ -173,6 +173,8 @@ final class RoomListManager {
     var onCallStarted: ((String) -> Void)?
 
     /// The signed-in user's Matrix ID, used for client-side highlight detection.
+    // Ordering is only a scheduling hint. Membership and counts always come from the SDK.
+    @ObservationIgnored private var priorityRoomIDs = Set<String>()
     var currentUserId: String?
 
     /// The user's notification keywords, used for client-side keyword matching.
@@ -200,6 +202,8 @@ final class RoomListManager {
             observesLeaves = true
             PendingRoomLeaves.shared.observe(self) { [weak self] in self?.rebuildRoomSummaries() }
         }
+        priorityRoomIDs = Set((UserDefaults.standard.string(forKey: "pinnedRoomOrder") ?? "")
+            .split(separator: "\n").map(String.init))
         sessionStarted = .now
         let rls = syncService.roomListService()
         roomListService = rls
@@ -355,6 +359,7 @@ final class RoomListManager {
         rooms = []
         hasLoadedRooms = false
         roomListServiceState = nil
+        priorityRoomIDs.removeAll()
         currentUserId = nil
         notificationKeywords = []
     }
@@ -501,6 +506,7 @@ final class RoomListManager {
         let entry = RoomEntry(
             room: room,
             sessionStarted: sessionStarted,
+            prioritizePreview: priorityRoomIDs.contains(room.id()),
             activityLog: activityLog,
             onInfoUpdated: { [weak self] in self?.scheduleResort() },
             // A room just left is still in the list the SDK keeps, and may
@@ -945,6 +951,7 @@ private final class RoomEntry: Identifiable {
     init(
         room: Room,
         sessionStarted: Date = .now,
+        prioritizePreview: Bool = false,
         activityLog: ActivityLog? = nil,
         onInfoUpdated: (() -> Void)? = nil,
         onNotificationEvent: ((RoomNotificationEvent) -> Void)? = nil,
@@ -975,7 +982,7 @@ private final class RoomEntry: Identifiable {
         let generation = roomGeneration
         refreshTask = Task { [weak self] in
             guard let self else { return }
-            await RoomRefreshGate.shared.acquire()
+            await RoomRefreshGate.shared.acquire(urgent: prioritizePreview)
             defer { RoomRefreshGate.shared.release() }
             guard !Task.isCancelled else { return }
             await self.fetchAndApplyRoomInfo(generation: generation)

@@ -127,6 +127,8 @@ enum ListTextSize: String, CaseIterable {
 enum ListUnreadStyle: String, CaseIterable {
     case automatic = "Automatic", dot = "Dot", count = "Count", hidden = "Hidden"
     static let key = "appearance.list.unread"
+    var showsCount: Bool { self == .automatic || self == .count }
+    static func label(_ count: UInt) -> String { count > 99 ? "99+" : String(count) }
 }
 
 enum ListTimeStyle: String, CaseIterable {

@@ -1493,6 +1493,10 @@ public final class MatrixService: MatrixServiceProtocol {
                 summary: "Sync manager started, starting client observation"
             )
             try await client.startObserving()
+            try checkStillSignedIn()
+            roomListManager.currentUserId = client.userID
+            observeSpaceDescendants()
+            async let initialSpaces: Void = spaceListManager.start(client: client)
             let sdkController = try? await client.getSessionVerificationController()
             try checkStillSignedIn()
             if let sdkController {
@@ -1514,8 +1518,7 @@ public final class MatrixService: MatrixServiceProtocol {
                     summary: "Room list manager started"
                 )
             }
-            observeSpaceDescendants()
-            await spaceListManager.start(client: client)
+            await initialSpaces
             guard self.client === client else {
                 if self.client == nil { spaceListManager.reset() }
                 throw CancellationError()
@@ -1530,7 +1533,6 @@ public final class MatrixService: MatrixServiceProtocol {
             roomListManager.notificationKeywords = keywords
             await refreshDefaultNotificationModes()
             try checkStillSignedIn()
-            roomListManager.currentUserId = client.userID
             // Fully started: the next failure waits the shortest time again.
             syncFailures = 0
         } catch is CancellationError {

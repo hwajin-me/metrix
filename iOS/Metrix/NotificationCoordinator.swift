@@ -47,7 +47,6 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     @ObservationIgnored private weak var callManager: CallManager?
     @ObservationIgnored private weak var push: PushRegistration?
 
-    private let catchUpDigest = CatchUpDigest()
     @ObservationIgnored private var placeholders: [String: UUID] = [:]
 
     /// Registers the banner actions and listens to the engine's message and
@@ -71,9 +70,11 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
 
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        // Earlier builds posted a second, generic banner after replaying sync.
+        center.removePendingNotificationRequests(withIdentifiers: [CatchUpDigest.identifier])
+        center.removeDeliveredNotifications(withIdentifiers: [CatchUpDigest.identifier])
 
         observeOpenRoom()
-        observeAuthentication()
         registerCategories()
 
         matrixService.onNotificationEvent = { [weak self] event in
@@ -125,14 +126,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         }
     }
 
-    private func observeAuthentication() {
-        guard let matrixService else { return }
-        withObservationTracking {
-            if matrixService.authState == .loggedOut { catchUpDigest.reset() }
-        } onChange: { [weak self] in
-            Task { @MainActor in self?.observeAuthentication() }
-        }
-    }
+
 
     /// What a banner offers. With Metrix behind Face ID, not a reply: it would
     /// go out without anyone having unlocked the app.
@@ -219,11 +213,8 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         let checkedRevision = NotificationIcon.defaults?.string(forKey: FocusAudience.revisionKey)
         if event.callEventId == nil, !kind.allowsDelivery(in: NotificationIcon.defaults,
             owner: matrixService?.userId(), sender: event.senderId, room: event.roomId, body: event.focusText) { return }
-        // Only what came before this session is gathered into one.
-        guard !event.isCatchUp || event.isMention else {
-            catchUpDigest.add(roomID: event.roomId, direct: event.isDirect)
-            return
-        }
+        // APNs handles background messages. Never replay them as a local digest.
+        guard !event.isCatchUp || event.isMention || event.callEventId != nil else { return }
         let policyRevision = push?.policyRevision
         if event.callEventId == nil, let id = event.messageEventId {
             guard let owner = matrixService?.userId(),

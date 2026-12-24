@@ -118,6 +118,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var tableProxy = TimelineTableProxy()
     @State private var isNearBottom = true
     @State private var timelineArrival: TimelineArrival?
+    @AppStorage(TimelineArrivalPreferences.styleKey) private var timelineBadge = ListUnreadStyle.count
     @AppStorage(TimelineArrivalPreferences.previewKey) private var showTimelinePreview = true
     @AppStorage(NotificationPreview.key) private var timelinePreviewPrivacy = NotificationPreview.standard
     @AppStorage(TimelineArrivalPreferences.colorKey) private var timelineDotRGB = TimelineArrivalPreferences.defaultColor
@@ -1057,7 +1058,11 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         return TimelineArrival(roomID: roomId, message: message)
     }
 
-    private var hasTimelineArrival: Bool { timelineArrival?.roomID == roomId }
+    private var timelineUnreadCount: UInt {
+        guard threadRootEventId == nil, !readOnly else { return 0 }
+        let count = roomLookup.summary(roomId, in: matrixService.rooms)?.notificationCount ?? 0
+        return max(count, timelineArrival?.roomID == roomId ? 1 : 0)
+    }
 
     @ViewBuilder
     private var timelineArrivalPreview: some View {
@@ -1091,7 +1096,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     }
 
     private var jumpToLatestButton: some View {
-        Button {
+        let count = timelineUnreadCount
+        return Button {
             if viewModel.timelineFocus != .live {
                 Task { await viewModel.returnToLive() }
             } else {
@@ -1105,12 +1111,11 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
         .accessibilityLabel(viewModel.timelineFocus != .live ? "Return to Latest Messages" : "Scroll to Latest Messages")
-        .accessibilityValue(hasTimelineArrival ? Text("New messages") : Text(""))
+        .accessibilityValue(count > 0 ? Text("^[\(count) unread message](inflect: true)") : Text(""))
         .overlay(alignment: .topTrailing) {
-            if hasTimelineArrival {
-                Circle()
-                    .fill(Color(cgColor: TimelineArrivalPreferences.color(timelineDotRGB)))
-                    .frame(width: 7, height: 7)
+            if count > 0 && timelineBadge != .hidden {
+                TimelineUnreadBadge(count: count, style: timelineBadge, rgb: timelineDotRGB)
+                    .offset(x: 5, y: -5)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }

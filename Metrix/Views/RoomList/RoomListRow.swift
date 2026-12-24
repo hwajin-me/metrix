@@ -99,7 +99,7 @@ struct RoomListRow: View {
         return HStack(alignment: typeSize.isAccessibilitySize ? .top : .center, spacing: 0) {
             ZStack {
                 Color.clear
-                if showBadge && unreadStyle != .count {
+                if showBadge && !unreadStyle.showsCount {
                     Image(systemName: room.highlightCount > 0 && !room.isDirect ? "at.circle.fill" : "circle.fill")
                         .font(.system(size: room.highlightCount > 0 && !room.isDirect ? 14 : 10))
                         .foregroundStyle(badgeColor)
@@ -133,7 +133,7 @@ struct RoomListRow: View {
                             .lineLimit(1)
                             .layoutPriority(1)
                     }
-                    if unreadStyle == .count { notificationBadge }
+                    if unreadStyle.showsCount && layout[.previewLines] == 0 { notificationBadge }
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary)
@@ -152,6 +152,7 @@ struct RoomListRow: View {
                         .lineLimit(Int(layout[.previewLines]), reservesSpace: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     mutedMark
+                    if unreadStyle.showsCount { notificationBadge.frame(maxHeight: .infinity, alignment: .bottom) }
                 } }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -206,7 +207,7 @@ struct RoomListRow: View {
             .overlay(alignment: .bottomLeading) { failedSendBadge }
             .spaceBadge(space, corner: spaceCorner, size: UIArea.list.size(60))
             .overlay(alignment: statusCorner(hasBadge: space != nil)) {
-                if unreadStyle == .count {
+                if unreadStyle.showsCount {
                     notificationBadge
                 } else if showBadge {
                     Circle()
@@ -348,7 +349,8 @@ struct RoomListRow: View {
                 .frame(width: UIArea.list.size(10), height: UIArea.list.size(10))
                 .frame(minWidth: 18, minHeight: 18)
         } else if showBadge {
-            Text(room.notificationCount, format: .number)
+            Text(verbatim: ListUnreadStyle.label(room.notificationCount))
+                .accessibilityLabel(Text("^[\(room.notificationCount) unread message](inflect: true)"))
                 .font(.system(size: UIArea.list.size(badgeSize), weight: .semibold, design: .rounded))
                 .foregroundStyle(.white)
                 .padding(.horizontal, UIArea.list.gap(5))

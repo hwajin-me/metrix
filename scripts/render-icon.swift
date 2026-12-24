@@ -40,7 +40,7 @@ let root = URL(fileURLWithPath: "Metrix", isDirectory: true)
 let alternates = try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("AppIcons"),
                                                              includingPropertiesForKeys: nil)
 let glyph = try bubble(side: 1024)
-for folder in [root.appendingPathComponent("AppIcon.icon")] + alternates where folder.pathExtension == "icon" {
+for folder in [root.appendingPathComponent("MetrixPrimary.icon")] + alternates where folder.pathExtension == "icon" {
     try glyph.write(to: folder.appendingPathComponent("Assets/glyph.png"), options: .atomic)
 }
 try bubble(side: 256).write(to: root.appendingPathComponent("Assets.xcassets/AppIconGlyph.imageset/AppIconGlyph.png"), options: .atomic)

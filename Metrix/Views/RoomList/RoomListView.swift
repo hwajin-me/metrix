@@ -78,7 +78,7 @@ struct RoomListView: View {
 
             if let owner = matrixService.userId(), selectedSpaceId == nil, !showsHiddenRooms, !unreadOnly,
                typeFilter == .all {
-                PinnedPeopleRow(owner: owner, selection: $selectedRoomId).id(owner)
+                PinnedPeopleRow(owner: owner, spaces: spaces, selection: $selectedRoomId).id(owner)
             }
             pinnedSection(pinned, spaces: spaces)
 
