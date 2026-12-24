@@ -1,6 +1,6 @@
 // AppIconChoice.swift
 //
-// The icons Metrix can wear: the violet it ships with, other colours, and a
+// The icons Metrix can wear: the green it ships with, other colours, and a
 // simpler flat set. On iPhone and iPad the Home Screen icon changes; on the
 // Mac, the Dock's while Metrix runs.
 
@@ -12,11 +12,20 @@ import AppKit
 #endif
 
 enum AppIconChoice: String, CaseIterable, Identifiable {
-    case violet = ""
-    case ocean = "AppIcon-Ocean"
+    // Preserve the original empty Violet ID in saved profiles and Dock preferences.
+    // Only the system icon name changes when an existing profile is applied.
+    case green = "Green"
     case mint = "AppIcon-Mint"
-    case sunset = "AppIcon-Sunset"
+    case teal = "AppIcon-Teal"
+    case sky = "AppIcon-Sky"
+    case ocean = "AppIcon-Ocean"
+    case indigo = "AppIcon-Indigo"
+    case violet = ""
+    case orchid = "AppIcon-Orchid"
     case rose = "AppIcon-Rose"
+    case cherry = "AppIcon-Cherry"
+    case sunset = "AppIcon-Sunset"
+    case amber = "AppIcon-Amber"
     case graphite = "AppIcon-Graphite"
     case midnight = "AppIcon-Midnight"
     case paper = "AppIcon-Paper"
@@ -28,15 +37,32 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     /// The name the system knows the icon by; none for the one it ships with.
-    var iconName: String? { self == .violet ? nil : rawValue }
+    var iconName: String? {
+        switch self {
+        case .green: nil
+        case .violet: "AppIcon-Violet"
+        default: rawValue
+        }
+    }
+
+    static func installed(_ name: String?) -> Self {
+        allCases.first { $0.iconName == name } ?? .green
+    }
 
     var label: LocalizedStringKey {
         switch self {
-        case .violet: "Violet"
-        case .ocean: "Ocean"
+        case .green: "Green"
         case .mint: "Mint"
-        case .sunset: "Sunset"
+        case .teal: "Teal"
+        case .sky: "Sky"
+        case .ocean: "Ocean"
+        case .indigo: "Indigo"
+        case .violet: "Violet"
+        case .orchid: "Orchid"
         case .rose: "Rose"
+        case .cherry: "Cherry"
+        case .sunset: "Sunset"
+        case .amber: "Amber"
         case .graphite: "Graphite"
         case .midnight: "Midnight"
         case .paper: "Paper"
@@ -59,11 +85,18 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
             AnyShapeStyle(LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.85)))
         }
         switch self {
-        case .violet: return gradient(p3(0.47, 0.36, 1.0), p3(0.16, 0.10, 0.45))
-        case .ocean: return gradient(p3(0.25, 0.62, 1.0), p3(0.05, 0.20, 0.55))
-        case .mint: return gradient(p3(0.30, 0.90, 0.72), p3(0.03, 0.40, 0.38))
-        case .sunset: return gradient(p3(1.0, 0.62, 0.30), p3(0.85, 0.20, 0.42))
-        case .rose: return gradient(p3(1.0, 0.45, 0.68), p3(0.55, 0.10, 0.35))
+        case .green: return gradient(p3(0.39, 0.94, 0.36), p3(0.05, 0.74, 0.24))
+        case .mint: return gradient(p3(0.3, 0.9, 0.72), p3(0.03, 0.4, 0.38))
+        case .teal: return gradient(p3(0.29, 0.85, 0.87), p3(0.01, 0.47, 0.6))
+        case .sky: return gradient(p3(0.36, 0.79, 1), p3(0.04, 0.48, 0.96))
+        case .ocean: return gradient(p3(0.25, 0.62, 1), p3(0.05, 0.2, 0.55))
+        case .indigo: return gradient(p3(0.4, 0.47, 1), p3(0.2, 0.16, 0.72))
+        case .violet: return gradient(p3(0.47, 0.36, 1), p3(0.16, 0.1, 0.45))
+        case .orchid: return gradient(p3(0.84, 0.54, 1), p3(0.56, 0.18, 0.88))
+        case .rose: return gradient(p3(1, 0.45, 0.68), p3(0.55, 0.1, 0.35))
+        case .cherry: return gradient(p3(1, 0.41, 0.39), p3(0.84, 0.06, 0.19))
+        case .sunset: return gradient(p3(1, 0.62, 0.3), p3(0.85, 0.2, 0.42))
+        case .amber: return gradient(p3(1, 0.79, 0.19), p3(0.97, 0.43, 0.015))
         case .graphite: return gradient(p3(0.42, 0.44, 0.48), p3(0.12, 0.13, 0.15))
         case .midnight: return AnyShapeStyle(p3(0.04, 0.04, 0.06))
         case .paper: return AnyShapeStyle(p3(0.97, 0.97, 0.96))
@@ -81,9 +114,9 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
     /// The icon in use.
     @MainActor static var current: AppIconChoice {
         #if os(iOS)
-        AppIconChoice(rawValue: UIApplication.shared.alternateIconName ?? "") ?? .violet
+        installed(UIApplication.shared.alternateIconName)
         #else
-        AppIconChoice(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .violet
+        UserDefaults.standard.string(forKey: key).flatMap(Self.init(rawValue:)) ?? .green
         #endif
     }
 
@@ -103,12 +136,12 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
     /// runs: put back at each launch.
     @MainActor static func showStoredInDock() {
         let choice = current
-        guard choice != .violet else { return }
+        guard choice != .green else { return }
         showInDock(choice)
     }
 
     @MainActor private static func showInDock(_ choice: AppIconChoice) {
-        guard choice != .violet else {
+        guard choice != .green else {
             NSApp?.applicationIconImage = nil
             return
         }
@@ -137,7 +170,6 @@ struct AppIconPreview: View {
                     .resizable()
                     .scaledToFit()
                     .foregroundStyle(choice.glyphColor.gradient)
-                    .padding(size * 0.12)
                     .shadow(color: .black.opacity(choice.isSimple ? 0 : 0.18), radius: size * 0.04, y: size * 0.02)
             }
             .overlay {
@@ -206,6 +238,7 @@ struct AppIconPicker: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(applying)
+                    .accessibilityIdentifier("appIcon." + (choice.iconName ?? "default"))
                     .accessibilityLabel(Text(choice.label))
                     .accessibilityAddTraits(selection == choice ? .isSelected : [])
                 }

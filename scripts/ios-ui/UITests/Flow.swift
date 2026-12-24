@@ -661,6 +661,9 @@ extension Flow {
         for _ in 0..<12 where !icons.isHittable { app.swipeUp(velocity: .slow) }
         hit(icons, "icons")
         XCTAssertTrue(element("Ocean").waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["appIcon.default"].exists)
+        XCTAssertTrue(app.buttons["appIcon.AppIcon-Violet"].exists)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "appIcon.")).count, 16)
         capture("appIcons")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Appearance"].waitForExistence(timeout: 5))

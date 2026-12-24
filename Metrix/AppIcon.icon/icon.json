@@ -1,43 +1,43 @@
 {
-  "fill" : {
-    "linear-gradient" : [
-      "display-p3:0.47000,0.36000,1.00000,1.00000",
-      "display-p3:0.16000,0.10000,0.45000,1.00000"
+  "fill": {
+    "linear-gradient": [
+      "display-p3:0.39000,0.94000,0.36000,1.00000",
+      "display-p3:0.05000,0.74000,0.24000,1.00000"
     ],
-    "orientation" : {
-      "start" : {
-        "x" : 0.5,
-        "y" : 0
+    "orientation": {
+      "start": {
+        "x": 0.5,
+        "y": 0
       },
-      "stop" : {
-        "x" : 0.5,
-        "y" : 0.85
+      "stop": {
+        "x": 0.5,
+        "y": 0.85
       }
     }
   },
-  "groups" : [
+  "groups": [
     {
-      "layers" : [
+      "layers": [
         {
-          "glass" : true,
-          "image-name" : "glyph.png",
-          "name" : "glyph"
+          "glass": true,
+          "image-name": "glyph.png",
+          "name": "glyph"
         }
       ],
-      "shadow" : {
-        "kind" : "neutral",
-        "opacity" : 0.5
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.25
       },
-      "translucency" : {
-        "enabled" : true,
-        "value" : 0.5
+      "translucency": {
+        "enabled": true,
+        "value": 0.12
       }
     }
   ],
-  "supported-platforms" : {
-    "circles" : [
+  "supported-platforms": {
+    "circles": [
       "watchOS"
     ],
-    "squares" : "shared"
+    "squares": "shared"
   }
 }
