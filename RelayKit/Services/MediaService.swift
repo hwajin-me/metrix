@@ -572,6 +572,16 @@ public final class DownloadedMediaFile: Sendable {
         handle = nil
     }
 
+    #if DEBUG && os(iOS) && targetEnvironment(simulator)
+    /// Test videos are staged by the simulator UI harness into the app sandbox.
+    public static func simulatorVideoFixture() -> DownloadedMediaFile? {
+        let url = URL.temporaryDirectory.appending(path: "metrix-ui/qa-video.mp4")
+        let copy = URL.temporaryDirectory.appending(path: UUID().uuidString + ".mp4")
+        do { try FileManager.default.copyItem(at: url, to: copy) } catch { return nil }
+        return DownloadedMediaFile(archived: copy)
+    }
+    #endif
+
     deinit {
         if handle == nil { try? FileManager.default.removeItem(at: url) }
     }

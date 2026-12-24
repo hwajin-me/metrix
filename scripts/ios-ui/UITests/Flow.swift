@@ -666,6 +666,7 @@ extension Flow {
         XCTAssertTrue(app.navigationBars["Appearance"].waitForExistence(timeout: 5))
         app.navigationBars.buttons.firstMatch.tap()
         hit(element("Notifications"), "notifications")
+        XCTAssertTrue(element("APNs environment").waitForExistence(timeout: 8))
         capture("notificationSettings")
     }
 
@@ -926,11 +927,56 @@ extension Flow {
                 }
                 if orange > 500 { colors.insert(0) }
                 if gold > 500 { colors.insert(1) }
-                if frame == 5 { capture("webp" + mode) }
-                if colors.count == 2 { break }
+                if colors.count == 2 || frame == 11 {
+                    capture("webp" + mode)
+                    break
+                }
             }
             XCTAssertEqual(colors, mode == "always" ? [0, 1] : [0])
             app.terminate()
         }
+    }
+}
+
+extension Flow {
+    func testLocalVideoFixturePlayback() {
+        start(["-metrix-ui-fixture", "-metrix-reader-fixture", "-metrix-video-fixture"])
+        hit(element("서울 디자인 회의"), "openVideoFixtureRoom")
+        hit(app.buttons["Conversation info"].firstMatch, "info")
+        hit(element("Photos and Videos"), "gallery")
+        hit(element("Videos"), "videos")
+        hit(element("qa-video.mp4"), "playVideo")
+        let close = app.buttons["Close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        let player = app.descendants(matching: .any)["media.videoPlayer"].firstMatch
+        XCTAssertTrue(player.waitForExistence(timeout: 8))
+        XCTAssertFalse(element("Can’t Play Video").exists)
+        capture("videoPlayer")
+        XCTAssertTrue(player.exists)
+        capture("videoPlaying")
+        hit(close, "closeVideo")
+        XCTAssertTrue(app.navigationBars["Media"].waitForExistence(timeout: 6))
+    }
+}
+
+extension Flow {
+    func testPhotoAndMissingVideo() {
+        start(["-metrix-ui-fixture", "-metrix-reader-fixture", "-metrix-gallery-fixture"])
+        hit(element("서울 디자인 회의"), "openGalleryRoom")
+        hit(app.buttons["Conversation info"].firstMatch, "info")
+        hit(element("Photos and Videos"), "gallery")
+        hit(element("Photo from Mina"), "showPhoto")
+        let close = app.buttons["Close"].firstMatch
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Share Original"].firstMatch.waitForExistence(timeout: 8))
+        capture("photoViewer")
+        hit(close, "closePhoto")
+        hit(element("Videos"), "videos")
+        hit(element("Garden.mov"), "openMissingVideo")
+        XCTAssertTrue(app.buttons["Retry"].firstMatch.waitForExistence(timeout: 8))
+        hit(app.buttons["Retry"].firstMatch, "retryMissing")
+        XCTAssertTrue(app.buttons["Retry"].firstMatch.waitForExistence(timeout: 8))
+        capture("missingVideo")
+        hit(close, "closeMissing")
     }
 }

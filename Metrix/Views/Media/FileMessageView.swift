@@ -239,6 +239,11 @@ enum AttachmentFiles {
     static var retentionKey: UInt8 = 0
 
     static func download(_ info: TimelineMessage.MediaInfo, service: any MatrixServiceProtocol) async throws -> DownloadedMediaFile {
+        #if DEBUG && os(iOS) && targetEnvironment(simulator)
+        if service is PreviewMatrixService, ProcessInfo.processInfo.arguments.contains("-metrix-video-fixture"),
+           info.mxcURL == "mxc://example.org/qa-video",
+           let fixture = DownloadedMediaFile.simulatorVideoFixture() { return fixture }
+        #endif
         guard let service = service as? MatrixService else { throw URLError(.unsupportedURL) }
         return try await service.attachmentFile(mxcURL: info.mxcURL, mediaSourceJSON: info.mediaSourceJSON,
                                                 filename: info.filename, mimeType: info.mimetype, expectedSize: info.size)

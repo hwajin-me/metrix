@@ -432,6 +432,11 @@ struct MediaPagingViewer: View {
                 if abs(value.translation.width) > 80 { move(value.translation.width < 0 ? 1 : -1) }
                 #endif
             })
+            // Read failure state outside the lazy pages. A cache miss can
+            // finish before a page first appears and leave a stale spinner.
+            .overlay {
+                if failures.contains(index) { failedPage(index) }
+            }
             .navigationTitle(title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -502,9 +507,10 @@ struct MediaPagingViewer: View {
             let retained = Set(neighbours.window(around: index, radius: Self.retainedRadius))
             pages = pages.filter { retained.contains($0.key) }
             failures = failures.intersection(retained)
-            let targets = [index] + neighbours.window(around: index, radius: 1).filter { $0 != index }
+            let selected = index
+            let targets = [selected] + neighbours.window(around: selected, radius: 1).filter { $0 != selected }
             for target in targets {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, selected == index else { return }
                 guard pages[target] == nil, !failures.contains(target) else { continue }
                 let item = neighbours.items[target]
                 // A swipe must not automatically download adjacent movies
@@ -568,26 +574,31 @@ struct MediaPagingViewer: View {
             } else if let source = page.source {
                 MediaPageVideo(source: source, active: number == index)
             }
-        } else if failures.contains(number) {
-            let expired = neighbours.items[number].needsSignIn()
-            VStack(spacing: 14) {
-                Image(systemName: expired ? "person.crop.circle.badge.exclamationmark" : "photo")
-                    .font(.system(size: 38, weight: .light)).foregroundStyle(.secondary)
-                Text(expired ? "Sign In Again" : "Attachment Unavailable").font(.headline)
-                Text(expired ? "Return to the conversation and sign in to download this attachment."
-                     : "Check your connection. The original may no longer be available.")
-                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                Button {
-                    if expired { close() } else { failures.remove(number); retry += 1 }
-                } label: {
-                    Label(expired ? "Close" : "Retry", systemImage: expired ? "xmark" : "arrow.clockwise")
-                }
-                .buttonStyle(.bordered)
+        } else if !failures.contains(number) {
+            ProgressView().accessibilityLabel("Loading attachment")
+        }
+    }
+
+    @ViewBuilder private func failedPage(_ number: Int) -> some View {
+        let expired = neighbours.items[number].needsSignIn()
+        let symbol = neighbours.items[number].kind == .video ? "video.slash" : "photo"
+        VStack(spacing: 14) {
+            Image(systemName: expired ? "person.crop.circle.badge.exclamationmark" : symbol)
+                .font(.system(size: 38, weight: .light)).foregroundStyle(.secondary)
+            Text(expired ? "Sign In Again" : "Attachment Unavailable").font(.headline)
+            Text(expired ? "Return to the conversation and sign in to download this attachment."
+                 : "Check your connection. The original may no longer be available.")
+                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button {
+                if expired { close() } else { failures.remove(number); retry += 1 }
+            } label: {
+                Label(expired ? "Close" : "Retry", systemImage: expired ? "xmark" : "arrow.clockwise")
             }
-            .frame(maxWidth: 300).padding(24)
-            .background(.regularMaterial, in: .rect(cornerRadius: 28))
-            .padding(16)
-        } else { ProgressView().accessibilityLabel("Loading attachment") }
+            .buttonStyle(.bordered)
+        }
+        .frame(maxWidth: 300).padding(24)
+        .background(.regularMaterial, in: .rect(cornerRadius: 28))
+        .padding(16)
     }
 
     private func move(_ delta: Int) {
@@ -610,34 +621,53 @@ private struct MediaPageVideo: View {
     let source: DownloadedMediaFile
     let active: Bool
     @State private var player: AVPlayer?
-    private func start() {
+    @State private var failed = false
+
+    private func stop() {
+        guard let player else { return }
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        self.player = nil
         #if os(iOS)
-        AudioSession.beginPlayback(.moviePlayback)
+        AudioSession.end()
         #endif
-        player?.play()
     }
-    private func makeAndStart() {
-        if player == nil { player = AVPlayer(url: source.url) }
-        start()
-    }
+
     var body: some View {
-        VideoPlayer(player: player)
-            // A player only for the page on screen: pages beside it would
-            // each buffer their video while swiping.
-            .onAppear {
-                if active { makeAndStart() }
+        Group {
+            if failed {
+                ContentUnavailableView("Can’t Play Video", systemImage: "video.slash",
+                    description: Text("The video may be damaged or unsupported. Use Share to open the original in another app."))
+            } else if let player, let item = player.currentItem {
+                VideoPlayer(player: player)
+                    .accessibilityIdentifier("media.videoPlayer")
+                    .onReceive(item.publisher(for: \.status)) { status in
+                        if status == .failed { failed = true; stop() }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)) { _ in
+                        failed = true
+                        stop()
+                    }
+            } else if active {
+                ProgressView()
             }
-            .onChange(of: active) { _, active in
-                if active { makeAndStart() } else { player?.pause() }
-            }
-            .onDisappear {
-                player?.pause()
-                player?.replaceCurrentItem(with: nil)
-                player = nil
-                #if os(iOS)
-                AudioSession.end()
-                #endif
-            }
+        }
+        .task(id: active) {
+            guard active else { stop(); return }
+            failed = false
+            let asset = AVURLAsset(url: source.url)
+            let playable = try? await asset.load(.isPlayable)
+            let track = try? await asset.loadTracks(withMediaType: .video).first
+            guard !Task.isCancelled else { return }
+            guard playable == true, track != nil else { failed = true; return }
+            #if os(iOS)
+            AudioSession.beginPlayback(.moviePlayback)
+            #endif
+            let next = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+            player = next
+            next.play()
+        }
+        .onDisappear { stop() }
     }
 }
 

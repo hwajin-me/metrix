@@ -61,6 +61,7 @@ struct VideoMessageView: View {
                             .allowsHitTesting(false)
                     }
                     .clipShape(.rect(cornerRadius: Radius.large, style: .continuous))
+                    .contentShape(.rect)
                     .overlay {
                         RoundedRectangle(cornerRadius: Radius.large, style: .continuous)
                             .strokeBorder(.primary.opacity(0.08), lineWidth: 1)

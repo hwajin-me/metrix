@@ -188,10 +188,13 @@ class PreviewMatrixService: MatrixServiceProtocol {
     var previewSpaceChildren: [SpaceChild]?
 
     func makeSpaceHierarchyViewModel(spaceId: String) -> (any SpaceHierarchyViewModelProtocol)? {
-        if let previewSpaceChildren {
-            return PreviewSpaceHierarchyViewModel(children: previewSpaceChildren)
+        let model = PreviewSpaceHierarchyViewModel(children: previewSpaceChildren ?? PreviewSpaceHierarchyViewModel.sampleChildren)
+        if let selected = spaces.first(where: { $0.id == spaceId }) {
+            model.spaceName = selected.name
+            model.spaceTopic = selected.topic
+            model.spaceAvatarURL = selected.avatarURL
         }
-        return PreviewSpaceHierarchyViewModel()
+        return model
     }
     @ObservationIgnored private var leavingRooms: [RoomSummary] = []
 
@@ -299,6 +302,9 @@ class PreviewMatrixService: MatrixServiceProtocol {
 
     func mediaContent(mxcURL: String, mediaSourceJSON: String?) async -> Data? {
         #if DEBUG && os(iOS) && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-metrix-gallery-fixture"), mxcURL.hasPrefix("mxc://demo/") {
+            return DemoArt.data(for: mxcURL)
+        }
         if mxcURL == "mxc://example.org/animated", ProcessInfo.processInfo.arguments.contains("-metrix-webp-fixture") {
             return Data(base64Encoded: "UklGRoQAAABXRUJQVlA4WAoAAAACAAAAAQAAAQAAQU5JTQYAAAD/////AABBTk1GKAAAAAAAAAAAAAEAAAEAAHgAAABWUDhMEAAAAC8BQAAAB1Cy/kf/AxHR/wBBTk1GKAAAAAAAAAAAAAEAAAEAAPAAAABWUDhMEAAAAC8BQAAAB1Dk/kf/AxHR/wA=")
         }

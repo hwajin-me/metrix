@@ -251,6 +251,10 @@ struct AreaPreview: View {
             conversation([Self.file, Self.voice])
         case .info:
             InspectorGeneralTab(viewModel: info)
+                .mask {
+                    LinearGradient(stops: [.init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
         case .spaces:
             HStack(spacing: area.gap(16)) {
                 AvatarView(name: Self.space.name, mxcURL: nil, size: area.size(48), symbol: "square.grid.2x2.fill")

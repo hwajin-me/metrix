@@ -909,7 +909,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             } else if utType.conforms(to: .movie) || utType.conforms(to: .video) {
                 try FileManager.default.createDirectory(at: uploadFolder, withIntermediateDirectories: true)
                 let videoURL = uploadFolder.appending(path: filename)
-                if await videoHasLocation(url) {
+                if try await videoHasLocation(url) {
                     do {
                         try await exportVideoRemovingLocation(from: url, to: videoURL)
                     } catch {
@@ -929,29 +929,28 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 let fileSize = UInt64((attrs?[.size] as? UInt64) ?? 0)
 
                 let asset = AVURLAsset(url: videoURL)
-                let videoWidth: UInt64
-                let videoHeight: UInt64
-                if let track = try? await asset.loadTracks(withMediaType: .video).first {
-                    let size = (try? await track.load(.naturalSize)) ?? .zero
-                    let transform = (try? await track.load(.preferredTransform)) ?? .identity
-                    let bounds = CGRect(origin: .zero, size: size).applying(transform)
-                    videoWidth = UInt64(abs(bounds.width))
-                    videoHeight = UInt64(abs(bounds.height))
-                } else {
-                    videoWidth = 0
-                    videoHeight = 0
+                guard fileSize > 0, let track = try await asset.loadTracks(withMediaType: .video).first else {
+                    throw CocoaError(.fileReadCorruptFile)
                 }
-                let cmDuration = try? await asset.load(.duration)
-                let duration = cmDuration.map { CMTimeGetSeconds($0) } ?? 0
+                let size = try await track.load(.naturalSize)
+                let transform = try await track.load(.preferredTransform)
+                let bounds = CGRect(origin: .zero, size: size).applying(transform)
+                let duration = try await asset.load(.duration).seconds
+                guard let videoWidth = UInt64(exactly: abs(bounds.width).rounded()), videoWidth > 0,
+                      let videoHeight = UInt64(exactly: abs(bounds.height).rounded()), videoHeight > 0,
+                      duration.isFinite, duration > 0 else { throw CocoaError(.fileReadCorruptFile) }
 
-                let generator = AVAssetImageGenerator(asset: asset)
-                generator.appliesPreferredTrackTransform = true
-                generator.maximumSize = CGSize(width: 32, height: 32)
-                let hash: String
-                if let cgImage = try? await generator.image(at: .zero).image {
-                    hash = blurHash(from: cgImage) ?? "000000"
-                } else {
-                    hash = "000000"
+                let poster = await VideoPoster.make(from: videoURL)
+                try Task.checkCancellation()
+                let thumbnail = poster.map { ThumbnailInfo(height: $0.height, width: $0.width,
+                                                           mimetype: "image/jpeg", size: UInt64($0.bytes.count)) }
+                let posterHash = poster.flatMap { poster -> String? in
+                    guard let source = CGImageSourceCreateWithData(poster.bytes as CFData, nil),
+                          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                              kCGImageSourceCreateThumbnailFromImageAlways: true,
+                              kCGImageSourceThumbnailMaxPixelSize: 32
+                          ] as CFDictionary) else { return nil }
+                    return blurHash(from: image)
                 }
 
                 let params = UploadParameters(
@@ -963,11 +962,11 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 )
                 handle = try sdkTimeline.sendVideo(
                     params: params,
-                    thumbnailSource: nil,
+                    thumbnailSource: poster.map { .data(bytes: $0.bytes, filename: "poster.jpg") },
                     videoInfo: VideoInfo(
                         duration: duration, height: videoHeight, width: videoWidth,
                         mimetype: mime, size: fileSize,
-                        thumbnailInfo: nil, thumbnailSource: nil, blurhash: hash
+                        thumbnailInfo: thumbnail, thumbnailSource: nil, blurhash: posterHash
                     )
                 )
             } else if utType.conforms(to: .audio) {

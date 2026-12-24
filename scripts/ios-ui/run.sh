@@ -4,6 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")"
 sim=${1:?Pass a dedicated simulator UDID}
 xcrun simctl get_app_container "$sim" us.myong.metrix app >/dev/null
+if [[ $# == 1 || " $* " == *" testLocalVideoFixturePlayback "* ]]; then
+    media="$(xcrun simctl get_app_container "$sim" us.myong.metrix data)/tmp/metrix-ui"
+    mkdir -p "$media"
+    cp "${METRIX_QA_VIDEO:-../../MetrixTests/Fixtures/located-rotated.mp4}" "$media/qa-video.mp4"
+fi
 out=$(mktemp -d "${TMPDIR:-/tmp}/metrix-ios-qa.XXXXXXXX")
 echo "UI results in $out"
 cp -R Host UITests project.yml "$out/"

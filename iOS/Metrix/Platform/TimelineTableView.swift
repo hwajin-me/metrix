@@ -207,6 +207,27 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     }
 
     private let tableHost = UIViewController()
+    private let headerMask = CAGradientLayer()
+    private var maskedHeader: CGFloat = -1
+
+    /// Keep scrolling rows out of the status bar and title, even with a
+    /// transparent header. Only the rows fade, never the conversation ground.
+    private func maskHeader(_ height: CGFloat) {
+        let bounds = view.bounds
+        guard bounds.height > 0, bounds.width > 0,
+              height != maskedHeader || headerMask.frame != bounds else { return }
+        maskedHeader = height
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        guard height > 0 else { tableHost.view.layer.mask = nil; return }
+        let start = max(view.safeAreaInsets.top, height - 28)
+        headerMask.frame = bounds
+        headerMask.colors = [UIColor.clear.cgColor, UIColor.black.cgColor]
+        headerMask.locations = [NSNumber(value: Double(max(0, min(start, height - 1)) / bounds.height)),
+                                NSNumber(value: Double(height / bounds.height))]
+        tableHost.view.layer.mask = headerMask
+    }
     private let keyboardMarker = UIView()
     private var keyboardOverlap: CGFloat = 0
 
@@ -675,6 +696,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         let below = max(keyboardOverlap, view.safeAreaInsets.bottom) + barInsets.bottom
             + (typingIndicatorShown ? 44 : 0) + 7
         let header = min(view.bounds.height, max(0, view.safeAreaInsets.top + barInsets.top))
+        maskHeader(header)
         let next = UIEdgeInsets(top: header, left: 0, bottom: below, right: 0)
         guard tableView.contentInset != next else { return }
         let wasPinned = pinnedToLatest && isLive
