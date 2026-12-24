@@ -105,8 +105,8 @@ struct VerificationSheet: View {
         switch viewModel.state {
         case .idle: viewModel.hasOtherDevices ? anotherDevice : securityKey
         case .enteringRecoveryKey:
-            SheetAction(title: "Verify", isDisabled: recoveryKeyInput.isEmpty) {
-                Task { await viewModel.submitRecoveryKey(recoveryKeyInput) }
+            SheetAction(title: "Verify", isDisabled: normalizedRecoveryKey.isEmpty) {
+                Task { await viewModel.submitRecoveryKey(normalizedRecoveryKey) }
             }
         case .showingEmojis:
             SheetAction(title: "They Match") { Task { await viewModel.approveVerification() } }
@@ -151,6 +151,10 @@ struct VerificationSheet: View {
 
     // MARK: - Steps
 
+    private var normalizedRecoveryKey: String {
+        recoveryKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var recoveryKeyView: some View {
         VStack(spacing: UIArea.pages.gap(20)) {
             SheetStep(
@@ -160,10 +164,15 @@ struct VerificationSheet: View {
             )
             SecureField("Security Key", text: $recoveryKeyInput)
                 .font(.body.monospaced())
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .submitLabel(.go)
+                #endif
                 .sheetField()
                 .onSubmit {
-                    guard !recoveryKeyInput.isEmpty else { return }
-                    Task { await viewModel.submitRecoveryKey(recoveryKeyInput) }
+                    guard !normalizedRecoveryKey.isEmpty else { return }
+                    Task { await viewModel.submitRecoveryKey(normalizedRecoveryKey) }
                 }
         }
     }
@@ -176,8 +185,8 @@ struct VerificationSheet: View {
                 Text(verbatim: displayName)
                     .font(.headline)
             }
-            Text(verbatim: viewModel.counterpartUserId ?? "User ID unavailable")
-            Text(verbatim: "Device ID: \(viewModel.counterpartDeviceId ?? "unavailable")")
+            if let user = viewModel.counterpartUserId { Text(verbatim: user) }
+            if let device = viewModel.counterpartDeviceId { Text("Device ID: \(device)") }
         }
         .font(.subheadline)
         .foregroundStyle(.secondary)

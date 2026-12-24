@@ -131,7 +131,9 @@ struct SettingsSessionsTab: View {
                             }
                             DeviceRow(device: device, saved: labels[device.id], signOut: signOut)
                                 #if os(iOS)
-                                .swipeActions { Button("Sign Out…", role: .destructive, action: signOut) }
+                                .swipeActions(allowsFullSwipe: false) {
+                                    Button("Sign Out…", role: .destructive, action: signOut)
+                                }
                                 #endif
                                 .contextMenu { Button("Sign Out…", role: .destructive, action: signOut) }
                         }

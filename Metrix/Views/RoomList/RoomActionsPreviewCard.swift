@@ -21,7 +21,7 @@ struct RoomActionsPreviewCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: UIArea.list.gap(14)) {
             HStack(spacing: UIArea.list.gap(12)) {
-                ContactAvatarView(room: room, size: UIArea.list.size(52))
+                ContactAvatarView(room: room, size: UIArea.list.size(40))
                 VStack(alignment: .leading, spacing: UIArea.list.gap(3)) {
                     HStack(spacing: UIArea.list.gap(6)) {
                         Text(room.name)
@@ -56,14 +56,14 @@ struct RoomActionsPreviewCard: View {
 
             if let message = room.lastMessage {
                 VStack(alignment: .leading, spacing: UIArea.list.gap(4)) {
-                    if !room.isOneToOne, let author = room.lastAuthor {
+                    if !room.isDirect, let author = room.lastAuthor {
                         Text(author)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
                     Text(message)
                         .font(.body)
-                        .lineLimit(4)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 3)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.horizontal, UIArea.list.gap(14))
@@ -72,7 +72,7 @@ struct RoomActionsPreviewCard: View {
             }
         }
         .padding(UIArea.list.gap(16))
-        .frame(width: 340)
+        .frame(idealWidth: 300, maxWidth: 340)
         .background(.regularMaterial, in: .rect(cornerRadius: Radius.extraLarge, style: .continuous))
         .accessibilityElement(children: .combine)
     }

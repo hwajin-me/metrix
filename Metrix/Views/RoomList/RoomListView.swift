@@ -67,6 +67,57 @@ struct RoomListView: View {
     @State private var showDeclineConfirmation = false
     /// A conversation the user is about to report as spam.
     @State private var spamRoom: RoomSummary?
+    private func conversationList(invites: [RoomSummary], pinned: [RoomSummary], rows: [RoomListSections.Row],
+                                  total: Int, folded: [String: [RoomSummary]], spaces: SpaceMarks) -> some View {
+        List(selection: $selectedRoomId) {
+            if unreadOnly {
+                Button("Show All Conversations", systemImage: "line.3.horizontal.decrease.circle.fill") { unreadOnly = false }
+                    .listRowSeparator(.hidden)
+            }
+            invitesSection(invites)
+
+            if let owner = matrixService.userId(), selectedSpaceId == nil, !showsHiddenRooms, !unreadOnly,
+               typeFilter == .all {
+                PinnedPeopleRow(owner: owner, selection: $selectedRoomId).id(owner)
+            }
+            pinnedSection(pinned, spaces: spaces)
+
+            roomsSection(rows: rows, total: total, folded: folded, spaces: spaces,
+                         titled: !invites.isEmpty || !pinned.isEmpty)
+        }
+    }
+
+    @ViewBuilder
+    private func emptyListOverlay(showNoMatches: Bool) -> some View {
+        if matrixService.rooms.isEmpty {
+            if errorReporter.needsSignIn {
+                ContentUnavailableView("Sign In Again", systemImage: "person.crop.circle.badge.exclamationmark",
+                    description: Text("Your session expired. Sign in to resume syncing."))
+            } else if case .error = matrixService.syncState {
+                ContentUnavailableView("Sync Stopped", systemImage: "exclamationmark.triangle",
+                    description: Text("Retry sync to load your conversations."))
+            } else if matrixService.syncState == .offline {
+                ContentUnavailableView(
+                    "Waiting for Connection",
+                    systemImage: matrixService.isNetworkConnected ? "server.rack" : "wifi.slash",
+                    description: Text("Your conversations will appear when sync resumes. Metrix will retry automatically.")
+                )
+            } else if matrixService.hasLoadedRooms {
+                ContentUnavailableView(
+                    "No Rooms",
+                    systemImage: "bubble.left.and.bubble.right",
+                    description: Text("Join a room to start chatting.")
+                )
+            } else {
+                ProgressView("Syncing...")
+            }
+        } else if showNoMatches {
+            ContentUnavailableView("No Matching Rooms", systemImage: "bubble.left.and.bubble.right",
+                description: Text("Choose another Space or check your room filters."))
+                .allowsHitTesting(false)
+        }
+    }
+
     var body: some View {
         let query = roomListQuery
         let isLarge = matrixService.rooms.count > RoomFeedPace.largeList
@@ -84,52 +135,11 @@ struct RoomListView: View {
         let glide = pace.animates(order) && !reduceMotion && !holds.isHeld
         let spaces = SpaceMarks(matrixService.spaces, mark: spaceMark, selected: selectedSpaceId)
 
-        List(selection: $selectedRoomId) {
-            if unreadOnly {
-                Button("Show All Conversations", systemImage: "line.3.horizontal.decrease.circle.fill") { unreadOnly = false }
-                    .listRowSeparator(.hidden)
-            }
-            invitesSection(invites)
-
-            if let owner = matrixService.userId(), selectedSpaceId == nil, !showsHiddenRooms, !unreadOnly,
-               typeFilter == .all {
-                PinnedPeopleRow(owner: owner, selection: $selectedRoomId).id(owner)
-            }
-            pinnedSection(pinned, spaces: spaces)
-
-            roomsSection(rows: rows, total: total, folded: folded, spaces: spaces,
-                         titled: !invites.isEmpty || !pinned.isEmpty)
-        }
+        conversationList(invites: invites, pinned: pinned, rows: rows, total: total, folded: folded, spaces: spaces)
         .animation(glide ? .smooth(duration: 0.24) : nil, value: order)
         .overlay {
-            if matrixService.rooms.isEmpty {
-                if errorReporter.needsSignIn {
-                    ContentUnavailableView("Sign In Again", systemImage: "person.crop.circle.badge.exclamationmark",
-                        description: Text("Your session expired. Sign in to resume syncing."))
-                } else if case .error = matrixService.syncState {
-                    ContentUnavailableView("Sync Stopped", systemImage: "exclamationmark.triangle",
-                        description: Text("Retry sync to load your conversations."))
-                } else if matrixService.syncState == .offline {
-                    ContentUnavailableView(
-                        "Waiting for Connection",
-                        systemImage: matrixService.isNetworkConnected ? "server.rack" : "wifi.slash",
-                        description: Text("Your conversations will appear when sync resumes. Metrix will retry automatically.")
-                    )
-                } else if matrixService.hasLoadedRooms {
-                    ContentUnavailableView(
-                        "No Rooms",
-                        systemImage: "bubble.left.and.bubble.right",
-                        description: Text("Join a room to start chatting.")
-                    )
-                } else {
-                    ProgressView("Syncing...")
-                }
-            } else if selectedSpaceId != nil, feed.value(for: query) != nil,
-                      invites.isEmpty, pinned.isEmpty, total == 0, !unreadOnly {
-                ContentUnavailableView("No Matching Rooms", systemImage: "bubble.left.and.bubble.right",
-                    description: Text("Choose another Space or check your room filters."))
-                    .allowsHitTesting(false)
-            }
+            emptyListOverlay(showNoMatches: selectedSpaceId != nil && feed.value(for: query) != nil &&
+                invites.isEmpty && pinned.isEmpty && total == 0 && !unreadOnly)
         }
         // Pulled down: the sync and the open conversations brought up to date,
         // with the trackpad on the Mac too.
@@ -520,13 +530,20 @@ extension RoomListView {
                     }
                 }
             }
-            contactMenuItems(room)
             Button(
                 isPinned(room) ? "Unpin" : "Pin",
                 systemImage: isPinned(room) ? "pin.slash" : "pin",
                 action: { toggleFavourite(room) }
             )
-            roomFlagMenuItems(room)
+            readMenuItem(room)
+            Menu("Manage Conversation", systemImage: "slider.horizontal.3") {
+                conversationManagementItems(room)
+            }
+            if room.isDirect || (!room.isSpace && ContactsDirectory.shared.enabled && ContactsDirectory.shared.isAuthorized) {
+                Menu("Contact", systemImage: "person.crop.circle") {
+                    contactMenuItems(room)
+                }
+            }
             Divider()
             Button("Report Spam and Block", systemImage: "hand.raised", role: .destructive) { spamRoom = room }
             Button("Leave", systemImage: "door.right.hand.open", role: .destructive, action: { confirmLeave(room) })
@@ -677,6 +694,12 @@ extension RoomListView {
     /// Messages-style clients offer beside Pin.
     @ViewBuilder
     private func roomFlagMenuItems(_ room: RoomSummary) -> some View {
+        readMenuItem(room)
+        conversationManagementItems(room)
+    }
+
+    @ViewBuilder
+    private func readMenuItem(_ room: RoomSummary) -> some View {
         if room.isMarkedUnread || room.notificationCount > 0 || room.highlightCount > 0 {
             Button("Mark as Read", systemImage: "envelope.open") {
                 let sendReceipt = ConversationPreferences.publicReceipts(account: matrixService.userId(), room: room.id)
@@ -687,6 +710,10 @@ extension RoomListView {
         } else {
             Button("Mark as Unread", systemImage: "envelope.badge") { setMarkedUnread(room, true) }
         }
+    }
+
+    @ViewBuilder
+    private func conversationManagementItems(_ room: RoomSummary) -> some View {
         let isHidden = HiddenRooms.shared.isHidden(room.id, account: matrixService.userId())
         Button(isHidden ? "Unhide Conversation" : "Hide Conversation", systemImage: isHidden ? "eye" : "eye.slash") {
             withAnimation(reduceMotion ? nil : .default) {
