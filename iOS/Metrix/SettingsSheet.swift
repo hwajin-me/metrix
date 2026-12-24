@@ -47,6 +47,7 @@ struct SettingsSheet: View {
                 Section {
                     link("General", "gearshape.fill", .gray) { SettingsGeneralTab() }
                     link("Notifications", "bell.badge.fill", .red) { SettingsNotificationsTab() }
+                    link("Calls (Beta)", "phone.fill", .green) { CallSettings() }
                     link("Appearance", "paintbrush.fill", .blue) { SettingsAppearanceTab() }
                     link("Behavior", "slider.horizontal.3", .orange) { SettingsBehaviorTab() }
                     link("Devices & Sync", "laptopcomputer.and.iphone", .teal) { SettingsDevicesTab() }

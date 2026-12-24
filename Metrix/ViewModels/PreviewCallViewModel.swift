@@ -40,11 +40,26 @@ final class PreviewCallViewModel: CallViewModelProtocol {
         AudioInputDevice(id: "usb-mic", name: "USB Audio Interface")
     ]
     var selectedAudioInputID: String? = "builtin-mic"
+    private var showsSampleVideo = false
+
+    static func connectedPreview(video: Bool) -> PreviewCallViewModel {
+        let model = PreviewCallViewModel()
+        model.state = .connected
+        model.isLocalMicrophoneEnabled = true
+        model.isLocalCameraEnabled = video
+        model.localParticipantID = "@you:example.org"
+        model.showsSampleVideo = video
+        model.participants = [
+            CallParticipant(id: "@mina:example.org", displayName: "Mina Park",
+                            isCameraEnabled: video, isMicrophoneEnabled: true, isSpeaking: false)
+        ]
+        return model
+    }
 
     func connect(url: String, token: String, sfuServiceURL: String, video: Bool) async throws {
         state = .connecting
         try? await Task.sleep(for: .milliseconds(800))
-        isLocalCameraEnabled = true
+        isLocalCameraEnabled = video
         isLocalMicrophoneEnabled = true
         localParticipantID = "@preview:matrix.org"
         participants = [
@@ -94,7 +109,20 @@ final class PreviewCallViewModel: CallViewModelProtocol {
         selectedAudioInputID = device.id
     }
 
-    func makeVideoView(for participantID: String) -> AnyView? { nil }
+    func makeVideoView(for participantID: String) -> AnyView? {
+        guard showsSampleVideo else { return nil }
+        let isLocal = participantID == localParticipantID
+        return AnyView(
+            LinearGradient(colors: isLocal ? [.teal, .black] : [.indigo, .black],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                .overlay {
+                    Image(systemName: "person.crop.circle.fill")
+                        .font(.system(size: isLocal ? 36 : 100))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                .accessibilityHidden(true)
+        )
+    }
     func videoAspectRatio(for participantID: String) -> CGFloat? { 16.0 / 9.0 }
 
     var isCaptionsEnabled: Bool = false

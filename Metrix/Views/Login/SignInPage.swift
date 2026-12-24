@@ -40,6 +40,7 @@ struct SignInPage: View {
     @State private var matrixIDError: String?
     @FocusState private var matrixIDFieldFocused: Bool
     @State private var password = ""
+    @State private var customDeviceID = ""
     @State private var customHomeserver = ""
     @State private var prefilledID: String?
     @State private var advancedExpanded = false
@@ -108,6 +109,15 @@ struct SignInPage: View {
                         .textContentType(.URL)
                         .autocorrectionDisabled()
                         .padding(.top, UIArea.pages.gap(8))
+                    if takesPassword {
+                        TextField("New Device ID (optional)", text: $customDeviceID)
+                            .loginField()
+                            .autocorrectionDisabled()
+                            .padding(.top, UIArea.pages.gap(8))
+                        Text("Use a unique ID. A new device may need verification to read encrypted messages.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 } label: {
                     Button("Advanced") {
                         withAnimation {
@@ -349,11 +359,13 @@ struct SignInPage: View {
 
     private func signIn() {
         guard matrixID.isValid, !password.isEmpty else { return }
+        let deviceID = customDeviceID.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
             await matrixService.login(
                 username: matrixID.username,
                 password: password,
-                homeserver: effectiveHomeserver
+                homeserver: effectiveHomeserver,
+                deviceId: deviceID.isEmpty ? nil : deviceID
             )
             if case .error(let msg) = matrixService.authState {
                 errorReporter.report(.loginFailed(msg))

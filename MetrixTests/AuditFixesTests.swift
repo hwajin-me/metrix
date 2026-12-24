@@ -180,6 +180,19 @@ struct AuditFixesTests {
         #expect(newest[edited.id] == edited)
         #expect(newest.index(for: edited.id) == 2)
         #expect(newest["missing"] == nil)
+        let arrival = MessageRowBuilder.buildRows(for: [item(4000)], hasReachedStart: false)
+        let replacement = TimelineRowOrder([rows[0], rows[2]] + arrival)
+        let expanded = rows + arrival
+        #expect(TimelineRowOrder(expanded).growthOffset(from: chronological) == 0)
+        #expect(TimelineRowOrder(expanded, newestFirst: true).growthOffset(from: newest) == 1)
+        #expect(TimelineRowOrder(arrival + rows).growthOffset(from: chronological) == 1)
+        #expect(TimelineRowOrder([rows[1], rows[0], rows[2]] + arrival).growthOffset(from: chronological) == nil)
+        #expect(replacement.growthOffset(from: chronological) == nil)
+        #expect(chronological.survivingAnchor(near: 1, in: replacement) == 2)
+        #expect(chronological.survivingAnchor(near: 2, in: replacement) == 2)
+        let reversed = TimelineRowOrder([rows[0]] + arrival, newestFirst: true)
+        #expect(newest.survivingAnchor(near: 0, in: reversed) == 2)
+        #expect(newest.survivingAnchor(near: 1, in: TimelineRowOrder(arrival)) == nil)
         #expect(newest.source.withUnsafeBufferPointer { a in
             input.withUnsafeBufferPointer { b in a.baseAddress == b.baseAddress }
         })

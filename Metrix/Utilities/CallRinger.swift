@@ -27,6 +27,7 @@ import UIKit
 @MainActor
 final class CallRinger {
     static let shared = CallRinger()
+    static let soundEnabledKey = "calls.inAppRingtoneEnabled"
 
     private var generation = UUID()
     private var ringTask: Task<Void, Never>?
@@ -39,8 +40,14 @@ final class CallRinger {
     /// How many times the sound plays, two seconds apart.
     private static let rings = 4
 
-    func start() {
+    func previewSound() {
         guard ringTask == nil else { return }
+        sound?.play()
+    }
+
+    func start() {
+        let soundEnabled = UserDefaults.standard.object(forKey: Self.soundEnabledKey) as? Bool ?? true
+        guard ringTask == nil, soundEnabled else { return }
         generation = UUID()
         let generation = generation
         ringTask = Task {

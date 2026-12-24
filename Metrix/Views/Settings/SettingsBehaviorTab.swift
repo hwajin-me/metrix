@@ -28,9 +28,12 @@ struct SettingsBehaviorTab: View {
     @AppStorage(MediaPreviewMode.key) private var mediaPreviewMode = MediaPreviewMode.standard
     @AppStorage(TimeHeaderSpacing.key) private var timeHeaders = TimeHeaderSpacing.standard
     @AppStorage(LinkPreviewSetting.key) private var showURLPreviews = LinkPreviewSetting.standard
+    #if os(iOS)
+    @AppStorage(MessagePlayback.key) private var autoplayMedia = false
+    #endif
     @AppStorage("behavior.animateGIFs") private var animateGIFs = GIFAnimationMode.onHover
     @AppStorage("behavior.animateWebP") private var animateWebP = GIFAnimationMode.always
-    @AppStorage("behavior.alwaysLoadNewest") private var alwaysLoadNewest = true
+    @AppStorage("behavior.alwaysLoadNewest") private var alwaysLoadNewest = false
     @AppStorage("behavior.showMembershipEvents") private var showMembershipEvents = true
     @AppStorage("behavior.showStateEvents") private var showStateEvents = true
 
@@ -118,6 +121,9 @@ struct SettingsBehaviorTab: View {
             }
 
             Section {
+                #if os(iOS)
+                Toggle("Autoplay Videos and Audio", isOn: $autoplayMedia)
+                #endif
                 Picker("Animate GIFs", selection: Binding(
                     // A Mac may have synced its choice here.
                     get: { GIFAnimationMode.choices.contains(animateGIFs) ? animateGIFs : .always },

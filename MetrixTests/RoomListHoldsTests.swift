@@ -19,6 +19,21 @@ import Testing
         #expect(told == [true, false])
     }
 
+    @Test("Deceleration keeps the list held past idle and cancels on a new scroll")
+    func scrollSettle() async throws {
+        let holds = RoomListHolds()
+        var changes: [Bool] = []
+        holds.scroll(true) { changes.append(holds.isHeld) }
+        holds.scroll(false) { changes.append(holds.isHeld) }
+        #expect(holds.isHeld)
+        holds.scroll(true) { changes.append(holds.isHeld) }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(changes == [true, true])
+        holds.scroll(false) { changes.append(holds.isHeld) }
+        try await wait { !holds.isHeld }
+        #expect(changes == [true, true, false])
+    }
+
     @Test("A second touch, or a scroll, keeps the hold of the first")
     func overlap() async throws {
         let holds = RoomListHolds()

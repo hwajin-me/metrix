@@ -138,7 +138,7 @@ struct ConversationHeaderFade: View {
                     ZStack {
                         Color(uiColor: .systemBackground)
                         ConversationGround(depth: depth)
-                    }.opacity(reduceTransparency ? 1 : 0.82)
+                    }.opacity(reduceTransparency ? 1 : 0.50)
                 case .transparent: Color.clear
                 }
             }

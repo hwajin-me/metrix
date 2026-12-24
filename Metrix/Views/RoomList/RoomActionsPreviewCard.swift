@@ -13,6 +13,7 @@ struct RoomActionsPreviewCard: View {
     private var unread: UInt { max(room.notificationCount, room.isMarkedUnread ? 1 : 0) }
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     /// At the largest text sizes a name gets room to wrap rather than end
     /// after a few letters.
@@ -63,7 +64,7 @@ struct RoomActionsPreviewCard: View {
                     }
                     Text(message)
                         .font(.body)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 3)
+                        .lineLimit(verticalSizeClass == .compact ? 4 : (dynamicTypeSize.isAccessibilitySize ? 6 : 9))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.horizontal, UIArea.list.gap(14))
@@ -74,6 +75,7 @@ struct RoomActionsPreviewCard: View {
         .padding(UIArea.list.gap(16))
         .frame(idealWidth: 300, maxWidth: 340)
         .background(.regularMaterial, in: .rect(cornerRadius: Radius.extraLarge, style: .continuous))
+        .glassEffect(.regular, in: .rect(cornerRadius: Radius.extraLarge))
         .accessibilityElement(children: .combine)
     }
 

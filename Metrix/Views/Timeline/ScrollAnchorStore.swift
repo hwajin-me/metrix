@@ -20,6 +20,8 @@ struct ScrollAnchor {
     let eventId: String
     /// Whether the user was scrolled near the bottom (live edge) when leaving.
     let isNearBottom: Bool
+    let updated: Date
+    var offset: CGFloat? = nil
 }
 
 /// Caches scroll anchors per room so scroll position survives room switches.
@@ -30,21 +32,22 @@ struct ScrollAnchor {
 /// the top-visible message so the timeline can scroll back to it when the user
 /// returns.
 ///
-/// The store lives for the app session. Anchors are not persisted across app
-/// restarts — the `alwaysLoadNewest` preference and fully-read marker handle
-/// cross-session scroll restoration.
+/// This cache is local to the session. Content Archive persists reading
+/// positions and synchronizes them through iCloud Drive when enabled.
 @MainActor
 final class ScrollAnchorStore {
-    private var anchors: [String: ScrollAnchor] = [:]
+    private struct Key: Hashable {
+        let account: String
+        let roomId: String
+    }
+    private var anchors: [Key: ScrollAnchor] = [:]
 
-    /// Saves a scroll anchor for a room.
-    func save(roomId: String, anchor: ScrollAnchor) {
-        anchors[roomId] = anchor
+    func save(account: String, roomId: String, anchor: ScrollAnchor) {
+        anchors[Key(account: account, roomId: roomId)] = anchor
     }
 
-    /// Returns and removes the saved scroll anchor for a room, if one exists.
-    func take(roomId: String) -> ScrollAnchor? {
-        anchors.removeValue(forKey: roomId)
+    func anchor(account: String, roomId: String) -> ScrollAnchor? {
+        anchors[Key(account: account, roomId: roomId)]
     }
 }
 

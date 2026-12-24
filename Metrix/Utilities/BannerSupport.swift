@@ -93,6 +93,7 @@ nonisolated enum BannerSupport {
     }
 
     /// Keep a completed sender picture even if the group thumbnail times out.
+    @concurrent
     static func pictures(
         space: String?, sender: String?, room: String?, limit: Duration = .seconds(4),
         thumbnail: @escaping @Sendable (String) async -> Data?

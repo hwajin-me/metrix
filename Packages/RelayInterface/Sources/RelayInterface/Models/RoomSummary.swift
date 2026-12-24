@@ -73,6 +73,23 @@ public final class RoomSummary: Identifiable {
     /// Updated immediately for the visible preview.
     public var lastMessageTimestamp: Date?
 
+    /// The latest message preview, excluding membership and other room activity.
+    public var latestChatMessage: ChatMessagePreview?
+
+    public struct ChatMessagePreview: Equatable {
+        public let timestamp: UInt64
+        public let sender: String
+        public let author: String?
+        public let body: String
+
+        public init(timestamp: UInt64, sender: String, author: String?, body: String) {
+            self.timestamp = timestamp
+            self.sender = sender
+            self.author = author
+            self.body = body
+        }
+    }
+
     /// Live lists publish ordering keys together. A late preview can fill in
     /// its row without moving the rows the user is already reading.
     public struct ListOrder: Equatable {

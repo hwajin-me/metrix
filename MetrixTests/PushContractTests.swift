@@ -321,6 +321,27 @@ struct PushContractTests {
         #expect(content.interruptionLevel == .passive)
     }
 
+    @Test func countOnlyFallbackPreservesUnrelatedAlerts() {
+        let content = UNMutableNotificationContent()
+        content.body = "You have 6 new Metrix notifications"
+        content.badge = 6
+        content.threadIdentifier = "group"
+        let presentation = PushPresentation(content.userInfo)
+        presentation.prepare(content)
+        #expect(content.title == "Metrix")
+        #expect(content.body == String(localized: "\(6) new messages"))
+        content.body = "You have 1 new Metrix notification"
+        presentation.prepare(content)
+        #expect(content.body == String(localized: "New message"))
+        #expect(content.badge == 6 && content.threadIdentifier == "group")
+        content.body = "You have 6 new Metrix notifications"
+        PushPresentation(["com.tuwunel.options": ["hide_badge": true]]).prepare(content)
+        #expect(content.body == String(localized: "New message") && content.badge == nil)
+        content.body = "Account update"
+        presentation.prepare(content)
+        #expect(content.body == "Account update")
+    }
+
     @Test func partialPayloadAndRestylingRespectGatewayRestrictions() {
         let content = UNMutableNotificationContent()
         content.userInfo = ["event_id": "$event", "com.tuwunel.options":

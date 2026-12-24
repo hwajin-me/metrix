@@ -77,7 +77,7 @@ struct SyncStatusSection: View {
             Text("Sync")
                 .onChange(of: matrixService.userId(), initial: true) { _, user in syncNow.show(for: user) }
         } footer: {
-            Text("Rooms' earlier messages are fetched in the background, newest activity first, so they open at once and search reaches further back. Up to \(HistoryFetcher.deepest.formatted()) messages are fetched per room.")
+            Text("Metrix fetches available history from rooms and spaces in the background, including rooms you have left. Fetching continues until the server reports the start of each room. Temporary failures are retried.")
         }
     }
 
@@ -166,8 +166,8 @@ private struct HistoryRows: View {
 
     var body: some View {
         let progress = fetcher.progress
-        LabeledContent("History Fetched") {
-            if progress.rooms > 0 {
+        LabeledContent("History Verified") {
+            if progress.rooms > 0 || progress.isComplete {
                 Text("\(progress.roomsComplete) of \(progress.rooms)").monospacedDigit()
             } else {
                 Text("Not yet")
@@ -175,10 +175,10 @@ private struct HistoryRows: View {
         }
         if progress.rooms > 0 {
             ProgressView(value: Double(progress.roomsComplete), total: Double(progress.rooms))
-                .accessibilityLabel("History fetched")
-                .accessibilityValue("\(progress.roomsComplete) of \(progress.rooms) rooms")
+                .accessibilityLabel("History verified")
+                .accessibilityValue("\(progress.roomsComplete) of \(progress.rooms) rooms and spaces")
         }
-        LabeledContent("Rooms Remaining", value: progress.roomsRemaining, format: .number)
+        LabeledContent("Rooms and Spaces Remaining", value: progress.roomsRemaining, format: .number)
         if progress.roomsDeferred > 0 {
             LabeledContent("Waiting for Retry", value: progress.roomsDeferred, format: .number)
         }
@@ -190,8 +190,12 @@ private struct HistoryRows: View {
                 Text("Signed Out")
             } else if let current = progress.current {
                 Text(current).lineLimit(1)
-            } else if progress.roomsRemaining == 0, progress.rooms > 0 {
-                Text("Up to date")
+            } else if progress.serverInventoryUnavailable {
+                Text("Could not verify the server room list")
+            } else if progress.isComplete {
+                Text("All available history verified")
+            } else if fetcher.isRunning, progress.roomsRemaining == 0 {
+                Text("Checking rooms and spaces…")
             } else {
                 Text(fetcher.isRunning ? "Fetching" : "Waiting")
             }
@@ -209,7 +213,7 @@ private struct HistoryRows: View {
         VStack(alignment: .leading, spacing: UIArea.pages.gap(6)) {
             HStack {
                 Button { background.startContinuedFetch() } label: {
-                    ActionRow(title: background.isContinuing ? "Fetching\u{2026}" : "Fetch Now",
+                    ActionRow(title: background.isContinuing ? "Fetching\u{2026}" : "Fetch All",
                               symbol: "arrow.down.circle", isRunning: background.isContinuing)
                 }
                 .disabled(!isSignedIn || background.isContinuing)
@@ -233,9 +237,10 @@ private struct HistoryRows: View {
     private var fetchRow: some View {
         VStack(alignment: .leading, spacing: UIArea.pages.gap(4)) {
             Button { fetcher.fetchNow() } label: {
-                ActionRow(title: "Fetch Now", symbol: "arrow.down.circle", isRunning: isSignedIn && fetcher.progress.current != nil)
+                ActionRow(title: "Fetch All", symbol: "arrow.down.circle", isRunning: isSignedIn && fetcher.progress.current != nil)
             }
-            .disabled(!isSignedIn || fetcher.progress.current != nil)
+            .disabled(!isSignedIn)
+            .accessibilityIdentifier("fetch.now")
             if !isSignedIn { StatusLine(text: String(localized: "Sign in again to fetch messages.")) }
         }
     }

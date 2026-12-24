@@ -132,6 +132,29 @@ nonisolated struct TimelineRowOrder: RandomAccessCollection {
         source[offsets[newestFirst ? offsets.count - 1 - position : position]]
     }
     subscript(id: String) -> MessageRow? { positions[id].map { source[offsets[$0]] } }
+    // Only use direct indices when the complete old order is intact.
+    // Rows inside the overlap can still have edits, grouping or receipt changes.
+    func growthOffset(from old: TimelineRowOrder) -> Int? {
+        guard count > old.count, !old.isEmpty else { return nil }
+        if ids.starts(with: old.ids) { return 0 }
+        let added = count - old.count
+        return ids[added...].elementsEqual(old.ids) ? added : nil
+    }
+
+    // Return an OLD index so the caller can capture the surviving row's
+    // own screen position before applying the new snapshot.
+    func survivingAnchor(near index: Int, in next: TimelineRowOrder) -> Int? {
+        guard ids.indices.contains(index), !next.isEmpty else { return nil }
+        if next.index(for: ids[index]) != nil { return index }
+        for delta in 1..<ids.count {
+            let after = index + delta, before = index - delta
+            if after < ids.count, next.index(for: ids[after]) != nil { return after }
+            if before >= 0, next.index(for: ids[before]) != nil { return before }
+            if after >= ids.count && before < 0 { break }
+        }
+        return nil
+    }
+
     func index(for id: String) -> Int? {
         positions[id].map { newestFirst ? offsets.count - 1 - $0 : $0 }
     }

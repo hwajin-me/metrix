@@ -4,6 +4,21 @@ import Testing
 
 @MainActor
 struct CallKitTests {
+    @Test(arguments: [false, true])
+    func beginReportsRequestedCallMode(video: Bool) {
+        let manager = CallManager()
+        var reportedRoom: String?
+        var reportedVideo: Bool?
+        manager.onBeginCall = { roomId, video in
+            reportedRoom = roomId
+            reportedVideo = video
+        }
+
+        #expect(manager.begin(roomId: "room", video: video) != nil)
+        #expect(reportedRoom == "room")
+        #expect(reportedVideo == video)
+    }
+
     @Test func teardownCallbackWaitsForEndingCall() async {
         let manager = CallManager()
         _ = manager.begin(roomId: "room")

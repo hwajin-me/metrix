@@ -138,7 +138,7 @@ final class BackgroundFetch {
     @discardableResult
     private func cancelHistoryIfComplete(_ service: MatrixService) -> Bool {
         let progress = service.historyFetcher.progress
-        guard BackgroundFetchPolicy.historyComplete(rooms: progress.rooms, completed: progress.roomsComplete) else { return false }
+        guard progress.isComplete else { return false }
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.historyIdentifier)
         return true
     }
@@ -327,6 +327,7 @@ final class BackgroundFetch {
             problem = "Open Metrix to start fetching history."
             return
         }
+        service.historyFetcher.fetchNow()
         isContinuing = true
         progressText = "Starting…"
         fraction = nil
@@ -353,11 +354,18 @@ final class BackgroundFetch {
             defer { accountWatch.cancel() }
             var lastUpdate = Date.distantPast
             var latest = initial
+            var verifiedComplete = false
             var update: Task<Void, Never>?
             let fetched = await service.fetchInBackground(until: ContinuousClock.now + Self.longestContinued, history: true) { state in
                 guard service.authState == .loggedIn(userId: account), !Task.isCancelled else { return }
-                self.progressText = state.rooms == 0 ? "Connecting…"
-                    : "\(state.roomsComplete) of \(state.rooms) rooms · \(state.eventsFetched) events requested"
+                verifiedComplete = state.isComplete
+                if !state.isComplete, state.roomsRemaining == 0 {
+                    self.progressText = "Checking rooms and spaces…"
+                } else if state.roomsDeferred > 0 {
+                    self.progressText = "\(state.roomsComplete) of \(state.rooms) verified · \(state.roomsDeferred) waiting for retry"
+                } else {
+                    self.progressText = "\(state.roomsComplete) of \(state.rooms) rooms and spaces"
+                }
                 self.fraction = state.rooms > 0 ? Double(state.roomsComplete) / Double(state.rooms) : nil
                 latest = .init(roomsDone: state.roomsComplete, roomsTotal: state.rooms,
                                messages: state.eventsFetched, state: "Fetching")
@@ -376,13 +384,18 @@ final class BackgroundFetch {
             }
             await update?.value
             let cancelled = Task.isCancelled || service.authState != .loggedIn(userId: account)
-            let complete = fetched && BackgroundFetchPolicy.historyComplete(rooms: latest.roomsTotal, completed: latest.roomsDone)
+            let complete = fetched && verifiedComplete && service.historyFetcher.progress.isComplete
             latest.state = cancelled ? "Stopped" : complete ? "Complete" : "Paused"
             latest.outcome = complete && !cancelled ? .succeeded : .stopped
             if service.errorReporter.needsSignIn {
                 self.problem = "Your session has expired. Sign in again to fetch history."
+            } else if !complete && !cancelled, service.historyFetcher.progress.serverInventoryUnavailable {
+                self.problem = "Could not verify the server room list. Use Fetch All to retry."
             } else if !complete && !cancelled {
-                self.problem = "History fetch paused before completion. Check your connection and try again."
+                let remaining = service.historyFetcher.progress.roomsRemaining
+                self.problem = remaining > 0
+                    ? "\(remaining) rooms or spaces still need verification. Fetch All can continue."
+                    : "History verification paused. Use Fetch All to continue."
             }
             if let activity = self.activity {
                 await activity.end(ActivityContent(state: latest, staleDate: nil),

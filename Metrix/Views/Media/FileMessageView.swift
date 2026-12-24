@@ -316,7 +316,9 @@ enum AttachmentFiles {
         let controller = AVPlayerViewController()
         controller.player = AVPlayer(url: file.url)
         objc_setAssociatedObject(controller, &retentionKey, file, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-        UIApplication.shared.topViewController?.present(controller, animated: true) { controller.player?.play() }
+        UIApplication.shared.topViewController?.present(controller, animated: true) {
+            if MessagePlayback.autoplay { controller.player?.play() }
+        }
         #endif
     }
 }

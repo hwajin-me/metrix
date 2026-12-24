@@ -31,8 +31,12 @@ final class TimelineTableProxy {
         controller?.scrollToRow(id: id, animated: animated) ?? false
     }
 
-    func restoreTopAnchor(id: String) -> Bool {
-        controller?.restoreTopAnchor(id: id) ?? false
+    func restoreTopAnchor(id: String, offset: CGFloat? = nil) -> Bool {
+        controller?.restoreTopAnchor(id: id, offset: offset) ?? false
+    }
+
+    func topVisibleEventOffset(id: String) -> CGFloat? {
+        controller?.topVisibleEventOffset(id: id)
     }
 
     /// The space the bars take over the conversation: `top` above it,
@@ -92,6 +96,14 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     private final class TimelineTable: UITableView {
         var afterLayout: (() -> Void)?
         var entering = true
+
+        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            guard let target = super.hitTest(point, with: event) else { return nil }
+            // A touch during momentum scroll should stop the scroll without
+            // handing the same touch to a hosted attachment button.
+            return (isDragging || isDecelerating) && event?.type == .touches ? self : target
+        }
+
         override func layoutSubviews() {
             // UIKit can lay out newly measured cells in the surrounding
             // navigation animation, after the diffable update has returned.
@@ -350,20 +362,29 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             || previous?.autoReveal != nextPresentation.autoReveal
         let next = sameSource ? rows : TimelineRowOrder(newRows)
         let ids = next.ids
-        let candidates = previous == nextPresentation && ids == rows.ids ? changedIDs.map(Array.init) ?? ids : ids
-        let changed = candidates.filter { id in
-            guard let old = rows[id], let current = next[id] else { return false }
-            if refreshAll || old != current { return true }
-            guard previous != nextPresentation else { return false }
-            let message = current.message
-            return message.id == previous?.unreadID || message.id == nextPresentation.unreadID
-                || message.eventID == previous?.highlightedEvent || message.eventID == nextPresentation.highlightedEvent
+        let unchangedOrder = rows.ids == ids
+        let growth = next.growthOffset(from: rows)
+        let changed: [String]
+        if let growth, previous == nextPresentation {
+            changed = rows.indices.compactMap { i in
+                rows[i] == next[i + growth] ? nil : rows.ids[i]
+            }
+        } else {
+            let candidates = previous == nextPresentation && unchangedOrder ? changedIDs.map(Array.init) ?? ids : ids
+            changed = candidates.filter { id in
+                guard let old = rows[id], let current = next[id] else { return false }
+                if refreshAll || old != current { return true }
+                guard previous != nextPresentation else { return false }
+                let message = current.message
+                return message.id == previous?.unreadID || message.id == nextPresentation.unreadID
+                    || message.eventID == previous?.highlightedEvent || message.eventID == nextPresentation.highlightedEvent
+            }
         }
         // Capture the first visible row against the OLD snapshot, even when
         // the old content fits the viewport (and is therefore "pinned").
         // A prepend must not turn an edge position into following the edge.
         let prependAnchor: Anchor? = {
-            guard !pinnedToLatest, let path = tableView.indexPathsForVisibleRows?.min(),
+            guard !isLive || !pinnedToLatest, let path = tableView.indexPathsForVisibleRows?.min(),
                   let id = dataSource?.itemIdentifier(for: path),
                   let oldIndex = rows.index(for: id), let newIndex = next.index(for: id),
                   newIndex > oldIndex,
@@ -371,13 +392,20 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             return Anchor(id: id, distance: tableView.rectForRow(at: path).minY - tableView.contentOffset.y,
                           preservesOverscroll: true)
         }()
-        let anchor = prependAnchor ?? readingAnchor()
+        let anchor = prependAnchor ?? readingAnchor().flatMap { original -> Anchor? in
+            guard next.index(for: original.id) == nil else { return original }
+            guard let oldIndex = rows.index(for: original.id),
+                  let survivor = rows.survivingAnchor(near: oldIndex, in: next),
+                  let path = dataSource?.indexPath(for: rows.ids[survivor]) else { return nil }
+            return Anchor(id: rows.ids[survivor],
+                          distance: tableView.rectForRow(at: path).minY - tableView.contentOffset.y)
+        }
         if prependAnchor != nil { followsLatest = false }
         // Heights measured before stay as estimates: a changed row is
         // measured again when shown, from about the right height, so rows
         // above the reading position do not move it by tens of points.
         if measured.count > next.count + 64 { measured = measured.filter { next.index(for: $0.key) != nil } }
-        let unchangedOrder = rows.ids == ids
+        let appended = growth == 0 ? ids.count - rows.count : 0
         rows = next
         if unchangedOrder, let dataSource, dataSource.snapshot().numberOfItems == ids.count {
             guard !changed.isEmpty else { return }
@@ -391,7 +419,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         snapshot.appendItems(ids)
         // A small edit or receipt does not need a second copy of every ID.
         snapshot.reconfigureItems(changed.filter { dataSource?.indexPath(for: $0) != nil })
-        apply(snapshot, anchor: anchor)
+        apply(snapshot, anchor: anchor, appended: appended)
     }
 
     /// Puts older messages above the rows shown while the list moves, when
@@ -417,10 +445,13 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         }
         let next = TimelineRowOrder(newRows)
         let added = next.ids.count - rows.ids.count
-        guard added > 0, Array(next.ids.suffix(rows.ids.count)) == rows.ids else { return false }
-        let changed = rows.ids.filter { id in rows[id] != next[id] }
+        guard added > 0, next.ids[added...].elementsEqual(rows.ids) else { return false }
+        let changed = rows.indices.compactMap { i in
+            rows[i] == next[i + added] ? nil : rows.ids[i]
+        }
         let before = tableView.rectForRow(at: top).minY
         let offset = tableView.contentOffset.y
+        heldAnchor = nil
         rows = next
         pendingUpdate = nil
         var snapshot = dataSource.snapshot()
@@ -436,7 +467,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             if !tableView.isTracking, let path = dataSource.indexPath(for: anchorID) {
                 let shift = tableView.rectForRow(at: path).minY - before
                 // UIKit may already have moved the offset during the apply.
-                if tableView.contentOffset.y != offset + shift { tableView.contentOffset.y = offset + shift }
+                if abs(tableView.contentOffset.y - (offset + shift)) > 0.5 { tableView.contentOffset.y = offset + shift }
             }
         }
         return true
@@ -472,7 +503,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     }
 
     private func readingAnchor() -> Anchor? {
-        guard !pinnedToLatest, let dataSource,
+        guard !isLive || !pinnedToLatest, let dataSource,
               let paths = tableView.indexPathsForVisibleRows, !paths.isEmpty else { return nil }
         // The table extends behind the keyboard. Anchor the text
         // the reader can see, and keep that exact row across successive diffs.
@@ -489,17 +520,14 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         return Anchor(id: id, distance: tableView.rectForRow(at: path).minY - tableView.contentOffset.y)
     }
 
-    private func apply(_ snapshot: NSDiffableDataSourceSnapshot<Int, String>, anchor: Anchor?) {
+    private func apply(_ snapshot: NSDiffableDataSourceSnapshot<Int, String>, anchor: Anchor?, appended: Int = 0) {
         guard let dataSource else { return }
         let pinned = pinnedToLatest && isLive
-        let currentIDs = dataSource.snapshot().itemIdentifiers
-        let nextIDs = snapshot.itemIdentifiers
-        let appendsAtLatest = pinned && !currentIDs.isEmpty && nextIDs.count > currentIDs.count
-            && nextIDs.starts(with: currentIDs)
+        let appendsAtLatest = pinned && (1...8).contains(appended)
         let firstPage = pinned && snapshot.numberOfItems > 0
             && (tableView.numberOfSections == 0 || tableView.numberOfRows(inSection: 0) == 0)
         heldAnchor = anchor
-        if appendsAtLatest, !firstPage, nextIDs.count - currentIDs.count <= 8,
+        if appendsAtLatest, !firstPage,
            UIView.areAnimationsEnabled, !UIAccessibility.isReduceMotionEnabled,
            !UIAccessibility.isVoiceOverRunning, tableView.window != nil {
             followsLatest = true
@@ -597,14 +625,21 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         flushUpdates()
     }
 
+    private var finishQueued = false
+
     private func finishScrolling() {
+        // A stop gesture and the delegate can finish in the same run loop.
+        guard !finishQueued else { return }
+        finishQueued = true
         // The delegate may still see isDragging during the end callback.
         DispatchQueue.main.async { [weak self] in
-            guard let self, !scrolling else { return }
+            guard let self else { return }
+            finishQueued = false
+            guard !deferSnapshot else { return }
             followsLatest = latestOffset - tableView.contentOffset.y <= 4
             flushUpdates()
             if followsLatest { revealLiveTail() }
-            guard !pinnedToLatest, let anchor = readingAnchor() else { return }
+            guard let anchor = readingAnchor() else { return }
             heldAnchor = anchor
             // Only rows shown at a height other than their measured one are
             // sized again: resizing every visible row after each scroll moved
@@ -715,23 +750,43 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
               indexPath.row < tableView.numberOfRows(inSection: indexPath.section) else { return false }
         heldAnchor = nil
         followsLatest = false
-        tableView.scrollToRow(at: indexPath, at: .middle, animated: animated)
+        tableView.scrollToRow(at: indexPath, at: .middle, animated: animated && !UIAccessibility.isReduceMotionEnabled)
         return true
     }
 
-    func restoreTopAnchor(id: String) -> Bool {
+    func restoreTopAnchor(id: String, offset: CGFloat? = nil) -> Bool {
         guard !scrolling, !tableView.isTracking, let indexPath = dataSource?.indexPath(for: id),
               indexPath.section < tableView.numberOfSections,
               indexPath.row < tableView.numberOfRows(inSection: indexPath.section) else { return false }
         heldAnchor = nil
         followsLatest = false
         tableView.scrollToRow(at: indexPath, at: .top, animated: false)
+        if let offset, offset > 0, offset.isFinite {
+            let rect = tableView.rectForRow(at: indexPath)
+            let maximum = max(-tableView.contentInset.top,
+                              tableView.contentSize.height - tableView.bounds.height + tableView.contentInset.bottom)
+            let desired = rect.minY - tableView.contentInset.top + min(offset, max(0, rect.height - 1))
+            tableView.setContentOffset(CGPoint(x: tableView.contentOffset.x, y: min(desired, maximum)), animated: false)
+        }
         return true
     }
 
-    func topVisibleEventId() -> String? {
+    func topVisibleEventOffset(id: String) -> CGFloat? {
+        guard let first = topVisiblePath(),
+              let rowID = dataSource?.itemIdentifier(for: first), rows[rowID]?.message.eventID == id else { return nil }
+        let rect = tableView.rectForRow(at: first)
+        return max(0, tableView.contentOffset.y + tableView.contentInset.top - rect.minY)
+    }
+
+    private func topVisiblePath() -> IndexPath? {
         let edge = tableView.contentOffset.y + tableView.contentInset.top
-        guard let first = tableView.indexPathsForVisibleRows?.filter({ tableView.rectForRow(at: $0).maxY > edge }).min(),
+        return tableView.indexPathsForVisibleRows?.lazy.filter {
+            self.tableView.rectForRow(at: $0).maxY > edge
+        }.min()
+    }
+
+    func topVisibleEventId() -> String? {
+        guard let first = topVisiblePath(),
               let id = dataSource?.itemIdentifier(for: first) else { return nil }
         return rows[id]?.message.eventID
     }
@@ -853,14 +908,8 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         return UITargetedPreview(view: content, parameters: parameters)
     }
 
-    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
-                                   targetContentOffset: UnsafeMutablePointer<CGPoint>) {
-        let latest = latestOffset
-        if velocity.y > 0, targetContentOffset.pointee.y > latest {
-            targetContentOffset.pointee.y = latest
-        }
-    }
-
+    // Let UIKit decelerate and bounce against the actual content edge.
+    // Estimated row heights can still change after the finger lifts.
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard !animatingTailInsertion else { return }
         let fromLatest = latestOffset - scrollView.contentOffset.y
@@ -1007,7 +1056,7 @@ private struct SwipeableTimelineRow: View {
                 swipeState.offset = TimelineSwipeController.clampedOffset(width)
                 isArmed = swipeState.offset >= TimelineSwipeController.lockThreshold
             } onEnded: {
-                withAnimation(.snappy(duration: 0.2)) { timeReveal = 0 }
+                withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .snappy(duration: 0.2)) { timeReveal = 0 }
                 guard swipeState.swipingMessageId == row.id else { return }
                 let replies = isArmed
                 isArmed = false

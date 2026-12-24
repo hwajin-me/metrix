@@ -117,6 +117,10 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     @State private var tableProxy = TimelineTableProxy()
     @State private var isNearBottom = true
+    @State private var timelineArrival: TimelineArrival?
+    @AppStorage(TimelineArrivalPreferences.previewKey) private var showTimelinePreview = true
+    @AppStorage(NotificationPreview.key) private var timelinePreviewPrivacy = NotificationPreview.standard
+    @AppStorage(TimelineArrivalPreferences.colorKey) private var timelineDotRGB = TimelineArrivalPreferences.defaultColor
     /// When the last page of newer messages was loaded.
     @State private var reachedEndAt = Date.distantPast
     @State private var composeBarHeight: CGFloat = 0
@@ -224,7 +228,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @AppStorage(ConversationGround.Depth.key)
     private var conversationGroundDepth = ConversationGround.Depth.standard
     @AppStorage(LinkPreviewSetting.key) private var globalShowURLPreviews = LinkPreviewSetting.standard
-    @AppStorage("behavior.alwaysLoadNewest") private var alwaysLoadNewest = true
+    @AppStorage("behavior.alwaysLoadNewest") private var alwaysLoadNewest = false
     @AppStorage("behavior.showMembershipEvents") private var globalShowMembershipEvents = true
     @AppStorage("behavior.showStateEvents") private var globalShowStateEvents = true
     #if os(macOS)
@@ -590,52 +594,31 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             await viewModel.loadTimeline()
             guard !Task.isCancelled else { return }
 
-            // If the user has opted out of "always load newest", focus on
-            // their last-read position using focusOnEvent (which properly
-            // tears down the live timeline and rebuilds with event context).
-            var focusEventId: String?
-            if searchJump?.roomID != roomId, !readOnly, !alwaysLoadNewest {
-                if let owner = archiveOwner,
-                   let position = await ContentArchive.shared.snapshot(.position, account: owner, room: roomId),
-                   position.atBottom == false {
-                    focusEventId = position.event
+            if searchJump?.roomID != roomId, !readOnly, !alwaysLoadNewest, let owner = archiveOwner {
+                let cached = scrollAnchorStore.anchor(account: owner, roomId: roomId)
+                let archived = await ContentArchive.shared.snapshot(.position, account: owner, room: roomId)
+                guard !Task.isCancelled, owner == matrixService.userId() else { return }
+                let archivedAnchor = archived.flatMap { position -> ScrollAnchor? in
+                    guard let event = position.event else { return nil }
+                    return ScrollAnchor(eventId: event, isNearBottom: position.atBottom == true, updated: position.updated)
                 }
-                guard !Task.isCancelled, archiveOwner == matrixService.userId() else { return }
-                if focusEventId == nil { focusEventId = await matrixService.fullyReadEventId(roomId: roomId) }
-                if let focusEventId {
-                    await viewModel.focusOnEvent(eventId: focusEventId)
-                    await scrollToEventWhenAvailable(focusEventId)
+                let saved = (archivedAnchor?.updated ?? .distantPast) > (cached?.updated ?? .distantPast)
+                    ? archivedAnchor : cached
+                let target: String?
+                if let saved {
+                    target = saved.isNearBottom ? nil : saved.eventId
+                } else {
+                    target = await matrixService.fullyReadEventId(roomId: roomId)
                 }
-            }
-
-            // Restore scroll position from a previous visit to this room.
-            // If the user was scrolled up reading history, jump back to
-            // that position instead of snapping to the bottom.
-            if focusEventId == nil, searchJump?.roomID != roomId {
-                let savedAnchor = scrollAnchorStore.take(roomId: roomId)
-                if !alwaysLoadNewest, let savedAnchor, !savedAnchor.isNearBottom {
-                    // Yield briefly so the table view has applied its initial
-                    // snapshot before we attempt the scroll.
-                    try? await Task.sleep(for: .milliseconds(50))
-                    if !timelineUseLazyVStack {
-                        if let message = viewModel.messages.first(where: { $0.eventID == savedAnchor.eventId }) {
-                            #if os(iOS)
-                            if tableProxy.restoreTopAnchor(id: message.id) {
-                                isNearBottom = false
-                            }
-                            #else
-                            if let controller = tableProxy.controller,
-                               controller.rows.index(for: message.id) != nil {
-                                tableProxy.scrollToRow(id: message.id, animated: false)
-                                isNearBottom = false
-                            }
-                            #endif
-                        }
+                guard !Task.isCancelled, owner == matrixService.userId() else { return }
+                if let target {
+                    if !viewModel.messages.contains(where: { $0.eventID == target }) {
+                        await viewModel.focusOnEvent(eventId: target)
+                    }
+                    if await scrollToEventWhenAvailable(target, restoring: true, offset: saved?.offset) {
+                        isNearBottom = false
                     }
                 } else if timelineUseLazyVStack, isNearBottom {
-                    // Let the onChange(of: messagesVersion) handler perform
-                    // the scroll reactively once fresh diffs arrive, instead
-                    // of racing layout with a fixed delay.
                     pendingScrollToBottom = true
                 }
             }
@@ -663,17 +646,9 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             saveReadingPosition()
             (matrixService as? MatrixService)?.trackTimeline(visibilityToken, roomId: nil)
             isTimelineVisible = false
+            timelineArrival = nil
             fullyReadDebounceTask?.cancel()
             replyJump?.cancel()
-            // Save the scroll anchor before the view is destroyed so
-            // returning to this room can restore the scroll position.
-            if !timelineUseLazyVStack, let eventId = tableProxy.topVisibleEventId() {
-                scrollAnchorStore.save(
-                    roomId: roomId,
-                    anchor: ScrollAnchor(eventId: eventId, isNearBottom: isNearBottom)
-                )
-            }
-
             if !readOnly { compose.setTypingSink(nil) }
             if !readOnly, threadRootEventId == nil {
                 compose.persistDraft(roomId: roomId, matrixService: matrixService)
@@ -780,6 +755,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             }
             .onChange(of: viewModel.timelineFocus) {
                 if viewModel.timelineFocus == .live {
+                    timelineArrival = nil
                     pendingScrollToBottom = true
                     markAsReadIfNeeded()
                 }
@@ -797,6 +773,19 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             }
             .onReceive(NotificationCenter.default.publisher(for: applicationDidBecomeActiveNotification)) { _ in
                 markAsReadIfNeeded()
+            }
+            .onChange(of: latestRoomMessage) { previous, current in
+                guard timelineReady, isTimelineVisible, let previous, let current,
+                      previous.roomID == current.roomID,
+                      current.message.timestamp != previous.message.timestamp
+                        || current.message.sender != previous.message.sender
+                        || current.message.body != previous.message.body,
+                      current.message.sender != matrixService.userId(),
+                      viewModel.timelineFocus != .live || !isNearBottom else { return }
+                timelineArrival = current
+            }
+            .onChange(of: isNearBottom) { _, nearBottom in
+                if nearBottom, viewModel.timelineFocus == .live { timelineArrival = nil }
             }
             .overlay(alignment: .bottomTrailing) { scrollToBottomButton }
             .overlay { loadingOrEmptyOverlay }
@@ -927,9 +916,18 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     private func saveReadingPosition() {
         guard timelineReady, !readOnly, threadRootEventId == nil, searchJump?.roomID != roomId,
               let owner = archiveOwner, owner == matrixService.userId(),
-              let event = (timelineUseLazyVStack ? lastFullyReadEventId : tableProxy.topVisibleEventId()) ?? viewModel.messages.last?.eventID
+              let event = (timelineUseLazyVStack
+                  ? lazyVStackScrollPosition.viewID(type: String.self).flatMap { id in
+                      viewModel.messages.first(where: { $0.id == id })?.eventID
+                  }
+                  : tableProxy.topVisibleEventId()) ?? (isNearBottom ? viewModel.messages.last?.eventID : nil)
         else { return }
         let now = Date()
+        var anchor = ScrollAnchor(eventId: event, isNearBottom: isNearBottom, updated: now)
+        #if os(iOS)
+        if !timelineUseLazyVStack && !isNearBottom { anchor.offset = tableProxy.topVisibleEventOffset(id: event) }
+        #endif
+        scrollAnchorStore.save(account: owner, roomId: roomId, anchor: anchor)
         Task(priority: .utility) { [roomId, isNearBottom] in
             await ContentArchive.shared.savePosition(account: owner, room: roomId, event: event, atBottom: isNearBottom, date: now)
         }
@@ -1048,28 +1046,74 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         }
     }
 
+    private struct TimelineArrival: Equatable {
+        let roomID: String
+        let message: RoomSummary.ChatMessagePreview
+    }
+
+    private var latestRoomMessage: TimelineArrival? {
+        guard threadRootEventId == nil, !readOnly,
+              let message = roomLookup.summary(roomId, in: matrixService.rooms)?.latestChatMessage else { return nil }
+        return TimelineArrival(roomID: roomId, message: message)
+    }
+
+    private var hasTimelineArrival: Bool { timelineArrival?.roomID == roomId }
+
+    @ViewBuilder
+    private var timelineArrivalPreview: some View {
+        if showTimelinePreview, let arrival = timelineArrival, arrival.roomID == roomId {
+            let preview = timelinePreviewPrivacy.banner(roomName: roomName, author: arrival.message.author,
+                                                        message: arrival.message.body, isDirect: oneToOne)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(preview.title).font(.caption.bold()).lineLimit(1)
+                Text(preview.body).font(.caption).lineLimit(2)
+            }
+            .padding(8)
+            .frame(maxWidth: 240, alignment: .leading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            .allowsHitTesting(false)
+        }
+    }
+
     // MARK: - Scroll to bottom button
 
     @ViewBuilder
     private var scrollToBottomButton: some View {
         if viewModel.timelineFocus != .live || !isNearBottom {
-            Button {
-                if viewModel.timelineFocus != .live {
-                    Task { await viewModel.returnToLive() }
-                } else {
-                    scrollToBottom()
-                }
-            } label: {
-                Image(systemName: viewModel.timelineFocus != .live ? "arrow.uturn.down" : "arrow.down")
-                    .font(.body.weight(.semibold))
-                    .frame(width: UIArea.message.size(28), height: UIArea.message.size(28))
+            HStack(alignment: .bottom, spacing: 8) {
+                timelineArrivalPreview
+                jumpToLatestButton
             }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .accessibilityLabel(viewModel.timelineFocus != .live ? "Return to Latest Messages" : "Scroll to Latest Messages")
             .padding(.bottom, max(56, composeBarHeight + 16))
             .padding(.trailing, UIArea.message.gap(16))
             .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private var jumpToLatestButton: some View {
+        Button {
+            if viewModel.timelineFocus != .live {
+                Task { await viewModel.returnToLive() }
+            } else {
+                scrollToBottom()
+            }
+        } label: {
+            Image(systemName: viewModel.timelineFocus != .live ? "arrow.uturn.down" : "arrow.down")
+                .font(.body.weight(.semibold))
+                .frame(width: UIArea.message.size(28), height: UIArea.message.size(28))
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .accessibilityLabel(viewModel.timelineFocus != .live ? "Return to Latest Messages" : "Scroll to Latest Messages")
+        .accessibilityValue(hasTimelineArrival ? Text("New messages") : Text(""))
+        .overlay(alignment: .topTrailing) {
+            if hasTimelineArrival {
+                Circle()
+                    .fill(Color(cgColor: TimelineArrivalPreferences.color(timelineDotRGB)))
+                    .frame(width: 7, height: 7)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -1158,7 +1202,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     /// can update one observation cycle before the row cache, so treating
     /// that short gap as a missing message caused intermittent false alerts.
     @discardableResult
-    private func scrollToEventWhenAvailable(_ eventId: String) async -> Bool {
+    private func scrollToEventWhenAvailable(_ eventId: String, restoring: Bool = false, offset: CGFloat? = nil) async -> Bool {
         // A failed SDK focus leaves the live timeline in place and reports its
         // own error. Do not wait another twelve seconds for a nonexistent row.
         if viewModel.timelineFocus != .focusedOnEvent(eventId),
@@ -1171,16 +1215,19 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 if cachedMessageRows.contains(where: { $0.id == message.id }) {
                     #if os(iOS)
                     if !timelineUseLazyVStack {
-                        guard tableProxy.scrollToRow(id: message.id, animated: !reduceMotion) else {
+                        let positioned = restoring ? tableProxy.restoreTopAnchor(id: message.id, offset: offset)
+                            : tableProxy.scrollToRow(id: message.id, animated: !reduceMotion)
+                        guard positioned else {
                             do { try await Task.sleep(for: .milliseconds(40)) } catch { return false }
                             continue
                         }
                     } else {
-                        scrollToRow(id: message.id)
+                        scrollToRow(id: message.id, animated: !restoring)
                     }
                     #else
-                    scrollToRow(id: message.id)
+                    scrollToRow(id: message.id, animated: !restoring)
                     #endif
+                    if restoring { return true }
                     // Once the scroll has brought it in, so the lift is seen.
                     try? await Task.sleep(for: .milliseconds(reduceMotion ? 0 : 280))
                     guard !Task.isCancelled else { return true }

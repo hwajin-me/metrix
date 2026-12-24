@@ -203,6 +203,7 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     ///   - password: The account password.
     ///   - homeserver: The homeserver URL or server name.
     func login(username: String, password: String, homeserver: String) async
+    func login(username: String, password: String, homeserver: String, deviceId: String?) async
 
     /// Initiates an OAuth/OIDC login flow, using the provided closure to open the browser.
     ///
@@ -1008,6 +1009,9 @@ public extension MatrixServiceProtocol {
     }
 
     // Defaults for mocks and previews, which have no account behind them.
+    func login(username: String, password: String, homeserver: String, deviceId: String?) async {
+        await login(username: username, password: password, homeserver: homeserver)
+    }
     func ringForCall(roomId: String, isVideo: Bool) async {}
     func prewarmTimelines(roomIds: [String]) async {}
     func signOutDevices(ids: [String], password: String?) async throws -> DeviceSignOutResult { .signedOut }

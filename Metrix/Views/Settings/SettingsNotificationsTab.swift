@@ -140,9 +140,37 @@ final class NotificationSettingsViewModel {
 
 /// The Notifications tab of the Settings window, providing controls for default
 /// notification modes, mention and keyword settings, and other notification toggles.
+enum TimelineArrivalPreferences {
+    static let previewKey = "notifications.timelineArrival.preview"
+    static let colorKey = "notifications.timelineArrival.dotRGB"
+    static let defaultColor = 0xC66B70
+
+    static func color(_ rgb: Int) -> CGColor {
+        CGColor(srgbRed: Double((rgb >> 16) & 255) / 255,
+                green: Double((rgb >> 8) & 255) / 255,
+                blue: Double(rgb & 255) / 255, alpha: 1)
+    }
+
+    static func rgb(_ color: CGColor) -> Int? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let components = color.converted(to: space, intent: .defaultIntent, options: nil)?.components,
+              components.count >= 3 else { return nil }
+        return components.prefix(3).reduce(0) { rgb, component in
+            (rgb << 8) | Int((min(1, max(0, component)) * 255).rounded())
+        }
+    }
+}
+
 struct SettingsNotificationsTab: View {
+    @AppStorage(TimelineArrivalPreferences.previewKey) private var showTimelinePreview = true
+    @AppStorage(TimelineArrivalPreferences.colorKey) private var timelineDotRGB = TimelineArrivalPreferences.defaultColor
     @Environment(\.scenePhase) private var scenePhase
     @State private var showBridges = false
+    @State private var bannerSampleID: UUID?
+    @AppStorage(NotificationPreview.key) private var bannerPreview = NotificationPreview.standard
+    @AppStorage(BannerPlacement.key) private var bannerPlacement = BannerPlacement.automatic
+    @AppStorage(InAppNotificationStyle.key) private var bannerStyle = InAppNotificationStyle.standard
+    @AppStorage(InAppBannerDuration.key) private var bannerDuration = InAppBannerDuration.standard
     @AppStorage(MentionNotificationPolicy.focusKey, store: NotificationIcon.defaults)
     private var mentionsBreakThroughFocus = false
     @Environment(\.matrixService) private var matrixService
@@ -157,6 +185,13 @@ struct SettingsNotificationsTab: View {
             PushPreferencesSection()
             NotificationPrioritySection()
             MessageAlertSettings()
+            Section("While Reading Older Messages") {
+                Toggle("Show New Message Preview", isOn: $showTimelinePreview)
+                ColorPicker("New Message Dot", selection: Binding(
+                    get: { TimelineArrivalPreferences.color(timelineDotRGB) },
+                    set: { if let rgb = TimelineArrivalPreferences.rgb($0) { timelineDotRGB = rgb } }
+                ), supportsOpacity: false)
+            }
             Section {
                 Button("Bridge Notifications & Status", systemImage: "arrow.triangle.branch") {
                     showBridges = true
@@ -183,10 +218,30 @@ struct SettingsNotificationsTab: View {
                 }
             }
             InAppNotificationSection()
-            NotificationTrySection()
+            NotificationTrySection { bannerSampleID = UUID() }
             LocalReminderSection()
         }
         .formStyle(.grouped)
+        .overlay(alignment: bannerPlacement.alignment) {
+            if bannerStyle == .banner, let sampleID = bannerSampleID {
+                InAppBannerView(
+                    message: InAppBanners.sample(preview: bannerPreview),
+                    onTap: { bannerSampleID = nil },
+                    onDismiss: { bannerSampleID = nil },
+                    onHold: { _ in })
+                    .padding(.horizontal, UIArea.banners.gap(12))
+                    .padding(.top, UIArea.banners.gap(6))
+                    .id(sampleID)
+                    .task(id: bannerDuration) {
+                        guard let length = bannerDuration.length else { return }
+                        do {
+                            try await Task.sleep(for: length)
+                            if bannerSampleID == sampleID { bannerSampleID = nil }
+                        } catch {}
+                    }
+            }
+        }
+        .onChange(of: bannerStyle) { bannerSampleID = nil }
         .sheet(isPresented: $showBridges) {
             NavigationStack {
                 SettingsGeneralTab()
@@ -730,6 +785,14 @@ private struct InAppNotificationSection: View {
 /// What a notification will look like, with the choices above, and a way to
 /// see a real one.
 private struct NotificationTrySection: View {
+    let showBanner: () -> Void
+    #if os(iOS)
+    @Environment(\.matrixService) private var matrixService
+    @AppStorage(PushServer.enabledKey) private var pushEnabled = true
+    @AppStorage(PushServer.storageKey) private var chosenGateway = ""
+    @State private var sendingPush = false
+    @State private var pushMessage: String?
+    #endif
     @AppStorage(NotificationPreview.key) private var preview = NotificationPreview.standard
     @AppStorage(InAppNotificationStyle.key) private var style = InAppNotificationStyle.standard
     @State private var sentSystem = false
@@ -744,32 +807,61 @@ private struct NotificationTrySection: View {
                 .allowsHitTesting(false)
                 .accessibilityLabel(Text("Preview: \(sample.title), \(sample.body)"))
             Button("Show Metrix Banner", systemImage: "rectangle.topthird.inset.filled") {
-                InAppBanners.shared.showSample(preview: preview)
+                showBanner()
             }
             .disabled(style != .banner)
-            Button(sentSystem ? "Sent \u{2014} Leave Metrix to See It" : "Send Test Notification", systemImage: "bell.badge") {
+            Button(sentSystem ? "Local Test Scheduled" : "Send Local Test Notification", systemImage: "bell.badge") {
                 Task { await sendSystemSample() }
             }
             .disabled(sentSystem)
             if let sampleError { Text(sampleError).foregroundStyle(.red) }
+            #if os(iOS)
+            Button(sendingPush ? "Sending Test Push…" : "Send Test Push to This iPhone", systemImage: "bell.badge") {
+                Task { await sendPushSample() }
+            }
+            .disabled(sendingPush || !canSendPushSample)
+            if let pushMessage { Text(pushMessage) }
+            #endif
         } header: {
             Text("Preview")
         } footer: {
-            Text("This local test runs after 5 seconds. It checks system alerts on this device, not delivery from the push gateway.")
+            Text("The local test checks system alerts after 5 seconds.")
+            #if os(iOS)
+            Text("The remote test requires a registered iPhone, the homeserver gateway, and a homeserver administrator account.")
+            #endif
         }
     }
 
-    private var sample: InAppMessage {
-        let banner = preview.banner(
-            roomName: String(localized: "Alex"), author: String(localized: "Alex"),
-            message: String(localized: "Are we still on for lunch tomorrow?"), isDirect: true)
-        var message = InAppMessage(
-            roomId: "", title: banner.title, body: banner.body,
-            pictureName: preview == .nothing ? "Metrix" : String(localized: "Alex"),
-            pictureURL: nil, pictureID: nil, isMention: false)
-        message.isSample = true
-        return message
+    private var sample: InAppMessage { InAppBanners.sample(preview: preview) }
+
+    #if os(iOS)
+    private var canSendPushSample: Bool {
+        let push = PushRegistration.shared
+        return pushEnabled && push.state == .registered && !push.registrationMissing
+            && chosenGateway.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && matrixService.userId() != nil
     }
+
+    private func sendPushSample() async {
+        guard !sendingPush, canSendPushSample, let service = matrixService as? MatrixService,
+              let owner = service.userId(), let token = PushRegistration.shared.deviceToken,
+              let app = PushRegistration.appId else { return }
+        sendingPush = true
+        pushMessage = nil
+        defer { sendingPush = false }
+        do {
+            let accepted = try await service.sendAPNsTest(owner: owner, app: app, pushkey: token)
+            guard matrixService.userId() == owner else { return }
+            pushMessage = accepted
+                ? String(localized: "Apple accepted the test push. Check this iPhone’s notifications.")
+                : String(localized: "Apple did not accept the test push. Check the gateway and device registration.")
+        } catch let error as MatrixHTTPError where error.status == 403 {
+            pushMessage = String(localized: "Your homeserver requires an administrator account to send test pushes.")
+        } catch {
+            pushMessage = String(localized: "The homeserver could not send a test push. Check that its APNs test endpoint is available for this device.")
+        }
+    }
+    #endif
 
     private func sendSystemSample() async {
         let center = UNUserNotificationCenter.current()

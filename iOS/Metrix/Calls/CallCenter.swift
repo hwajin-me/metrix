@@ -55,7 +55,7 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
     func start(manager: CallManager, service: MatrixService) {
         self.manager = manager
         self.service = service
-        manager.onBeginCall = { [weak self] room in self?.outgoing(room) }
+        manager.onBeginCall = { [weak self] room, video in self?.outgoing(room, video: video) }
         manager.onEndCall = { [weak self] in self?.finish() }
     }
 
@@ -88,7 +88,10 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         incoming = true
         connected = false
         self.fallback = fallback
-        let update = update(name: NotificationPreview.current.callName(roomName: room.name))
+        let update = update(
+            name: NotificationPreview.current.callName(roomName: room.name),
+            video: ring?.isVideo ?? false
+        )
         pendingReports.insert(id)
         provider.reportNewIncomingCall(with: id, update: update) { [weak self] error in
             Task { @MainActor in
@@ -150,8 +153,7 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         incoming = true
         connected = false
         startMonitor()
-        let update = update(name: payload.callerName)
-        update.hasVideo = payload.isVideo
+        let update = update(name: payload.callerName, video: payload.isVideo)
         pendingReports.insert(id)
         provider.reportNewIncomingCall(with: id, update: update) { [weak self] error in
             Task { @MainActor in
@@ -166,10 +168,11 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         }
     }
 
-    private func update(name: String) -> CXCallUpdate {
+    private func update(name: String, video: Bool = false) -> CXCallUpdate {
         let update = CXCallUpdate()
         update.localizedCallerName = name
         update.remoteHandle = CXHandle(type: .generic, value: name)
+        update.hasVideo = video
         update.supportsHolding = false
         update.supportsGrouping = false
         update.supportsUngrouping = false
@@ -177,7 +180,7 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         return update
     }
 
-    private func outgoing(_ room: String) {
+    private func outgoing(_ room: String, video: Bool) {
         if state.id != nil {
             if roomId == room {
                 if incoming, !state.answered, let id = state.id {
@@ -203,11 +206,12 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         do { try prepareAudio() }
         catch { finish(reason: .failed, continueInApp: true); return }
         let action = CXStartCallAction(call: id, handle: CXHandle(type: .generic, value: name))
+        action.isVideo = video
         controller.request(CXTransaction(action: action)) { [weak self] error in
             Task { @MainActor in
                 guard let self, self.state.id == id else { return }
                 if error != nil { self.finish(reason: .failed, continueInApp: true) }
-                else { self.provider.reportCall(with: id, updated: self.update(name: name)) }
+                else { self.provider.reportCall(with: id, updated: self.update(name: name, video: video)) }
             }
         }
     }

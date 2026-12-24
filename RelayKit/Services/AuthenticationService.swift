@@ -588,7 +588,7 @@ final class AuthenticationService {
         }
     }
 
-    func login(username: String, password: String, homeserver: String) async throws -> (ClientProxy, String) {
+    func login(username: String, password: String, homeserver: String, deviceId: String? = nil) async throws -> (ClientProxy, String) {
         Self.resetLocalSessionData()
 
         let client = try await makeBuilder(carryingUnsaved: false)
@@ -600,7 +600,7 @@ final class AuthenticationService {
             username: username,
             password: password,
             initialDeviceName: "Metrix",
-            deviceId: nil
+            deviceId: deviceId
         )
 
         let session = try client.session()

@@ -7,7 +7,7 @@ import Testing
 
     @Test func defaultsAndClamping() {
         let store = defaults()
-        #expect(LayoutValue.headerFade.read(store) == 0)
+        #expect(LayoutValue.headerFade.read(store) == 0.85)
         #expect(LayoutFlag.profileGlass.read(store))
         #expect(LayoutFlag.spaceBadges.read(store))
         #expect(LayoutValue.radius.read(store) == 17)

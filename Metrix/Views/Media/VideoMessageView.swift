@@ -170,7 +170,11 @@ private struct VideoSurface: View {
         }
         .accessibilityActions {
             if shouldShow {
+                #if os(iOS)
+                Button("Open Video") { Task { await openPlayer() } }
+                #else
                 Button("Play Video") { Task { await openPlayer() } }
+                #endif
             }
         }
         .overlay {

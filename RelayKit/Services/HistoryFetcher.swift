@@ -14,7 +14,6 @@
 
 import CryptoKit
 import Foundation
-import RelayInterface
 
 /// Fetches the history of the rooms, a little at a time, so that what the
 /// SDK keeps, and its search index, reach back further than what was opened.
@@ -36,6 +35,12 @@ public final class HistoryFetcher {
         public var current: String?
         public var lastPass: Date?
         public var roomsRemaining: Int { max(0, rooms - roomsComplete) }
+        public fileprivate(set) var inventoryVerified = false
+        public fileprivate(set) var serverInventoryUnavailable = false
+        fileprivate var serverInventoryVerified = false
+        public var isComplete: Bool {
+            inventoryVerified && roomsRemaining == 0 && (rooms > 0 || serverInventoryVerified)
+        }
     }
 
     public private(set) var progress = Progress()
@@ -71,11 +76,11 @@ public final class HistoryFetcher {
     /// How long one room's fetch may take: one the server never answers must
     /// not hold up every room after it.
     static let visitDeadline: Duration = .seconds(90)
-    /// Failures in a row after which a room is set aside until the next
-    /// launch, so the rooms left can reach none.
+    /// Consecutive failures before a room waits for the next timed retry.
     static let mostFailures = 3
     /// Rooms that failed, and how often in a row.
     @ObservationIgnored private var failures: [String: Int] = [:]
+    @ObservationIgnored private var retryAfter: [String: ContinuousClock.Instant] = [:]
     /// Since when rooms with progress are not in the list.
     @ObservationIgnored private var absentSince: [String: ContinuousClock.Instant] = [:]
     static let settling: Duration = .seconds(300)
@@ -95,13 +100,25 @@ public final class HistoryFetcher {
     /// What was last written: nothing is written while nothing changed.
     @ObservationIgnored private var lastWritten: Stored?
     @ObservationIgnored private var passRequested = false
+    @ObservationIgnored private var recheckCompletedRooms = false
+    @ObservationIgnored private var inventoryRequestID: UUID?
+    @ObservationIgnored private var verifyServerInventoryAtCompletion = false
+    @ObservationIgnored private var nextInventoryRetry: ContinuousClock.Instant?
+    @ObservationIgnored private var requiredJoinedRoomIDs: Set<String> = []
     /// Which loop is current: a stopped one, still finishing a fetch, must
     /// not write into the next account's progress.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var nap: CheckedContinuation<Void, Never>?
 
-    @ObservationIgnored private let rooms: @MainActor () -> [RelayInterface.RoomSummary]
+    struct Room {
+        let id: String
+        let name: String
+    }
+
+    @ObservationIgnored private let rooms: @MainActor () -> [Room]
+    @ObservationIgnored private let joinedRoomIDs: (@MainActor () async -> Set<String>?)?
+    @ObservationIgnored private let retryInterval: Duration
     @ObservationIgnored private let canFetch: @MainActor () -> Bool
     @ObservationIgnored private let paginate: @MainActor (String, Int) async -> Bool?
     /// How far back each room has been fetched, in events.
@@ -109,19 +126,22 @@ public final class HistoryFetcher {
 
     /// How often the rooms are gone through again.
     static let passInterval: Duration = .seconds(600)
-    /// How far back a room is fetched at most: what is kept, and searched,
-    /// without holding more than a phone can spare while it is fetched.
-    public static let deepest = 5000
+    /// Older versions counted rooms at this depth as complete, even with more history.
+    private static let legacyDepthLimit = 5_000
 
     /// - Parameter paginate: Fetches a room's history back to the given number
     ///   of events: true once its start is reached, nil when it cannot be had.
     ///   What was fetched before comes from what the SDK keeps.
     init(
-        rooms: @escaping @MainActor () -> [RelayInterface.RoomSummary],
+        rooms: @escaping @MainActor () -> [Room],
+        retryInterval: Duration = HistoryFetcher.passInterval,
+        joinedRoomIDs: (@MainActor () async -> Set<String>?)? = nil,
         canFetch: @escaping @MainActor () -> Bool,
         paginate: @escaping @MainActor (String, Int) async -> Bool?
     ) {
         self.rooms = rooms
+        self.joinedRoomIDs = joinedRoomIDs
+        self.retryInterval = retryInterval
         self.canFetch = canFetch
         self.paginate = paginate
     }
@@ -142,7 +162,9 @@ public final class HistoryFetcher {
         guard let account else { return }
         let stored = Self.stored(for: account)
         lastWritten = stored
-        complete = Set(stored.complete)
+        complete = Set(stored.complete.filter {
+            stored.checkedRoomStart == true || (stored.depth[$0] ?? 0) < Self.legacyDepthLimit
+        })
         depth = stored.depth
         progress = Progress()
         #if os(iOS)
@@ -157,8 +179,14 @@ public final class HistoryFetcher {
         account = nil
         active = [:]
         failures = [:]
+        retryAfter = [:]
         freshFailures = [:]
         absentSince = [:]
+        recheckCompletedRooms = false
+        inventoryRequestID = nil
+        verifyServerInventoryAtCompletion = false
+        nextInventoryRetry = nil
+        requiredJoinedRoomIDs = []
     }
 
     /// Clears markers when the timeline cache is discarded.
@@ -192,11 +220,13 @@ public final class HistoryFetcher {
             }
         }
         resume()
-        fetchNow()
+        retryDeferredRooms()
         let started = ContinuousClock.now
         while !Task.isCancelled, account == boostedAccount, accountGeneration == boostedGeneration, ContinuousClock.now < deadline {
             report(progress)
-            if progress.rooms > 0, progress.roomsRemaining == progress.roomsDeferred {
+            if progress.isComplete || (!recheckCompletedRooms
+                && (progress.roomsDeferred > 0 || progress.serverInventoryUnavailable)
+                && progress.roomsRemaining == progress.roomsDeferred) {
                 // Rooms still busy are caught up later, not waited for long.
                 if active.isEmpty || ContinuousClock.now - started > .seconds(60) { break }
             } else if progress.rooms == 0, ContinuousClock.now - started > .seconds(20) {
@@ -227,8 +257,20 @@ public final class HistoryFetcher {
     /// Goes through the rooms now, rather than at the next pass.
     /// Rooms set aside are tried again, as the person asks for it.
     public func fetchNow() {
+        recheckCompletedRooms = true
+        inventoryRequestID = joinedRoomIDs == nil ? nil : UUID()
+        verifyServerInventoryAtCompletion = joinedRoomIDs != nil
+        nextInventoryRetry = nil
+        progress.inventoryVerified = false
+        progress.serverInventoryVerified = false
+        progress.serverInventoryUnavailable = false
+        retryDeferredRooms()
+    }
+
+    private func retryDeferredRooms() {
         failures = [:]
-        refreshCounts(Set(rooms().filter { $0.membership == .joined && !$0.isSpace }.map(\.id)))
+        retryAfter = [:]
+        refreshCounts(Set(rooms().map(\.id)).union(requiredJoinedRoomIDs))
         requestPass()
     }
 
@@ -265,6 +307,7 @@ public final class HistoryFetcher {
     struct Stored: Codable, Equatable {
         var complete: [String] = []
         var depth: [String: Int] = [:]
+        var checkedRoomStart: Bool?
     }
 
     static func file(for account: String) -> URL? {
@@ -299,10 +342,12 @@ public final class HistoryFetcher {
                 await visit(roomId, fresh: true, generation: current)
                 continue
             }
-            guard passRequested || ContinuousClock.now >= nextPass else {
+            let due = min(nextPass, retryAfter.values.min() ?? nextPass, nextInventoryRetry ?? nextPass)
+            guard passRequested || ContinuousClock.now >= due else {
                 isRunning = false
                 // Back for the rooms that had activity, once they are quiet.
-                let wait = active.isEmpty ? nextPass - ContinuousClock.now : min(nextPass - ContinuousClock.now, .seconds(10))
+                let timeToPass = due - ContinuousClock.now
+                let wait = active.isEmpty ? timeToPass : min(timeToPass, .seconds(10))
                 await sleep(wait)
                 continue
             }
@@ -310,10 +355,9 @@ public final class HistoryFetcher {
             // Cut short, as when the sync stops, it goes on once it can.
             guard await pass(generation: current), current == generation else { continue }
             progress.lastPass = .now
-            // Continue a requested history fetch while its time budget lasts.
-            // Keep the ordinary pass interval when there is no eligible work.
-            let more = isBoosted && progress.roomsRemaining > progress.roomsDeferred
-            nextPass = ContinuousClock.now + (more ? .seconds(1) : Self.passInterval)
+            // Keep collecting history while there are rooms ready to page.
+            let hasWork = progress.roomsRemaining > progress.roomsDeferred
+            nextPass = ContinuousClock.now + (hasWork ? .seconds(1) : Self.passInterval)
         }
         if current == generation { isRunning = false }
     }
@@ -322,9 +366,32 @@ public final class HistoryFetcher {
     /// - Returns: Whether every room was gone through.
     private func pass(generation current: Int) async -> Bool {
         isRunning = true
+        progress.inventoryVerified = false
         defer { if current == generation { progress.current = nil } }
-        let joined = rooms().filter { $0.membership == .joined && !$0.isSpace }
-        let present = Set(joined.map(\.id))
+        if let request = inventoryRequestID, let joinedRoomIDs,
+           nextInventoryRetry.map({ $0 <= .now }) ?? true {
+            let serverRooms = await joinedRoomIDs()
+            guard current == generation, !Task.isCancelled, inventoryRequestID == request else { return false }
+            progress.serverInventoryUnavailable = serverRooms == nil
+            if let serverRooms {
+                requiredJoinedRoomIDs = serverRooms
+                progress.serverInventoryVerified = true
+                inventoryRequestID = nil
+                nextInventoryRetry = nil
+            } else {
+                nextInventoryRetry = .now + .seconds(30)
+            }
+        }
+        let known = rooms()
+        let knownIDs = Set(known.map(\.id))
+        let missingFromSync = requiredJoinedRoomIDs.subtracting(knownIDs)
+        let inventory = known + missingFromSync.sorted().map { Room(id: $0, name: $0) }
+        let present = knownIDs.union(requiredJoinedRoomIDs)
+        let now = ContinuousClock.now
+        for (id, deadline) in retryAfter where deadline <= now || !present.contains(id) {
+            retryAfter[id] = nil
+            failures[id] = nil
+        }
         // Only once gone for a while: after a launch or a reconnect the rooms
         // are still coming in, and those not there yet would start over.
         let missing = complete.union(depth.keys).subtracting(present)
@@ -339,8 +406,16 @@ public final class HistoryFetcher {
             complete.remove(id)
             depth[id] = nil
         }
+        if recheckCompletedRooms {
+            // Imports can add old events to a room after its start was reached.
+            // Recheck from a fresh visit without clearing SDK caches or the index.
+            for roomId in complete { depth[roomId] = nil }
+            complete.removeAll()
+            recheckCompletedRooms = false
+        }
         refreshCounts(present)
-        let todo = joined.filter { !complete.contains($0.id) && (failures[$0.id] ?? 0) < Self.mostFailures }
+        var queued = Set<String>()
+        let todo = inventory.filter { !complete.contains($0.id) && retryAfter[$0.id] == nil && queued.insert($0.id).inserted }
         var index = 0
         while index < todo.count, !Task.isCancelled, current == generation, canFetch() {
             // New activity goes first, even in the middle of a pass.
@@ -374,8 +449,36 @@ public final class HistoryFetcher {
             await sleep(lowPower ? .seconds(10) : isFast ? .milliseconds(300) : .milliseconds(1500))
         }
         guard current == generation else { return false }
+        let finished = index >= todo.count && !Task.isCancelled && canFetch()
+        if finished, !recheckCompletedRooms {
+            // New rooms or spaces may have synced while pagination was running.
+            var latest = Set(rooms().map(\.id)).union(requiredJoinedRoomIDs)
+            refreshCounts(latest)
+            if latest == present, progress.roomsRemaining == 0,
+               verifyServerInventoryAtCompletion, inventoryRequestID == nil, let joinedRoomIDs,
+               nextInventoryRetry.map({ $0 <= .now }) ?? true {
+                let serverRooms = await joinedRoomIDs()
+                guard current == generation, !Task.isCancelled, !recheckCompletedRooms else { return false }
+                progress.serverInventoryUnavailable = serverRooms == nil
+                if let serverRooms {
+                    requiredJoinedRoomIDs = serverRooms
+                    latest = Set(rooms().map(\.id)).union(serverRooms)
+                    refreshCounts(latest)
+                    nextInventoryRetry = nil
+                    verifyServerInventoryAtCompletion = latest != present
+                } else {
+                    nextInventoryRetry = .now + .seconds(30)
+                }
+            }
+            if latest != present {
+                requestPass()
+            } else if inventoryRequestID == nil, !verifyServerInventoryAtCompletion {
+                progress.inventoryVerified = true
+                if progress.isComplete { requiredJoinedRoomIDs = [] }
+            }
+        }
         persist()
-        return index >= todo.count
+        return finished
     }
 
     /// Fetches a room further back than before; `fresh` only its newest,
@@ -385,11 +488,16 @@ public final class HistoryFetcher {
         isRunning = true
         if let name { progress.current = name }
         let reached = depth[roomId] ?? 0
-        let target = fresh ? 50 : min(Self.deepest, reached + (isFast ? 500 : 100))
+        let target = fresh ? 50 : reached + (isFast ? 500 : 100)
         // nil: given up waiting, or it failed; nil inside: still running from before.
         guard let answer = await paginate(roomId, target, within: Self.visitDeadline) else {
             // Offline meanwhile: not the room's fault.
-            if !Task.isCancelled, current == generation, !fresh, canFetch() { failures[roomId, default: 0] += 1 }
+            if !Task.isCancelled, current == generation, !fresh, canFetch() {
+                failures[roomId, default: 0] += 1
+                if failures[roomId, default: 0] >= Self.mostFailures {
+                    retryAfter[roomId] = .now + retryInterval
+                }
+            }
             if fresh, !Task.isCancelled { visitAgain(roomId, generation: current) }
             // Given up on, it may still run in the SDK: the next room waits a
             // little rather than piling up beside it.
@@ -408,7 +516,10 @@ public final class HistoryFetcher {
             progress.eventsFetched += target - reached
             depth[roomId] = target
         }
-        if reachedStart || target >= Self.deepest { complete.insert(roomId) }
+        if reachedStart {
+            retryAfter[roomId] = nil
+            complete.insert(roomId)
+        }
         if fresh, ContinuousClock.now - lastSaveTime > .seconds(10) { persist() }
     }
 
@@ -420,19 +531,22 @@ public final class HistoryFetcher {
         if canFetch() { freshFailures[roomId, default: 0] += 1 }
         guard (freshFailures[roomId] ?? 0) < Self.mostFailures else {
             freshFailures[roomId] = nil
+            complete.remove(roomId)
+            retryAfter[roomId] = .now + retryInterval
+            refreshCounts(Set(rooms().map(\.id)).union(requiredJoinedRoomIDs))
             return
         }
         if active[roomId] == nil { active[roomId] = .now }
     }
 
-    /// Counts against the joined rooms, set at once: each change redraws
+    /// Counts against the account inventory, set at once: each change redraws
     /// the settings that show them.
-    private func refreshCounts(_ joined: Set<String>) {
+    private func refreshCounts(_ inventory: Set<String>) {
         var next = progress
-        next.rooms = joined.count
+        next.rooms = inventory.count
         // A deferred room still has missing history.
-        let setAside = failures.filter { $0.value >= Self.mostFailures && joined.contains($0.key) }.keys
-        next.roomsComplete = complete.intersection(joined).count
+        let setAside = inventory.intersection(retryAfter.keys)
+        next.roomsComplete = recheckCompletedRooms ? 0 : complete.intersection(inventory).count
         next.roomsDeferred = setAside.filter { !complete.contains($0) }.count
         if next != progress { progress = next }
     }
@@ -440,7 +554,7 @@ public final class HistoryFetcher {
     private func persist() {
         lastSaveTime = .now
         guard let account, let file = Self.file(for: account) else { return }
-        let stored = Stored(complete: complete.sorted(), depth: depth)
+        let stored = Stored(complete: complete.sorted(), depth: depth, checkedRoomStart: true)
         guard stored != lastWritten, let data = try? JSONEncoder().encode(stored) else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         if (try? data.write(to: file, options: .atomic)) != nil { lastWritten = stored }

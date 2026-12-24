@@ -71,6 +71,62 @@ struct RoomWindowLoadTests {
         }
     }
 
+    #if DEBUG
+    @Test func olderPagesWithFileBrowsers() async throws {
+        let service = ImageService()
+        let rooms = (0..<4).map { RoomSummary(id: "!files\($0):example.org", name: "Files \($0)") }
+        service.rooms = rooms
+        let models = rooms.map { _ in PreviewTimelineViewModel(messages: [], hasReachedStart: true) }
+        let drafts = ComposeDraftStore()
+        var windows: [NSWindow] = []
+        var ids: [UUID] = []
+        defer {
+            for window in windows { window.contentView = nil; window.close() }
+            for id in ids { RoomWindows.shared.close(id) }
+        }
+        var displayed = [[String]](repeating: [], count: rooms.count)
+        func mount<V: View>(_ view: V) {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
+                                  styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: view.environment(\.matrixService, service))
+            windows.append(window)
+        }
+        for i in rooms.indices {
+            let session = RoomWindowSession(owner: "@preview:matrix.org", roomID: rooms[i].id,
+                                            service: service, model: models[i], drafts: drafts)
+            let id = try #require(RoomWindows.shared.register(session, in: service))
+            ids.append(id)
+            mount(RoomWindow(id: id))
+            mount(MediaGallery.filesPreview(roomId: rooms[i].id, model: models[i]) { files in
+                displayed[i] = files.map(\.id)
+            })
+        }
+        for page in 0..<10 {
+            for i in rooms.indices {
+                let batch = (0..<100).map { offset -> TimelineMessage in
+                    let n = (9 - page) * 100 + offset
+                    let key = "room-\(i)-\(n)"
+                    let file = n.isMultiple(of: 2)
+                    return TimelineMessage(id: key, senderID: "@a:example.org", body: key,
+                        timestamp: Date(timeIntervalSince1970: Double(n)), isOutgoing: false,
+                        kind: file ? .file : .text, mediaInfo: file ? .init(mxcURL: "mxc://example.org/" + key,
+                            filename: key + ".pdf", mimetype: "application/pdf", size: 2048) : nil)
+                }
+                models[i].messages.insert(contentsOf: batch, at: 0)
+                models[i].messagesVersion &+= 1
+            }
+            try await Task.sleep(for: .milliseconds(50))
+            for window in windows { window.contentView?.layoutSubtreeIfNeeded() }
+        }
+        for i in rooms.indices {
+            let table = try #require(windows[i * 2].contentView.flatMap { Self.table(in: $0) })
+            #expect(table.numberOfRows == 1000)
+            #expect(displayed[i] == stride(from: 998, through: 0, by: -2).map { "room-\(i)-\($0)" })
+        }
+    }
+    #endif
+
     @Test func concurrentHistoryAndThumbnailLoad() async throws {
         let full = ProcessInfo.processInfo.environment["METRIX_WINDOW_LOAD"] == "1"
         let pages = full ? 500 : 2

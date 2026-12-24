@@ -157,6 +157,27 @@ struct RoomListOrderingTests {
         }
     }
 
+    @Test func olderPagesMatchFullSort() {
+        for order in [RoomSortOrder.lastMessage, .name] {
+            for direction in [RoomSortDirection.ascending, .descending] {
+                let cache = RoomListOrdering.Cache()
+                var rooms: [RoomSummary] = []
+                for page in 0..<12 {
+                    if page == 6 { rooms[1].name = "Updated"; rooms[1].lastMessageTimestamp = nil }
+                    for i in (page * 100)..<((page + 1) * 100) {
+                        let date = i % 9 == 0 ? nil : Date(timeIntervalSince1970: Double(5000 - i / 3))
+                        let room = RoomSummary(id: "r\(i)", name: "Room \(i % 23)", lastMessageTimestamp: date)
+                        if i % 17 == 0 { room.notificationMode = .mute }
+                        rooms.append(room)
+                    }
+                    let actual = cache.ordered(rooms, by: order, direction: direction)
+                    let expected = RoomListOrdering.ordered(rooms, by: order, direction: direction)
+                    #expect(actual.map(\.id) == expected.map(\.id))
+                }
+            }
+        }
+    }
+
     @Test func cachedSectionsPreserveFiltersAndTags() {
         let cache = RoomListOrdering.Cache()
         let rooms = (0..<80).map {

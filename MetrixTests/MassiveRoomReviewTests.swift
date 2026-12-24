@@ -70,6 +70,21 @@ struct MassiveRoomReviewTests {
         }
     }
 
+    @Test func roomWindowSplitsExpandedGroupsAtPageBoundary() {
+        let parents = (0..<500).map { RoomSummary(id: "p\($0)", name: "Parent") }
+        let children = (0..<5).map { RoomSummary(id: "c\($0)", name: "Child") }
+        let folded = ["p198": children]
+        for selection in [nil, "c3", "p410", "missing"] {
+            let all = RoomListSections.rows(parents, folded: folded, expanded: ["p198"], selection: selection)
+            let expected = RoomListSections.window(all, limit: 200, selection: selection)
+            let (actual, total) = RoomListSections.visibleRows(parents, folded: folded, expanded: ["p198"],
+                                                              selection: selection, limit: 200)
+            #expect(total == all.count)
+            #expect(actual.map(\.id) == expected.map(\.id))
+            #expect(actual.map(\.isChild) == expected.map(\.isChild))
+        }
+    }
+
     @Test func selectingChildRevealsFirstJoinedParent() {
         let child = RoomSummary(id: "sub", name: "Child", parentSpaceIds: ["a", "b"])
         let spaces = [child, RoomSummary(id: "b", name: "B"), RoomSummary(id: "a", name: "A")]

@@ -52,12 +52,27 @@ struct MediaGallery: View {
     @State private var isAtEnd = false
     @State private var refresh = 0
 
-    private var messages: [TimelineMessage] {
-        (viewModel?.messages ?? []).filter(kind.includes).reversed()
+    #if DEBUG && os(macOS)
+    private var observeFiles: (([TimelineMessage]) -> Void)?
+
+    static func filesPreview(roomId: String, model: PreviewTimelineViewModel,
+                             observe: @escaping ([TimelineMessage]) -> Void) -> MediaGallery {
+        var gallery = MediaGallery(roomId: roomId)
+        gallery._viewModel = State(initialValue: model)
+        gallery._kind = State(initialValue: .files)
+        gallery.observeFiles = observe
+        return gallery
+    }
+    #endif
+
+    private var displayedMessages: [TimelineMessage] {
+        (viewModel?.messages ?? []).reversed().filter(kind.includes)
     }
 
     var body: some View {
-        RoomPanelFrame(title: "Media", onClose: onClose ?? { dismiss() }) {
+        // Share one filtered result between the lazy list and its empty states.
+        let messages = displayedMessages
+        return RoomPanelFrame(title: "Media", onClose: onClose ?? { dismiss() }) {
             EmptyView()
         } content: {
             ScrollView {
@@ -132,6 +147,11 @@ struct MediaGallery: View {
                     #endif
             }
         }
+        #if DEBUG && os(macOS)
+        .onChange(of: viewModel?.messagesVersion, initial: true) { _, _ in
+            observeFiles?(messages)
+        }
+        #endif
         .onChange(of: errorReporter.needsSignIn) { _, expired in
             if !expired {
                 refresh &+= 1

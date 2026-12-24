@@ -258,14 +258,19 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
     }
 
+    @ObservationIgnored private var backPaginationGeneration: Int?
+
     func loadMoreHistory() async {
-        guard let sdkTimeline, !isLoadingMore, !hasReachedStart else { return }
+        guard let sdkTimeline, !isLoadingMore, !hasReachedStart,
+              backPaginationGeneration != setupGeneration else { return }
         // A live timeline reports its own progress; a thread or one focused
         // on an event does not.
         let reportsStatus = paginationHandle != nil
         let generation = setupGeneration
+        backPaginationGeneration = generation
         if !reportsStatus { isLoadingMore = true }
         defer {
+            if backPaginationGeneration == generation { backPaginationGeneration = nil }
             if !reportsStatus, generation == setupGeneration { isLoadingMore = false }
         }
         do {

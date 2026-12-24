@@ -1298,6 +1298,13 @@ private final class RoomEntry: Identifiable {
         let orderingDate = preview.date.map { min($0, Date.now) }
         if summary.lastMessageTimestamp != orderingDate { summary.lastMessageTimestamp = orderingDate }
         if summary.lastAuthor != author { summary.lastAuthor = author }
+        if let eventInfo, !eventInfo.isEdit, let sender, let body = eventInfo.body,
+           summary.membership == .joined {
+            let message = RelayInterface.RoomSummary.ChatMessagePreview(
+                timestamp: eventInfo.timestamp, sender: sender, author: author, body: body
+            )
+            if summary.latestChatMessage != message { summary.latestChatMessage = message }
+        }
         onInfoUpdated?()
 
         if let sender, author == sender {

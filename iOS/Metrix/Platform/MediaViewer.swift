@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import AVKit
+import Combine
 import PDFKit
 import RelayInterface
 import SwiftUI
@@ -300,6 +301,30 @@ final class PDFLinkGate: NSObject, PDFViewDelegate {
     }
 }
 
+enum MessagePlayback {
+    static let key = "behavior.autoplayMessageMedia"
+    static var autoplay: Bool { UserDefaults.standard.bool(forKey: key) }
+}
+
+// Opening a paused preview must not duck audio from other apps.
+struct MessageVideoPlayer: View {
+    let player: AVPlayer
+    @State private var usingAudio = false
+
+    var body: some View {
+        VideoPlayer(player: player)
+            .onReceive(player.publisher(for: \.rate).receive(on: RunLoop.main)) { rate in
+                guard rate != 0, player.rate != 0, !usingAudio else { return }
+                AudioSession.beginPlayback(.moviePlayback)
+                usingAudio = true
+            }
+            .onDisappear {
+                if usingAudio { AudioSession.end() }
+                usingAudio = false
+            }
+    }
+}
+
 /// A video played from memory; it stops and lets go of its item on close.
 struct VideoViewer: View {
     let source: InMemoryAsset
@@ -309,13 +334,14 @@ struct VideoViewer: View {
     #endif
 
     var body: some View {
-        VideoPlayer(player: player)
+        Group {
+            if let player { MessageVideoPlayer(player: player) }
+            else { ProgressView() }
+        }
             .onAppear {
                 let player = AVPlayer(playerItem: AVPlayerItem(asset: source.asset))
                 self.player = player
-                // A video's sound plays whatever the silent switch, as in Photos.
-                AudioSession.beginPlayback(.moviePlayback)
-                player.play()
+                if MessagePlayback.autoplay { player.play() }
                 #if DEBUG && targetEnvironment(simulator)
                 onPlayback?(player)
                 #endif
@@ -323,7 +349,7 @@ struct VideoViewer: View {
             .onDisappear {
                 player?.pause()
                 player?.replaceCurrentItem(with: nil)
-                AudioSession.end()
+                player = nil
             }
     }
 }

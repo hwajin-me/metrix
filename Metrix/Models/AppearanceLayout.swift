@@ -85,7 +85,8 @@ enum LayoutValue: String, CaseIterable {
             #endif
         case .fieldRadius: 20
         case .roomCorners: 1
-        case .outline, .headerFade: 0
+        case .outline: 0
+        case .headerFade: 0.85
         case .fadeLength: 28
         case .titleWidth: 280
         case .profileSize: 30

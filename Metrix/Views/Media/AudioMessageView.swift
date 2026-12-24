@@ -85,8 +85,9 @@ struct AudioMessageView: View {
         }
         .foregroundStyle(usesWhiteText ? Color.white : Color.primary)
         .onTapGesture(count: 2) {
-            // Plays in place: the bubble is its own player, and opening the
-            // audio anywhere else would mean writing it out decrypted.
+            #if os(iOS)
+            guard MessagePlayback.autoplay || playback.isPlaying(messageID) else { return }
+            #endif
             Task { await togglePlayback() }
         }
         .onHover { isHovering = $0 }

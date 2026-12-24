@@ -82,8 +82,7 @@ struct RoomListView: View {
             }
             pinnedSection(pinned, spaces: spaces)
 
-            roomsSection(rows: rows, total: total, folded: folded, spaces: spaces,
-                         titled: !invites.isEmpty || !pinned.isEmpty)
+            roomsSection(rows: rows, total: total, folded: folded, spaces: spaces)
         }
     }
 
@@ -149,8 +148,7 @@ struct RoomListView: View {
             #if os(iOS)
             preparation.scrolling = phase.isScrolling
             #endif
-            holds.isScrolling = phase.isScrolling
-            feed.hold(holds.isHeld)
+            holds.scroll(phase.isScrolling) { feed.hold(holds.isHeld) }
         }
         // A list that goes away mid-scroll never says it stopped.
         .onDisappear {
@@ -199,7 +197,13 @@ struct RoomListView: View {
             }
             #endif
         }
-        .onChange(of: query) { rowLimit = RoomListSections.windowStep }
+        .onChange(of: query) { old, new in
+            // Pinning or hiding one room must not discard already loaded pages.
+            var previous = old
+            previous.pinChanges = new.pinChanges
+            previous.hidden = new.hidden
+            if previous != new { rowLimit = RoomListSections.windowStep }
+        }
         .task(id: RoomFeedKey(service: ObjectIdentifier(matrixService), query: query, isLarge: isLarge)) {
             let service = matrixService
             feed.interval = isLarge ? RoomFeedPace.interval(rooms: service.rooms.count) : RoomFeedPace.burst
@@ -338,14 +342,25 @@ struct RoomListView: View {
         }
     }
 
+    private func extendRoomWindow(from visibleCount: Int, total: Int) {
+        let next = min(total, visibleCount + RoomListSections.windowStep)
+        guard next > rowLimit else { return }
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { rowLimit = next }
+    }
+
     /// The rooms not pinned.
-    private func roomsSection(rows: [RoomListSections.Row], total: Int, folded: [String: [RoomSummary]], spaces: SpaceMarks,
-                              titled: Bool) -> some View {
-        Section {
+    private func roomsSection(rows: [RoomListSections.Row], total: Int, folded: [String: [RoomSummary]], spaces: SpaceMarks) -> some View {
+        let prefetchID = rows.count < total ? rows.dropLast(24).last?.id : nil
+        return Section {
             // One view for each element: with a number that varies, the
             // list makes every row to learn how many there are.
             ForEach(rows) { row in
                 unpinnedRow(row, folded: row.isChild ? [] : folded[row.id] ?? [], space: spaces.space(of: row.room))
+                    .onAppear {
+                        if row.id == prefetchID { extendRoomWindow(from: rows.count, total: total) }
+                    }
             }
             if rows.count < total {
                 // Drawn as the list nears its end: the next rooms join it.
@@ -353,11 +368,7 @@ struct RoomListView: View {
                     .controlSize(.small)
                     .frame(maxWidth: .infinity)
                     .listRowSeparator(.hidden)
-                    .onAppear { rowLimit = rows.count + RoomListSections.windowStep }
-            }
-        } header: {
-            if titled {
-                Text("Rooms")
+                    .onAppear { extendRoomWindow(from: rows.count, total: total) }
             }
         }
         #if os(iOS)
@@ -983,8 +994,26 @@ final class RoomListHolds {
     var isScrolling = false
     private(set) var isTouched = false
     private var letGo: Task<Void, Never>?
+    private var settle: Task<Void, Never>?
 
     var isHeld: Bool { isScrolling || isTouched }
+
+    func scroll(_ active: Bool, changed: @escaping @MainActor () -> Void) {
+        settle?.cancel()
+        if active {
+            isScrolling = true
+            changed()
+        } else if isScrolling {
+            // Let the final deceleration and edge bounce finish before
+            // publishing the next ordering snapshot.
+            settle = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+                guard let self else { return }
+                self.isScrolling = false
+                changed()
+            }
+        }
+    }
 
     /// - Parameter changed: Called once it holds, and once it lets go: a
     ///   moment after the finger lifts, when the tap has been taken.
@@ -1004,6 +1033,7 @@ final class RoomListHolds {
 
     func release() {
         letGo?.cancel()
+        settle?.cancel()
         isScrolling = false
         isTouched = false
     }
@@ -1240,8 +1270,33 @@ struct RoomListSections {
             let reach = selection.flatMap { id in shown.firstIndex { $0.id == id } }.map { $0 + 1 } ?? 0
             return (shown.prefix(max(limit, reach)).map { Row(room: $0, isChild: false) }, shown.count)
         }
-        let all = rows(shown, folded: folded, expanded: expanded, selection: selection)
-        return (window(all, limit: limit, selection: selection), all.count)
+        // Count expanded groups without allocating rows for the entire list.
+        // A selection beyond the window still needs the prefix up to that child.
+        var total = 0
+        var reach = 0
+        for room in shown {
+            total += 1
+            if let selection, room.id == selection { reach = total }
+            guard let children = visibleChildren(of: room.id, folded: folded, expanded: expanded,
+                                                  selection: selection) else { continue }
+            if let selection, let index = children.firstIndex(where: { $0.id == selection }) {
+                reach = total + index + 1
+            }
+            total += children.count
+        }
+        let count = min(total, max(limit, reach))
+        var result: [Row] = []
+        result.reserveCapacity(count)
+        for room in shown {
+            guard result.count < count else { break }
+            result.append(Row(room: room, isChild: false))
+            guard let children = visibleChildren(of: room.id, folded: folded, expanded: expanded,
+                                                  selection: selection) else { continue }
+            for child in children.prefix(count - result.count) {
+                result.append(Row(room: child, isChild: true))
+            }
+        }
+        return (result, total)
     }
 
     /// The first rows of a long list, and as many more as reach the open room.
@@ -1309,7 +1364,32 @@ enum RoomListOrdering {
                 && zip(keys, next).allSatisfy { $0.identity == $1.identity }
             let changed = compatible ? next.indices.filter { next[$0] != keys[$0] } : []
             let ascending = direction == .ascending
-            if compatible && changed.count <= max(8, rooms.count / 32) {
+            if !keys.isEmpty, next.count > keys.count, previousOrder == order,
+               previousDirection == direction, next.prefix(keys.count).elementsEqual(keys) {
+                // The SDK appended another page. Binary-search only the new
+                // keys, copying runs of the sorted prefix without comparing them.
+                let page = (keys.count..<next.count).sorted { next[$0].precedes(next[$1], ascending: ascending) }
+                var merged: [Int] = []
+                merged.reserveCapacity(next.count)
+                var start = 0
+                for index in page {
+                    var lower = start
+                    var upper = indices.count
+                    while lower < upper {
+                        let middle = (lower + upper) / 2
+                        if next[indices[middle]].precedes(next[index], ascending: ascending) {
+                            lower = middle + 1
+                        } else {
+                            upper = middle
+                        }
+                    }
+                    merged.append(contentsOf: indices[start..<lower])
+                    merged.append(index)
+                    start = lower
+                }
+                merged.append(contentsOf: indices[start...])
+                indices = merged
+            } else if compatible && changed.count <= max(8, rooms.count / 32) {
                 if !changed.isEmpty {
                     let moved = Set(changed)
                     indices.removeAll { moved.contains($0) }

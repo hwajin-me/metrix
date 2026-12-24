@@ -33,11 +33,13 @@ struct CallMenu: View {
 
     var body: some View {
         Menu {
-            Button(hasOngoingCall ? "Join Call" : "Voice Call", systemImage: "phone") {
-                startCall(video: false)
-            }
-            Button(hasOngoingCall ? "Join with Video" : "Video Call", systemImage: "video") {
-                startCall(video: true)
+            Section("Calls (Beta)") {
+                Button(hasOngoingCall ? "Join with Voice" : "Voice Call", systemImage: "phone") {
+                    startCall(video: false)
+                }
+                Button(hasOngoingCall ? "Join with Video" : "Video Call", systemImage: "video") {
+                    startCall(video: true)
+                }
             }
         } label: {
             Label(hasOngoingCall ? "Join Call" : "Call", systemImage: hasOngoingCall ? "phone.fill" : "phone")
@@ -91,6 +93,62 @@ extension View {
                 }
                 .ignoresSafeArea()
             }
+        }
+    }
+}
+
+struct CallSettings: View {
+    @AppStorage(CallRinger.soundEnabledKey) private var soundEnabled = true
+    @AppStorage("calls.sipDestination") private var sipDestination = ""
+    @Environment(\.openURL) private var openURL
+    @State private var showSIPError = false
+
+    private var sipURL: URL? {
+        let address = sipDestination.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pattern = #"\Asips?:[A-Za-z0-9_.+*-]+@[A-Za-z0-9.-]+(?::[0-9]{1,5})?\z"#
+        guard address.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+        return URL(string: address)
+    }
+
+    var body: some View {
+        Form {
+            Section("Call Screen Preview") {
+                NavigationLink("Voice Call") { CallDesignPreview(video: false) }
+                NavigationLink("Video Call") { CallDesignPreview(video: true) }
+            }
+            Section {
+                Toggle("In-App Ringtone", isOn: $soundEnabled)
+                    .onChange(of: soundEnabled) { _, enabled in
+                        if !enabled { CallRinger.shared.stop() }
+                    }
+                Button("Play Ringtone Preview", systemImage: "speaker.wave.2") {
+                    CallRinger.shared.previewSound()
+                }
+                .disabled(!soundEnabled)
+            } footer: {
+                Text("This controls Metrix’s in-app ring. iOS controls the CallKit ringtone.")
+            }
+            Section {
+                TextField("sip:100@gateway.example", text: $sipDestination)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.URL)
+                    .accessibilityLabel("SIP destination")
+                Button("Open in SIP App", systemImage: "phone.arrow.up.right") {
+                    guard let sipURL else { return }
+                    openURL(sipURL) { accepted in showSIPError = !accepted }
+                }
+                .disabled(sipURL == nil)
+            } header: {
+                Text("SIP Gateway")
+            } footer: {
+                Text("Enter a SIP address with a user and host. Your SIP app handles the call and any gateway sign-in.")
+            }
+        }
+        .alert("SIP Address Could Not Be Opened", isPresented: $showSIPError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Install a SIP app that can open SIP addresses and configure your gateway there.")
         }
     }
 }

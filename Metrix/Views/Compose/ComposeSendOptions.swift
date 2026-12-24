@@ -35,11 +35,17 @@ struct ComposeSendOptions: View {
                 .accessibilityLabel("Send")
                 .accessibilityHint("Touch and hold for more options")
             } else if !compose.hasContent && voiceShortcut {
-                Button(action: onVoice) {
-                    Image(systemName: "mic").frame(width: UIArea.compose.size(48), height: UIArea.compose.size(44)).contentShape(Rectangle())
+                Menu { choices } label: {
+                    Image(systemName: "mic")
+                        .frame(width: UIArea.compose.size(40), height: UIArea.compose.size(40))
+                        .contentShape(Circle())
+                        .glassEffect(.regular.interactive(), in: .circle)
+                } primaryAction: {
+                    onVoice()
                 }
+                .frame(width: UIArea.compose.size(48), height: UIArea.compose.size(44))
                 .accessibilityLabel("Record a voice message")
-                .contextMenu { choices }
+                .accessibilityHint("Touch and hold for more options")
             } else {
                 Menu { choices } label: {
                     Image(systemName: "ellipsis.circle").frame(width: UIArea.compose.size(48), height: UIArea.compose.size(44)).contentShape(Rectangle())

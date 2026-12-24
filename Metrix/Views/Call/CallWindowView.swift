@@ -25,7 +25,7 @@ import SwiftUI
 @Observable
 @MainActor
 final class CallManager {
-    @ObservationIgnored var onBeginCall: ((String) -> Void)?
+    @ObservationIgnored var onBeginCall: ((_ roomId: String, _ video: Bool) -> Void)?
     @ObservationIgnored var onEndCall: (() -> Void)?
     var activeCallViewModel: (any CallViewModelProtocol)?
     var isPreparingCredentials: Bool = false
@@ -50,12 +50,12 @@ final class CallManager {
     ///
     /// - Returns: A number to pass to ``isCurrent(_:)``, or `nil` when there
     ///   is a call already.
-    func begin(roomId: String) -> Int? {
+    func begin(roomId: String, video: Bool = false) -> Int? {
         guard !isBusy, endingCall == nil else { return nil }
         attempt += 1
         isPreparingCredentials = true
         callRoomId = roomId
-        onBeginCall?(roomId)
+        onBeginCall?(roomId, video)
         return attempt
     }
 

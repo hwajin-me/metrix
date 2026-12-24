@@ -31,6 +31,19 @@ public nonisolated enum APNsRoute {
 }
 
 extension MatrixService {
+    /// Requests one visible APNs test for the signed-in account's registered pusher.
+    public func sendAPNsTest(owner: String, app: String, pushkey: String) async throws -> Bool {
+        let id = PushSnapshot.pusherID(app: app, token: pushkey)
+        return try await http { http in
+            guard self.userId() == owner else { throw RoomToolError.unavailable }
+            var request = http
+            request.root = "/_tuwunel/ext/admin/v1/users/"
+            let response = try await request.call("POST", [owner, "pushers", id, "test"])
+            guard let result = response["result"] as? String else { throw MatrixHTTP.Failure.invalidResponse }
+            return result == "delivered"
+        }
+    }
+
     public func checkAPNs(owner: String) async throws -> APNsHealth {
         try await http { http in
             guard self.userId() == owner else { throw RoomToolError.unavailable }

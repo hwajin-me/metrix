@@ -383,6 +383,11 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     ) async -> UNNotificationPresentationOptions {
         let content = notification.request.content
         if notification.request.trigger is UNPushNotificationTrigger {
+            // The homeserver's APNs test has a fixed alert and no Matrix event.
+            if content.categoryIdentifier.isEmpty, content.userInfo["event_id"] == nil,
+               content.userInfo["roomId"] == nil, content.title == "Plic", content.body == "Test notification" {
+                return [.banner, .list, .sound]
+            }
             _ = await BackgroundFetch.shared.receivePush(content.userInfo, active: true)
             guard content.categoryIdentifier == Self.roomMessageCategory,
                   content.userInfo["metrixDuplicate"] as? Bool != true,

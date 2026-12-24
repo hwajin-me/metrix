@@ -35,10 +35,17 @@ nonisolated struct PushPresentation: Sendable {
         for key in ["metrixSender", "metrixDuplicate", "burstSummary", FocusAudience.matchedKey] { content.userInfo.removeValue(forKey: key) }
         content.userInfo.removeValue(forKey: "roomId")
         content.userInfo.removeValue(forKey: "userId")
-        if content.userInfo["room_id"] != nil || content.userInfo["event_id"] != nil {
+        // Count-only gateway alerts can arrive without either Matrix identifier.
+        let hasEvent = content.userInfo["room_id"] != nil || content.userInfo["event_id"] != nil
+        let summary = hasEvent ? nil : content.body.wholeMatch(of: /^You have ([0-9]+) new Metrix notifications?\.?$/)
+        if hasEvent || summary != nil {
             content.title = "Metrix"
             content.subtitle = ""
-            content.body = String(localized: "New message")
+            if !hideBadge, let summary, let count = Int(summary.1), count > 1 {
+                content.body = String(localized: "\(count) new messages")
+            } else {
+                content.body = String(localized: "New message")
+            }
             content.attachments = []
         }
         restrict(content, quiet: false)

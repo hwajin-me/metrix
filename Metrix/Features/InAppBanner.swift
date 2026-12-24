@@ -299,7 +299,7 @@ final class InAppBanners {
     }
 
     /// What a banner looks like, from the settings.
-    func showSample(preview: NotificationPreview) {
+    static func sample(preview: NotificationPreview) -> InAppMessage {
         let banner = preview.banner(
             roomName: String(localized: "Alex"), author: String(localized: "Alex"),
             message: String(localized: "Are we still on for lunch tomorrow?"), isDirect: true)
@@ -311,7 +311,7 @@ final class InAppBanners {
         let choice = NotificationIcon.stored(in: NotificationIcon.defaults)
         message.pictureSymbol = preview == .nothing || choice == .appIcon ? "app-icon" :
             (choice == .space ? "person.2.fill" : choice == .photo && preview == .nameAndMessage ? "photo.fill" : "person.fill")
-        enqueue(message, force: true)
+        return message
     }
 
     private func permitted(_ message: InAppMessage, preview: NotificationPreview) -> InAppMessage? {
@@ -347,7 +347,7 @@ final class InAppBanners {
         if current != nil && !isHeld { restartTimer() }
     }
 
-    private func enqueue(_ incoming: InAppMessage, force: Bool = false) {
+    private func enqueue(_ incoming: InAppMessage) {
         guard let message = permitted(incoming, preview: .current) else { return }
         guard message.isSample || allowsFocus(message) else { return }
         // A conversation already showing, or waiting: its newest message, counted.
@@ -373,7 +373,7 @@ final class InAppBanners {
             else { queue.removeFirst() }
         }
         if message.isMention { queue.insert(message, at: 0) } else { queue.append(message) }
-        if current == nil || force { showNext() } else if InAppBannerDuration.current.length == nil, !isHeld { restartTimer() }
+        if current == nil { showNext() } else if InAppBannerDuration.current.length == nil, !isHeld { restartTimer() }
     }
 
     private func showNext() {
@@ -557,6 +557,14 @@ struct InAppBannerView: View {
     @AppStorage("notifications.inApp.space") private var showSpace = true
     @State private var drag: CGFloat = 0
 
+    private var previewText: some View {
+        Text(message.body)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private var bannerSpace: RoomSummary? {
         guard showSpace, message.pictureID != nil, message.pictureSymbol != "app-icon",
               message.owner == service.userId(), !message.isSample,
@@ -631,16 +639,24 @@ struct InAppBannerView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.orange)
                 }
-                Text(message.body)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(expanded && canExpand ? 12 : size.lines)
-                    .multilineTextAlignment(.leading)
+                if expanded && canExpand {
+                    ViewThatFits(in: .vertical) {
+                        previewText.fixedSize(horizontal: false, vertical: true)
+                        ScrollView { previewText }
+                    }
+                    .frame(maxHeight: 220)
+                } else {
+                    previewText.lineLimit(size.lines)
+                }
             }
         }
         .padding(.horizontal, UIArea.banners.gap(14))
         .padding(.vertical, UIArea.banners.gap(10))
-        .frame(maxWidth: 420, alignment: .leading)
+        #if os(iOS)
+        .frame(minHeight: 54)
+        #endif
+        .frame(maxWidth: 520, alignment: .leading)
+        .background(.regularMaterial, in: .rect(cornerRadius: Radius.scaled(22)))
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Radius.scaled(22)))
         .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
         .contentShape(.rect(cornerRadius: Radius.scaled(22)))
@@ -730,10 +746,11 @@ private struct InAppBannerHost: ViewModifier {
                         onHold: { banners.hold($0) })
                         .id(message.id)
                         #if os(iOS)
-                        // The host overlays the navigation container. Clear its
-                        // toolbar and use the same inset as the header controls.
-                        .padding(.horizontal, 16)
-                        .padding(.top, 52)
+                        // Match the navigation bar footprint and cover the
+                        // title and controls while the banner is visible.
+                        .frame(minHeight: 54)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 2)
                         #else
                         .padding(.horizontal, 16)
                         .padding(.top, 10)

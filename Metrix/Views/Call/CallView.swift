@@ -1003,16 +1003,31 @@ private struct ParticipantTile: View {
 
 // MARK: - Previews
 
+struct CallDesignPreview: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var model: PreviewCallViewModel
+
+    init(video: Bool) {
+        _model = State(initialValue: PreviewCallViewModel.connectedPreview(video: video))
+    }
+
+    var body: some View {
+        CallView(viewModel: model) { dismiss() }
+            .navigationTitle("Call Preview")
+    }
+}
+
 #Preview("Preparing") {
     CallView(viewModel: PreviewCallViewModel(), isPreparingCredentials: true, onDismiss: {})
         .frame(width: 360, height: 540)
 }
 
-#Preview("Connected") {
-    let vm = PreviewCallViewModel()
-    return CallView(viewModel: vm, onDismiss: {})
+#Preview("Voice Call") {
+    CallDesignPreview(video: false)
         .frame(width: 360, height: 540)
-        .task {
-            try? await vm.connect(url: "wss://preview.example.com", token: "preview-token", sfuServiceURL: "", video: true)
-        }
+}
+
+#Preview("Video Call") {
+    CallDesignPreview(video: true)
+        .frame(width: 360, height: 540)
 }

@@ -29,8 +29,9 @@ struct ChatReliabilityTests {
         defaults.set(true, forKey: key)
         defaults.set(0, forKey: key + ".days")
         try await db.record([original, original, edit, edit, deleted, original], room: "one", account: "me")
-        try await db.record([edit], room: "lagged", account: "me")
-        try await db.record([message("$a", "stale", 1)], room: "lagged", account: "me", now: Date.now.addingTimeInterval(-1))
+        let recordedAt = Date.now
+        try await db.record([edit], room: "lagged", account: "me", now: recordedAt)
+        try await db.record([message("$a", "stale", 1)], room: "lagged", account: "me", now: recordedAt.addingTimeInterval(-1))
         #expect(try await db.load(account: "me", room: "lagged", event: "$a").map(\.body) == ["after"])
         let later = Date.now.addingTimeInterval(86400 * 90)
         let rows = try await db.load(account: "me", room: "one", event: "$a", now: later)

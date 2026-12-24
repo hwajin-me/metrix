@@ -812,7 +812,8 @@ final class TimelineTableViewController: NSViewController {
         }
 
         // Structural update — purge cache entries for removed message IDs.
-        let removedIDs = oldIDs.filter { rows.index(for: $0) == nil }
+        let growth = rows.growthOffset(from: oldRows)
+        let removedIDs = growth != nil ? [] : oldIDs.filter { rows.index(for: $0) == nil }
         for id in removedIDs {
             invalidateHeight(for: id)
         }
@@ -854,8 +855,10 @@ final class TimelineTableViewController: NSViewController {
         var changed = IndexSet()
         var changedHeights = IndexSet()
         if !snapshotIsEmpty {
-            for index in rows.indices {
-                guard let oldIndex = oldRows.index(for: rows[index].id), oldRows[oldIndex] != rows[index] else { continue }
+            let overlapRange = growth.map { $0..<($0 + oldRows.count) } ?? rows.indices
+            for index in overlapRange {
+                guard let oldIndex = growth.map({ index - $0 }) ?? oldRows.index(for: newIDs[index]),
+                      oldRows[oldIndex] != rows[index] else { continue }
                 if rows[index].mayDifferInHeight(from: oldRows[oldIndex]) {
                     invalidateHeight(for: rows[index].id)
                     changedHeights.insert(index)
@@ -896,7 +899,9 @@ final class TimelineTableViewController: NSViewController {
                 }
             }
         } else {
-            dataSource?.apply(snapshot, animatingDifferences: isReplacement && !reducesMotion)
+            preservingReadingPosition(in: oldRows) {
+                dataSource?.apply(snapshot, animatingDifferences: isReplacement && !reducesMotion)
+            }
             if isReplacement, !reducesMotion {
                 tableView.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
                 if !changedHeights.isEmpty { tableView.noteHeightOfRows(withIndexesChanged: changedHeights) }
@@ -1214,9 +1219,11 @@ final class TimelineTableViewController: NSViewController {
     /// below it, for who is reading further up.
     private func preservingReadingPosition(in oldRows: TimelineRowOrder, _ body: () -> Void) {
         let visible = tableView.rows(in: tableView.visibleRect)
-        guard !isNearBottom, visible.length > 0, visible.location < oldRows.count else { return body() }
-        let id = oldRows[visible.location].id
-        let offset = tableView.rect(ofRow: visible.location).minY - scrollView.contentView.bounds.minY
+        guard !isLive || !isNearBottom, visible.length > 0, visible.location < oldRows.count else { return body() }
+        guard let oldIndex = oldRows.survivingAnchor(near: visible.location, in: rows),
+              oldIndex < tableView.numberOfRows else { return body() }
+        let id = oldRows.ids[oldIndex]
+        let offset = tableView.rect(ofRow: oldIndex).minY - scrollView.contentView.bounds.minY
         body()
         guard let index = rows.index(for: id), index < tableView.numberOfRows else { return }
         let target = tableView.rect(ofRow: index).minY - offset

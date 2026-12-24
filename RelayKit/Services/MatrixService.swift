@@ -398,7 +398,16 @@ public final class MatrixService: MatrixServiceProtocol {
         #endif
         // And again on leaving it, before the app may be quit or suspended.
         historyFetcher = HistoryFetcher(
-            rooms: { [weak self] in self?.rooms ?? [] },
+            rooms: { [weak self] in
+                guard let self, let client = self.client else { return [] }
+                return client.rooms().compactMap { room in
+                    let membership = room.membership()
+                    guard membership == .joined || membership == .left else { return nil }
+                    let id = room.id()
+                    return HistoryFetcher.Room(id: id, name: room.displayName() ?? id)
+                }
+            },
+            joinedRoomIDs: { [weak self] in await self?.fetchJoinedRoomIDsForHistory() },
             canFetch: { [weak self] in self?.client != nil && self?.syncState == .running },
             paginate: { [weak self] roomId, events in await self?.paginateHistory(of: roomId, back: events) ?? nil }
         )
@@ -785,6 +794,10 @@ public final class MatrixService: MatrixServiceProtocol {
     // MARK: - Login
 
     public func login(username: String, password: String, homeserver: String) async {
+        await login(username: username, password: password, homeserver: homeserver, deviceId: nil)
+    }
+
+    public func login(username: String, password: String, homeserver: String, deviceId: String?) async {
         // One sign-in at a time: two would take each other's client apart.
         guard authState != .loggingIn, logoutInFlight == nil, !isTearingDown else { return }
         let generation = sessionGeneration
@@ -796,7 +809,7 @@ public final class MatrixService: MatrixServiceProtocol {
         guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
         do {
             let (newClient, userId) = try await auth.login(
-                username: username, password: password, homeserver: homeserver
+                username: username, password: password, homeserver: homeserver, deviceId: deviceId
             )
             guard generation == sessionGeneration, logoutInFlight == nil, !isTearingDown else { return }
             client = newClient
@@ -1740,11 +1753,37 @@ public final class MatrixService: MatrixServiceProtocol {
     @ObservationIgnored private var historyTimelines: [(roomId: String, timeline: Timeline, fetched: Int)] = []
     private static let historyTimelinesKept = 2
 
+    private func fetchJoinedRoomIDsForHistory() async -> Set<String>? {
+        struct JoinedRooms: Decodable {
+            let joined_rooms: [String]
+        }
+        guard let client = currentClient, let session = try? client.session() else { return nil }
+        let generation = sessionGeneration
+        do {
+            try AuthenticationService.requireSecureHomeserver(client.homeserver)
+            let url = try Self.endpoint(of: client, "_matrix/client/v3/joined_rooms")
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+            let (data, reply) = try await URLSession.withoutRedirects.data(for: request)
+            guard (reply as? HTTPURLResponse)?.statusCode == 200,
+                  !Task.isCancelled, isCurrentSession(client: client, generation: generation) else { return nil }
+            return Set(try JSONDecoder().decode(JoinedRooms.self, from: data).joined_rooms)
+        } catch {
+            return nil
+        }
+    }
+
     /// Fetches a room's history back to about `events` events. True once its
     /// start is reached; nil when it cannot be had.
     private func paginateHistory(of roomId: String, back events: Int) async -> Bool? {
-        guard let room = room(id: roomId) else { return nil }
-        let owner = client
+        guard let owner = currentClient else { return nil }
+        guard let room = room(id: roomId) else {
+            // The server can list a joined room before sliding sync knows it.
+            if let roomListService = roomListManager.roomListService {
+                try? await roomListService.subscribeToRooms(roomIds: [roomId])
+            }
+            return nil
+        }
         do {
             var timeline: Timeline
             var fetched: Int
@@ -1760,16 +1799,25 @@ public final class MatrixService: MatrixServiceProtocol {
                 ))
                 fetched = 0
             }
+            var reachedStart = false
+            defer {
+                // Keep the last successful page if a later request fails.
+                if !reachedStart, fetched > 0, client === owner {
+                    historyTimelines.append((roomId, timeline, fetched))
+                    if historyTimelines.count > Self.historyTimelinesKept { historyTimelines.removeFirst() }
+                }
+            }
             while fetched < events {
-                // Signed out, or stopped, meanwhile: no more of the old account's.
-                guard !Task.isCancelled, client === owner, owner != nil else { return nil }
-                if try await timeline.paginateBackwards(numEvents: 100) { return true }
+                guard !Task.isCancelled, client === owner else { return nil }
+                let reachedRoomStart = try await timeline.paginateBackwards(numEvents: 100)
+                guard client === owner else { return nil }
+                if reachedRoomStart {
+                    reachedStart = true
+                    return true
+                }
                 fetched += 100
             }
-            guard client === owner else { return nil }
-            historyTimelines.append((roomId, timeline, fetched))
-            if historyTimelines.count > Self.historyTimelinesKept { historyTimelines.removeFirst() }
-            return false
+            return client === owner ? false : nil
         } catch {
             return nil
         }

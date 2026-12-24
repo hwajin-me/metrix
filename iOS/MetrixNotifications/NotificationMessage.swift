@@ -198,7 +198,9 @@ struct NotificationMessage: Sendable {
                 if presentation.showIcon, icon != .appIcon {
                     let isGroup = !message.isDirect && message.roomName != message.author
                     let found = await BannerSupport.pictures(
-                        space: space, sender: message.senderAvatarUrl, room: isGroup ? message.roomAvatarUrl : nil
+                        space: space,
+                        sender: message.senderAvatarUrl ?? (message.isDirect ? message.roomAvatarUrl : nil),
+                        room: isGroup ? message.roomAvatarUrl : nil
                     ) { await Self.thumbnail($0, client: client) }
                     message.senderImage = found.sender
                     message.roomImage = found.room

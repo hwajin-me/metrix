@@ -362,6 +362,7 @@ struct MediaPagingViewer: View {
     var close: () -> Void
     var titleChanged: (String) -> Void = { _ in }
     var installNavigation: (@escaping (Int) -> Void) -> Void = { _ in }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var index: Int
     @State private var pages: [Int: LoadedMediaPage] = [:]
     @State private var failures: Set<Int> = []
@@ -433,7 +434,7 @@ struct MediaPagingViewer: View {
                                 ScrollView(.horizontal) {
                                     LazyHStack(spacing: 8) {
                                         ForEach(neighbours.items.indices, id: \.self) { number in
-                                            Button { index = number } label: {
+                                            Button { select(number) } label: {
                                                 MediaStripImage(item: neighbours.items[number], loaded: pages[number]?.image)
                                                 .frame(width: 48, height: 54)
                                                 .background(.fill.tertiary)
@@ -459,20 +460,33 @@ struct MediaPagingViewer: View {
                             .disabled(index == neighbours.items.count - 1)
                             .accessibilityLabel("Next attachment")
                         }
-                        .padding(.horizontal, 8).padding(.vertical, 6)
-                        .background(.ultraThinMaterial)
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 6)
                     }
                 }
                 #else
                 page(index)
-                if chrome {
-                    HStack {
-                        Button { move(-1) } label: { Image(systemName: "chevron.left") }
-                            .disabled(index == 0).accessibilityLabel("Previous attachment")
+                    .id(index)
+                    .transition(.opacity)
+                if chrome && neighbours.items.count > 1 {
+                    VStack {
                         Spacer()
-                        Button { move(1) } label: { Image(systemName: "chevron.right") }
-                            .disabled(index == neighbours.items.count - 1).accessibilityLabel("Next attachment")
-                    }.padding()
+                        HStack(spacing: 16) {
+                            Button { move(-1) } label: { Image(systemName: "chevron.left") }
+                                .disabled(index == 0).accessibilityLabel("Previous attachment")
+                            Text("\(index + 1) of \(neighbours.items.count)")
+                                .monospacedDigit()
+                            Button { move(1) } label: { Image(systemName: "chevron.right") }
+                                .disabled(index == neighbours.items.count - 1).accessibilityLabel("Next attachment")
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .padding(.bottom, 12)
+                    }
                 }
                 #endif
             }
@@ -559,7 +573,6 @@ struct MediaPagingViewer: View {
         .onDisappear {
             #if os(iOS)
             shareTask?.cancel()
-            AudioSession.end()
             #endif
         }
         .alert("Original unavailable", isPresented: $shareFailed) {
@@ -668,8 +681,12 @@ struct MediaPagingViewer: View {
     }
 
     private func move(_ delta: Int) {
-        let next = index + delta
-        if neighbours.items.indices.contains(next) { index = next }
+        select(index + delta)
+    }
+
+    private func select(_ target: Int) {
+        guard neighbours.items.indices.contains(target), target != index else { return }
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.28)) { index = target }
     }
 }
 
@@ -724,9 +741,6 @@ private struct MediaPageVideo: View {
         player.pause()
         player.replaceCurrentItem(with: nil)
         self.player = nil
-        #if os(iOS)
-        AudioSession.end()
-        #endif
     }
 
     var body: some View {
@@ -735,7 +749,13 @@ private struct MediaPageVideo: View {
                 ContentUnavailableView("Can’t Play Video", systemImage: "video.slash",
                     description: Text("The video may be damaged or unsupported. Use Share to open the original in another app."))
             } else if let player, let item = player.currentItem {
-                VideoPlayer(player: player)
+                Group {
+                    #if os(iOS)
+                    MessageVideoPlayer(player: player)
+                    #else
+                    VideoPlayer(player: player)
+                    #endif
+                }
                     .accessibilityIdentifier("media.videoPlayer")
                     .onReceive(item.publisher(for: \.status)) { status in
                         if status == .failed { failed = true; stop() }
@@ -756,11 +776,11 @@ private struct MediaPageVideo: View {
             let track = try? await asset.loadTracks(withMediaType: .video).first
             guard !Task.isCancelled else { return }
             guard playable == true, track != nil else { failed = true; return }
-            #if os(iOS)
-            AudioSession.beginPlayback(.moviePlayback)
-            #endif
             let next = AVPlayer(playerItem: AVPlayerItem(asset: asset))
             player = next
+            #if os(iOS)
+            guard MessagePlayback.autoplay else { return }
+            #endif
             next.play()
         }
         .onDisappear { stop() }

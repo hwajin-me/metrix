@@ -203,6 +203,9 @@ struct SettingsAccountTab: View {
                 }
                 if let deviceId = matrixService.deviceId() {
                     CopyableLabeledContent("Device ID", value: deviceId)
+                    Text("Choose a new Device ID in Advanced when signing in with a password.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             } header: {
                 HStack {
