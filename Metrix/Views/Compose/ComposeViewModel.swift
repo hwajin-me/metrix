@@ -789,3 +789,14 @@ final class ComposeViewModel {
         return "doc"
     }
 }
+
+#if DEBUG && os(iOS)
+extension ComposeViewModel {
+    func stagePhotoFixturesIfRequested(_ reporter: ErrorReporter) {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("-metrix-ui-fixture"), args.contains("-metrix-edit-photos"), attachments.isEmpty {
+            stageAttachments(StagedPhotoEditor.testPhotos(), errorReporter: reporter)
+        }
+    }
+}
+#endif

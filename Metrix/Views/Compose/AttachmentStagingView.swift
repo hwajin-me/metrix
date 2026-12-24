@@ -23,12 +23,22 @@ struct AttachmentStagingView: View {
     @Bindable var compose: ComposeViewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    #if os(iOS)
+    @State private var editingPhoto: StagedAttachment?
+    #endif
+
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: UIArea.compose.gap(10)) {
                 ForEach(compose.attachments) { attachment in
                     AttachmentThumbnail(
                         attachment: attachment,
+                        onEditPhoto: {
+                            #if os(iOS)
+                            compose.editingCaptionId = nil
+                            editingPhoto = attachment
+                            #endif
+                        },
                         isEditingCaption: compose.editingCaptionId == attachment.id,
                         onEditCaption: {
                             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
@@ -58,6 +68,19 @@ struct AttachmentStagingView: View {
             .padding(.bottom, UIArea.compose.gap(6))
         }
         .scrollIndicators(.hidden)
+        #if os(iOS)
+        .fullScreenCover(item: $editingPhoto) { photo in
+            StagedPhotoEditor(photo: photo) { url, preview in
+                guard let index = compose.attachments.firstIndex(where: {
+                    $0.id == photo.id && $0.url == photo.url
+                }) else { return false }
+                let current = compose.attachments[index]
+                compose.attachments[index] = current.replacingImage(url: url, thumbnail: preview)
+                try? FileManager.default.removeItem(at: current.url)
+                return true
+            }
+        }
+        #endif
     }
 }
 
@@ -68,6 +91,7 @@ struct AttachmentStagingView: View {
 /// filename underneath, similar to a Finder icon view.
 struct AttachmentThumbnail: View {
     let attachment: StagedAttachment
+    var onEditPhoto: () -> Void
     let isEditingCaption: Bool
     var onEditCaption: () -> Void
     var onFinishCaption: () -> Void
@@ -81,7 +105,29 @@ struct AttachmentThumbnail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: UIArea.compose.gap(4)) {
             ZStack(alignment: .topTrailing) {
+                #if os(iOS)
+                if isImage, UTType(filenameExtension: attachment.url.pathExtension)?.conforms(to: .image) == true {
+                    Button(action: onEditPhoto) {
+                        thumbnailContent
+                            .frame(width: 94, height: 94)
+                            .overlay(alignment: .bottomLeading) {
+                                Image(systemName: "pencil.circle.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(.white, .black.opacity(0.7))
+                                    .padding(4)
+                            }
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Edit photo")
+                    .accessibilityValue(attachment.filename)
+                    .accessibilityIdentifier("attachment.editPhoto")
+                } else {
+                    thumbnailContent
+                }
+                #else
                 thumbnailContent
+                #endif
 
                 Button("Remove \(attachment.filename)", systemImage: "xmark.circle.fill", action: onRemove)
                     .labelStyle(.iconOnly)

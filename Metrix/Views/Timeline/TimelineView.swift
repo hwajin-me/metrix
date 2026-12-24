@@ -503,6 +503,9 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             guard !readOnly, threadRootEventId == nil else { return }
             let draft = composeDraftStore.draft(for: draftKey)
             await draft.restoreDraftIfNeeded(roomId: roomId, matrixService: matrixService)
+            #if DEBUG && os(iOS)
+            draft.stagePhotoFixturesIfRequested(errorReporter)
+            #endif
         }
         .task {
             timelineReady = false

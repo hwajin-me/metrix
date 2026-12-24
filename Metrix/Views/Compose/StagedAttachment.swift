@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import RelayInterface
 #if os(macOS)
 import AppKit
 #else
@@ -24,7 +25,7 @@ import UIKit
 /// a display-friendly filename, an optional thumbnail for images/videos, and an optional
 /// user-provided caption (alt-text).
 struct StagedAttachment: Identifiable {
-    let id = UUID()
+    private(set) var id = UUID()
 
     /// Local file URL (temp-directory copy, security-scoped access already resolved).
     let url: URL
@@ -37,4 +38,10 @@ struct StagedAttachment: Identifiable {
 
     /// User-provided alt-text / caption. Empty string means no caption.
     var caption: String = ""
+
+    func replacingImage(url: URL, thumbnail: NSImage) -> Self {
+        var edited = Self(url: url, filename: url.stagedFileOriginalName, thumbnail: thumbnail, caption: caption)
+        edited.id = id
+        return edited
+    }
 }

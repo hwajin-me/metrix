@@ -980,3 +980,52 @@ extension Flow {
         hit(close, "closeMissing")
     }
 }
+
+extension Flow {
+    func testIndividualPhotoEdits() throws {
+        start(["-metrix-ui-fixture", "-metrix-reader-fixture", "-metrix-edit-photos"])
+        hit(element("서울 디자인 회의"), "photoRoom")
+        let photos = app.buttons.matching(identifier: "attachment.editPhoto")
+        let first = photos.element(boundBy: 0), second = photos.element(boundBy: 1)
+        XCTAssertTrue(second.waitForExistence(timeout: 10))
+        XCTAssertEqual(photos.count, 2)
+        capture("stagedPhotos")
+        hit(second, "secondPhoto")
+        let canvas = app.descendants(matching: .any)["photo.canvas"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 6))
+        func draw() {
+            canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.3))
+                .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.7)))
+        }
+        draw()
+        let done = app.buttons["photo.done"]
+        XCTAssertTrue(done.isEnabled)
+        hit(app.buttons["Undo"], "undo")
+        XCTAssertFalse(done.isEnabled)
+        draw()
+        capture("inkPhoto")
+        hit(app.buttons["Crop"], "crop")
+        let handle = app.descendants(matching: .any)["photo.corner.0"]
+        XCTAssertTrue(handle.waitForExistence(timeout: 5))
+        handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.15)))
+        capture("cropPhoto")
+        hit(done, "applyPhoto")
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertEqual(first.value as? String, "sample-0.jpg")
+        XCTAssertEqual(second.value as? String, "sample-1.png")
+        capture("editedPhotos")
+        hit(first, "firstPhoto")
+        XCTAssertTrue(canvas.waitForExistence(timeout: 6))
+        draw()
+        hit(app.buttons["photo.cancel"], "cancelPhoto")
+        XCTAssertTrue(first.waitForExistence(timeout: 6))
+        XCTAssertEqual(first.value as? String, "sample-0.jpg")
+        XCTAssertEqual(second.value as? String, "sample-1.png")
+        hit(second, "reopenPhoto")
+        XCTAssertTrue(canvas.waitForExistence(timeout: 6))
+        XCTAssertEqual(canvas.frame.width / canvas.frame.height, 450.0 / 340.0, accuracy: 0.05)
+        capture("savedPhoto")
+        hit(app.buttons["photo.cancel"], "closePhoto")
+    }
+}
