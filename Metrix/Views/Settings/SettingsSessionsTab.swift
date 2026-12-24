@@ -26,9 +26,14 @@ final class SessionsSettingsViewModel {
 
     @MainActor
     func load(service: any MatrixServiceProtocol) async {
+        let owner = service.userId()
         do {
-            devices = try await service.getDevices().sorted(by: Self.deviceOrder)
-            isSessionVerified = await service.isCurrentSessionVerified()
+            let loaded = try await service.getDevices().sorted(by: Self.deviceOrder)
+            guard !Task.isCancelled, owner == service.userId() else { return }
+            devices = loaded
+            let verified = await service.isCurrentSessionVerified()
+            guard !Task.isCancelled, owner == service.userId() else { return }
+            isSessionVerified = verified
         } catch {
             errorReporter?.report(.sessionsFailed(error.readableDescription))
         }
@@ -36,8 +41,7 @@ final class SessionsSettingsViewModel {
     }
 
     nonisolated static func deviceOrder(_ lhs: DeviceInfo, _ rhs: DeviceInfo) -> Bool {
-        if lhs.isCurrentDevice { return true }
-        if rhs.isCurrentDevice { return false }
+        if lhs.isCurrentDevice != rhs.isCurrentDevice { return lhs.isCurrentDevice }
         // swiftlint:disable:next identifier_name
         if let l = lhs.lastSeenTimestamp, let r = rhs.lastSeenTimestamp { return l > r }
         if lhs.lastSeenTimestamp != nil { return true }
@@ -86,12 +90,13 @@ struct SettingsSessionsTab: View {
                     )
                 }
             } else {
+                let labels = DeviceLabel.load(matrixService.userId() ?? "")
                 let current = viewModel.devices.filter(\.isCurrentDevice)
                 let others = viewModel.devices.filter { !$0.isCurrentDevice }
 
                 if let device = current.first {
                     Section("Current Session") {
-                        DeviceRow(device: device, isVerified: viewModel.isSessionVerified)
+                        DeviceRow(device: device, saved: labels[device.id], isVerified: viewModel.isSessionVerified)
                     }
                 }
 
@@ -124,7 +129,7 @@ struct SettingsSessionsTab: View {
                             let signOut = {
                                 pendingSignOut = PendingSignOut(deviceIds: [device.id], name: device.displayName ?? device.id)
                             }
-                            DeviceRow(device: device, signOut: signOut)
+                            DeviceRow(device: device, saved: labels[device.id], signOut: signOut)
                                 #if os(iOS)
                                 .swipeActions { Button("Sign Out…", role: .destructive, action: signOut) }
                                 #endif
@@ -257,6 +262,7 @@ private struct PasswordForSignOutSheet: View {
 
 private struct DeviceRow: View {
     let device: DeviceInfo
+    var saved: DeviceLabel?
     var isVerified: Bool?
     var signOut: (() -> Void)?
 
@@ -264,7 +270,7 @@ private struct DeviceRow: View {
         if device.isCurrentDevice {
             return (isVerified == true) ? "checkmark.shield.fill" : "xmark.shield.fill"
         }
-        return "desktopcomputer"
+        return DeviceLabel.kind(for: device, saved: saved).symbol
     }
 
     private var iconColor: Color {
@@ -283,7 +289,7 @@ private struct DeviceRow: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: UIArea.pages.gap(6)) {
-                    Text(device.displayName ?? "Unknown device")
+                    Text(DeviceLabel.title(device, saved: saved))
                         .fontWeight(.medium)
                     if device.isCurrentDevice {
                         Text("This device")

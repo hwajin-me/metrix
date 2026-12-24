@@ -280,12 +280,16 @@ struct MediaNeighbours {
         var loadFile: (@MainActor () async -> DownloadedMediaFile?)? = nil
         var needsSignIn: @MainActor () -> Bool = { false }
         var size: UInt64?
+        var eventID: String?
+        var thumbnail: (@MainActor () async -> NSImage?)?
 
         var title: String {
             "\(filename) — \(sender), \(date.formatted(date: .abbreviated, time: .shortened))"
         }
     }
     var roomId: String?
+    /// Returns to the conversation and focuses this attachment's event.
+    var openMessage: ((String) -> Void)?
     let items: [Item]
     let index: Int
 
@@ -315,7 +319,11 @@ struct MediaNeighbours {
                 return service.userId() == account ? file : nil
             }, needsSignIn: {
                 (service as? MatrixService)?.errorReporter.needsSignIn == true
-            }, size: info.size)
+            }, size: info.size, eventID: message.eventID, thumbnail: {
+                guard service.userId() == account else { return nil }
+                let result = await info.previewImage(using: service, pixels: 120, allowOriginal: false)
+                return service.userId() == account ? result : nil
+            })
         }, selectedID: selectedID)
     }
 
@@ -332,6 +340,7 @@ final class MediaNeighbourSource {
     nonisolated static let empty = MediaNeighbourSource()
     nonisolated init() {}
     var roomId: String?
+    var openMessage: ((String) -> Void)?
     weak var timeline: (any TimelineViewModelProtocol)?
     weak var service: (any MatrixServiceProtocol)?
 
@@ -339,6 +348,7 @@ final class MediaNeighbourSource {
         guard let timeline, let service else { return nil }
         var neighbours = MediaNeighbours(messages: timeline.messages, selectedID: id, service: service)
         neighbours?.roomId = roomId
+        neighbours?.openMessage = openMessage
         return neighbours
     }
 }
@@ -410,6 +420,49 @@ struct MediaPagingViewer: View {
                     .scrollPosition(id: Binding<Int?>(get: { index }, set: { if let value = $0 { index = value } }))
                     .scrollDisabled(zoomed)
                 }
+                .simultaneousGesture(TapGesture().onEnded { chrome.toggle() })
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if chrome && neighbours.items.count > 1 {
+                        HStack(spacing: 8) {
+                            Button { move(-1) } label: {
+                                Image(systemName: "chevron.left").frame(width: 44, height: 54)
+                            }
+                            .disabled(index == 0)
+                            .accessibilityLabel("Previous attachment")
+                            ScrollViewReader { proxy in
+                                ScrollView(.horizontal) {
+                                    LazyHStack(spacing: 8) {
+                                        ForEach(neighbours.items.indices, id: \.self) { number in
+                                            Button { index = number } label: {
+                                                MediaStripImage(item: neighbours.items[number], loaded: pages[number]?.image)
+                                                .frame(width: 48, height: 54)
+                                                .background(.fill.tertiary)
+                                                .clipShape(.rect(cornerRadius: 7))
+                                                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(number == index ? Color.accentColor : .clear, lineWidth: 2))
+                                            }
+                                            .buttonStyle(.plain)
+                                            .accessibilityLabel("Attachment \(number + 1) of \(neighbours.items.count)")
+                                            .accessibilityAddTraits(number == index ? .isSelected : [])
+                                            .id(number)
+                                        }
+                                    }
+                                }
+                                .frame(height: 56)
+                                .scrollIndicators(.hidden)
+                                .onChange(of: index, initial: true) { _, selected in
+                                    proxy.scrollTo(selected, anchor: .center)
+                                }
+                            }
+                            Button { move(1) } label: {
+                                Image(systemName: "chevron.right").frame(width: 44, height: 54)
+                            }
+                            .disabled(index == neighbours.items.count - 1)
+                            .accessibilityLabel("Next attachment")
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 6)
+                        .background(.ultraThinMaterial)
+                    }
+                }
                 #else
                 page(index)
                 if chrome {
@@ -423,7 +476,9 @@ struct MediaPagingViewer: View {
                 }
                 #endif
             }
+            #if os(macOS)
             .simultaneousGesture(TapGesture().onEnded { chrome.toggle() })
+            #endif
             .simultaneousGesture(DragGesture().onEnded { value in
                 guard !zoomed else { return }
                 #if os(iOS)
@@ -456,6 +511,17 @@ struct MediaPagingViewer: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark", action: close) }
+                if let open = neighbours.openMessage, let event = neighbours.items[index].eventID {
+                    ToolbarItem(placement: .automatic) {
+                        Button("Show in Conversation", systemImage: "text.bubble") {
+                            #if os(macOS)
+                            close()
+                            #endif
+                            open(event)
+                        }
+                        .accessibilityIdentifier("media.showMessage")
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     if let image = pages[index]?.image {
                         #if os(macOS)
@@ -606,6 +672,36 @@ struct MediaPagingViewer: View {
         if neighbours.items.indices.contains(next) { index = next }
     }
 }
+
+#if os(iOS)
+private struct MediaStripImage: View {
+    let item: MediaNeighbours.Item
+    let loaded: UIImage?
+    @State private var thumbnail: UIImage?
+    var body: some View {
+        Group {
+            if let image = loaded ?? thumbnail {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Image(systemName: item.kind == .video ? "video.fill" : "photo").foregroundStyle(.secondary)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if item.kind == .video {
+                Image(systemName: "play.fill").font(.caption2).foregroundStyle(.white)
+                    .padding(4).background(.black.opacity(0.7), in: Circle())
+            }
+        }
+        .task(id: item.id) {
+            guard loaded == nil, thumbnail == nil else { return }
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            let result = await item.thumbnail?()
+            if !Task.isCancelled { thumbnail = result }
+        }
+        .onDisappear { thumbnail = nil }
+    }
+}
+#endif
 
 private struct LoadedMediaPage {
     #if os(macOS)

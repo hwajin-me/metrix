@@ -136,6 +136,8 @@ struct InAppMessage: Identifiable, Equatable {
     var pictureName: String
     var pictureURL: String?
     var pictureID: String?
+    var pictureSymbol = "person.fill"
+    var receivedPhoto: NotificationPhoto?
     var isMention: Bool
     var playsSound = true
     var isDirect = false
@@ -147,17 +149,20 @@ struct InAppMessage: Identifiable, Equatable {
     var count = 1
     /// Not a real message: the settings' preview opens nothing.
     var isSample = false
+    var isDigest = false
 
     /// Never recover information a stricter setting already removed.
     func limited(to preview: NotificationPreview) -> Self {
-        guard preview != .nameAndMessage else { return self }
+        guard preview != .nameAndMessage, !isDigest || preview == .nothing else { return self }
         var copy = self
         copy.body = "New message"
+        copy.receivedPhoto = nil
         if preview == .nothing {
             copy.title = "Metrix"
             copy.pictureName = "Metrix"
             copy.pictureURL = nil
             copy.pictureID = nil
+            copy.pictureSymbol = "app-icon"
         }
         return copy
     }
@@ -233,14 +238,21 @@ final class InAppBanners {
             roomName: event.roomName, author: event.messageAuthor,
             message: event.messageBody, isDirect: event.isDirect)
         let showsWho = preview != .nothing
+        let icon = NotificationIcon.stored(in: NotificationIcon.defaults)
+        let spaceURL = icon == .space ? NotificationIcon.defaults?.dictionary(forKey: NotificationIcon.spacePicturesKey)?[event.roomId] as? String : nil
+        let picture = icon.bannerPicture(
+            roomID: event.roomId, senderName: event.messageAuthor ?? event.roomName,
+            roomName: event.roomName, senderURL: event.senderAvatarURL, roomURL: event.roomAvatarURL,
+            photoURL: nil, isDirect: event.isDirect, spaceURL: spaceURL)
         enqueue(InAppMessage(
             roomId: event.roomId,
             title: banner.title,
             body: banner.body,
-            pictureName: showsWho ? (event.messageAuthor ?? event.roomName) : "Metrix",
-            pictureURL: showsWho ? (event.isDirect ? event.senderAvatarURL ?? event.roomAvatarURL
-                                    : event.roomAvatarURL ?? event.senderAvatarURL) : nil,
-            pictureID: showsWho ? (event.senderId ?? event.roomId) : nil,
+            pictureName: showsWho ? picture.name : "Metrix",
+            pictureURL: showsWho ? picture.url : nil,
+            pictureID: showsWho ? picture.id : nil,
+            pictureSymbol: showsWho ? picture.symbol : "app-icon",
+            receivedPhoto: preview == .nameAndMessage && icon == .photo ? event.photo : nil,
             isMention: event.isMention, playsSound: event.playsSound, isDirect: event.isDirect, owner: owner,
             senderId: event.senderId, focusRevision: NotificationIcon.defaults?.string(forKey: FocusAudience.revisionKey)))
         return true
@@ -255,12 +267,34 @@ final class InAppBanners {
         case .system: return false
         case .banner: break
         }
+        let icon = NotificationIcon.stored(in: NotificationIcon.defaults)
+        let hidden = content.userInfo[NotificationPreview.limitKey] as? String == NotificationPreview.nothing.rawValue
+        let spaceURL = icon == .space && !hidden ? NotificationIcon.defaults?.dictionary(forKey: NotificationIcon.spacePicturesKey)?[room] as? String : nil
         enqueue(InAppMessage(roomId: room, title: content.title, body: content.body,
-                             pictureName: content.title, pictureURL: nil, pictureID: nil,
+                             pictureName: content.title, pictureURL: spaceURL, pictureID: hidden ? nil : room,
+                             pictureSymbol: hidden || icon == .appIcon ? "app-icon" : "person.fill",
                              isMention: kind == .mention, playsSound: playsSound,
                              isDirect: kind == .direct, owner: owner,
                              senderId: content.userInfo["metrixSender"] as? String,
                              focusRevision: content.userInfo[FocusAudience.matchedKey] as? String))
+        return true
+    }
+
+    /// A catch-up count belongs to no single conversation. Do not show
+    /// a random sender or replace an interactive message already on screen.
+    func presentDigest(body: String) -> Bool {
+        guard canShowInApp else { return false }
+        switch InAppNotificationStyle.current {
+        case .off: return true
+        case .system: return false
+        case .banner: break
+        }
+        guard current == nil || current?.isDigest == true else { return false }
+        let digest = InAppMessage(roomId: "", title: "Metrix", body: body, pictureName: "Metrix",
+                                  pictureSymbol: "app-icon", isMention: false, playsSound: false, isDigest: true)
+        current = digest
+        announce(digest)
+        restartTimer()
         return true
     }
 
@@ -274,6 +308,9 @@ final class InAppBanners {
             pictureName: preview == .nothing ? "Metrix" : String(localized: "Alex"),
             pictureURL: nil, pictureID: nil, isMention: false)
         message.isSample = true
+        let choice = NotificationIcon.stored(in: NotificationIcon.defaults)
+        message.pictureSymbol = preview == .nothing || choice == .appIcon ? "app-icon" :
+            (choice == .space ? "person.2.fill" : choice == .photo && preview == .nameAndMessage ? "photo.fill" : "person.fill")
         enqueue(message, force: true)
     }
 
@@ -388,7 +425,7 @@ final class InAppBanners {
         guard let current else { return }
         timer?.cancel()
         queue.removeAll { $0.belongsToSameConversation(as: current) }
-        if !current.isSample, eligible(current), allowsFocus(current), let activeHost, let host = hosts[activeHost] { host.open(current.roomId) }
+        if !current.isSample, !current.isDigest, eligible(current), allowsFocus(current), let activeHost, let host = hosts[activeHost] { host.open(current.roomId) }
         showNext()
     }
 
@@ -505,6 +542,8 @@ final class InAppBanners {
 
 /// The banner itself: a glass card at the top of the window.
 struct InAppBannerView: View {
+    @Environment(\.matrixService) private var service
+    @State private var photoImage: (id: UUID, value: PlatformImage)?
     let message: InAppMessage
     let onTap: () -> Void
     let onDismiss: () -> Void
@@ -513,14 +552,44 @@ struct InAppBannerView: View {
     @AppStorage(BannerPlacement.pictureKey) private var showPicture = true
     @AppStorage(BannerPlacement.timeKey) private var showTime = true
     @AppStorage(BannerPlacement.countKey) private var showCount = true
+    @State private var expanded = false
+    @AppStorage("notifications.inApp.expand") private var canExpand = true
+    @AppStorage("notifications.inApp.space") private var showSpace = true
     @State private var drag: CGFloat = 0
+
+    private var bannerSpace: RoomSummary? {
+        guard showSpace, message.pictureID != nil, message.pictureSymbol != "app-icon",
+              message.owner == service.userId(), !message.isSample,
+              let ids = service.rooms.first(where: { $0.id == message.roomId })?.parentSpaceIds else { return nil }
+        return service.spaces.first { ids.contains($0.id) }
+    }
     @AppStorage(InAppBannerSize.key) private var size = InAppBannerSize.standard
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: UIArea.banners.gap(12)) {
             if showPicture {
-                AvatarView(name: message.pictureName, mxcURL: message.pictureURL, size: size.picture, colorID: message.pictureID)
+                Group {
+                    if message.pictureSymbol == "app-icon" {
+                        AppIconPreview(choice: .current, size: size.picture)
+                    } else if let image = photoImage, image.id == message.id, message.receivedPhoto != nil {
+                        AvatarPhoto(image: image.value, size: size.picture).clipShape(Circle())
+                    } else if message.pictureURL == nil, !message.isSample, let room = message.pictureID,
+                              let summary = service.rooms.first(where: { $0.id == room }) {
+                        ContactAvatarView(room: summary, size: size.picture)
+                    } else {
+                        AvatarView(name: message.pictureName, mxcURL: message.pictureURL, size: size.picture,
+                                   colorID: message.pictureID, symbol: message.pictureSymbol)
+                    }
+                }
+                .task(id: message.receivedPhoto == nil ? nil : message.id) {
+                    photoImage = nil
+                    guard let photo = message.receivedPhoto, let owner = message.owner, owner == service.userId() else { return }
+                    let info = TimelineMessage.MediaInfo(mxcURL: photo.url, mediaSourceJSON: photo.sourceJSON, filename: "photo", size: photo.size)
+                    guard let image = await info.previewImage(using: service, pixels: 160, allowOriginal: true),
+                          !Task.isCancelled, service.userId() == owner else { return }
+                    photoImage = (message.id, image)
+                }
                     .overlay(alignment: .bottomTrailing) {
                         if message.isMention {
                             Image(systemName: "at.circle.fill")
@@ -551,6 +620,12 @@ struct InAppBannerView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                if let space = bannerSpace {
+                    HStack(spacing: 4) {
+                        SpaceAvatar(space: space, size: 14)
+                        Text(space.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
                 if message.isMention {
                     Label("Mentioned you", systemImage: "at")
                         .font(.caption.weight(.semibold))
@@ -559,7 +634,7 @@ struct InAppBannerView: View {
                 Text(message.body)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .lineLimit(size.lines)
+                    .lineLimit(expanded && canExpand ? 12 : size.lines)
                     .multilineTextAlignment(.leading)
             }
         }
@@ -571,9 +646,17 @@ struct InAppBannerView: View {
         .contentShape(.rect(cornerRadius: Radius.scaled(22)))
         .offset(y: min(drag, 8))
         .opacity(drag < 0 ? max(0.3, 1 + drag / 120) : 1)
+        .onChange(of: message.id) { expanded = false }
         .onTapGesture(perform: onTap)
-        .gesture(
-            DragGesture(minimumDistance: 8)
+        .onLongPressGesture(minimumDuration: 0.42, pressing: { pressing in
+            if canExpand { onHold(pressing) }
+        }) {
+            guard canExpand else { return }
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) { expanded.toggle() }
+        }
+        .accessibilityAction(named: "Expand Preview") { if canExpand { expanded.toggle() } }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 16)
                 .onChanged { value in
                     onHold(true)
                     drag = value.translation.height
@@ -592,7 +675,7 @@ struct InAppBannerView: View {
         #endif
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
-        .accessibilityHint(message.isSample ? "" : String(localized: "Opens the conversation"))
+        .accessibilityHint(message.isSample || message.isDigest ? "" : (canExpand ? String(localized: "Opens the conversation. Press and hold to expand the preview.") : String(localized: "Opens the conversation")))
         .accessibilityAction(named: "Dismiss", onDismiss)
         .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
     }

@@ -316,6 +316,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         isSendingFullyReadReceipt = true
         defer { isSendingFullyReadReceipt = false }
         while let next = pendingFullyReadEventID, let timeline = sdkTimeline {
+            guard !UserDefaults.standard.bool(forKey: "safety.manualRead") else {
+                pendingFullyReadEventID = nil
+                break
+            }
             pendingFullyReadEventID = nil
             do {
                 try await timeline.sendReadReceipt(receiptType: .fullyRead, eventId: next)
@@ -2152,7 +2156,13 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 uploadProgressByTransaction = active
             }
             if let account = currentUserId, !mapping.archiveRows.isEmpty {
+                let observed = Date.now
+                let recordVersions = UserDefaults.standard.bool(forKey: MessageRevisions.key(account))
                 Task(priority: .utility) { [roomId, rows = mapping.archiveRows] in
+                    if recordVersions {
+                        do { try await MessageRevisions.shared.record(rows, room: roomId, account: account, now: observed) }
+                        catch { UserDefaults.standard.set(true, forKey: MessageRevisions.key(account) + ".failed") }
+                    }
                     await ContentArchive.shared.record(rows, room: roomId, account: account)
                 }
             }

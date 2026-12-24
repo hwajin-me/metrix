@@ -101,7 +101,7 @@ enum MacNotificationBanner {
         let space = icon == .space ? spacePicture(for: event.roomId, in: service) : nil
         let wantsPhoto = photoAllowed && icon == .photo && preview == .nameAndMessage
         async let spaceImage = picture(space, service: service)
-        async let personImage = picture(event.senderAvatarURL, service: service)
+        async let personImage = picture(event.senderAvatarURL, service: service, event: event)
         async let photoData = wantsPhoto ? photoWithinDeadline(event.photo, service: service) : nil
         var senderImage = await spaceImage
         if senderImage == nil { senderImage = await personImage }
@@ -140,17 +140,26 @@ enum MacNotificationBanner {
 
     /// The first of a room's Spaces that has a picture, in the Spaces' order.
     static func spacePicture(for roomId: String, in service: MatrixService) -> String? {
-        guard let room = service.rooms.first(where: { $0.id == roomId }), !room.parentSpaceIds.isEmpty else { return nil }
+        guard let room = service.publishedRoom(roomId), !room.parentSpaceIds.isEmpty else { return nil }
         return service.spaces.lazy
             .filter { room.parentSpaceIds.contains($0.id) }
             .compactMap(\.avatarURL)
             .first
     }
 
-    private static func picture(_ url: String?, service: MatrixService) async -> Data? {
-        guard let url else { return nil }
+    private static func picture(
+        _ url: String?, service: MatrixService, event: RoomNotificationEvent? = nil
+    ) async -> Data? {
+        guard url != nil || event != nil else { return nil }
+        let roomId = event?.roomId
+        let senderId = event?.senderId
         let image = await BannerSupport.withinDeadline(pictureDeadline) {
-            await service.avatarThumbnail(mxcURL: url, size: 96).map(SendableImage.init)
+            var resolved = url
+            if resolved?.isEmpty != false, let roomId, let senderId {
+                resolved = await service.notificationAvatarURL(roomId: roomId, senderId: senderId)
+            }
+            guard let url = resolved, !Task.isCancelled else { return nil as SendableImage? }
+            return await service.avatarThumbnail(mxcURL: url, size: 96).map(SendableImage.init)
         }
         guard let cgImage = image?.image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         return NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:])

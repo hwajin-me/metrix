@@ -101,6 +101,27 @@ struct PushContractTests {
                                            pushEnabled: true, backgroundEnabled: true))
     }
 
+    @Test func visibleMatrixAlertsMayWakeWithoutSilentMarker() {
+        let event: [String: Any] = ["room_id": "!room:example.org", "event_id": "$event"]
+        for alert: Any in ["Message", ["body": "Message"]] {
+            var info = event
+            info["aps"] = ["alert": alert]
+            #expect(PushServer.isMessageAlert(info))
+            info["aps"] = ["alert": alert, "content-available": 1]
+            #expect(PushServer.isMessageAlert(info))
+            for key in ["room_id", "event_id"] {
+                var malformed = info
+                malformed[key] = "invalid"
+                #expect(!PushServer.isMessageAlert(malformed))
+                malformed[key] = nil
+                #expect(!PushServer.isMessageAlert(malformed))
+            }
+        }
+        var badge = event
+        badge["aps"] = ["badge": 1, "content-available": 1]
+        #expect(!PushServer.isMessageAlert(badge))
+    }
+
     @Test func missingRegistrationNeedsConfirmationAndBacksOff() {
         var repair = PushServer.RegistrationRepair()
         let start = ContinuousClock.now

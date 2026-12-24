@@ -8,6 +8,17 @@ import Foundation
 public enum PushServer {
     public static let enabledKey = "overlay.pushEnabled"
 
+    /// An alert can arrive via the app delegate, the foreground notification
+    /// delegate, or both. Only a Matrix event can hint that sync is behind.
+    public static func isMessageAlert(_ payload: [AnyHashable: Any]) -> Bool {
+        guard let aps = payload["aps"] as? [String: Any],
+              aps["alert"] is String || aps["alert"] is [String: Any],
+              let room = payload["room_id"] as? String, room.hasPrefix("!"), room.count > 1,
+              let event = payload["event_id"] as? String, event.hasPrefix("$"), event.count > 1
+        else { return false }
+        return true
+    }
+
     /// The gateway's wake-only message. Visible notifications have a separate delivery path.
     public static func acceptsSyncWake(_ payload: [AnyHashable: Any], pushEnabled: Bool,
                                        backgroundEnabled: Bool) -> Bool {

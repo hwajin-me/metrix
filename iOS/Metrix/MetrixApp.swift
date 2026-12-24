@@ -127,7 +127,14 @@ struct MetrixApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG && targetEnvironment(simulator)
-            if ProcessInfo.processInfo.arguments.contains("-metrix-index-scale") {
+            if ProcessInfo.processInfo.arguments.contains("-metrix-playback-review") {
+                PlaybackReview()
+                    .environment(appActions)
+                    .environment(conversationFocus)
+                    .environment(\.composeDraftStore, composeDraftStore)
+                    .environment(\.audioPlayback, audioPlayback)
+                    .environment(\.callManager, callManager)
+            } else if ProcessInfo.processInfo.arguments.contains("-metrix-index-scale") {
                 IndexScaleProbe()
             } else {
                 mainContent
@@ -199,6 +206,7 @@ struct MetrixApp: App {
                 }
                 .onChange(of: matrixService.authState, initial: true) { _, state in
                     if case .loggedIn = state {
+                        if isPrimary { BackgroundFetch.shared.schedule() }
                         Task { await notifications.requestAuthorization() }
                     } else {
                         audioPlayback.stop()
@@ -238,12 +246,11 @@ struct MetrixApp: App {
                 .onChange(of: notificationIcon) {
                     if isPrimary { writeSpacePictures() }
                 }
-                .task {
-                    while !Task.isCancelled {
-                        if matrixService.hasLoadedRooms {
-                            await ScheduledMessages.shared.sendDue(service: matrixService)
-                        }
-                        try? await Task.sleep(for: .seconds(30))
+                .background {
+                    if isPrimary, scenePhase == .active, matrixService.hasLoadedRooms,
+                       case let .loggedIn(account) = matrixService.authState {
+                        ScheduledDeliveryDriver(service: matrixService, account: account)
+                            .id(matrixService.callSessionGeneration)
                     }
                 }
                 .onChange(of: scenePhase) { _, phase in
@@ -253,7 +260,6 @@ struct MetrixApp: App {
                     if phase == .active {
                         if isPrimary, push.deviceToken == nil { UIApplication.shared.registerForRemoteNotifications() }
                         takePendingShare()
-                        Task { await ScheduledMessages.shared.sendDue(service: matrixService) }
                         Task { await appLock.returnedToForeground() }
                     }
                     if phase == .background {
@@ -470,7 +476,59 @@ struct MetrixApp: App {
     }
 }
 
-/// The pusher task's identity: it runs in the primary window only.
+/// Only the primary foreground window owns a timer. Empty queues sleep
+/// indefinitely. A reconnect or an earlier due date replaces the sleeper.
+private struct ScheduledDeliveryDriver: View {
+    let service: MatrixService
+    let account: String
+    @State private var revision = 0
+
+    private struct Trigger: Equatable {
+        let due: Date?
+        let running: Bool
+        let revision: Int
+    }
+
+    var body: some View {
+        let queue = ScheduledMessages.shared
+        let trigger = Trigger(due: queue.nextDue(for: account), running: service.syncState == .running,
+                              revision: revision)
+        Color.clear
+            .allowsHitTesting(false)
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+                revision &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                revision &+= 1
+            }
+            .task(id: trigger) {
+                queue.reloadIfNeeded()
+                guard let due = trigger.due else { return }
+                while !Task.isCancelled {
+                    let delay = due.timeIntervalSinceNow
+                    if delay > 0 {
+                        do { try await Task.sleep(for: .seconds(min(delay, 86_400))) } catch { return }
+                        continue
+                    }
+                    guard !Task.isCancelled, service.authState == .loggedIn(userId: account),
+                          UIApplication.shared.applicationState == .active else { return }
+                    guard trigger.running, service.syncState == .running else {
+                        service.resumeForMessageActivity()
+                        return
+                    }
+                    // Saving the pre-submission marker changes the next due date.
+                    // Cancelling this timer must not interrupt that submission.
+                    await Task { await queue.sendDue(service: service) }.value
+                    guard queue.nextDue(for: account) == due else { return }
+                    // A pending leave or an uncertain identical message can
+                    // hold an overdue item. Do not spin while it stays held.
+                    do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                }
+            }
+    }
+}
+
+/// The pusher task runs in the primary window only.
 private struct PusherDuty: Equatable {
     let isPrimary: Bool
     let request: PusherRequest?

@@ -53,9 +53,16 @@ enum MediaViewer {
     @discardableResult
     static func show(_ content: Content, title: String, neighbours: MediaNeighbours? = nil) -> Bool {
         guard let presenter = UIApplication.shared.topViewController else { return false }
-        if let neighbours {
-            let host = UIHostingController(rootView: MediaPagingViewer(neighbours: neighbours, close: {
-                presenter.dismiss(animated: true)
+        if var neighbours {
+            // The gallery may itself be a sheet. Finish closing the viewer
+            // before asking SwiftUI to dismiss that sheet and focus a row.
+            if let open = neighbours.openMessage {
+                neighbours.openMessage = { [weak presenter] event in
+                    presenter?.dismiss(animated: true) { open(event) }
+                }
+            }
+            let host = UIHostingController(rootView: MediaPagingViewer(neighbours: neighbours, close: { [weak presenter] in
+                presenter?.dismiss(animated: true)
             }))
             host.modalPresentationStyle = .fullScreen
             // On black, whatever the appearance chosen for the app.
@@ -294,9 +301,12 @@ final class PDFLinkGate: NSObject, PDFViewDelegate {
 }
 
 /// A video played from memory; it stops and lets go of its item on close.
-private struct VideoViewer: View {
+struct VideoViewer: View {
     let source: InMemoryAsset
     @State private var player: AVPlayer?
+    #if DEBUG && targetEnvironment(simulator)
+    var onPlayback: ((AVPlayer) -> Void)?
+    #endif
 
     var body: some View {
         VideoPlayer(player: player)
@@ -306,6 +316,9 @@ private struct VideoViewer: View {
                 // A video's sound plays whatever the silent switch, as in Photos.
                 AudioSession.beginPlayback(.moviePlayback)
                 player.play()
+                #if DEBUG && targetEnvironment(simulator)
+                onPlayback?(player)
+                #endif
             }
             .onDisappear {
                 player?.pause()

@@ -45,9 +45,10 @@ extension NotificationMessage {
     /// own folder, as several may be made at once; what an earlier run left,
     /// if it was cut short, is removed once it is a minute old.
     func attachingPhoto(to content: UNNotificationContent) -> UNNotificationContent {
+        guard let photo, Self.allowsMedia(PushPresentation(content.userInfo)) else { return content }
         let photos = BannerSupport.photoFolder
         BannerSupport.removeLeftovers(in: photos)
-        guard let photo, let copy = content.mutableCopy() as? UNMutableNotificationContent else { return content }
+        guard let copy = content.mutableCopy() as? UNMutableNotificationContent else { return content }
         let folder = photos.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         // What the bytes are, not what the sender said: the server's
         // thumbnail may be of another type than the photo.
@@ -66,7 +67,8 @@ extension NotificationMessage {
         }
         guard let attachment = try? UNNotificationAttachment(
             identifier: "photo", url: url,
-            options: [UNNotificationAttachmentOptionsTypeHintKey: type.identifier]
+            options: [UNNotificationAttachmentOptionsTypeHintKey: type.identifier,
+                      UNNotificationAttachmentOptionsThumbnailHiddenKey: NotificationIcon.chosen != .photo]
         ) else { return content }
         copy.attachments = [attachment]
         return copy

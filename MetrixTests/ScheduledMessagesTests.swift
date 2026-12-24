@@ -7,6 +7,29 @@ import RelayInterface
     private func item(account: String = "@a:example.org", text: String = "hello", date: Date = .distantPast) -> ScheduledMessage {
         ScheduledMessage(accountUserId: account, roomId: "!room:example.org", text: text, inReplyTo: "$reply", sendAt: date)
     }
+    @Test func missingPageDefersBeforeSubmissionOnly() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "items.json")
+        let store = ScheduledMessages(url: url)
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        let message = item(date: now)
+        try store.add(message)
+        try store.add(item(account: "@other:example.org"))
+        for pause in [15.0, 30, 60, 120] {
+            try store.deferMissingRoom(message.id, now: now)
+            #expect(store.due(account: message.accountUserId, now: now).isEmpty)
+            now.addTimeInterval(pause)
+            #expect(store.nextDue(for: message.accountUserId) == now)
+            #expect(ScheduledMessages(url: url).due(account: message.accountUserId, now: now).count == 1)
+        }
+        try store.deferMissingRoom(message.id, now: now)
+        #expect(store.nextDue(for: message.accountUserId) == nil)
+        #expect(store.nextDue != nil)
+        try store.prepareSendAgain(message.id)
+        #expect(store.due(account: message.accountUserId, now: now).count == 1)
+    }
+
     @Test func queuedItemsDoNotScheduleBackgroundWork() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

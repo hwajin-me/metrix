@@ -44,6 +44,8 @@ final class StoreSuspension {
     /// Work in the background that needs the databases, such as a reply
     /// typed into a notification.
     private var holds = 0
+    var hasBackgroundWork: Bool { holds > 0 }
+    private var liveUntil: ContinuousClock.Instant?
     private var pausedClient: (any ClientProxyProtocol)?
     /// A pause failed in the background: what it stopped starts again once
     /// the app is in front, not in the background with nothing to run on.
@@ -64,7 +66,12 @@ final class StoreSuspension {
         let center = NotificationCenter.default
         observers.append(center.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.enterBackground() } })
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.liveUntil = ContinuousClock.now + .seconds(SyncManager.syncAfterLeaving)
+                self?.enterBackground()
+            }
+        })
         observers.append(center.addObserver(
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
         ) { [weak self] _ in MainActor.assumeIsolated { self?.enterForeground() } })
@@ -84,7 +91,9 @@ final class StoreSuspension {
         defer {
             holds -= 1
             if holds == 0, UIApplication.shared.applicationState == .background {
-                stopSync()
+                // A short push refresh can finish inside the normal live
+                // window. Keep the existing session until its original end.
+                if liveUntil.map({ $0 <= .now }) ?? true { stopSync() }
                 enterBackground()
             }
         }
@@ -121,6 +130,7 @@ final class StoreSuspension {
 
     private func enterForeground() {
         isBackground = false
+        liveUntil = nil
         countdown?.cancel()
         endBackgroundTask(backgroundTask)
         // One loop at a time, however often the app comes to the front.

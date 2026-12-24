@@ -157,6 +157,9 @@ final class TimelineActions: Equatable {
     /// The Matrix user ID of the signed-in user. Used to determine whether
     /// replied-to messages are outgoing.
     let readerProfiles = ReaderProfiles()
+    var openSpaceLink: (URL) -> Bool = { _ in false }
+    var historyAvailable: () -> Bool = { false }
+    var showHistory: (TimelineMessage) -> Void = { _ in }
     var showReaders: (TimelineMessage) -> Void = { _ in }
     var currentUserID: String?
 

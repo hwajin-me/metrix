@@ -167,7 +167,12 @@ struct ComposeBar: View {
             return true
         }
         #if os(macOS)
-        .onAppear { pasteHandler.startMonitoring { [weak compose] in compose?.inputView } }
+        .onChange(of: ObjectIdentifier(compose), initial: true) {
+            // The room draft can replace a temporary composer after appearance.
+            pasteHandler.stopMonitoring()
+            let current = compose
+            pasteHandler.startMonitoring { [weak current] in current?.inputView }
+        }
         .onDisappear { pasteHandler.stopMonitoring() }
         .onChange(of: pasteHandler.pastedURLs) { _, urls in
             guard let urls else { return }
@@ -699,6 +704,7 @@ private struct ComposeAttachButton: View {
 /// Opens the emoji picker, which inserts at the caret. On iOS the keyboard
 /// has its own.
 private struct ComposeEmojiButton: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var compose: ComposeViewModel
 
     @Environment(\.recentEmojiStore) private var recentEmojiStore
@@ -708,6 +714,8 @@ private struct ComposeEmojiButton: View {
             compose.isShowingEmojiPicker = true
         } label: {
             Image(systemName: "face.smiling")
+                .symbolRenderingMode(.monochrome)
+                .foregroundStyle(colorScheme == .dark ? Color.white : Color.black)
                 .font(.system(size: UIArea.compose.size(15), weight: .regular))
                 .frame(width: UIArea.compose.size(36), height: UIArea.compose.size(36))
                 .contentShape(Circle())

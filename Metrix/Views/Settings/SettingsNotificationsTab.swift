@@ -152,6 +152,7 @@ struct SettingsNotificationsTab: View {
     var body: some View {
         Form {
             if viewModel.systemNotificationsGranted == false { systemPermissionSection }
+            NotificationPreviewSection()
             PushServerSection()
             PushPreferencesSection()
             NotificationPrioritySection()
@@ -182,7 +183,6 @@ struct SettingsNotificationsTab: View {
                 }
             }
             InAppNotificationSection()
-            NotificationPreviewSection()
             NotificationTrySection()
             LocalReminderSection()
         }
@@ -535,6 +535,10 @@ private struct NotificationPreviewSection: View {
     @AppStorage(NotificationPreview.key) private var preview = NotificationPreview.standard
     @AppStorage(NotificationIcon.key, store: NotificationIcon.defaults)
     private var icon = NotificationIcon.standard
+    #if os(iOS)
+    @AppStorage(NotificationIcon.mediaKey, store: NotificationIcon.defaults)
+    private var mediaPreviews = true
+    #endif
 
     var body: some View {
         #if os(iOS)
@@ -542,17 +546,22 @@ private struct NotificationPreviewSection: View {
         // section above, and the explanation below.
         Section {
             picker("Show")
+            if preview == .nameAndMessage {
+                Toggle("Photo and Video Previews", isOn: $mediaPreviews)
+            }
             iconPicker
+            iconPreview
         } header: {
             Text("Notification Content")
         } footer: {
             // swiftlint:disable:next line_length
-            Text("The system keeps notifications in its own database, outside the encryption Metrix applies to your messages, until you clear them. No Name or Message also keeps your conversations out of the share sheet. Received Photo shows a sent photo with Name and Message only; other messages show the profile picture.")
+            Text("The system keeps notifications in its own database, outside the encryption Metrix applies to your messages, until you clear them. No Name or Message also keeps your conversations out of the share sheet. Touch and hold a notification to preview a photo or video frame without marking it as read. Media previews require Name and Message and are hidden when App Lock is enabled.")
         }
         #else
         Section {
             picker("Show in Notifications")
             iconPicker
+            iconPreview
         } header: {
             Text("Notification Content")
             // swiftlint:disable:next line_length
@@ -562,12 +571,63 @@ private struct NotificationPreviewSection: View {
     }
 
     private var iconPicker: some View {
-        Picker("Icon", selection: $icon) {
-            ForEach(NotificationIcon.allCases) { option in
-                Text(option.title).tag(option)
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Icon", selection: $icon) {
+                ForEach(NotificationIcon.allCases) { option in
+                    Text(option.title).tag(option)
+                }
             }
+            Text(iconHelp)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
         .disabled(preview == .nothing)
+    }
+
+    private var iconPreview: some View {
+        HStack(spacing: 10) {
+            if preview == .nothing || icon == .appIcon {
+                AppIconPreview(choice: .current, size: 40)
+            } else if icon == .photo && preview == .nameAndMessage {
+                Image(systemName: "photo.fill").foregroundStyle(.white).frame(width: 40, height: 40)
+                    .background(.teal.gradient, in: .rect(cornerRadius: 9))
+            } else if icon == .space {
+                Image(systemName: "person.2.fill").foregroundStyle(.white).frame(width: 40, height: 40)
+                    .background(.indigo.gradient, in: .rect(cornerRadius: 9))
+            } else {
+                AvatarView(name: "Alex", mxcURL: nil, size: 40)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(sampleText.title)
+                    .font(.subheadline.weight(.semibold))
+                Text(sampleText.body)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Text("Now").font(.caption2).foregroundStyle(.tertiary)
+        }
+        .padding(10)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Notification preview")
+    }
+
+    private var sampleText: (title: String, body: String) {
+        preview.banner(roomName: "Alex", author: "Alex",
+                       message: "Are we still on for lunch tomorrow?", isDirect: true)
+    }
+
+    private var iconHelp: String {
+        if preview == .nothing { return String(localized: "Only the app icon is shown when names are hidden.") }
+        if preview == .nameOnly && icon == .photo { return String(localized: "Photos are hidden in Name Only mode. The profile picture is shown instead.") }
+        return switch icon {
+        case .profile: String(localized: "Shows the sender’s picture, or the conversation picture when unavailable.")
+        case .space: String(localized: "Shows the Space picture when available, then the conversation picture.")
+        case .appIcon: String(localized: "Shows Metrix’s app mark.")
+        case .photo: String(localized: "Shows a received photo when available, then the sender’s picture.")
+        }
     }
 
     private func picker(_ title: LocalizedStringKey) -> some View {
@@ -580,6 +640,8 @@ private struct NotificationPreviewSection: View {
 }
 
 struct BannerAppearanceControls: View {
+    @AppStorage("notifications.inApp.expand") private var canExpand = true
+    @AppStorage("notifications.inApp.space") private var showSpace = true
     @AppStorage(InAppBannerSize.key) private var size = InAppBannerSize.standard
     @AppStorage(InAppBannerDuration.key) private var duration = InAppBannerDuration.standard
     @AppStorage(BannerPlacement.key) private var placement = BannerPlacement.automatic
@@ -598,6 +660,8 @@ struct BannerAppearanceControls: View {
             ForEach(BannerPlacement.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
         }
         Toggle("Show Picture", isOn: $picture)
+        Toggle("Show Space", isOn: $showSpace)
+        Toggle("Press and Hold to Expand Preview", isOn: $canExpand)
         Toggle("Show Time", isOn: $time)
         Toggle("Show Message Count", isOn: $count)
     }

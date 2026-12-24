@@ -92,6 +92,25 @@ nonisolated enum BannerSupport {
         }
     }
 
+    /// Keep a completed sender picture even if the group thumbnail times out.
+    static func pictures(
+        space: String?, sender: String?, room: String?, limit: Duration = .seconds(4),
+        thumbnail: @escaping @Sendable (String) async -> Data?
+    ) async -> (sender: Data?, room: Data?) {
+        let end = ContinuousClock.now + limit
+        if let space, let image = await withinDeadline(limit / 2, { await thumbnail(space) }) {
+            return (image, image)
+        }
+        @Sendable func load(_ url: String?) async -> Data? {
+            let remaining = ContinuousClock.now.duration(to: end)
+            guard let url, remaining > .zero, !Task.isCancelled else { return nil }
+            return await withinDeadline(remaining) { await thumbnail(url) }
+        }
+        async let person = load(sender)
+        async let group = load(room)
+        return await (person, group)
+    }
+
     /// What `work` gives within `limit`, or nil after it. The work is
     /// cancelled then and not waited for: a download that does not heed
     /// cancelling must not hold the banner.

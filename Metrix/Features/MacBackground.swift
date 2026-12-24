@@ -47,6 +47,26 @@ final class MacBackground {
         preventsAppNap = defaults.object(forKey: Self.noNapKey) as? Bool ?? true
     }
 
+    // Only the app menu and ⌘Q use this path. Leave system termination alone.
+    func handleQuitCommand() {
+        if showsMenuBar {
+            NSApp.hide(nil)
+            return
+        }
+
+        let alert = NSAlert()
+        alert.messageText = "Keep Metrix running in the background?"
+        alert.informativeText = "You can reopen Metrix from the Dock. Quitting stops message sync and notifications."
+        alert.addButton(withTitle: "Keep Running in Background")
+        alert.addButton(withTitle: "Quit Metrix")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: NSApp.hide(nil)
+        case .alertSecondButtonReturn: NSApp.terminate(nil)
+        default: break
+        }
+    }
+
     func setOpensAtLogin(_ isOn: Bool) {
         loginProblem = nil
         do {

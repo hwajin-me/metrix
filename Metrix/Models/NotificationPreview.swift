@@ -28,6 +28,10 @@ enum NotificationPreview: String, CaseIterable, Identifiable {
 
     static let key = "notifications.preview"
 
+    func permitsMedia(enabled: Bool, locked: Bool, gatewayAllows: Bool) -> Bool {
+        self == .nameAndMessage && enabled && !locked && gatewayAllows
+    }
+
     /// Unchanged from before the setting existed, so nobody's notifications
     /// change without them asking.
     static let standard = NotificationPreview.nameAndMessage
@@ -116,6 +120,7 @@ enum NotificationIcon: String, CaseIterable, Identifiable {
     /// A photo that was sent, the sender's picture otherwise.
     case photo
 
+    static let mediaKey = "notifications.mediaPreviews"
     static let key = "notifications.icon"
     /// The rooms' Space pictures, written by the app for the extension.
     static let spacePicturesKey = "notifications.spacePictures"
@@ -135,5 +140,22 @@ enum NotificationIcon: String, CaseIterable, Identifiable {
     /// The setting as kept in the given app group's defaults.
     static func stored(in defaults: UserDefaults?) -> NotificationIcon {
         defaults?.string(forKey: key).flatMap(NotificationIcon.init(rawValue:)) ?? .standard
+    }
+
+    /// Selects the same source for the in-app banner as the system alert.
+    /// Space pictures are maintained in the shared defaults by the app.
+    func bannerPicture(roomID: String, senderName: String, roomName: String,
+                       senderURL: String?, roomURL: String?, photoURL: String?,
+                       isDirect: Bool = false, spaceURL: String? = nil) -> (name: String, url: String?, id: String?, symbol: String) {
+        switch self {
+        case .profile:
+            return (senderName, isDirect ? senderURL ?? roomURL : roomURL ?? senderURL, roomID, "person.fill")
+        case .space:
+            return (roomName, spaceURL ?? roomURL, roomID, "person.2.fill")
+        case .appIcon:
+            return ("Metrix", nil, "Metrix", "app-icon")
+        case .photo:
+            return (senderName, photoURL ?? (isDirect ? senderURL ?? roomURL : roomURL ?? senderURL), roomID, "person.fill")
+        }
     }
 }

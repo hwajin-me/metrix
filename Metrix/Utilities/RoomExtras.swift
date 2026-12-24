@@ -24,7 +24,7 @@ extension MatrixServiceProtocol {
                 (.audio, "track", "Weekly recording.m4a")
             ]
             let messages = samples.enumerated().map { index, sample in
-                TimelineMessage(id: sample.1, senderID: "@mina:example.org", senderDisplayName: "Mina",
+                TimelineMessage(id: sample.1, eventID: "$row-\(index + 1)", senderID: "@mina:example.org", senderDisplayName: "Mina",
                                 body: sample.2, timestamp: Date.now.addingTimeInterval(Double(index)), isOutgoing: false,
                                 kind: sample.0, mediaInfo: .init(mxcURL: "mxc://demo/" + sample.1, filename: sample.2,
                                     width: 640, height: 360, size: sample.0 == .image ? nil : (sample.0 == .file ? 230686720 : 480000), duration: 76))

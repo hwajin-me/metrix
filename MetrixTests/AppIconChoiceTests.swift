@@ -8,12 +8,12 @@ import AppKit
 struct AppIconChoiceTests {
     @Test("Every icon but the first has a name the system knows it by")
     func names() {
-        #expect(AppIconChoice.green.iconName == nil)
-        #expect(AppIconChoice.installed(nil) == .green)
+        #expect(AppIconChoice.automatic.iconName == nil)
+        #expect(AppIconChoice.installed(nil) == .automatic)
         #expect(AppIconChoice(rawValue: "") == .violet)
         #expect(AppIconChoice.violet.iconName == "AppIcon-Violet")
-        #expect(AppIconChoice.allCases.count == 16)
-        #expect(Set(AppIconChoice.allCases.compactMap(\.iconName)).count == 15)
+        #expect(AppIconChoice.allCases.count == 17)
+        #expect(Set(AppIconChoice.allCases.compactMap(\.iconName)).count == 16)
         for icon in AppIconChoice.allCases {
             #expect(AppIconChoice.installed(icon.iconName) == icon)
             #expect(AppIconChoice(rawValue: icon.rawValue) == icon)

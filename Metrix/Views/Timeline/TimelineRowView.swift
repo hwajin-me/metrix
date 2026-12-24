@@ -84,7 +84,7 @@ struct TimelineRowView: View, Equatable {
 
     /// The bubble frame captured from ``MessageView``, used when presenting
     /// the reaction picker from the context menu.
-    @State private var lastBubbleFrame: CGRect = .zero
+    @State private var lastBubble = BubbleAnchor()
 
     nonisolated static func == (lhs: TimelineRowView, rhs: TimelineRowView) -> Bool {
         lhs.row.message == rhs.row.message
@@ -112,7 +112,7 @@ struct TimelineRowView: View, Equatable {
     #endif
 
     /// Whether this row should animate in.
-    private var shouldAnimate: Bool { isNewlyAppended && !didAppear }
+    private var shouldAnimate: Bool { isNewlyAppended && !didAppear && !reduceMotion }
 
     private var layout: AppearanceLayout { .shared }
 
@@ -185,7 +185,7 @@ struct TimelineRowView: View, Equatable {
                 // Track the precise bubble frame (MessageView is the single
                 // source — capturing here would report the whole row including
                 // the avatar gutter and fight the bubble's own updates).
-                onBubbleFrameChange: { lastBubbleFrame = $0 }
+                onBubbleFrameChange: { lastBubble.frame = $0 }
             )
             .id(message.id)
             .help(message.formattedTime)
@@ -218,6 +218,9 @@ struct TimelineRowView: View, Equatable {
     @ViewBuilder
     private var contextMenu: some View {
         let entries = TimelineMessageContextMenu.entries(for: message, permissions: actions.permissions, inThread: actions.inThread)
+        if actions.historyAvailable(), message.eventID.hasPrefix("$") {
+            Button("View History", systemImage: "clock.arrow.circlepath") { actions.showHistory(message) }
+        }
         if !info.readerPreview.isEmpty {
             Button { actions.showReaders(message) } label: {
                 Label("Read by", systemImage: "person.2")
@@ -249,7 +252,7 @@ struct TimelineRowView: View, Equatable {
                 }
             }
             Button("More Reactions", systemImage: "face.smiling") {
-                actions.presentReactionPicker(message.eventID, lastBubbleFrame, message.isOutgoing)
+                actions.presentReactionPicker(message.eventID, lastBubble.frame, message.isOutgoing)
             }
         }
         .controlGroupStyle(.palette)
@@ -297,7 +300,7 @@ struct TimelineRowView: View, Equatable {
             }
         case .addReaction:
             Button {
-                actions.presentReactionPicker(message.eventID, lastBubbleFrame, message.isOutgoing)
+                actions.presentReactionPicker(message.eventID, lastBubble.frame, message.isOutgoing)
             } label: {
                 Label("Add Reaction\u{2026}", systemImage: "face.smiling")
             }

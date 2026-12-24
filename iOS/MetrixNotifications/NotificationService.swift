@@ -229,9 +229,11 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         if !quiet, ready.burstEligible, let owner = ready.routingOwner {
             quiet = RemoteMessageBurst.followUp(owner: owner, thread: result.threadIdentifier, store: store)
         }
-        if quiet || ready.presentation.silent || ready.presentation.hideBadge || (ready.routingOwner != nil && matched != revision),
+        let removeMedia = !result.attachments.isEmpty && !NotificationMessage.allowsMedia(ready.presentation)
+        if removeMedia || quiet || ready.presentation.silent || ready.presentation.hideBadge || (ready.routingOwner != nil && matched != revision),
            let copy = result.mutableCopy() as? UNMutableNotificationContent {
             if ready.routingOwner != nil { copy.userInfo[FocusAudience.matchedKey] = restricted ? nil : revision }
+            if removeMedia { copy.attachments = [] }
             if restricted { copy.filterCriteria = FocusAudience.suppressed }
             if duplicate { copy.userInfo["metrixDuplicate"] = true }
             ready.presentation.restrict(copy, quiet: quiet)

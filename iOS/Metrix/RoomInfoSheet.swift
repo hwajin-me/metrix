@@ -82,7 +82,7 @@ struct RoomInfoSheet: View {
                     chosenThread = rootEventId
                     self.sheet = nil
                 }
-            case .media: MediaGallery(roomId: selection.roomId)
+            case .media: MediaGallery(roomId: selection.roomId, onScrollToMessage: onScrollToMessage)
             case .widgets: WidgetList(roomId: selection.roomId)
             case .contact: if let room { ContactPickerSheet(room: room) }
             }

@@ -29,7 +29,9 @@ final class BackgroundFetch {
     static var continuedIdentifier: String { bundle + ".continued.history" }
 
     /// How soon iOS may wake the app again for new messages.
-    static let refreshInterval: TimeInterval = 15 * 60
+    static var refreshInterval: TimeInterval {
+        ProcessInfo.processInfo.isLowPowerModeEnabled ? 30 * 60 : 10 * 60
+    }
     /// How long a fetch the person started may go on in the background.
     static let longestContinued: Duration = .seconds(30 * 60)
 
@@ -120,7 +122,7 @@ final class BackgroundFetch {
             return
         }
         let refresh = BGAppRefreshTaskRequest(identifier: Self.refreshIdentifier)
-        refresh.earliestBeginDate = max(.now, min(ScheduledMessages.shared.nextDue ?? .distantFuture, Date(timeIntervalSinceNow: Self.refreshInterval)))
+        refresh.earliestBeginDate = max(.now, min(ScheduledMessages.shared.nextDue(for: service.userId()) ?? .distantFuture, Date(timeIntervalSinceNow: Self.refreshInterval)))
         submit(refresh)
         // Older messages, while the iPhone is idle and online, if any are left.
         if !cancelHistoryIfComplete(service) {
@@ -159,28 +161,60 @@ final class BackgroundFetch {
 
     @ObservationIgnored private var pushWork: Task<UIBackgroundFetchResult, Never>?
     @ObservationIgnored private var pushPending = false
+    @ObservationIgnored private var pushDeadline: ContinuousClock.Instant?
     var refreshingFromPush: Bool { pushWork != nil }
 
-    func refreshFromPush() async -> UIBackgroundFetchResult {
+    func receivePush(_ payload: [AnyHashable: Any], active: Bool) async -> UIBackgroundFetchResult {
+        guard isOn, defaults.object(forKey: PushServer.enabledKey) as? Bool != false,
+              let service, !service.awaitingSessionConfirmation else { return .noData }
+        if let owner = payload["userId"] as? String, let current = service.userId(), owner != current {
+            return .noData
+        }
+        guard PushServer.isMessageAlert(payload) ||
+              PushServer.acceptsSyncWake(payload, pushEnabled: true, backgroundEnabled: true)
+        else { return .noData }
+        // The foreground already has a live sync loop. Don't open a second
+        // background window or wait for a settle period for each banner.
+        if active {
+            guard case .loggedIn = service.authState else { return .noData }
+            service.resumeForMessageActivity()
+            return .noData
+        }
+        return await refreshFromPush()
+    }
+
+    private func refreshFromPush() async -> UIBackgroundFetchResult {
         guard isOn, let service, service.authState != .loggedOut,
               !service.awaitingSessionConfirmation else { return .noData }
         let deadline = ContinuousClock.now + .seconds(20)
         let session = service.callSessionGeneration
-        // A wake after re-enabling fetch must not join the cancelled task.
-        // Let it clear its own state without extending this wake's budget.
-        while let previous = pushWork, previous.isCancelled {
-            _ = await previous.value
-            guard isOn, !Task.isCancelled, ContinuousClock.now < deadline,
-                  service.callSessionGeneration == session, service.authState != .loggedOut,
-                  !service.awaitingSessionConfirmation,
-                  defaults.object(forKey: PushServer.enabledKey) as? Bool != false else { return .noData }
+        func current() -> Bool {
+            isOn && !Task.isCancelled && service.callSessionGeneration == session &&
+                service.authState != .loggedOut && !service.awaitingSessionConfirmation &&
+                defaults.object(forKey: PushServer.enabledKey) as? Bool != false
+        }
+        guard current() else { return .noData }
+        // A cancelled or nearly expired pass cannot cover a fresh wake.
+        // Leave it in charge of cleanup, and bound our own wait independently.
+        while let previous = pushWork,
+              previous.isCancelled || (pushDeadline.map { $0 <= .now + .seconds(3) } ?? false) {
+            let cleared = await BackgroundFetchPolicy.syncBefore(min(deadline, .now + .seconds(4))) {
+                _ = await previous.value
+                return true
+            }
+            guard cleared, current() else { return .noData }
         }
         if let pushWork {
             pushPending = true
             return await pushWork.value
         }
+        pushDeadline = deadline
         let task = Task { @MainActor () -> UIBackgroundFetchResult in
-            defer { self.pushWork = nil; self.pushPending = false }
+            defer {
+                self.pushWork = nil
+                self.pushDeadline = nil
+                self.pushPending = false
+            }
             // The SDK settle loop sleeps in one-second steps. Leave time for
             // its last step and store cleanup before the hard wake deadline.
             let syncDeadline = deadline - .seconds(2)
@@ -188,13 +222,19 @@ final class BackgroundFetch {
             var synced = false
             repeat {
                 self.pushPending = false
-                guard !Task.isCancelled else { break }
+                guard current(), ContinuousClock.now < syncDeadline else { break }
                 let success = await BackgroundFetchPolicy.syncBefore(deadline) {
-                    await service.fetchInBackground(until: syncDeadline, history: false)
+                    await service.withStores {
+                        let success = await service.fetchInBackground(until: syncDeadline, history: false)
+                        if success, current(), ContinuousClock.now + .seconds(3) < syncDeadline {
+                            await ScheduledMessages.shared.sendDue(service: service)
+                        }
+                        return success
+                    }
                 }
                 if success { synced = true }
             } while self.pushPending && ContinuousClock.now < syncDeadline
-            guard synced, !Task.isCancelled, self.isOn else { return .noData }
+            guard synced, current() else { return .noData }
             self.noteRun()
             return BackgroundFetchPolicy.receivedEvents(before: before, after: service.syncedEventIDs) ? .newData : .noData
         }
@@ -490,7 +530,7 @@ struct BackgroundFetchSection: View {
         } header: {
             Text("Background Fetch")
         } footer: {
-            Text("Sync continues for the selected time after you leave Metrix. Background fetches and silent pushes can sync messages and renew your session when iOS allows. Silent pushes also require a compatible gateway and push notifications to be enabled. If you force quit, open Metrix again to resume. Your server may still require you to sign in.")
+            Text("Sync continues for the selected time after you leave Metrix. Background fetches and silent pushes can sync messages and renew your session when iOS allows. Message alerts and silent pushes can reconnect when iOS delivers them to Metrix. Background delivery requires a compatible gateway and push notifications. If you force quit, open Metrix again to resume. Your server may still require you to sign in.")
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.backgroundRefreshStatusDidChangeNotification)) { _ in
             refreshStatus = UIApplication.shared.backgroundRefreshStatus

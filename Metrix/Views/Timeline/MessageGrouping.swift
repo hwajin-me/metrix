@@ -77,6 +77,9 @@ struct MessageRow: Identifiable, Equatable {
             message.senderAvatarURL = nil
             message.readByUserIds = []
             var info = row.info
+            // The end of an outgoing run only changes the bubble's corner.
+            // Incoming runs also toggle the sender picture.
+            if message.isOutgoing { info.isLastInGroup = false }
             info.readerPreview = info.readerPreview.isEmpty ? [] : [""]
             return (message, info)
         }

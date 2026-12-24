@@ -83,7 +83,9 @@ struct ContactLinksManager: View {
         let rooms = matrixService.rooms
         let linked = rooms.compactMap { room -> Linked? in
             guard let person = ContactLinks.person(for: room, ownServer: ownServer),
-                  matches(room.name, person.name) else { return nil }
+                  matches(room.name, person.name) || ContactLinks.linkedIDs(room.id).dropFirst().contains(where: {
+                      directory.person(id: $0).map { matches($0.name) } == true
+                  }) else { return nil }
             let source = ContactLinks.source(for: room, matched: person, ownServer: ownServer)
             return Linked(room: room, person: person, source: source)
         }
@@ -193,6 +195,15 @@ struct ContactLinksManager: View {
             ContactAvatarView(room: item.room, size: UIArea.pages.size(32))
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.person.name).lineLimit(1)
+                let others = ContactLinks.linkedIDs(item.room.id).dropFirst().compactMap { ContactsDirectory.shared.person(id: $0)?.name }
+                if !others.isEmpty {
+                    HStack {
+                        ForEach(Array(ContactLinks.linkedIDs(item.room.id).dropFirst().prefix(3)), id: \.self) { id in
+                            if let person = ContactsDirectory.shared.person(id: id) { LinkedContactThumbnail(person: person) }
+                        }
+                        Text(others.joined(separator: ", ")).font(.caption).lineLimit(2)
+                    }
+                }
                 Text(item.room.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()

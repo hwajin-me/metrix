@@ -1,27 +1,24 @@
 {
-  "fill": {
-    "linear-gradient": [
-      "display-p3:0.39000,0.94000,0.36000,1.00000",
-      "display-p3:0.05000,0.74000,0.24000,1.00000"
-    ],
-    "orientation": {
-      "start": {
-        "x": 0.5,
-        "y": 0
-      },
-      "stop": {
-        "x": 0.5,
-        "y": 0.85
-      }
-    }
-  },
   "groups": [
     {
       "layers": [
         {
-          "glass": true,
+          "glass": false,
           "image-name": "glyph.png",
-          "name": "glyph"
+          "name": "glyph",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "display-p3:0.3,0.22,0.8,1"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "display-p3:1,1,1,1"
+              }
+            }
+          ]
         }
       ],
       "shadow": {
@@ -39,5 +36,18 @@
       "watchOS"
     ],
     "squares": "shared"
-  }
+  },
+  "fill-specializations": [
+    {
+      "value": {
+        "solid": "display-p3:1,1,1,1"
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "solid": "display-p3:0,0,0,1"
+      }
+    }
+  ]
 }

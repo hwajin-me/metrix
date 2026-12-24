@@ -27,6 +27,7 @@ import UIKit
 /// — Reply, Copy, React — as in Messages, instead of starting a text
 /// selection inside the bubble.
 struct MessageTextView: UIViewRepresentable {
+    @Environment(\.timelineActions) private var actions
     let attributedString: NSAttributedString
     let isOutgoing: Bool
 
@@ -133,7 +134,7 @@ struct MessageTextView: UIViewRepresentable {
             guard LinkPolicy.opensOutside(url) else { return }
             let shown = (textView.text as NSString?)?.substring(with: range) ?? ""
             guard LinkPolicy.needsConfirmation(url, shownText: shown) else {
-                UIApplication.shared.open(url)
+                if !parent.actions.openSpaceLink(url) { UIApplication.shared.open(url) }
                 return
             }
             let alert = UIAlertController(title: String(localized: "Open this link?"),
@@ -142,8 +143,8 @@ struct MessageTextView: UIViewRepresentable {
                                             : String(localized: "The link opens \(url.absoluteString), not what its text shows."),
                                           preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: String(localized: "Cancel"), style: .cancel))
-            alert.addAction(UIAlertAction(title: String(localized: "Open"), style: .default) { _ in
-                UIApplication.shared.open(url)
+            alert.addAction(UIAlertAction(title: String(localized: "Open"), style: .default) { [weak self] _ in
+                if self?.parent.actions.openSpaceLink(url) != true { UIApplication.shared.open(url) }
             })
             var presenter = textView.window?.rootViewController
             while let next = presenter?.presentedViewController { presenter = next }

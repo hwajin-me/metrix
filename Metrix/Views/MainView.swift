@@ -39,6 +39,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
     @Environment(AppActions.self) private var appActions
     @Environment(\.callManager) private var callManager
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.composeDraftStore) private var drafts
     /// Survives relaunches. Not bound to the list directly: a `List(selection:)`
     /// driven by `@AppStorage` loses its highlight the moment the mouse is
     /// released, because the value round-trips through `UserDefaults` and the
@@ -474,6 +475,16 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 onDecline: { declineInvite(summary) },
                 showsHeader: false
             )
+        } else if let selectedRoomId, let session = RoomWindows.shared.existing(selectedRoomId, in: matrixService) {
+            ProgressView().task(id: session.id) {
+                guard self.selectedRoomId == selectedRoomId else { return }
+                if searchJump?.roomID == selectedRoomId {
+                    session.jump = searchJump
+                    searchJump = nil
+                }
+                openWindow(id: "room", value: session.id)
+                self.selectedRoomId = nil
+            }
         } else if let together = combinedConversations {
             CombinedConversationView(rooms: together) { roomId in
                 separateRoomId = roomId
@@ -500,6 +511,15 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 }
             )
             .id("\(selectedRoomId) \(summary.isOneToOne)")
+            .focusedSceneValue(\.detachRoom, {
+                guard self.selectedRoomId == selectedRoomId, !summary.isSpace,
+                      case .loggedIn(let owner) = matrixService.authState else { return }
+                let session = RoomWindowSession(owner: owner, roomID: selectedRoomId, service: matrixService,
+                                                model: viewModel, drafts: drafts)
+                guard let id = RoomWindows.shared.register(session, in: matrixService) else { return }
+                self.selectedRoomId = nil
+                openWindow(id: "room", value: id)
+            })
             .inspector(isPresented: $showingInspector) {
                 if let openThreadRootId {
                     ThreadPanel(roomId: selectedRoomId, rootEventId: openThreadRootId) {
@@ -511,7 +531,13 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                     .id(openThreadRootId)
                     .inspectorColumnWidth(min: 320, ideal: 420, max: 600)
                 } else if let panel = appActions.roomPanel {
-                    RoomPanelView(roomId: selectedRoomId, panel: panel, onOpenThread: { openThreadRootId = $0 }) {
+                    RoomPanelView(roomId: selectedRoomId, panel: panel, onOpenThread: { openThreadRootId = $0 },
+                                  onScrollToMessage: { event in
+                        guard self.selectedRoomId == selectedRoomId else { return }
+                        appActions.roomPanel = nil
+                        showingInspector = false
+                        searchJump = SearchJump(roomID: selectedRoomId, eventID: event)
+                    }) {
                         appActions.roomPanel = nil
                     }
                     .id("\(selectedRoomId) \(panel.rawValue)")

@@ -20,6 +20,7 @@ import OSLog
 import RelayInterface
 import enum RelayKit.ConversationPreferences
 import class RelayKit.ContentArchive
+import class RelayKit.MessageRevisions
 import class RelayKit.MatrixService
 import SwiftUI
 import UniformTypeIdentifiers
@@ -30,6 +31,19 @@ struct SearchJump: Equatable {
     let roomID: String
     let eventID: String
     let id = UUID()
+}
+
+/// Keep only a position, never a room or account. A reorder, leave, or
+/// room switch must validate the ID before returning a live summary.
+@MainActor
+final class TimelineRoomLookup {
+    private var index: Int?
+
+    func summary(_ id: String, in rooms: [RoomSummary]) -> RoomSummary? {
+        if let index, rooms.indices.contains(index), rooms[index].id == id { return rooms[index] }
+        index = rooms.firstIndex { $0.id == id }
+        return index.map { rooms[$0] }
+    }
 }
 
 /// The main chat view for a selected room, displaying the message timeline and compose bar.
@@ -95,6 +109,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var messageToDelete: TimelineMessage?
     @State private var messageToReport: TimelineMessage?
     @State private var selectionTarget: MessageSelection?
+    @State private var historyTarget: TimelineMessage?
     @State private var readerTarget: TimelineMessage?
     @State private var messageToForward: TimelineMessage?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -129,6 +144,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var rowCache: TimelineViewRowCache
     @State private var isTimelineDropTargeted = false
     @State private var timelineActionsRef: TimelineActions
+    @State private var roomLookup = TimelineRoomLookup()
     @State private var successorRoomId: String?
     @State private var reactionPickerMessageId: String?
     @State private var reactionPickerBubbleFrame: CGRect = .zero
@@ -195,6 +211,13 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         ConversationPreferences.publicReceipts(account: matrixService.userId(), room: roomId)
     }
     @Environment(\.scenePhase) private var typingScenePhase
+    #if os(macOS)
+    @Environment(\.controlActiveState) private var windowActivity
+    private var canReadInWindow: Bool { windowActivity == .key }
+    #else
+    private var canReadInWindow: Bool { true }
+    #endif
+    @AppStorage("safety.manualRead") private var manualRead = false
     @AppStorage("safety.sendTypingNotifications") private var sendTypingNotifications = true
     @AppStorage(MediaPreviewMode.key) private var mediaPreviewMode = MediaPreviewMode.standard
     @AppStorage(TimeHeaderSpacing.key) private var timeHeaders = TimeHeaderSpacing.standard
@@ -321,7 +344,18 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         } message: {
             Text("Are you sure you want to delete this message? This cannot be undone.")
         }
+        .onChange(of: manualRead) { _, manual in
+            if manual {
+                fullyReadDebounceTask?.cancel()
+                offlineFullyReadEventId = nil
+            }
+        }
         .sheet(item: $selectionTarget) { MessageSelectionSheet(text: $0.text) }
+        .sheet(item: $historyTarget) { target in
+            if let owner = matrixService.userId() {
+                RevisionSheet(account: owner, room: roomId, event: target.eventID).id(owner)
+            }
+        }
         .sheet(item: $readerTarget) { target in
             ReaderList(ids: MessageReaders.all(for: target, in: viewModel.messages, filter: readerFilter),
                        profiles: timelineActionsRef.readerProfiles)
@@ -436,13 +470,30 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                             }
                         }
                     )
+                    #if os(macOS)
+                    .background {
+                        if !isNearBottom {
+                            // Keep older messages legible up to the composer,
+                            // then fade them out behind the glass controls.
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0),
+                                    .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.96), location: 0.22)
+                                ],
+                                startPoint: .top, endPoint: .bottom
+                            )
+                            .padding(.top, -12)
+                            .allowsHitTesting(false)
+                        }
+                    }
+                    #endif
                 }
             }
             .overlay(alignment: .bottom) {
                 ZStack {
                     if isTypingRevealed {
                         TypingIndicatorRowView(users: viewModel.typingUsers,
-                                               isAnimating: !reduceMotion && typingScenePhase == .active)
+                                               isAnimating: !reduceMotion && canReadInWindow && typingScenePhase == .active)
                             .transition(.opacity)
                     }
                 }
@@ -520,7 +571,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             // lifetime of this view.
             configureTimelineActions()
             // Cache room summary properties — avoids O(n) room scan on every body evaluation.
-            let roomSummary = matrixService.rooms.first(where: { $0.id == roomId })
+            let roomSummary = roomLookup.summary(roomId, in: matrixService.rooms)
             isDirectRoom = roomSummary?.isDirect ?? false
             successorRoomId = roomSummary?.successorRoomId
 
@@ -602,19 +653,15 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
         }
         .onAppear {
-            #if os(iOS)
             if threadRootEventId == nil {
                 (matrixService as? MatrixService)?.trackTimeline(visibilityToken, roomId: roomId)
             }
-            #endif
             isTimelineVisible = true
             if let pending = offlineFullyReadEventId { advanceFullyReadMarker(to: pending) }
         }
         .onDisappear {
             saveReadingPosition()
-            #if os(iOS)
             (matrixService as? MatrixService)?.trackTimeline(visibilityToken, roomId: nil)
-            #endif
             isTimelineVisible = false
             fullyReadDebounceTask?.cancel()
             replyJump?.cancel()
@@ -642,13 +689,16 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             }
         }
         #if os(macOS)
+        .onChange(of: canReadInWindow) { _, active in
+            if active { markAsReadIfNeeded() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             if !readOnly, threadRootEventId == nil {
                 compose.persistDraft(roomId: roomId, matrixService: matrixService)
             }
         }
         #endif
-        .onChange(of: matrixService.rooms.first(where: { $0.id == roomId })?.successorRoomId) { _, newValue in
+        .onChange(of: roomLookup.summary(roomId, in: matrixService.rooms)?.successorRoomId) { _, newValue in
             successorRoomId = newValue
         }
         .onChange(of: viewModel.firstUnreadMessageId) { oldValue, newValue in
@@ -792,9 +842,22 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     /// does not invalidate child views.
     private func configureTimelineActions() {
         let actions = timelineActionsRef
-        actions.isMessagePinned = { [matrixService, roomId] event in
-            matrixService.rooms.first { $0.id == roomId }?.pinnedEventIds.contains(event) == true
+        actions.isMessagePinned = { [matrixService, roomId, roomLookup] event in
+            roomLookup.summary(roomId, in: matrixService.rooms)?.pinnedEventIds.contains(event) == true
         }
+        actions.openSpaceLink = { url in
+            guard let owner = matrixService.userId(),
+                  let room = roomLookup.summary(roomId, in: matrixService.rooms),
+                  let rule = SpaceLinkRule.match(url, spaces: room.parentSpaceIds, rules: SpaceLinkRule.load(owner)) else { return false }
+            rule.open(url)
+            return true
+        }
+        actions.historyAvailable = {
+            guard let account = matrixService.userId() else { return false }
+            let key = MessageRevisions.key(account)
+            return UserDefaults.standard.bool(forKey: key) || UserDefaults.standard.bool(forKey: key + ".saved")
+        }
+        actions.showHistory = { historyTarget = $0 }
         actions.showReaders = { readerTarget = $0 }
         actions.toggleReaction = { messageId, key in
             guard !self.readOnly else { return }
@@ -826,6 +889,9 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         actions.mediaNeighbours.roomId = roomId
         actions.mediaNeighbours.timeline = viewModel
         actions.mediaNeighbours.service = matrixService
+        actions.mediaNeighbours.openMessage = { [focus = $focusedMessageId] event in
+            focus.wrappedValue = event
+        }
         actions.openThread = { rootEventId in
             onOpenThread?(rootEventId)
         }
@@ -874,10 +940,10 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     private func markAsReadIfNeeded() {
         // The end of what was loaded around an old message is not the end of
         // the conversation, and this marks all of it.
-        guard !readOnly, threadRootEventId == nil, isNearBottom, viewModel.timelineFocus == .live, PlatformActions.isAppActive,
+        guard !manualRead, canReadInWindow, !readOnly, threadRootEventId == nil, isNearBottom, viewModel.timelineFocus == .live, PlatformActions.isAppActive,
               matrixService.canSendReadMarkers else { return }
         Task {
-            guard await matrixService.markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: sendReadReceipts) else { return }
+            guard !manualRead, isTimelineVisible, isNearBottom, canReadInWindow, await matrixService.markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: sendReadReceipts) else { return }
             DeliveredNotifications.remove(forRoom: roomId)
         }
     }
@@ -1035,7 +1101,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     }
 
     private var canAnnounceTyping: Bool {
-        !readOnly && sendTypingNotifications && typingScenePhase == .active && matrixService.isNetworkConnected
+        canReadInWindow && !readOnly && sendTypingNotifications && typingScenePhase == .active && matrixService.isNetworkConnected
     }
 
     private func configureTyping() {
@@ -1136,7 +1202,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     /// across devices. It is separate from `markAsRead` which sends `m.read` to
     /// clear the room's unread badge.
     private var canAdvanceFullyRead: Bool {
-        isTimelineVisible && !readOnly && threadRootEventId == nil
+        !manualRead && canReadInWindow && isTimelineVisible && !readOnly && threadRootEventId == nil
             && typingScenePhase == .active && PlatformActions.isAppActive
     }
 
@@ -1228,8 +1294,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         case .copy(let text):
             PlatformActions.copy(text)
         case .togglePin(let eventId):
-            let isPinned = matrixService.rooms
-                .first(where: { $0.id == roomId })?
+            let isPinned = roomLookup.summary(roomId, in: matrixService.rooms)?
                 .pinnedEventIds.contains(eventId) ?? false
             Task {
                 if isPinned {
@@ -1293,6 +1358,18 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     private func refreshMembers() async {
         let members = await matrixService.roomMembers(roomId: roomId)
         guard !Task.isCancelled else { return }
+        if let summary = roomLookup.summary(roomId, in: matrixService.rooms) {
+            let peer = summary.directUserId
+            let avatar = (summary.isOneToOne || members.count == 2)
+                ? members.first(where: { $0.userId == peer })?.avatarURL : nil
+            if let peer, let avatar, !avatar.isEmpty {
+                if summary.memberPicture?.userID != peer || summary.memberPicture?.url != avatar {
+                    summary.memberPicture = (peer, avatar)
+                }
+            } else if !members.isEmpty, summary.memberPicture != nil {
+                summary.memberPicture = nil
+            }
+        }
         compose.members = members
         timelineActionsRef.readerProfiles.byID = Dictionary(members.map { ($0.userId, $0) },
                                                             uniquingKeysWith: { _, latest in latest })

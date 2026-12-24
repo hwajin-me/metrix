@@ -110,6 +110,38 @@ struct SendQueueFaultTests {
             throw error
         }
     }
+    @Test(.timeLimit(.minutes(1))) func unreadFlagRoundTrip() async throws {
+        let server = try FakeHomeserver()
+        defer { server.stop() }
+        try await wait("server ready") { server.address != nil || server.failure != nil }
+        let address = try #require(server.address)
+        let client = try await ClientBuilder().homeserverUrl(url: address).inMemoryStore()
+            .slidingSyncVersionBuilder(versionBuilder: .native).build()
+        try await client.login(username: "tester", password: "test", initialDeviceName: nil, deviceId: "TESTDEVICE")
+        let sync = try await client.syncService().finish()
+        await sync.start()
+        do {
+            try await wait("SDK joined room") { try client.getRoom(roomId: FakeHomeserver.room) != nil }
+            let room = try #require(try client.getRoom(roomId: FakeHomeserver.room))
+            let start = ContinuousClock.now
+            try await room.setUnreadFlag(newValue: true)
+            // The SDK alone needs a sync echo before accepting the opposite flag.
+            for _ in 0..<80 {
+                if try await room.roomInfo().isMarkedUnread { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(try await room.roomInfo().isMarkedUnread)
+            try await room.setUnreadFlag(newValue: false)
+            let requests = server.unreadRequests
+            print("SDK UNREAD \(requests) elapsed=\(ContinuousClock.now - start)")
+            #expect(requests.map { $0.1 } == [true, false])
+            #expect(requests.allSatisfy { ["m.marked_unread", "com.famedly.marked_unread"].contains($0.0) })
+            await sync.stop()
+        } catch {
+            await sync.stop()
+            throw error
+        }
+    }
     @Test(.timeLimit(.minutes(1))) func server500Retries() async throws {
         try await run([.status(500, "M_UNKNOWN", nil), .status(500, "M_UNKNOWN", nil), .accept])
     }

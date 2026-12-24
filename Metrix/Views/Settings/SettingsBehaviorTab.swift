@@ -21,6 +21,8 @@ import SwiftUI
 struct SettingsBehaviorTab: View {
     @AppStorage("compose.voiceShortcut") private var voiceShortcut = true
     @AppStorage("compose.optionsOnTap") private var optionsOnTap = false
+    @Environment(\.matrixService) private var readService
+    @AppStorage("safety.manualRead") private var manualRead = false
     @AppStorage("safety.sendReadReceipts") private var sendReadReceipts = true
     @AppStorage("safety.sendTypingNotifications") private var sendTypingNotifications = true
     @AppStorage(MediaPreviewMode.key) private var mediaPreviewMode = MediaPreviewMode.standard
@@ -58,10 +60,23 @@ struct SettingsBehaviorTab: View {
             }
 
             Section("Privacy") {
+                Toggle("Mark as Read Manually", isOn: $manualRead)
+                    .onChange(of: manualRead) { _, manual in
+                        if manual { (readService as? MatrixService)?.cancelPendingReads() }
+                    }
+                if manualRead {
+                    Text("Opening a chat won’t send read receipts or update your reading position on the server. Use Mark as Read in the conversation list when ready.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Toggle("Send Read Receipts", isOn: $sendReadReceipts)
                 Toggle("Send Typing Notifications", isOn: $sendTypingNotifications)
             }
 
+            Section("Links") {
+                NavigationLink { SpaceLinkSettings() } label: { Label("Space Links", systemImage: "link") }
+            }
+            if let account = readService.userId() { RevisionControls(account: account).id(account) }
+            ChatTypography()
             ReaderFilterSettings()
 
             Section {

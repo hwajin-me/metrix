@@ -15,6 +15,11 @@
 import RelayInterface
 import SwiftUI
 
+extension EnvironmentValues {
+    /// Resizable tiles can share a thumbnail across adjacent display sizes.
+    @Entry var avatarRequestSize: CGFloat? = nil
+}
+
 /// An avatar that displays a user's or room's profile image, falling back to colored initials.
 ///
 /// When an `mxcURL` is provided, the view asynchronously loads a thumbnail from the Matrix
@@ -25,6 +30,7 @@ import SwiftUI
 /// clip shape (e.g. a rounded rectangle for space avatars).
 struct AvatarView: View {
     @Environment(\.matrixService) private var matrixService
+    @Environment(\.avatarRequestSize) private var requestSize
 
     /// The display name used to generate initials. Also used for the fallback
     /// background color when ``colorID`` is `nil`.
@@ -59,7 +65,7 @@ struct AvatarView: View {
     @State private var loaded: (request: Request, image: NSImage)?
 
     var body: some View {
-        let request = Request(url: mxcURL, size: size.rounded(.up))
+        let request = Request(url: mxcURL, size: max(size, requestSize ?? size).rounded(.up))
         // A persistent slot owns layout and clipping, including during the
         // navigation transition when a thumbnail replaces the placeholder.
         Color.clear

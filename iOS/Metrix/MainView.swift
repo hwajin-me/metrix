@@ -314,7 +314,7 @@ struct MainView: View {
             TimelineView(
                 roomId: selectedRoomId,
                 roomName: summary.name,
-                roomAvatarURL: summary.avatarURL,
+                roomAvatarURL: summary.conversationPicture,
                 viewModel: viewModel,
                 focusedMessageId: $focusedMessageId,
                 searchJump: $searchJump,
@@ -330,7 +330,7 @@ struct MainView: View {
             .id(selectedRoomId)
             .conversationHeader(for: summary, onAvatar: {
                 let peer = summary.isOneToOne ? summary.directUserId.map {
-                    UserProfile(userId: $0, displayName: summary.name, avatarURL: summary.avatarURL)
+                    UserProfile(userId: $0, displayName: summary.name, avatarURL: summary.conversationPicture)
                 } : nil
                 roomInfo = RoomInfoSelection(roomId: selectedRoomId, profile: peer)
             }) {
@@ -368,7 +368,7 @@ struct MainView: View {
             }
         } else if let summary = currentRoom, summary.isInvited {
             RoomPreviewView(
-                room: DirectoryRoom(roomId: summary.id, name: summary.name, avatarURL: summary.avatarURL),
+                room: DirectoryRoom(roomId: summary.id, name: summary.name, avatarURL: summary.conversationPicture),
                 onJoin: {
                     Task {
                         do { try await matrixService.acceptInvite(roomId: summary.id) }

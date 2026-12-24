@@ -15,6 +15,12 @@
 import RelayInterface
 import SwiftUI
 
+/// Reaction actions read this on demand. Moving a bubble during a scroll
+/// should not invalidate either the message or its enclosing row.
+final class BubbleAnchor {
+    var frame: CGRect = .zero
+}
+
 /// Renders a single chat message row with avatar, sender name, bubble content,
 /// reply context, reactions, and emoji picker. This is the full "chrome" wrapper
 /// around ``MessageBubbleContent``.
@@ -56,7 +62,7 @@ struct MessageView: View {
     @Environment(\.timelineActions) private var actions
     @Environment(\.swipeOffset) private var swipeOffset
     @Environment(\.swipeIsLocked) private var swipeIsLocked
-    @State private var bubbleFrame: CGRect = .zero
+    @State private var bubbleAnchor = BubbleAnchor()
     #if os(iOS)
     @Environment(\.timelineMenuIsTheTables) private var tableMenu
     #endif
@@ -301,7 +307,7 @@ struct MessageView: View {
             #endif
             return proxy.frame(in: .global)
         } action: { newFrame in
-            bubbleFrame = newFrame
+            bubbleAnchor.frame = newFrame
             // Keep an open reaction picker anchored to this bubble across
             // layout changes (the timeline ignores this unless this message's
             // picker is currently open).
@@ -319,7 +325,7 @@ struct MessageView: View {
 
     /// Presents the reaction picker overlay for this message's bubble.
     private func presentReactionPickerForBubble() {
-        actions.presentReactionPicker(message.eventID, bubbleFrame, message.isOutgoing)
+        actions.presentReactionPicker(message.eventID, bubbleAnchor.frame, message.isOutgoing)
     }
 
     // MARK: - Swipe Action Bar

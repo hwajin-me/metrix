@@ -32,6 +32,9 @@ final class MessageTextContent: NSTextView {
     var onUserTap: ((String) -> Void)?
 
     /// Called when the user clicks a Matrix room or message link.
+    var openSpaceLink: ((URL) -> Bool)?
+    var historyAvailable: (() -> Bool)?
+    var showHistory: (() -> Void)?
     var onRoomTap: ((MatrixURI) -> Void)?
 
     /// Timeline message for contextual actions (reply, pin, …). Set by ``MessageTextView``.
@@ -61,11 +64,15 @@ final class MessageTextContent: NSTextView {
     private static var spare: [MessageTextContent] = []
     private static let spareLimit = 64
 
+    // TextKit measures in an unbounded container. AppKit still requires a
+    // valid view frame until SwiftUI assigns the measured size.
+    static let initialFrame = NSRect(x: 0, y: 0, width: 200, height: 24)
+
     /// A view that is out of the window, with nothing left of its message.
     static func reused() -> MessageTextContent? {
         guard let index = spare.lastIndex(where: { $0.superview == nil }) else { return nil }
         let view = spare.remove(at: index)
-        view.frame = NSRect(x: 0, y: 0, width: 200, height: CGFloat.greatestFiniteMagnitude)
+        view.frame = initialFrame
         return view
     }
 
@@ -118,7 +125,7 @@ final class MessageTextContent: NSTextView {
             alert.addButton(withTitle: String(localized: "Cancel"))
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
-        super.clicked(onLink: link, at: charIndex)
+        if openSpaceLink?(url) != true { super.clicked(onLink: link, at: charIndex) }
     }
 
     /// The words a link is written on.
@@ -132,7 +139,7 @@ final class MessageTextContent: NSTextView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         // swiftlint:disable:next identifier_name
-        if let textContainer, newSize.width > 0 {
+        if let textContainer, newSize.width > 0, textContainer.size.width != newSize.width {
             textContainer.size = NSSize(width: newSize.width, height: CGFloat.greatestFiniteMagnitude)
             attachMentionPills()
         }
@@ -178,16 +185,18 @@ final class MessageTextContent: NSTextView {
 
     private var isHoveringLink = false
 
+    private var linkTracking: NSTrackingArea?
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        for area in trackingAreas where area.owner === self {
-            removeTrackingArea(area)
-        }
-        addTrackingArea(NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp],
-            owner: self
-        ))
+        // AppKit maintains the visible rect during scroll and resize. Leave
+        // NSTextView's own tracking areas and the existing link area intact.
+        if let linkTracking, trackingAreas.contains(where: { $0 === linkTracking }) { return }
+        let area = NSTrackingArea(rect: .zero,
+                                  options: [.inVisibleRect, .mouseMoved, .mouseEnteredAndExited, .activeInActiveApp],
+                                  owner: self)
+        linkTracking = area
+        addTrackingArea(area)
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -263,6 +272,10 @@ final class MessageTextContent: NSTextView {
 
         let entries = TimelineMessageContextMenu.entries(for: message, permissions: permissions, inThread: inThread)
         var insertIndex = 0
+        if historyAvailable?() == true, message.eventID.hasPrefix("$") {
+            baseMenu.insertItem(menuItem(title: "View History", symbol: "clock.arrow.circlepath", action: #selector(contextHistory)), at: insertIndex)
+            insertIndex += 1
+        }
         if hasReaders {
             baseMenu.insertItem(menuItem(title: "Read by", symbol: "person.2", action: #selector(contextShowReaders)), at: insertIndex)
             insertIndex += 1
@@ -432,6 +445,7 @@ final class MessageTextContent: NSTextView {
         onMessageContextAction?(.selectText(message.body))
     }
 
+    @objc private func contextHistory() { showHistory?() }
     @objc private func contextShowReaders() { showReaders?() }
 
     @objc private func contextCopyMessage() {

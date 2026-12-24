@@ -39,19 +39,13 @@ struct RoomListRow: View {
     @ScaledMetric(relativeTo: .caption2) private var badgeSize: CGFloat = 11
     @ScaledMetric(relativeTo: .headline) private var textScale: CGFloat = 1
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var rowWidth: CGFloat = 0
-
-    private static let compactThreshold: CGFloat = 100
+    @State private var widthBand = RoomRowWidth.regular
 
     private var isCompact: Bool {
         #if os(iOS)
-        // The room list is never that narrow on iPhone or iPad, and a row
-        // not yet measured would start out compact, then grow.
-        return false
+        false
         #else
-        let effectiveWidth = hasSpaceRail ? rowWidth : rowWidth - SpaceRail.width
-        // Not yet measured is not narrow: the row would be made twice.
-        return rowWidth > 0 && effectiveWidth < Self.compactThreshold
+        widthBand.isCompact(hasSpaceRail: hasSpaceRail)
         #endif
     }
 
@@ -89,11 +83,9 @@ struct RoomListRow: View {
             if isCompact { compactBody } else { fullBody }
         }
         .fontDesign(listFont.design)
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.width
-        } action: { newValue in
-            rowWidth = newValue
-        }
+        .onGeometryChange(for: RoomRowWidth.self) { proxy in
+            RoomRowWidth(width: proxy.size.width, threshold: 100)
+        } action: { widthBand = $0 }
         #endif
     }
 
@@ -518,4 +510,20 @@ extension AttributedString {
         ))
     }
     .frame(width: 240)
+}
+
+/// Keep only the breakpoints so resizing within a band never publishes
+/// per-point width changes. The rail can toggle without a geometry change.
+nonisolated enum RoomRowWidth: Equatable, Sendable {
+    case compact, dependsOnRail, regular
+
+    init(width: CGFloat, threshold: CGFloat) {
+        if width <= 0 || width >= threshold + SpaceRail.width { self = .regular }
+        else if width < threshold { self = .compact }
+        else { self = .dependsOnRail }
+    }
+
+    func isCompact(hasSpaceRail: Bool) -> Bool {
+        self == .compact || (self == .dependsOnRail && !hasSpaceRail)
+    }
 }

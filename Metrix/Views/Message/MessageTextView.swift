@@ -93,6 +93,7 @@ struct MessageTextView: NSViewRepresentable {
         /// passes when SwiftUI re-measures with the same proposal and text.
         var cachedSizeProposedWidth: CGFloat?
         var cachedSizeResult: CGSize?
+        var naturalSize: CGSize?
         var cachedSizeTextLength: Int?
         var cachedSizeTextHash: Int?
         /// The ``sizeCacheGeneration`` the cached size was measured under. A
@@ -114,6 +115,12 @@ struct MessageTextView: NSViewRepresentable {
             c.lineFragmentPadding = 0
             return c
         }()
+
+        func wrappedSize(width: CGFloat) -> CGSize {
+            measureContainer.size = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+            measureLayoutManager.ensureLayout(for: measureLayoutManager.documentRange)
+            return CGSize(width: width, height: ceil(measureLayoutManager.usageBoundsForTextContainer.height))
+        }
 
         lazy var measureStackReady: Bool = {
             measureContentStorage.addTextLayoutManager(measureLayoutManager)
@@ -139,6 +146,9 @@ struct MessageTextView: NSViewRepresentable {
         let view = MessageTextContent.reused() ?? Self.newView()
         view.onUserTap = onUserTap
         view.onRoomTap = onRoomTap
+        view.openSpaceLink = actions.openSpaceLink
+        view.historyAvailable = actions.historyAvailable
+        view.showHistory = { if let message = contextMessage { actions.showHistory(message) } }
         view.contextMessage = contextMessage
         view.onMessageContextAction = onMessageContextAction
         view.onPresentReactionPicker = onPresentReactionPicker
@@ -174,9 +184,7 @@ struct MessageTextView: NSViewRepresentable {
     private static func newView() -> MessageTextContent {
         // Default NSTextView init creates a TextKit 2 stack (NSTextLayoutManager),
         // enabling NSTextAttachmentViewProvider for live SwiftUI pill rendering.
-        let view = MessageTextContent(
-            frame: NSRect(x: 0, y: 0, width: 200, height: CGFloat.greatestFiniteMagnitude)
-        )
+        let view = MessageTextContent(frame: MessageTextContent.initialFrame)
         view.textContainer?.widthTracksTextView = false
         view.textContainer?.lineFragmentPadding = 0
         view.clipsToBounds = false
@@ -197,6 +205,9 @@ struct MessageTextView: NSViewRepresentable {
         view.resetHoverState()
         view.onUserTap = onUserTap
         view.onRoomTap = onRoomTap
+        view.openSpaceLink = actions.openSpaceLink
+        view.historyAvailable = actions.historyAvailable
+        view.showHistory = { if let message = contextMessage { actions.showHistory(message) } }
         view.contextMessage = contextMessage
         view.onMessageContextAction = onMessageContextAction
         view.onPresentReactionPicker = onPresentReactionPicker
@@ -240,6 +251,7 @@ struct MessageTextView: NSViewRepresentable {
 
             // Invalidate the size cache — the text content changed.
             coordinator.cachedSizeResult = nil
+            coordinator.naturalSize = nil
         }
     }
 
@@ -259,6 +271,27 @@ struct MessageTextView: NSViewRepresentable {
            coordinator.cachedSizeTextHash == textHash,
            coordinator.cachedSizeProposedWidth == proposedWidth {
             return cached
+        }
+
+        // A new width cannot change the intrinsic size. Avoid copying the
+        // attributed string and laying out TextKit again when it still fits.
+        let sameText = coordinator.cachedSizeGeneration == Self.sizeCacheGeneration
+            && coordinator.cachedSizeTextLength == displayStorage.length
+            && coordinator.cachedSizeTextHash == textHash
+        if sameText, let natural = coordinator.naturalSize {
+            let limit = proposedWidth.flatMap { $0 > 0 ? $0 : nil } ?? 476
+            if natural.width <= limit { return natural }
+            // The offscreen storage already contains this resolved string.
+            // Rewrap only, without resetting attributes and laying it out
+            // unconstrained again at each intermediate window width.
+            let width = max(1, limit.rounded(.down))
+            if let cached = coordinator.cachedSizeResult, cached.width == width {
+                return cached
+            }
+            let result = coordinator.wrappedSize(width: width)
+            coordinator.cachedSizeProposedWidth = proposedWidth
+            coordinator.cachedSizeResult = result
+            return result
         }
 
         // Measure on a separate, offscreen TextKit 2 stack so the display
@@ -307,31 +340,12 @@ struct MessageTextView: NSViewRepresentable {
         }
         let naturalHeight = tlm.usageBoundsForTextContainer.height
         let tightWidth = ceil(naturalWidth)
+        coordinator.naturalSize = CGSize(width: tightWidth, height: ceil(naturalHeight))
 
-        let result: CGSize
-
-        // swiftlint:disable:next identifier_name
-        if let pw = proposedWidth, pw > 0 {
-            if tightWidth > pw {
-                let wrapWidth = max(1, pw.rounded(.down))
-                container.size = NSSize(width: wrapWidth, height: CGFloat.greatestFiniteMagnitude)
-                tlm.ensureLayout(for: tlm.documentRange)
-                let constrainedHeight = tlm.usageBoundsForTextContainer.height
-                result = CGSize(width: wrapWidth, height: ceil(constrainedHeight))
-            } else {
-                result = CGSize(width: tightWidth, height: ceil(naturalHeight))
-            }
-        } else {
-            let cappedWidth = min(tightWidth, 476) // 500 maxBubbleWidth - 24 bubblePadding
-            if cappedWidth < tightWidth {
-                container.size = NSSize(width: cappedWidth, height: CGFloat.greatestFiniteMagnitude)
-                tlm.ensureLayout(for: tlm.documentRange)
-                let h = tlm.usageBoundsForTextContainer.height
-                result = CGSize(width: cappedWidth, height: ceil(h))
-            } else {
-                result = CGSize(width: tightWidth, height: ceil(naturalHeight))
-            }
-        }
+        let limit = proposedWidth.flatMap { $0 > 0 ? $0 : nil } ?? 476
+        let result = tightWidth > limit
+            ? coordinator.wrappedSize(width: max(1, limit.rounded(.down)))
+            : CGSize(width: tightWidth, height: ceil(naturalHeight))
 
         coordinator.cachedSizeProposedWidth = proposedWidth
         coordinator.cachedSizeResult = result

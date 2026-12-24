@@ -30,6 +30,7 @@ struct RoomListView: View {
     @Environment(AppActions.self) private var appActions
     @Binding var selectedRoomId: String?
     @Binding var selectedSpaceId: String?
+    var pendingLeaves: PendingRoomLeaves = .shared
     /// The people whose other conversations are shown under their row.
     @State private var expandedPeople: Set<String> = []
     @AppStorage(MenuAppearance.inlineFilters) private var inlineFilters = true
@@ -54,6 +55,7 @@ struct RoomListView: View {
     @State private var verificationItem: VerificationItem?
     @State private var pace = ReorderPace()
     @State private var ordering = RoomListOrdering.Cache()
+    @State private var spaceIndex = RoomSpaceIndex()
     /// How many rows of the main section are made; more as the list is scrolled.
     @State private var rowLimit = RoomListSections.windowStep
     @State private var feed = RoomFeed<RoomListQuery, RoomListSnapshot>(isSame: RoomListSnapshot.sameOrder)
@@ -76,9 +78,10 @@ struct RoomListView: View {
         let pinned = arrangePinned(sections.pinned)
         let (unpinned, folded) = (snapshot.unpinned, snapshot.folded)
 
-        let allRows = RoomListSections.rows(unpinned, folded: folded, expanded: expandedPeople, selection: selectedRoomId)
-        let rows = RoomListSections.window(allRows, limit: rowLimit, selection: selectedRoomId)
-        let _ = pace.animates(rows.map(\.id))
+        let (rows, total) = RoomListSections.visibleRows(unpinned, folded: folded, expanded: expandedPeople,
+                                                         selection: selectedRoomId, limit: rowLimit)
+        let order = rows.map(\.id)
+        let glide = pace.animates(order) && !reduceMotion && !holds.isHeld
         let spaces = SpaceMarks(matrixService.spaces, mark: spaceMark, selected: selectedSpaceId)
 
         List(selection: $selectedRoomId) {
@@ -94,9 +97,10 @@ struct RoomListView: View {
             }
             pinnedSection(pinned, spaces: spaces)
 
-            roomsSection(rows: rows, total: allRows.count, folded: folded, spaces: spaces,
+            roomsSection(rows: rows, total: total, folded: folded, spaces: spaces,
                          titled: !invites.isEmpty || !pinned.isEmpty)
         }
+        .animation(glide ? .smooth(duration: 0.24) : nil, value: order)
         .overlay {
             if matrixService.rooms.isEmpty {
                 if errorReporter.needsSignIn {
@@ -120,6 +124,11 @@ struct RoomListView: View {
                 } else {
                     ProgressView("Syncing...")
                 }
+            } else if selectedSpaceId != nil, feed.value(for: query) != nil,
+                      invites.isEmpty, pinned.isEmpty, total == 0, !unreadOnly {
+                ContentUnavailableView("No Matching Rooms", systemImage: "bubble.left.and.bubble.right",
+                    description: Text("Choose another Space or check your room filters."))
+                    .allowsHitTesting(false)
             }
         }
         // Pulled down: the sync and the open conversations brought up to date,
@@ -184,7 +193,7 @@ struct RoomListView: View {
         .task(id: RoomFeedKey(service: ObjectIdentifier(matrixService), query: query, isLarge: isLarge)) {
             let service = matrixService
             feed.interval = isLarge ? RoomFeedPace.interval(rooms: service.rooms.count) : RoomFeedPace.burst
-            feed.follow(query) { query.snapshot(of: service, ordering: ordering) }
+            feed.follow(query) { query.snapshot(of: service, ordering: ordering, index: spaceIndex) }
         }
         .onChange(of: appActions.roomStep) { oldValue, newValue in
             let order = RoomListSections.navigationOrder(pinned: pinned, shown: unpinned, folded: folded,
@@ -195,7 +204,7 @@ struct RoomListView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { statusBanners }
         #endif
         .task(id: matrixService.userId()) {
-            PendingRoomLeaves.shared.attach(to: matrixService) { [errorReporter] _, error in
+            pendingLeaves.attach(to: matrixService) { [errorReporter] _, error in
                 errorReporter.report(.roomLeaveFailed(error.readableDescription))
             }
         }
@@ -583,7 +592,7 @@ extension RoomListView {
     private func leaveRoom(_ room: RoomSummary) {
         guard let account = matrixService.userId() else { return }
         do {
-            try PendingRoomLeaves.shared.leave(roomId: room.id, name: room.name, account: account)
+            try pendingLeaves.leave(roomId: room.id, name: room.name, account: account)
             if selectedRoomId == room.id {
                 selectionBeforeLeaving = room.id
                 selectedRoomId = nil
@@ -594,7 +603,7 @@ extension RoomListView {
     }
 
     private func undoLeave(_ roomId: String) {
-        guard PendingRoomLeaves.shared.undo(roomId: roomId, account: matrixService.userId()) else { return }
+        guard pendingLeaves.undo(roomId: roomId, account: matrixService.userId()) else { return }
         // Back to the conversation, unless another was opened.
         guard selectionBeforeLeaving == roomId else { return }
         if selectedRoomId == nil { selectedRoomId = roomId }
@@ -731,7 +740,7 @@ extension RoomListView {
         // Apply the requested section change even during that hold.
         let query = roomListQuery
         let service = matrixService
-        feed.follow(query) { query.snapshot(of: service, ordering: ordering) }
+        feed.follow(query) { query.snapshot(of: service, ordering: ordering, index: spaceIndex) }
         if let owner = pinDelivery.owner, pinDelivery.ready {
             ConversationPins.shared.flush(owner: owner, service: service) { errorReporter.report(.pinFailed($0)) }
         }
@@ -832,6 +841,52 @@ extension RoomListView {
     }
 }
 
+/// Build the parent lookup once per room list. Switching between Spaces
+/// should only examine the selected rooms. Invites are global, and their
+/// order is independent of the joined conversations.
+@MainActor @Observable
+final class RoomSpaceIndex {
+    @ObservationIgnored private weak var owner: (any MatrixServiceProtocol)?
+    @ObservationIgnored private var groups = [String: [RoomSummary]]()
+    @ObservationIgnored private var invites = [RoomSummary]()
+    @ObservationIgnored private var dirty = OSAllocatedUnfairLock(initialState: true)
+    private var revision = 0
+
+    func rooms(in space: String, service: any MatrixServiceProtocol) -> [RoomSummary] {
+        _ = revision
+        if owner !== service || dirty.withLock({ $0 }) {
+            owner = service
+            let flag = OSAllocatedUnfairLock(initialState: false)
+            dirty = flag
+            groups.removeAll(keepingCapacity: true)
+            invites.removeAll(keepingCapacity: true)
+            withObservationTracking {
+                for room in service.rooms {
+                    if room.isInvited {
+                        invites.append(room)
+                    } else {
+                        for parent in room.parentSpaceIds {
+                            groups[parent, default: []].append(room)
+                        }
+                    }
+                }
+            } onChange: { [weak self] in
+                // Observation fires before mutation. Mark stale immediately
+                // for a same-turn query, and notify the paced feed afterwards.
+                flag.withLock { $0 = true }
+                Task { @MainActor [weak self] in
+                    guard let self, dirty.withLock({ $0 }) else { return }
+                    groups.removeAll()
+                    invites.removeAll()
+                    revision &+= 1
+                }
+            }
+        }
+        let members = groups[space] ?? []
+        return invites.isEmpty ? members : invites + members
+    }
+}
+
 /// What the list is asked to show.
 struct RoomListQuery: Equatable {
     var hidden: Set<String>
@@ -847,9 +902,16 @@ struct RoomListQuery: Equatable {
     var combined: Set<String> = []
     var pinChanges: [String: Bool] = [:]
 
-    func snapshot(of service: any MatrixServiceProtocol, ordering: RoomListOrdering.Cache? = nil) -> RoomListSnapshot {
+    func snapshot(of service: any MatrixServiceProtocol, ordering: RoomListOrdering.Cache? = nil,
+                  index: RoomSpaceIndex? = nil) -> RoomListSnapshot {
         let isCombined = CombinedSpaces.isCombined(space)
-        let sections = RoomListSections(service.rooms, hidden: hidden, showsHidden: showsHidden,
+        let rooms: [RoomSummary]
+        if let space, !isCombined, let index, service.rooms.count > RoomFeedPace.largeList {
+            rooms = index.rooms(in: space, service: service)
+        } else {
+            rooms = service.rooms
+        }
+        let sections = RoomListSections(rooms, hidden: hidden, showsHidden: showsHidden,
                                         space: isCombined ? nil : space, within: isCombined ? combined : nil,
                                         unreadOnly: unreadOnly, type: type, archived: archived,
                                         order: order, direction: direction, ordering: ordering, pinChanges: pinChanges)
@@ -1059,7 +1121,10 @@ final class ReorderPace {
 
     func animates(_ new: [String], at now: ContinuousClock.Instant = .now) -> Bool {
         guard new != order else { return isAnimated }
-        isAnimated = new.count <= 300 && changedAt.map { now - $0 > .milliseconds(500) } ?? true
+        // A new Space or a search replaces the list. Only animate an actual
+        // reorder, and leave enough quiet time for its animation to settle.
+        isAnimated = new.count <= 300 && (changedAt.map { now - $0 > .milliseconds(650) } ?? true)
+            && (order.isEmpty || (order.count == new.count && Set(order) == Set(new)))
         order = new
         changedAt = now
         return isAnimated
@@ -1075,7 +1140,9 @@ struct RoomListSections {
          type: RoomTypeFilter, archived: Bool, order: RoomSortOrder, direction: RoomSortDirection,
          ordering: RoomListOrdering.Cache? = nil, pinChanges: [String: Bool] = [:]) {
         var joined: [RoomSummary] = []
-        joined.reserveCapacity(rooms.count)
+        // A Space usually holds a small fraction of the account. Avoid a
+        // full-size buffer and unrelated room observations on each switch.
+        if space == nil, within == nil { joined.reserveCapacity(rooms.count) }
         for room in rooms {
             switch room.membership {
             case .invited:
@@ -1084,10 +1151,10 @@ struct RoomListSections {
             case .joined: break
             case .left, .banned: continue
             }
-            guard !room.isSpace else { continue }
-            if (showsHidden || !hidden.isEmpty), hidden.contains(room.id) != showsHidden { continue }
             if let space, !room.parentSpaceIds.contains(space) { continue }
             if let within, room.parentSpaceIds.isDisjoint(with: within) { continue }
+            guard !room.isSpace else { continue }
+            if (showsHidden || !hidden.isEmpty), hidden.contains(room.id) != showsHidden { continue }
             if unreadOnly && !Self.unread(room) { continue }
             if type != .all, room.isDirect != (type == .directMessages) { continue }
             if !archived && room.successorRoomId != nil { continue }
@@ -1137,6 +1204,18 @@ struct RoomListSections {
     }
 
     static let windowStep = 200
+
+    /// Without folded conversations the count is known before constructing
+    /// any rows. Map only the part of the list SwiftUI will receive.
+    static func visibleRows(_ shown: [RoomSummary], folded: [String: [RoomSummary]],
+                            expanded: Set<String>, selection: String?, limit: Int) -> ([Row], Int) {
+        if folded.isEmpty {
+            let reach = selection.flatMap { id in shown.firstIndex { $0.id == id } }.map { $0 + 1 } ?? 0
+            return (shown.prefix(max(limit, reach)).map { Row(room: $0, isChild: false) }, shown.count)
+        }
+        let all = rows(shown, folded: folded, expanded: expanded, selection: selection)
+        return (window(all, limit: limit, selection: selection), all.count)
+    }
 
     /// The first rows of a long list, and as many more as reach the open room.
     /// Each change to the list costs SwiftUI time for every row it holds,

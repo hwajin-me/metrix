@@ -13,6 +13,9 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
     private let lock = NSLock()
     private var script: [Outcome]
     private var requests: [SendRequest] = []
+    private var flagEcho: [String: Any]?
+    private var flags: [(String, Bool)] = []
+    var unreadRequests: [(String, Bool)] { lock.withLock { flags } }
     private var events: [[String: Any]] = []
     private var pending: [[String: Any]] = []
     private var transactions: [String: String] = [:]
@@ -87,7 +90,12 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
     private func route(_ method: String, target: String, body: Data, connection: NWConnection, then: @escaping @Sendable () -> Void) {
         let path = String(target.split(separator: "?")[0]).removingPercentEncoding ?? target
         let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
-        if method == "PUT", path.contains("/send/") {
+        if method == "PUT", path.contains("/rooms/" + Self.room + "/account_data/"),
+           let unread = json["unread"] as? Bool {
+            flagEcho = ["type": "m.marked_unread", "content": ["unread": unread]]
+            lock.withLock { flags.append((String(path.split(separator: "/").last!), unread)) }
+            reply(connection, then: then)
+        } else if method == "PUT", path.contains("/send/") {
             let txn = String(path.split(separator: "/").last!)
             lock.withLock { requests.append(.init(txn: txn, body: body, time: Date())) }
             let outcome = script.isEmpty ? .accept : script.removeFirst()
@@ -127,7 +135,13 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
             if isRooms, first || !timeline.isEmpty {
                 rooms[Self.room] = ["name": "Fault room", "initial": first, "required_state": first ? state : [], "timeline": timeline, "joined_count": 2, "invited_count": 0, "notification_count": 0, "highlight_count": 0, "prev_batch": "empty"] as [String: Any]
             }
-            let response: [String: Any] = ["pos": String(position), "txn_id": json["txn_id"] ?? "", "lists": lists, "rooms": rooms, "extensions": ["e2ee": ["device_lists": ["changed": [], "left": []], "device_one_time_keys_count": ["signed_curve25519": 50]]]]
+            var response: [String: Any] = ["pos": String(position), "txn_id": json["txn_id"] ?? "", "lists": lists, "rooms": rooms, "extensions": ["e2ee": ["device_lists": ["changed": [], "left": []], "device_one_time_keys_count": ["signed_curve25519": 50]]]]
+            if isRooms, let flagEcho {
+                var extensions = response["extensions"] as? [String: Any] ?? [:]
+                extensions["account_data"] = ["global": [], "rooms": [Self.room: [flagEcho]]] as [String: Any]
+                response["extensions"] = extensions
+                self.flagEcho = nil
+            }
             let components = URLComponents(string: "http://localhost" + target)
             let timeout = Double(components?.queryItems?.first { $0.name == "timeout" }?.value ?? "1000") ?? 1000
             queue.asyncAfter(deadline: .now() + (first || !timeline.isEmpty ? 0 : min(1, max(0.01, timeout / 1000)))) { self.reply(connection, json: response, then: then) }

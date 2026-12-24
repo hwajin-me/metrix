@@ -14,6 +14,7 @@
 
 import AppKit
 import AVKit
+import RelayInterface
 import Foundation
 import PDFKit
 import Testing
@@ -113,6 +114,14 @@ struct MediaNeighboursTests {
     private func item(_ id: String, _ time: TimeInterval) -> MediaNeighbours.Item {
         .init(id: id, kind: .image, filename: id, sender: "Sender",
               date: Date(timeIntervalSince1970: time), mimeType: "image/png", load: { nil })
+    }
+
+    @Test func originalMessageUsesEventIDInsteadOfListID() throws {
+        let message = TimelineMessage(id: "cell", eventID: "$event", senderID: "@a:example.org",
+            body: "a.jpg", timestamp: .now, isOutgoing: false, kind: .image,
+            mediaInfo: .init(mxcURL: "mxc://example.org/a", filename: "a.jpg"))
+        let source = try #require(MediaNeighbours(messages: [message], selectedID: "cell", service: PreviewMatrixService()))
+        #expect(source.items[source.index].eventID == "$event")
     }
 
     @Test func ordersOldestFirstAndResolvesSelection() throws {

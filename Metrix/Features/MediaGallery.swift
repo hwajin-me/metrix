@@ -9,6 +9,7 @@ import SwiftUI
 struct MediaGallery: View {
     let roomId: String
     var onClose: (() -> Void)?
+    var onScrollToMessage: ((String) -> Void)?
 
     private enum Kind: String, CaseIterable {
         case photos = "Photos", videos = "Videos", files = "Files"
@@ -68,7 +69,7 @@ struct MediaGallery: View {
                 }
                 if kind == .photos {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: UIArea.media.gap(6))], spacing: UIArea.media.gap(6)) {
-                        ForEach(messages) { GalleryTile(message: $0, refresh: refresh) }
+                        ForEach(messages) { GalleryTile(message: $0, refresh: refresh, onScrollToMessage: onScrollToMessage) }
                     }
                     .padding(.horizontal, UIArea.media.gap(16))
                 } else {
@@ -86,6 +87,13 @@ struct MediaGallery: View {
                                     Spacer(minLength: 0)
                                     Text(message.timestamp, format: .dateTime.month().day().hour().minute())
                                         .monospacedDigit().layoutPriority(1)
+                                    if let onScrollToMessage {
+                                        Button { onScrollToMessage(message.eventID) } label: {
+                                            Image(systemName: "text.bubble").frame(width: 44, height: 44)
+                                        }
+                                        .buttonStyle(.bordered).controlSize(.small)
+                                        .accessibilityLabel("Show in conversation")
+                                    }
                                 }
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -140,6 +148,7 @@ struct MediaGallery: View {
                 return
             }
             neighbourSource.roomId = roomId
+            neighbourSource.openMessage = onScrollToMessage
             neighbourSource.timeline = made
             neighbourSource.service = matrixService
             viewModel = made
@@ -189,6 +198,7 @@ private struct GalleryTile: View {
     @Environment(\.mediaNeighbours) private var mediaNeighbours
     let message: TimelineMessage
     let refresh: Int
+    var onScrollToMessage: ((String) -> Void)?
 
     @Environment(\.matrixService) private var matrixService
     @Environment(\.mediaAutoReveal) private var autoReveal
@@ -222,6 +232,23 @@ private struct GalleryTile: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("gallery.photo." + message.id)
+        .overlay(alignment: .topTrailing) {
+            if let onScrollToMessage {
+                Button { onScrollToMessage(message.eventID) } label: {
+                    Image(systemName: "text.bubble.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(7)
+                        .background(.black.opacity(0.65), in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Show in conversation")
+                .padding(4)
+            }
+        }
         .accessibilityLabel("\(isVisible ? "Photo" : "Hidden photo") from \(message.displayName), \(message.timestamp.formatted(date: .abbreviated, time: .shortened))")
         .task(id: "\(isVisible)-\(refresh)-\(message.mediaInfo?.mxcURL ?? "")") {
             guard isVisible, let info = message.mediaInfo else { image = nil; return }

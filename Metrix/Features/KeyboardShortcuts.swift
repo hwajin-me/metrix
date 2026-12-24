@@ -26,7 +26,8 @@ enum KeyboardShortcuts {
             Shortcut(name: name, key: key, modifiers: modifiers, category: category, platforms: platforms)
         }
         return [
-            entry("New Message", "n", .command, "Conversations"),
+            entry("New Message", "n", .command, "Conversations", [.iOS]),
+            entry("Open Conversation in New Window or New Message", "n", .command, "Conversations", [.macOS]),
             entry("Create Room", "n", [.command, .option], "Conversations"),
             entry("Create Space", "n", [.command, .shift], "Conversations"),
             entry("Join Room", "j", .command, "Conversations"),

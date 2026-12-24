@@ -35,17 +35,14 @@ struct InviteListRow: View {
     @State private var isAccepting = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.hasSpaceRail) private var hasSpaceRail
-    @State private var rowWidth: CGFloat = 0
-
-    private static let compactThreshold: CGFloat = 140
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var widthBand = RoomRowWidth.regular
 
     private var isCompact: Bool {
         #if os(iOS)
         false
         #else
-        let effectiveWidth = hasSpaceRail ? rowWidth : rowWidth - SpaceRail.width
-        // Not yet measured is not narrow: the row would be made twice.
-        return rowWidth > 0 && effectiveWidth < Self.compactThreshold
+        widthBand.isCompact(hasSpaceRail: hasSpaceRail)
         #endif
     }
 
@@ -57,12 +54,12 @@ struct InviteListRow: View {
                 fullBody
             }
         }
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.width
-        } action: { newValue in
-            rowWidth = newValue
-        }
-        .animation(.default, value: isCompact)
+        #if os(macOS)
+        .onGeometryChange(for: RoomRowWidth.self) { proxy in
+            RoomRowWidth(width: proxy.size.width, threshold: 140)
+        } action: { widthBand = $0 }
+        .animation(reduceMotion ? nil : .default, value: isCompact)
+        #endif
     }
 
     private var compactBody: some View {

@@ -101,6 +101,7 @@ struct TimelineTableViewRepresentable: NSViewControllerRepresentable {
             onSwipeReply: { row in
                 actions.reply(row.message)
             },
+            hasUnreadDivider: { showUnreadMarker && $0 == firstUnreadMessageId },
             makeRowView: { row, isNewlyAppended, swipeOffset, swipeIsLocked in
                 TimelineRowView(
                     row: row,

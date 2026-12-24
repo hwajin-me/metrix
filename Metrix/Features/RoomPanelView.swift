@@ -8,6 +8,7 @@ struct RoomPanelView: View {
     let roomId: String
     let panel: RoomPanel
     let onOpenThread: (String) -> Void
+    let onScrollToMessage: (String) -> Void
     let onClose: () -> Void
 
     @Environment(\.matrixService) private var matrixService
@@ -23,7 +24,7 @@ struct RoomPanelView: View {
     var body: some View {
         switch panel {
         case .threads: ThreadListSheet(roomId: roomId, onClose: onClose, onSelect: onOpenThread)
-        case .media: MediaGallery(roomId: roomId, onClose: onClose).environment(\.mediaAutoReveal, revealsMedia)
+        case .media: MediaGallery(roomId: roomId, onClose: onClose, onScrollToMessage: onScrollToMessage).environment(\.mediaAutoReveal, revealsMedia)
         case .widgets: WidgetList(roomId: roomId, onClose: onClose)
         }
     }

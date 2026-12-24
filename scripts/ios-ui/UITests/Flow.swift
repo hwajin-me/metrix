@@ -663,7 +663,7 @@ extension Flow {
         XCTAssertTrue(element("Ocean").waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons["appIcon.default"].exists)
         XCTAssertTrue(app.buttons["appIcon.AppIcon-Violet"].exists)
-        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "appIcon.")).count, 16)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "appIcon.")).count, 17)
         capture("appIcons")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Appearance"].waitForExistence(timeout: 5))
@@ -1084,5 +1084,159 @@ extension Flow {
         hit(app.buttons["layout.reset"], "reset")
         XCTAssertEqual(icon.value as? String, "100%")
         capture("roundingReset")
+    }
+}
+
+extension Flow {
+    func testMediaStripAndReturnToMessage() {
+        start(["-metrix-ui-fixture", "-metrix-reader-fixture", "-metrix-gallery-fixture"])
+        hit(element("서울 디자인 회의"), "openMediaRoom")
+        hit(app.buttons["Conversation info"].firstMatch, "showMediaInfo")
+        hit(element("Photos and Videos"), "openMedia")
+        let photo = app.buttons["gallery.photo.beach"].firstMatch
+        hit(photo, "openPhoto")
+        let next = app.buttons["Next attachment"].firstMatch
+        if !next.waitForExistence(timeout: 3) && photo.exists { photo.tap() }
+        hit(next, "nextPhoto")
+        XCTAssertTrue(app.buttons["Previous attachment"].firstMatch.isEnabled)
+        capture("mediaStrip")
+        hit(app.buttons["media.showMessage"].firstMatch, "jumpFromMedia")
+        let origin = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label MATCHES %@", ".*Sent message 2([^0-9].*)?")).firstMatch
+        XCTAssertTrue(origin.waitForExistence(timeout: 10))
+        XCTAssertTrue(origin.frame.intersects(app.frame))
+        XCTAssertFalse(app.navigationBars["Media"].exists)
+        capture("mediaOrigin")
+    }
+
+    func testLongMessagePreview() {
+        start(["-metrix-ui-fixture", "-metrix-reader-fixture", "-metrix-long-preview"])
+        hit(element("서울 디자인 회의"), "openLongMessage")
+        let body = element("A long message with multiple lines")
+        XCTAssertTrue(body.waitForExistence(timeout: 10))
+        let visible = body.frame.intersection(app.frame)
+        XCTAssertFalse(visible.isEmpty)
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: visible.midX, dy: visible.midY))
+            .press(forDuration: 0.9)
+        XCTAssertTrue(app.buttons["More Reactions"].firstMatch.waitForExistence(timeout: 6))
+        capture("longMenu")
+    }
+
+    func testDeviceLabelsAndPreview() {
+        fixture()
+        hit(app.buttons["spaces.open"], "spaces")
+        hit(app.buttons["Settings"], "openSettings")
+        let row = element("Devices & Sync")
+        for _ in 0..<3 where !row.isHittable { app.swipeUp() }
+        hit(row, "devices")
+        let name = element("Metrix · Work")
+        for _ in 0..<4 where !name.isHittable { app.swipeUp() }
+        capture("devices")
+        hit(name, "editDevice")
+        XCTAssertTrue(element("Device type").waitForExistence(timeout: 6))
+        capture("deviceEditor")
+        hit(app.buttons["device.cancel"].firstMatch, "cancelDevice")
+        XCTAssertTrue(app.navigationBars["Devices & Sync"].waitForExistence(timeout: 5))
+    }
+}
+
+extension Flow {
+    func testChatPreferencesAndLinks() {
+        fixture()
+        hit(app.buttons["spaces.open"], "account")
+        hit(app.buttons["Settings"], "settings")
+        let behavior = element("Behavior")
+        for _ in 0..<3 where !behavior.isHittable { app.swipeUp() }
+        hit(behavior, "behavior")
+        let manual = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "Mark as Read Manually")).firstMatch
+        for _ in 0..<4 where !manual.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(manual.waitForExistence(timeout: 5))
+        let old = manual.value as? String
+        manual.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        XCTAssertNotEqual(manual.value as? String, old)
+        capture("manualRead")
+        manual.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+        XCTAssertEqual(manual.value as? String, old)
+        let links = element("Space Links")
+        for _ in 0..<3 where !links.isHittable { app.swipeUp(velocity: .slow) }
+        hit(links, "spaceLinks")
+        XCTAssertTrue(element("Associated App").waitForExistence(timeout: 5))
+        capture("bridgeRules")
+        app.navigationBars.buttons.firstMatch.tap()
+        let spacing = app.sliders["Letter Spacing"].firstMatch
+        for _ in 0..<4 where !spacing.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(spacing.waitForExistence(timeout: 6))
+        spacing.adjust(toNormalizedSliderPosition: 0.7)
+        capture("spacing")
+        let reset = element("Use System Spacing")
+        if !reset.isHittable { app.swipeUp(velocity: .slow) }
+        hit(reset, "spacingReset")
+    }
+
+    func testReadingPositionDuringTraffic() {
+        start(["-metrix-ui-fixture", "-metrix-stream-fixture"])
+        hit(element("서울 디자인 회의"), "stream")
+        XCTAssertTrue(element("Live update").waitForExistence(timeout: 10))
+        app.swipeDown(velocity: .slow)
+        let latest = app.buttons["Scroll to Latest Messages"]
+        XCTAssertTrue(latest.waitForExistence(timeout: 6))
+        Thread.sleep(forTimeInterval: 0.8)
+        let rows = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "History row")).allElementsBoundByIndex
+        guard let middle = rows.min(by: { abs($0.frame.midY - app.frame.midY) < abs($1.frame.midY - app.frame.midY) }) else {
+            capture("noHistoryAnchor")
+            XCTFail("No visible history row")
+            return
+        }
+        let label = middle.label
+        let y = middle.frame.midY
+        capture("positionBefore")
+        Thread.sleep(forTimeInterval: 3)
+        let retained = app.staticTexts[label].firstMatch
+        XCTAssertTrue(retained.exists)
+        XCTAssertEqual(retained.frame.midY, y, accuracy: 2)
+        capture("positionAfter")
+        hit(latest, "returnToLive")
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 8))
+        capture("positionLive")
+    }
+}
+
+extension Flow {
+    func testCompactPinReturnsUnselected() {
+        start(["-metrix-ui-fixture", "-metrix-pin-fixture", "-metrix-reset-pin-fixture"])
+        let tile = element("Design Team, Pinned")
+        hit(tile, "openPinnedConversation")
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 8))
+        hit(app.navigationBars.buttons.firstMatch, "backToPins")
+        XCTAssertTrue(tile.waitForExistence(timeout: 6))
+        XCTAssertFalse(tile.isSelected)
+        capture("pinAfterReturn")
+    }
+
+    func testHistorySettings() {
+        fixture()
+        hit(app.buttons["spaces.open"], "account")
+        hit(app.buttons["Settings"], "settings")
+        let behavior = element("Behavior")
+        for _ in 0..<3 where !behavior.isHittable { app.swipeUp() }
+        hit(behavior, "behavior")
+        let history = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "Keep Edit and Deletion History")).firstMatch
+        for _ in 0..<4 where !history.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(history.waitForExistence(timeout: 5))
+        let saved = history.value as? String
+        let toggle = history.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+        if saved != "1" { toggle.tap() }
+        let forever = app.switches.matching(NSPredicate(format: "label CONTAINS %@", "Keep Forever")).firstMatch
+        XCTAssertTrue(forever.waitForExistence(timeout: 5))
+        if !forever.isHittable { app.swipeUp(velocity: .slow) }
+        capture("historyRetention")
+        let old = forever.value as? String
+        let control = forever.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+        control.tap()
+        XCTAssertNotEqual(forever.value as? String, old)
+        control.tap()
+        XCTAssertEqual(forever.value as? String, old)
+        if saved != "1" { history.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap() }
+        XCTAssertEqual(history.value as? String, saved)
     }
 }

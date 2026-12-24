@@ -407,7 +407,7 @@ class PreviewMatrixService: MatrixServiceProtocol {
     func getDevices() async throws -> [DeviceInfo] {
         [
             DeviceInfo(
-                id: "ABCDEF1234", displayName: "Metrix (macOS)",
+                id: "ABCDEF1234", displayName: "Metrix · Work",
                 lastSeenIP: "203.0.113.42",
                 lastSeenTimestamp: .now.addingTimeInterval(-60),
                 isCurrentDevice: true

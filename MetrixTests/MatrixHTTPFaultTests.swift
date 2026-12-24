@@ -14,6 +14,18 @@ struct MatrixHTTPFaultTests {
         defer { session.invalidateAndCancel() }
         try await run(MatrixHTTP(homeserver: "https://" + host, token: "test", session: session))
     }
+    @Test func rapidUnreadReversalBeforeEcho() async throws {
+        let path = "/_matrix/client/v3/user/@me:test/rooms/!one:test/account_data/m.marked_unread"
+        try await withHTTP([.init(method: "PUT", path: path),
+                            .init(method: "PUT", path: path, occurrence: 2),
+                            .init(method: "PUT", path: path, occurrence: 3, status: 403)]) { http in
+            try await http.putUnread(owner: "@me:test", room: "!one:test", value: true)
+            try await http.putUnread(owner: "@me:test", room: "!one:test", value: false)
+            await #expect(throws: MatrixHTTPError.self) {
+                try await http.putUnread(owner: "@me:test", room: "!one:test", value: true)
+            }
+        }
+    }
     private func invoke(_ http: MatrixHTTP, _ kind: String) async throws {
         switch kind {
         case "send": _ = try await http.send("GET", ["v3", "fault"])

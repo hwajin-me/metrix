@@ -117,7 +117,19 @@ final class BottomAnchoredTableView: NSTableView {
     /// The current swipe offset when the action bar is locked.
     var lockedOffset: (() -> CGFloat)?
 
-    private enum GestureAxis { case undecided, horizontal, vertical }
+    enum GestureAxis {
+        case undecided, horizontal, vertical
+
+        /// Only a confirmed reply swipe may consume a scroll event. Slow
+        /// trackpad motion can stay below the threshold for the entire gesture.
+        @MainActor
+        mutating func consumesSwipe(dx: CGFloat, dy: CGFloat, locked: Bool) -> Bool {
+            if self == .undecided, abs(dx) + abs(dy) >= TimelineSwipeController.axisLockThreshold {
+                self = abs(dx) > abs(dy) && (dx > 0 || locked) ? .horizontal : .vertical
+            }
+            return self == .horizontal
+        }
+    }
     private var gestureAxis: GestureAxis = .undecided
     private var accumulatedDeltaX: CGFloat = 0
     var onSwipeBegin: ((Int) -> Void)?
@@ -139,6 +151,7 @@ final class BottomAnchoredTableView: NSTableView {
             } else {
                 accumulatedDeltaX = 0
             }
+            super.scrollWheel(with: event)
 
         case .changed:
             guard swipingRow >= 0 else {
@@ -146,35 +159,18 @@ final class BottomAnchoredTableView: NSTableView {
                 return
             }
 
-            switch gestureAxis {
-            case .undecided:
-                let absX = abs(event.scrollingDeltaX)
-                let absY = abs(event.scrollingDeltaY)
-                if absX + absY >= TimelineSwipeController.axisLockThreshold {
-                    let locked = isActionBarLocked?() ?? false
-                    if absX > absY && (event.scrollingDeltaX > 0 || locked) {
-                        gestureAxis = .horizontal
-                        accumulatedDeltaX = max(0, accumulatedDeltaX + event.scrollingDeltaX)
-                        if locked && event.scrollingDeltaX < 0 {
-                            // Swiping left while locked — dismiss.
-                            onDismissActionBar?()
-                            gestureAxis = .undecided
-                        } else {
-                            onSwipeDelta?(swipingRow, TimelineSwipeController.clampedOffset(accumulatedDeltaX))
-                        }
-                    } else {
-                        gestureAxis = .vertical
-                        super.scrollWheel(with: event)
-                    }
-                }
-
-            case .horizontal:
-                accumulatedDeltaX += event.scrollingDeltaX
-                accumulatedDeltaX = max(0, accumulatedDeltaX)
-                onSwipeDelta?(swipingRow, TimelineSwipeController.clampedOffset(accumulatedDeltaX))
-
-            case .vertical:
+            let deciding = gestureAxis == .undecided
+            let locked = deciding && (isActionBarLocked?() ?? false)
+            guard gestureAxis.consumesSwipe(dx: event.scrollingDeltaX, dy: event.scrollingDeltaY, locked: locked) else {
                 super.scrollWheel(with: event)
+                return
+            }
+            if locked && event.scrollingDeltaX < 0 {
+                onDismissActionBar?()
+                gestureAxis = .undecided
+            } else {
+                accumulatedDeltaX = max(0, accumulatedDeltaX + event.scrollingDeltaX)
+                onSwipeDelta?(swipingRow, TimelineSwipeController.clampedOffset(accumulatedDeltaX))
             }
 
         case .ended, .cancelled:
@@ -234,6 +230,7 @@ final class TimelineTableViewController: NSViewController {
         var onSwipeReply: (MessageRow) -> Void = { _ in }
         /// Nil until the SwiftUI side has set it; rows asked for before then
         /// are left empty, not a crash.
+        var hasUnreadDivider: ((String) -> Bool)?
         var makeRowView: ((MessageRow, _ isNewlyAppended: Bool, _ swipeOffset: CGFloat, _ swipeIsLocked: Bool) -> TimelineRowView)?
     }
 
@@ -321,7 +318,7 @@ final class TimelineTableViewController: NSViewController {
     /// indicator overlay when it is visible.
     private func updateTypingInset() {
         typingInsetHeight = typingIndicatorShown ? 44 : 0
-        applyContentInsets(animated: true)
+        applyContentInsets(animated: !tableView.inLiveResize && !resizeNeedsMeasurement)
     }
 
     var callbacks = Callbacks()
@@ -382,6 +379,8 @@ final class TimelineTableViewController: NSViewController {
 
     /// Coalesces a live window-resize drag into one re-measure once it settles.
     private var resizeRemeasureTask: Task<Void, Never>?
+    private var resizeSettleTask: Task<Void, Never>?
+    private var resizeNeedsMeasurement = false
     /// Coalesces bursts of text-zoom changes into one re-measure pass.
     private var textScaleRemeasureTask: Task<Void, Never>?
 
@@ -390,12 +389,86 @@ final class TimelineTableViewController: NSViewController {
     /// fallback when no cached height exists. Wrapped in `AnyView` so the
     /// measured row can be pinned to a fixed `.frame(width:)` matching the
     /// live cell's wrap width.
-    private var measurementHost: NSHostingController<AnyView>?
+    private var measurementHost: NSHostingController<AnyView>? {
+        didSet { if measurementHost == nil { lastPhotoHeight = nil } }
+    }
+
+    // Same-size photos inside a run have identical fixed frames. Keep one
+    // measurement per table, without retaining any message or media content.
+    struct PhotoLayout: Equatable {
+        let width: CGFloat
+        let size: CGSize
+        let outgoing: Bool
+
+        init?(_ row: MessageRow, width: CGFloat, unread: Bool) {
+            let message = row.message
+            guard message.kind == .image, let media = message.mediaInfo,
+                  !unread, !row.info.showDateHeader, !row.info.showGroupSpacer,
+                  !row.info.showSenderName, !row.info.isLastInGroup, row.info.readerPreview.isEmpty,
+                  message.reactions.isEmpty, message.replyDetail == nil, message.threadSummary == nil,
+                  message.sendState == nil, message.bridgeStatus == nil, !message.isEdited else { return nil }
+            self.width = width
+            size = media.displaySize()
+            outgoing = message.isOutgoing
+        }
+    }
+    private var lastPhotoHeight: (layout: PhotoLayout, height: CGFloat)?
 
     /// Caches measured row heights keyed on `(messageID, roundedWidth)`.
     /// Avoids redundant `NSHostingController.sizeThatFits` calls during
     /// resize, scroll, and content-only updates.
     private var heightCache: [HeightCacheKey: CGFloat] = [:]
+    // NSTableView keeps its own delegate heights even for offscreen rows.
+    // Track the width it last asked for separately from reusable measurements.
+    private var tableWidths: [String: CGFloat] = [:]
+    // One real SwiftUI measurement can serve wider proposals if a plain
+    // bubble fits on a single line. Retain no text or attributed strings.
+    private var singleLines: [String: (minimum: CGFloat, height: CGFloat)] = [:]
+
+    private struct LineMetrics: Equatable {
+        let font: NSFont
+        let textHeight: CGFloat
+        let padding: CGFloat
+        let gap: CGFloat
+    }
+
+    // Adjacent outgoing plain lines share typography and vertical padding.
+    // Keep just one sample per window, never the message or its sender.
+    private var lastOutgoingLine: (metrics: LineMetrics, height: CGFloat)?
+
+    private func singleLineLayout(_ row: MessageRow, unread: Bool) -> (minimum: CGFloat, metrics: LineMetrics?)? {
+        let m = row.message
+        guard m.kind == .text, m.formattedBody == nil, !m.isEdited,
+              UserDefaults.standard.double(forKey: "chat.tracking") == 0,
+              m.sendState == nil, m.bridgeStatus == nil, m.threadSummary == nil,
+              m.replyDetail == nil, m.reactions.isEmpty, m.mediaInfo == nil,
+              m.highlightKeywords.isEmpty, m.highlightedMentionUserId == nil,
+              !unread, !row.info.showDateHeader, !row.info.showSenderName,
+              row.info.readerPreview.isEmpty, row.collapsedSystemEvents == nil,
+              m.body.utf8.count <= 256, m.body.contains(where: \.isLetter),
+              !m.body.contains(where: \.isNewline),
+              URLPreviewExtractor.firstPreviewURL(in: m.body) == nil else { return nil }
+        let text = MessageBubbleContent.markdownCache.value(forKey: m.body) {
+            NSAttributedString(matrixMarkdown: m.body)
+        }
+        guard text.length > 0, text.string == m.body else { return nil }
+        var range = NSRange()
+        let attributes = text.attributes(at: 0, effectiveRange: &range)
+        guard range.length == text.length, attributes.count == 1,
+              let font = attributes[.font] as? NSFont else { return nil }
+        let layout = AppearanceLayout.shared
+        // Match BubbleWidth and BubbleSurface. Leave rounding headroom and
+        // reserve the avatar column even when a direct chat hides it.
+        let size = text.size()
+        let needed = ceil(size.width) + 2 * layout[.horizontal] + 8
+        guard needed < 500 else { return nil }
+        let minimum = ceil(needed / layout[.width]) + 2 * layout[.margin] + (m.isOutgoing ? 0 : layout.pictureInset)
+        let metrics = m.isOutgoing && !row.info.showGroupSpacer
+            ? LineMetrics(font: font, textHeight: size.height, padding: layout[.vertical], gap: layout[.messageGap])
+            : nil
+        return (minimum, metrics)
+    }
+    private var checkingVisibleWidths = false
 
     /// Reverse index from message ID to the (rounded) widths cached for it,
     /// so ``invalidateHeight(for:)`` can remove exactly the affected entries
@@ -450,6 +523,7 @@ final class TimelineTableViewController: NSViewController {
         remeasureMaxWaitTask?.cancel()
         textScaleRemeasureTask?.cancel()
         resizeRemeasureTask?.cancel()
+        resizeSettleTask?.cancel()
     }
 
     override func loadView() {
@@ -490,11 +564,7 @@ final class TimelineTableViewController: NSViewController {
             self?.scheduleRemeasureIfEffectiveWidthChanged()
         }
         tableView.onLiveResizeEnd = { [weak self] in
-            guard let self else { return }
-            // The drag is over — settle the whole timeline now rather than
-            // waiting out a debounce, so the release doesn't feel laggy.
-            self.resizeRemeasureTask?.cancel()
-            self.remeasureAllRows(dropParseCaches: false)
+            self?.finishResizeMeasurement()
         }
 
         scrollView.documentView = tableView
@@ -562,8 +632,10 @@ final class TimelineTableViewController: NSViewController {
                   let makeRowView = self.callbacks.makeRowView else { return NSView() }
 
             let messageRow = self.rows[messageIndex]
-            let isNew = self.newlyAppendedMessageIDs.contains(messageRow.id)
-            if isNew { self.consumeNewlyAppended(messageRow.id) }
+            let appended = self.newlyAppendedMessageIDs.contains(messageRow.id)
+            if appended { self.consumeNewlyAppended(messageRow.id) }
+            let isNew = appended && !self.reducesMotion && !tableView.inLiveResize
+                && tableView.window?.occlusionState.contains(.visible) == true
             let swipeOffset: CGFloat = self.swipeState.swipingMessageId == messageRow.id ? self.swipeState.offset : 0
             let swipeIsLocked = self.swipeState.swipingMessageId == messageRow.id && self.swipeState.isLocked
             let rowView = makeRowView(messageRow, isNew, swipeOffset, swipeIsLocked)
@@ -577,9 +649,10 @@ final class TimelineTableViewController: NSViewController {
             } else {
                 hostView = NSHostingView(rootView: rowView)
                 hostView.identifier = reuseID
-                hostView.sizingOptions = [.standardBounds]
+                // The delegate supplies the measured height and NSTableView
+                // sets the frame. Skip automatic SwiftUI size probes on reuse.
+                hostView.sizingOptions = []
                 hostView.autoresizingMask = [.width, .height]
-                hostView.setContentHuggingPriority(.required, for: .vertical)
             }
 
             // Notify that this row appeared (for fully-read marker advancement
@@ -630,11 +703,16 @@ final class TimelineTableViewController: NSViewController {
         pendingLayoutRows = nil
         // TimelineRowCache shares the immutable array on unrelated SwiftUI
         // updates. Only skip work for identical storage, never IDs alone.
-        if self.typingIndicatorShown == typingIndicatorShown,
-           hasAppliedInput, rows.source.count == newRows.count,
+        if hasAppliedInput, rows.source.count == newRows.count,
            rows.source.withUnsafeBufferPointer({ old in
                newRows.withUnsafeBufferPointer { old.baseAddress == $0.baseAddress }
-           }) { return }
+           }) {
+            if self.typingIndicatorShown != typingIndicatorShown {
+                self.typingIndicatorShown = typingIndicatorShown
+                updateTypingInset()
+            }
+            return
+        }
         hasAppliedInput = true
 
         let updateState = Self.perfSignposter.beginInterval(
@@ -774,10 +852,14 @@ final class TimelineTableViewController: NSViewController {
         // place in a group) can arrive in the same batch. The data source
         // keeps the old host for an ID that stays.
         var changed = IndexSet()
+        var changedHeights = IndexSet()
         if !snapshotIsEmpty {
             for index in rows.indices {
                 guard let oldIndex = oldRows.index(for: rows[index].id), oldRows[oldIndex] != rows[index] else { continue }
-                if rows[index].mayDifferInHeight(from: oldRows[oldIndex]) { invalidateHeight(for: rows[index].id) }
+                if rows[index].mayDifferInHeight(from: oldRows[oldIndex]) {
+                    invalidateHeight(for: rows[index].id)
+                    changedHeights.insert(index)
+                }
                 changed.insert(index)
             }
         }
@@ -793,15 +875,31 @@ final class TimelineTableViewController: NSViewController {
                     dataSource?.defaultRowAnimation = []
                     dataSource?.apply(snapshot, animatingDifferences: true)
                     dataSource?.defaultRowAnimation = .slideDown
-                    tableView.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
-                    tableView.noteHeightOfRows(withIndexesChanged: changed)
+                    // Appending to an outgoing run changes the previous
+                    // bubble's corner. Retain its TextKit view and selection.
+                    var reload = changed
+                    for index in changed.subtracting(changedHeights) {
+                        let row = rows[index]
+                        guard row.message.isOutgoing, let previous = oldRows.index(for: row.id),
+                              row.info.isLastInGroup != oldRows[previous].info.isLastInGroup,
+                              let host = tableView.view(atColumn: 0, row: index, makeIfNecessary: false)
+                                as? NSHostingView<TimelineRowView>, host.rootView.row.id == row.id,
+                              let build = callbacks.makeRowView else { continue }
+                        let current = host.rootView
+                        host.rootView = build(row, false, current.swipeOffset, current.swipeIsLocked)
+                        reload.remove(index)
+                    }
+                    if !reload.isEmpty {
+                        tableView.reloadData(forRowIndexes: reload, columnIndexes: IndexSet(integer: 0))
+                    }
+                    if !changedHeights.isEmpty { tableView.noteHeightOfRows(withIndexesChanged: changedHeights) }
                 }
             }
         } else {
             dataSource?.apply(snapshot, animatingDifferences: isReplacement && !reducesMotion)
             if isReplacement, !reducesMotion {
                 tableView.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integer: 0))
-                tableView.noteHeightOfRows(withIndexesChanged: changed)
+                if !changedHeights.isEmpty { tableView.noteHeightOfRows(withIndexesChanged: changedHeights) }
             }
         }
 
@@ -811,9 +909,8 @@ final class TimelineTableViewController: NSViewController {
             "structural: \(newIDs.count) items, \(removedIDs.count) removed, animated: \(isReplacement)"
         )
 
-        // Re-measure visible rows after SwiftUI hosting views settle,
-        // and scroll to the bottom on the first load or when the user is
-        // near the bottom and new messages arrive.
+        // Insertions ask the delegate for heights. Edits were handled above.
+        // Width changes use the coalesced resize path, including first layout.
         let hasNewlyAppended = !newlyAppendedMessageIDs.isEmpty
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -822,12 +919,6 @@ final class TimelineTableViewController: NSViewController {
             // empty) — re-check now so those rows get measured at the current
             // effective width.
             self.scheduleRemeasureIfEffectiveWidthChanged()
-            let visible = self.tableView.rows(in: self.tableView.visibleRect)
-            if visible.length > 0 {
-                self.tableView.noteHeightOfRows(
-                    withIndexesChanged: IndexSet(integersIn: visible.lowerBound ..< visible.upperBound)
-                )
-            }
             if !self.hasScrolledToBottom && !self.rows.isEmpty {
                 self.hasScrolledToBottom = true
                 self.scrollToBottom(animated: false)
@@ -872,7 +963,9 @@ final class TimelineTableViewController: NSViewController {
         // so we offset downward by half the visible height minus half
         // the row height to land the row in the center.
         let originY = rowRect.midY - visibleHeight / 2
-        let scrollPoint = NSPoint(x: 0, y: originY)
+        var proposed = scrollView.contentView.bounds
+        proposed.origin = NSPoint(x: 0, y: originY)
+        let scrollPoint = scrollView.contentView.constrainBoundsRect(proposed).origin
         if animated, !reducesMotion {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.3
@@ -989,6 +1082,8 @@ final class TimelineTableViewController: NSViewController {
 
     /// Removes all cached heights for the given message ID (at any width).
     private func invalidateHeight(for messageID: String) {
+        singleLines.removeValue(forKey: messageID)
+        tableWidths.removeValue(forKey: messageID)
         guard let widths = cachedWidthsByMessageID.removeValue(forKey: messageID), !widths.isEmpty else { return }
         for width in widths {
             heightCache.removeValue(forKey: HeightCacheKey(messageID, width))
@@ -1221,6 +1316,9 @@ final class TimelineTableViewController: NSViewController {
         MessageTextView.invalidateSizeCaches()
         measurementHost = nil
         heightCache.removeAll()
+        lastOutgoingLine = nil
+        singleLines.removeAll()
+        tableWidths.removeAll()
         cachedWidthsByMessageID.removeAll()
         refreshVisibleRows(reloadCells: reloadCells)
     }
@@ -1272,6 +1370,8 @@ final class TimelineTableViewController: NSViewController {
         )
         guard columnWidth > 1, renderWidth > 1, abs(renderWidth - lastRenderWidth) > 0.5 else { return }
         lastRenderWidth = renderWidth
+        lastColumnWidth = scrollView.frame.width
+        resizeNeedsMeasurement = true
 
         if tableView.inLiveResize {
             // Mid-drag: keep the *visible* rows' heights tracking the drag so
@@ -1283,27 +1383,81 @@ final class TimelineTableViewController: NSViewController {
                 // Defer one turn: this runs from inside the table's layout()
                 // pass, and noteHeightOfRows must not re-enter layout.
                 Task { @MainActor [weak self] in
-                    self?.refreshVisibleRows(reloadCells: false)
+                    guard let self, self.tableView.inLiveResize else { return }
+                    self.refreshVisibleRows(reloadCells: false, preserveWidths: true)
                 }
             }
             return
         }
 
-        // A settled, single-shot width change (sidebar toggled or resized,
-        // scroller appeared, programmatic window resize): coalesce layout
-        // bursts for one frame, then run the full pass.
+        // Coalesce programmatic changes. Offscreen rows
+        // reconcile their widths as they enter the viewport.
         scheduleResizeRemeasure()
     }
 
-    /// Coalesces a resize-driven width change into one full-timeline
-    /// re-measure, one frame after the last change. Shared by
+    /// Coalesces resize-driven changes into one visible-row pass,
+    /// with a bounded delay even during a continuous split-view drag. Shared by
     /// ``scheduleRemeasureIfEffectiveWidthChanged()`` (the general
     /// effective-width watcher) and ``viewDidResize(_:)`` (the scroll-view
     /// frame watcher) — both can observe the same resize, and each used to
     /// schedule this identical debounce independently.
     private func scheduleResizeRemeasure() {
-        debounce(&resizeRemeasureTask, milliseconds: 16) { [weak self] in
-            self?.remeasureAllRows(dropParseCaches: false)
+        resizeNeedsMeasurement = true
+        // Keep the normal one-frame debounce when only wrapping changes.
+        // While scrolling, don't push the deadline back on every resize.
+        let moving = scrollingDuringResize && ContinuousClock.now - lastResizePass < .milliseconds(100)
+        if moving && resizeRemeasureTask != nil { return }
+        let delay = moving ? 50 : 16
+        debounce(&resizeRemeasureTask, milliseconds: delay) { [weak self] in
+            guard let self, !self.tableView.inLiveResize else { return }
+            self.finishResizeMeasurement()
+        }
+    }
+
+    private var scrollingDuringResize = false
+    private var lastResizeRow: Int?
+    private var lastResizePass = ContinuousClock.now - .seconds(1)
+
+    private func finishResizeMeasurement() {
+        // Height-only drags leave wrapping unchanged. On width changes the
+        // existing hosts already track the column, so only refresh heights.
+        guard resizeNeedsMeasurement else { return }
+        resizeNeedsMeasurement = false
+        // Rewrapping rows can change the content offset without a scroll.
+        // Compare the anchored row before changing heights instead.
+        let first = tableView.rows(in: tableView.visibleRect).location
+        scrollingDuringResize = lastResizeRow.map { $0 != first } ?? false
+        lastResizePass = .now
+        resizeRemeasureTask?.cancel()
+        resizeRemeasureTask = nil
+        // Width is already part of each key. A resize in this window must
+        // not advance the global text generation for every other window.
+        refreshVisibleRows(reloadCells: false, preserveWidths: true)
+        lastResizeRow = tableView.rows(in: tableView.visibleRect).location
+        // Shorter rows can expose more cells after AppKit commits the
+        // height change. Reconcile the final viewport once after the burst.
+        // The width cache tracks delegate queries, not committed row rects.
+        if scrollingDuringResize || resizeSettleTask != nil {
+            debounce(&resizeSettleTask, milliseconds: 90) { [weak self] in
+                guard let self else { return }
+                self.resizeSettleTask = nil
+                guard !self.tableView.inLiveResize, !self.resizeNeedsMeasurement else { return }
+                let visible = self.tableView.rows(in: self.tableView.visibleRect)
+                let end = min(visible.upperBound, self.rows.count)
+                guard visible.length > 0, visible.lowerBound < end else { return }
+                let stale = IndexSet((visible.lowerBound..<end).filter { row in
+                    let actual = self.tableView.rect(ofRow: row).height - self.tableView.intercellSpacing.height
+                    return abs(actual - self.tableView(self.tableView, heightOfRow: row)) > 0.5
+                })
+                guard !stale.isEmpty else { return }
+                self.preservingScrollAnchor {
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = 0
+                        context.allowsImplicitAnimation = false
+                        self.tableView.noteHeightOfRows(withIndexesChanged: stale)
+                    }
+                }
+            }
         }
     }
 
@@ -1319,18 +1473,24 @@ final class TimelineTableViewController: NSViewController {
     ///   on a zoom step). A resize drag passes `false`: the live cells re-wrap
     ///   on their own as the column tracks the drag, and reloading would snap
     ///   them back to a stale layout mid-drag.
-    private func refreshVisibleRows(reloadCells: Bool) {
+    private func refreshVisibleRows(reloadCells: Bool, preserveWidths: Bool = false) {
         let visible = tableView.rows(in: tableView.visibleRect)
         let upper = min(visible.upperBound, rows.count)
         guard visible.length > 0, visible.lowerBound < upper else { return }
-        let indexes = IndexSet(integersIn: visible.lowerBound ..< upper)
+        let range = visible.lowerBound ..< upper
+        let indexes = preserveWidths && !reloadCells
+            ? IndexSet(range.filter { needsWidthUpdate(rows[$0].id) })
+            : IndexSet(integersIn: range)
+        guard !indexes.isEmpty else { return }
 
         preservingScrollAnchor {
             // The shared host caches its height when only the width proposal
             // changes, so it must be rebuilt for the new width/scale.
             measurementHost = nil
-            for idx in visible.lowerBound ..< upper {
-                invalidateHeight(for: rows[idx].id)
+            if !preserveWidths {
+                for idx in visible.lowerBound ..< upper {
+                    invalidateHeight(for: rows[idx].id)
+                }
             }
             if reloadCells {
                 tableView.reloadData(forRowIndexes: indexes, columnIndexes: IndexSet(integer: 0))
@@ -1359,13 +1519,52 @@ final class TimelineTableViewController: NSViewController {
         // NSTableView re-wraps the visible cells live as the column width
         // changes; only the row heights lag (they aren't re-queried on a width
         // change), leaving the rewrapped text clipped. Coalesce the layout
-        // burst for one frame, then re-measure.
+        // burst, then re-measure.
         scheduleResizeRemeasure()
+    }
+
+    /// When both layouts have room for the same line, AppKit's current
+    /// height is already correct. Skip the table-wide relayout notification.
+    private func needsWidthUpdate(_ id: String) -> Bool {
+        guard let previous = tableWidths[id] else { return true }
+        if previous == lastRenderWidth.rounded() { return false }
+        if let line = singleLines[id], min(previous, lastRenderWidth) >= line.minimum {
+            tableWidths[id] = lastRenderWidth.rounded()
+            return false
+        }
+        return true
+    }
+
+    /// Coalesce newly exposed rows and let the current AppKit layout finish
+    /// before correcting their heights. A fast fling may have moved on by then.
+    private func checkVisibleWidths() {
+        guard !checkingVisibleWidths, lastRenderWidth > 0, !rows.isEmpty else { return }
+        checkingVisibleWidths = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            defer { checkingVisibleWidths = false }
+            let visible = tableView.rows(in: tableView.visibleRect)
+            // A pending resize will measure the latest rows. Don't force
+            // another layout for cells that just scrolled into view.
+            if resizeNeedsMeasurement, let lastResizeRow, visible.location != lastResizeRow { return }
+            let end = min(visible.upperBound, rows.count)
+            guard visible.length > 0, visible.lowerBound < end else { return }
+            let stale = IndexSet((visible.lowerBound..<end).filter { needsWidthUpdate(rows[$0].id) })
+            guard !stale.isEmpty else { return }
+            preservingScrollAnchor {
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0
+                    context.allowsImplicitAnimation = false
+                    tableView.noteHeightOfRows(withIndexesChanged: stale)
+                }
+            }
+        }
     }
 
     // MARK: - Scroll Detection
 
     @objc private func viewDidScroll(_ notification: Notification) {
+        checkVisibleWidths()
         let contentBounds = scrollView.contentView.bounds
         let documentHeight = scrollView.documentView?.frame.height ?? 0
         let viewHeight = contentBounds.height
@@ -1423,6 +1622,11 @@ extension TimelineTableViewController: NSTableViewDelegate {
 
         let messageRow = rows[messageIndex]
         let cacheKey = HeightCacheKey(messageRow.id, targetWidth)
+        tableWidths[messageRow.id] = cacheKey.width
+
+        if let line = singleLines[messageRow.id], targetWidth >= line.minimum {
+            return line.height
+        }
 
         // 1. Return a cached height if available at this width.
         if let cached = heightCache[cacheKey] {
@@ -1432,9 +1636,38 @@ extension TimelineTableViewController: NSTableViewDelegate {
         // 2. Fall back to the measurement host for rows without a cached
         //    value (initial load, pagination, first resize at a new width).
         guard let makeRowView = callbacks.makeRowView else { return tableView.rowHeight }
+        // Resolve divider state from the same snapshot as the cell builder.
+        // Avoid constructing a SwiftUI row on a shared measurement hit.
+        lazy var content = makeRowView(messageRow, false, 0, false)
+        let unread = callbacks.hasUnreadDivider?(messageRow.id) ?? content.isUnreadDivider
+        let layout = PhotoLayout(messageRow, width: targetWidth, unread: unread)
+        let line = singleLineLayout(messageRow, unread: unread).flatMap { targetWidth >= $0.minimum ? $0 : nil }
+        let height: CGFloat
+        if let metrics = line?.metrics, let sample = lastOutgoingLine, metrics == sample.metrics {
+            height = sample.height
+        } else if let layout, let lastPhotoHeight, lastPhotoHeight.layout == layout {
+            height = lastPhotoHeight.height
+        } else {
+            height = autoreleasepool { measure(content, width: targetWidth) }
+            if let layout { lastPhotoHeight = (layout, height) }
+            if let metrics = line?.metrics { lastOutgoingLine = (metrics, height) }
+        }
+        if let line { singleLines[messageRow.id] = (line.minimum, height) }
+        // Bound retained measurements during long drags. Content changes
+        // still invalidate every width of the affected message.
+        if let widths = cachedWidthsByMessageID[messageRow.id], widths.count >= 8, let victim = widths.first {
+            heightCache.removeValue(forKey: HeightCacheKey(messageRow.id, victim))
+            cachedWidthsByMessageID[messageRow.id]?.remove(victim)
+        }
+        heightCache[cacheKey] = height
+        cachedWidthsByMessageID[messageRow.id, default: []].insert(cacheKey.width)
+        return height
+    }
+
+    private func measure(_ content: TimelineRowView, width targetWidth: CGFloat) -> CGFloat {
         let measureState = Self.perfSignposter.beginInterval(
             "heightOfRow" as StaticString,
-            "cache miss: \(messageRow.id.prefix(8))"
+            "cache miss: \(content.row.id.prefix(8))"
         )
         // Pin the row to the exact cell width so the bubble wraps identically to
         // the live cell. Without the fixed frame, the row's `maxWidth: .infinity`
@@ -1442,10 +1675,7 @@ extension TimelineTableViewController: NSTableViewDelegate {
         // content at a width that can exceed the cell's — which wraps to fewer
         // lines and under-measures the height, clipping the live (more-wrapped)
         // text's last line and the "edited" label.
-        let rowView = AnyView(
-            makeRowView(messageRow, false, 0, false)
-                .frame(width: targetWidth)
-        )
+        let rowView = AnyView(content.frame(width: targetWidth))
         if let host = measurementHost {
             host.rootView = rowView
         } else {
@@ -1459,8 +1689,6 @@ extension TimelineTableViewController: NSTableViewDelegate {
             height: CGFloat.greatestFiniteMagnitude
         ))
         let height = max(size.height, 1)
-        heightCache[cacheKey] = height
-        cachedWidthsByMessageID[messageRow.id, default: []].insert(cacheKey.width)
         Self.perfSignposter.endInterval(
             "heightOfRow" as StaticString,
             measureState,

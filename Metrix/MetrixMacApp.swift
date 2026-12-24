@@ -156,10 +156,15 @@ struct MetrixMacApp: App {
                 .disabled(checkingForMacUpdate)
                 Toggle("Check for Updates Automatically", isOn: $automaticallyChecksForMacUpdates)
             }
-            CommandGroup(before: .appTermination) {
+            CommandGroup(replacing: .appTermination) {
                 Button("Clear Cache…") {
                     showClearCacheConfirmation = true
                 }
+                Divider()
+                Button(macBackground.showsMenuBar ? "Keep Running in Background" : "Quit Metrix…") {
+                    macBackground.handleQuitCommand()
+                }
+                .keyboardShortcut("q", modifiers: .command)
             }
             CommandGroup(after: .toolbar) {
                 // What pulling down does on iPhone: the sync and the open
@@ -217,6 +222,18 @@ struct MetrixMacApp: App {
         // One bar for the title and the toolbar, where a Settings scene would
         // stack them.
         .windowToolbarStyle(.unified)
+
+        WindowGroup("Conversation", id: "room", for: UUID.self) { $id in
+            RoomWindow(id: id)
+                .environment(\.matrixService, appActions.demo ?? shownService)
+                .environment(\.callManager, callManager)
+                .environment(\.audioPlayback, audioPlayback)
+                .environment(\.errorReporter, matrixService.errorReporter)
+                .windowTheme()
+        }
+        .defaultSize(width: 520, height: 680)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
 
         Window("Activity Log", id: "activity-log") {
             ActivityLogView()
@@ -409,6 +426,12 @@ struct MetrixMacApp: App {
         center.setNotificationCategories([verificationCategory, roomMessageCategory])
     }
 
+    private var foregroundRoom: String? {
+        guard NSApp.isActive else { return nil }
+        if let room = RoomWindows.shared.focusedRoom(in: matrixService) { return room }
+        return MainWindow.window?.isKeyWindow == true ? selectedRoomId : nil
+    }
+
     /// Announces a call that just started in a room: a notification that
     /// opens the room, and for a direct chat a ring, unless the user is
     /// already on a call or has that room in front of them.
@@ -416,7 +439,7 @@ struct MetrixMacApp: App {
         guard !callManager.hasActiveCall,
               matrixService.effectiveNotificationMode(room.notificationMode, isDirect: room.isDirect) != .mute
         else { return }
-        let isWatching = NSApp.isActive && selectedRoomId == room.id
+        let isWatching = foregroundRoom == room.id
         if room.isDirect && !isWatching {
             CallRinger.shared.start()
         }
@@ -481,7 +504,7 @@ struct MetrixMacApp: App {
             .flatMap(NotificationPreview.init(rawValue:)) ?? .standard
         let kind = MessageAlert(direct: event.isDirect, mention: event.isMention)
         let filter = MessageAlert.Filter.current(in: NotificationIcon.defaults)
-        let watching = NSApp.isActive && selectedRoomId == event.roomId && InAppBanners.shared.canShowInApp
+        let watching = foregroundRoom == event.roomId && InAppBanners.shared.canShowInApp
         if !watching, filter.allows(kind),
            InAppBanners.shared.present(event, preview: preview, isAppActive: NSApp.isActive, owner: matrixService.userId()) { return }
         let content = UNMutableNotificationContent()
@@ -584,14 +607,19 @@ struct MetrixMacApp: App {
 
 /// Replaces the default File menu items with room-related commands.
 ///
-/// The standard "New Window" item is removed since Relay supports only a single window.
+/// The focused conversation takes precedence over composing a new message.
 struct FileMenuCommands: Commands {
+    @FocusedValue(\.detachRoom) private var detachRoom
     let appActions: AppActions
     let isLoggedIn: Bool
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            CreationMenuItems(actions: appActions, shortcuts: true)
+            if let detachRoom {
+                Button("Open Conversation in New Window", systemImage: "macwindow.badge.plus", action: detachRoom)
+                    .keyboardShortcut("n", modifiers: .command)
+            }
+            CreationMenuItems(actions: appActions, shortcuts: true, messageShortcut: detachRoom == nil)
                 .disabled(!isLoggedIn)
         }
     }

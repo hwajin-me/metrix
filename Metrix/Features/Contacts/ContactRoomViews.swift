@@ -30,6 +30,7 @@ import SwiftUI
 @MainActor
 enum ContactLinks {
     private static let rulesKey = "contacts.spaceFields"
+    private static let moreKey = "contacts.additionalLinks"
     static let linksKey = "contacts.roomLinks"
     static let declinedKey = "contacts.declinedRooms"
     static let trustsBridgesKey = "contacts.trustsOwnServerBridges"
@@ -45,6 +46,7 @@ enum ContactLinks {
     private struct Stored {
         let account: String?
         let links: [String: String]
+        let additional: [String: [String]]
         let rules: [String: Int]
         let declined: Set<String>
     }
@@ -56,6 +58,7 @@ enum ContactLinks {
         let fresh = Stored(
             account: account,
             links: key(linksKey).flatMap { UserDefaults.standard.dictionary(forKey: $0) as? [String: String] } ?? [:],
+            additional: key(moreKey).flatMap { UserDefaults.standard.dictionary(forKey: $0) as? [String: [String]] } ?? [:],
             rules: key(rulesKey).flatMap { UserDefaults.standard.dictionary(forKey: $0) as? [String: Int] } ?? [:],
             declined: Set(key(declinedKey).flatMap { UserDefaults.standard.stringArray(forKey: $0) } ?? [])
         )
@@ -95,7 +98,7 @@ enum ContactLinks {
 
     /// Forgets what an account linked, when it signs out for good.
     static func forget(account: String) {
-        for base in [linksKey, declinedKey, rulesKey] { UserDefaults.standard.removeObject(forKey: base + "." + account) }
+        for base in [linksKey, declinedKey, rulesKey, moreKey] { UserDefaults.standard.removeObject(forKey: base + "." + account) }
         cache = nil
     }
 
@@ -167,20 +170,47 @@ enum ContactLinks {
 
     /// Takes back a link, or a refusal: the conversation is as if never
     /// decided, and may be suggested again.
+    private static var additional: [String: [String]] {
+        get { stored.additional }
+        set {
+            if let key = key(moreKey) { UserDefaults.standard.set(newValue, forKey: key) }
+            cache = nil
+        }
+    }
+    static func roomsLinked(to id: String) -> [String] {
+        let other = additional
+        return links.compactMap { room, primary in
+            primary == id || other[room]?.contains(id) == true ? room : nil
+        }.sorted()
+    }
+    static func linkedIDs(_ room: String) -> [String] {
+        guard let first = links[room] else { return [] }
+        return [first] + (additional[room] ?? []).filter { $0 != first }
+    }
+    static func setPeople(_ ids: [String], room: String) {
+        guard account != nil else { return }
+        var seen = Set<String>()
+        let ordered = ids.filter { !$0.isEmpty && seen.insert($0).inserted }
+        links[room] = ordered.first
+        additional[room] = ordered.count > 1 ? Array(ordered.dropFirst()) : nil
+        declined.remove(room)
+        ContactsDirectory.shared.touch()
+    }
+
     static func reset(roomID: String) {
+        additional[roomID] = nil
         if links[roomID] != nil { links[roomID] = nil }
         if declined.contains(roomID) { declined.remove(roomID) }
         ContactsDirectory.shared.touch()
     }
 
     static func link(_ room: RoomSummary, to person: ContactPerson) {
-        declined.remove(room.id)
-        links[room.id] = person.id
-        ContactsDirectory.shared.touch()
+        setPeople([person.id], room: room.id)
     }
 
     /// Shows the conversation as itself, whatever it looks like.
     static func unlink(_ room: RoomSummary) {
+        additional[room.id] = nil
         links[room.id] = nil
         declined.insert(room.id)
         ContactsDirectory.shared.touch()
@@ -249,7 +279,7 @@ struct DefaultConversationAvatar: View {
                         .accessibilityHidden(true)
                         .transition(.identity)
                 } else {
-                    AvatarView(name: person?.name ?? room.name, mxcURL: room.avatarURL, size: size, shape: ConversationIcon.shape(size), symbol: room.avatarSymbol)
+                    AvatarView(name: person?.name ?? room.name, mxcURL: room.conversationPicture, size: size, colorID: room.directUserId, shape: ConversationIcon.shape(size), symbol: room.avatarSymbol)
                         .transition(.identity)
                 }
             }
@@ -350,55 +380,131 @@ struct ContactPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.matrixService) private var matrixService
     @State private var query = ""
+    @State private var selected = [String]()
+    @State private var owner: String?
+    @State private var preview: ContactPerson?
 
     var body: some View {
-        let people = ContactsDirectory.shared.people()
+        let directory = ContactsDirectory.shared
+        let people = directory.people()
         let term = query.trimmingCharacters(in: .whitespaces)
         let matching = term.isEmpty ? people : people.filter { $0.name.localizedStandardContains(term) }
-        let current = ContactLinks.person(for: room, ownServer: matrixService.ownServer)
-        SheetStack(title: "Choose Contact", search: $query, searchPrompt: "Find a contact") {
+        SheetStack(title: "Choose Contacts", search: $query, searchPrompt: "Find a contact") {
             List {
-                if current != nil {
-                    Section {
-                        Button("Don't Show a Contact", systemImage: "person.crop.circle.badge.minus", role: .destructive) {
-                            ContactLinks.unlink(room)
-                            dismiss()
-                        }
+                Section {
+                    Button("Save Links (\(selected.count))") {
+                        guard let owner, owner == matrixService.userId(), owner == ContactLinks.account else { return }
+                        ContactLinks.setPeople(selected, room: room.id)
+                        dismiss()
+                    }.disabled(owner == nil || owner != matrixService.userId() || !directory.isAuthorized)
+                    ForEach(selected, id: \.self) { id in
+                        HStack {
+                            if let person = directory.person(id: id) {
+                                Button(person.name) { preview = person }
+                            } else { Text("Unavailable Contact") }
+                            Spacer()
+                            if id == selected.first { Text("Primary").font(.caption).foregroundStyle(.secondary) }
+                            else {
+                                Button("Make Primary") { selected.removeAll { $0 == id }; selected.insert(id, at: 0) }
+                            }
+                            Button("Remove", systemImage: "minus.circle") { selected.removeAll { $0 == id } }.labelStyle(.iconOnly)
+                        }.buttonStyle(.borderless)
+                    }
+                } footer: { Text("The primary contact supplies the name and picture. Additional contacts are linked only on this device.") }
+                Section("Contacts") {
+                    ForEach(matching) { person in
+                        HStack {
+                            Button {
+                                if selected.contains(person.id) { selected.removeAll { $0 == person.id } }
+                                else { selected.append(person.id) }
+                            } label: {
+                                HStack {
+                                    Image(systemName: selected.contains(person.id) ? "checkmark.circle.fill" : "circle")
+                                    LinkedContactThumbnail(person: person)
+                                    Text(person.name).foregroundStyle(.primary)
+                                    Spacer()
+                                }.contentShape(Rectangle())
+                            }
+                            Button("Preview", systemImage: "info.circle") { preview = person }.labelStyle(.iconOnly)
+                        }.buttonStyle(.borderless)
                     }
                 }
-                Section {
-                    ForEach(matching) { person in
-                        Button {
-                            ContactLinks.link(room, to: person)
-                            dismiss()
-                        } label: {
-                            HStack {
-                                Text(person.name).foregroundStyle(.primary)
-                                Spacer()
-                                if person.id == current?.id {
-                                    Image(systemName: "checkmark").foregroundStyle(.tint)
-                                        .accessibilityLabel("Chosen")
-                                }
-                            }
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                } footer: {
-                    Text("\(room.name) will show this contact's name and photo, and share a row with their other conversations.")
+                Button("Don't Show a Contact", systemImage: "person.crop.circle.badge.minus", role: .destructive) {
+                    guard owner != nil, owner == matrixService.userId(), owner == ContactLinks.account else { return }
+                    ContactLinks.unlink(room)
+                    dismiss()
                 }
             }
+            .onAppear {
+                guard owner == nil else { return }
+                owner = matrixService.userId()
+                selected = ContactLinks.linkedIDs(room.id)
+                if selected.isEmpty, let current = ContactLinks.person(for: room, ownServer: matrixService.ownServer) { selected = [current.id] }
+            }
+            .onChange(of: matrixService.userId()) { dismiss() }
+            .sheet(item: $preview) { person in LinkedPersonPreview(person: person) }
             #if os(macOS)
             .listStyle(.inset)
             #endif
             .overlay {
                 if people.isEmpty {
                     ContentUnavailableView("No Contacts", systemImage: "person.crop.circle.badge.questionmark")
-                } else if matching.isEmpty {
-                    ContentUnavailableView.search(text: term)
+                } else if matching.isEmpty && selected.isEmpty {
+                    ContentUnavailableView.search(text: term).allowsHitTesting(false)
                 }
             }
         }
         .sheetFrame(width: 420, height: 520)
+    }
+}
+
+struct LinkedContactThumbnail: View {
+    let person: ContactPerson
+    @State private var image: PlatformImage?
+    var body: some View {
+        Group {
+            if let image, person.hasImage {
+                AvatarPhoto(image: image, size: 30).clipShape(Circle())
+            } else {
+                Text(String(person.name.prefix(1))).font(.caption).frame(width: 30, height: 30).background(.quaternary, in: Circle())
+            }
+        }
+        .accessibilityHidden(true)
+        .task(id: "\(person.id):\(ContactsDirectory.shared.revision)") {
+            image = nil
+            guard person.hasImage, let data = await ContactsDirectory.shared.thumbnail(for: person.id), !Task.isCancelled else { return }
+            image = PlatformImage(data: data)
+        }
+    }
+}
+
+private struct LinkedPersonPreview: View {
+    let person: ContactPerson
+    @Environment(\.matrixService) private var service
+    @State private var image: PlatformImage?
+    var body: some View {
+        SheetStack(title: "Contact Preview") {
+            List {
+                if let current = ContactsDirectory.shared.person(id: person.id) {
+                    HStack {
+                        if let image, current.hasImage { AvatarPhoto(image: image, size: 56).clipShape(Circle()) }
+                        Text(current.name).font(.headline)
+                    }
+                    Section("Linked Conversations") {
+                        let names = Dictionary(uniqueKeysWithValues: service.rooms.map { ($0.id, $0.name) })
+                        let ids = ContactLinks.roomsLinked(to: person.id)
+                        if ids.isEmpty { Text("No saved links") }
+                        ForEach(ids, id: \.self) { Text(names[$0] ?? $0) }
+                    }
+                } else { Text("Unavailable Contact") }
+            }
+        }
+        .sheetFrame(width: 380, height: 410)
+        .task(id: ContactsDirectory.shared.revision) {
+            image = nil
+            if let data = await ContactsDirectory.shared.thumbnail(for: person.id), !Task.isCancelled {
+                image = PlatformImage(data: data)
+            }
+        }
     }
 }

@@ -88,7 +88,36 @@ final class SyncManager {
     @ObservationIgnored private var rebuildTask: Task<Void, Never>?
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     @ObservationIgnored private var pathDebounce: Task<Void, Never>?
-    private var lastInterface: String?
+    // Compare the settled route with the one actually serving sync.
+    // A brief A → B → A handoff must not tear down a healthy connection.
+    nonisolated struct RouteChange {
+        private(set) var settled: String?
+        private(set) var pending: String?
+        enum Decision { case keep, cancel, wait }
+
+        mutating func observe(_ route: String?) -> Decision {
+            guard let route else {
+                pending = nil
+                return .cancel
+            }
+            if settled == nil { settled = route }
+            if settled == route {
+                pending = nil
+                return .cancel
+            }
+            if pending == route { return .keep }
+            pending = route
+            return .wait
+        }
+
+        mutating func commit(_ route: String) -> Bool {
+            guard pending == route else { return false }
+            pending = nil
+            settled = route
+            return true
+        }
+    }
+    private var routeChange = RouteChange()
 
     /// The least time between two restarts for a changed network: one that
     /// keeps changing must not keep the sync from running.
@@ -106,7 +135,9 @@ final class SyncManager {
     /// without a change would come.
     nonisolated static func pathWait(sinceLast: Duration?, offlineWindow: Int?) -> Duration {
         guard let sinceLast else { return .seconds(2) }
-        let least = max(leastPathRestart, .seconds(offlineWindow ?? 0))
+        // While online a second Wi-Fi/cellular handoff can strand an
+        // outstanding sync on the old route. Keep the longer offline floor.
+        let least = offlineWindow.map { max(leastPathRestart, .seconds($0)) } ?? .seconds(8)
         return max(.seconds(2), least - sinceLast)
     }
 
@@ -117,24 +148,31 @@ final class SyncManager {
         guard networkMonitor.monitorsPath, pathMonitor == nil else { return }
         let monitor = NWPathMonitor()
         pathMonitor = monitor
-        monitor.pathUpdateHandler = { [weak self] path in
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
             // IPv4 routers where there are any: IPv6 ones come and go on one
             // network.
             let all = path.gateways.map { "\($0)" }.sorted()
             let four = all.filter { $0.contains(".") && !$0.contains("::") }
             let routers = four.isEmpty ? all : four
-            let kind = ([path.availableInterfaces.first?.name ?? "none"] + routers).joined(separator: " ")
+            let interfaces = path.availableInterfaces.filter { path.usesInterfaceType($0.type) }.map(\.name).sorted()
+            let kind = (interfaces + routers).joined(separator: " ")
             let online = path.status == .satisfied
-            Task { @MainActor [weak self] in
-                guard let self, self.pathMonitor != nil, online else { return }
-                let previous = self.lastInterface
-                self.lastInterface = kind
-                guard let previous, previous != kind else { return }
+            Task { @MainActor [weak self, weak monitor] in
+                guard let self, let monitor, self.pathMonitor === monitor else { return }
+                switch self.routeChange.observe(online ? kind : nil) {
+                case .keep: return
+                case .cancel: self.pathDebounce?.cancel(); return
+                case .wait: break
+                }
                 self.pathDebounce?.cancel()
+                let generation = self.observerGeneration
                 self.pathDebounce = Task { [weak self] in
                     guard let wait = self?.pathWait else { return }
                     do { try await Task.sleep(for: wait) } catch { return }
-                    self?.inputContinuation?.yield(.networkChanged)
+                    guard let self, !Task.isCancelled, self.routeChange.commit(kind),
+                          self.observerGeneration == generation, !self.suspended,
+                          self.networkMonitor.isConnected else { return }
+                    self.inputContinuation?.yield(.networkChanged)
                 }
             }
         }
@@ -316,6 +354,9 @@ final class SyncManager {
     /// Whether the databases are open, opening them if they may be. Asked
     /// before the sync service is rebuilt.
     var storesReady: (() async -> Bool)?
+    #if os(iOS)
+    var hasBackgroundWork: () -> Bool = { false }
+    #endif
 
     /// Called when the sync service encounters an unrecoverable
     /// authentication error (e.g. `M_UNKNOWN_TOKEN` after a refresh
@@ -508,7 +549,7 @@ final class SyncManager {
         pathDebounce?.cancel()
         pathMonitor?.cancel()
         pathMonitor = nil
-        lastInterface = nil
+        routeChange = RouteChange()
         lastPathRestart = nil
         retryNotBefore = .distantPast
         stops += 1
@@ -587,19 +628,16 @@ final class SyncManager {
         nonisolated(unsafe) var slept = false
         nonisolated(unsafe) let sleepObserver = workspace.addObserver(
             forName: sleepName, object: nil, queue: .main
-        ) { _ in
+        ) { [weak self] _ in
             pendingSleep?.cancel()
             let delay = Self.syncAfterLeaving
-            guard delay > 0 else {
+            pendingSleep = Task { @MainActor [weak self] in
+                if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                guard !Task.isCancelled, let self else { return }
+                // A push or scheduled refresh already owns the live sync.
+                // Its last store hold will stop it once the work completes.
                 slept = true
-                continuation.yield(.systemWillSleep)
-                return
-            }
-            pendingSleep = Task { @MainActor in
-                try? await Task.sleep(for: .seconds(delay))
-                guard !Task.isCancelled else { return }
-                slept = true
-                continuation.yield(.systemWillSleep)
+                if !self.hasBackgroundWork() { continuation.yield(.systemWillSleep) }
             }
         }
 
@@ -1127,6 +1165,10 @@ final class SyncManager {
         let listener = SDKListener<SyncServiceState> { [weak self] state in
             Task { @MainActor [weak self] in
                 guard let self, generation == self.observerGeneration else { return }
+                // Duplicate offline callbacks must not postpone the recovery
+                // deadline or get counted as additional disconnects.
+                if state == .offline, self.firstState == .offline,
+                   self.phase == .active, self.offlineGraceTask?.isCancelled == false { return }
                 self.firstState = state
                 let now = Date.now
                 // The service says it runs before the server has answered, and

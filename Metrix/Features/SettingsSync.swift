@@ -464,7 +464,7 @@ final class SettingsSync {
     }
 
     private func isMap(_ key: String) -> Bool {
-        key == AppearanceProfile.key || key == RoomBehaviorStore.storageKey || key == AlertChoices.key || key.hasPrefix(Self.moreSpacesKey + ".")
+        key.hasPrefix("deviceLabels.v1.") || key == AppearanceProfile.key || key == RoomBehaviorStore.storageKey || key == AlertChoices.key || key.hasPrefix(Self.moreSpacesKey + ".")
     }
 
     func entries(_ value: NSObject?, key: String) -> [String: NSObject]? {
@@ -492,6 +492,10 @@ final class SettingsSync {
                 parts[id] = profile as NSDictionary
             }
             return parts
+        }
+        if key.hasPrefix("deviceLabels.v1.") {
+            guard (try? JSONDecoder().decode([String: DeviceLabel].self, from: data)) != nil else { return nil }
+            return object
         }
         if key == RoomBehaviorStore.storageKey {
             guard (try? JSONDecoder().decode([String: RoomBehaviorOverrides].self, from: data)) != nil else { return nil }
@@ -604,6 +608,7 @@ final class SettingsSync {
 
     private var mapped: [(local: String, remote: String)] {
         Self.general.map { ($0, Self.perPlatform.contains($0) ? "\(platform).\($0)" : $0) } + Self.perAccount.compactMap { key in cloudKey(key).map { (key, $0) } }
+            + (account.flatMap { account in cloudKey("deviceLabels.v1").map { [(DeviceLabel.key(account.userId), $0)] } } ?? [])
             + (account.flatMap { account in cloudKey("pinnedPeople").map { [(PinnedPerson.key(account.userId), $0)] } } ?? [])
             + (account.flatMap { account in cloudKey(Self.moreSpacesKey).map { [(CombinedSpaces.extraKey(account.userId), $0)] } } ?? [])
     }
@@ -699,11 +704,13 @@ enum OverlayAccountData {
             if lists.contains(where: { $0.owner == account }) {
                 FocusLists.write(lists.filter { $0.owner != account })
             }
+            UserDefaults.standard.removeObject(forKey: SpaceLinkRule.key(account))
             ContactLinks.forget(account: account)
             RecentRooms.forget(account: account)
             HiddenRooms.forget(account: account)
             ConversationPins.shared.forget(account)
             UserDefaults.standard.removeObject(forKey: PinnedPerson.key(account))
+            UserDefaults.standard.removeObject(forKey: DeviceLabel.key(account))
         }
         ContactLinks.account = nil
         CombinedSpaces.shared.account = nil
@@ -719,10 +726,18 @@ private struct SyncsSettings: ViewModifier {
         content.task(id: matrixService.userId()) {
             // Whose links to contacts apply; the lists read them again.
             ContactLinks.account = matrixService.userId()
+            if let account = matrixService.userId(), UserDefaults.standard.bool(forKey: MessageRevisions.key(account) + ".saved") {
+                Task { try? await MessageRevisions.shared.maintain(account: account) }
+            }
             CombinedSpaces.shared.account = matrixService.userId()
             ContactsDirectory.shared.touch()
             guard let service = matrixService as? MatrixService, let account = service.knownAccount() else { return }
             SettingsSync.shared.begin(account: KnownAccount(userId: account.userId, homeserver: account.homeserver))
+        }
+        .task(id: SettingsSync.shared.isOn ? matrixService.deviceId() : nil) {
+            guard SettingsSync.shared.isOn, let service = matrixService as? MatrixService,
+                  let owner = service.userId(), let id = service.deviceId() else { return }
+            DeviceLabel.registerFamily(owner: owner, id: id)
         }
         // Approves this account's new devices, and asks while this one is not.
         .task { await DeviceApproval.shared.run(service: matrixService) }

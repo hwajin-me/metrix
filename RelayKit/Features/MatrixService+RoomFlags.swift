@@ -7,35 +7,50 @@ import MatrixRustSDK
 import RelayInterface
 
 extension MatrixService {
-    /// Counts mark-unread requests per room, so a failed request only rolls
-    /// back the flag when no later one has been made.
-    private static var markedUnreadGeneration: [String: Int] = [:]
-
     public func setLowPriority(roomId: String, isLowPriority: Bool) async throws {
         guard let room = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         try await room.setIsLowPriority(isLowPriority: isLowPriority, tagOrder: nil)
     }
 
     public func setMarkedUnread(roomId: String, isMarkedUnread: Bool) async throws {
-        guard let room = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
-        // Shown at once; the room info listener confirms it from the server.
-        // On failure the old value comes back, unless something newer has
-        // already replaced the one set here.
-        let summary = rooms.first(where: { $0.id == roomId })
+        guard room(id: roomId) != nil, let owner = userId() else { throw RelayError.roomNotFound(roomId) }
+        let session = sessionGeneration
+        let summary = rooms.first { $0.id == roomId }
         let previous = summary?.isMarkedUnread
         summary?.isMarkedUnread = isMarkedUnread
-        // A receipt still waiting to be sent would mark it read again.
         if isMarkedUnread { clearReadReceipt(roomId: roomId) }
-        let generation = (Self.markedUnreadGeneration[roomId] ?? 0) + 1
-        Self.markedUnreadGeneration[roomId] = generation
+        let prior = unreadWrites[roomId]
+        let token = UUID()
+        let write = Task { @MainActor in
+            _ = await prior?.task.result
+            try Task.checkCancellation()
+            guard session == self.sessionGeneration, owner == self.userId() else { throw CancellationError() }
+            // The SDK setter may skip the inverse operation before the first
+            // /sync echo. Send both intents, ordered within this room only.
+            try await self.http { http in
+                try await http.putUnread(owner: owner, room: roomId, value: isMarkedUnread)
+            }
+        }
+        unreadWrites[roomId] = (token, write)
+        defer {
+            if unreadWrites[roomId]?.token == token { unreadWrites[roomId] = nil }
+        }
         do {
-            try await room.setUnreadFlag(newValue: isMarkedUnread)
+            try await write.value
+            guard sessionGeneration == session else { throw CancellationError() }
+            if unreadWrites[roomId]?.token == token { summary?.isMarkedUnread = isMarkedUnread }
         } catch {
-            // Only the latest request for the room may roll back.
-            if let summary, let previous, Self.markedUnreadGeneration[roomId] == generation {
-                summary.isMarkedUnread = previous
+            if let previous, sessionGeneration == session, unreadWrites[roomId]?.token == token {
+                summary?.isMarkedUnread = previous
             }
             throw error
         }
+    }
+}
+
+extension MatrixHTTP {
+    func putUnread(owner: String, room: String, value: Bool) async throws {
+        try await call("PUT", ["v3", "user", owner, "rooms", room, "account_data", "m.marked_unread"],
+                       body: ["unread": value])
     }
 }

@@ -40,7 +40,7 @@ struct ActivityLogView: View {
     @State private var isAutoScrollEnabled = true
     @State private var export: ActivityLogExport?
 
-    private var filteredEvents: [ActivityEvent] {
+    private func filteredEvents(names: [String: String]) -> [ActivityEvent] {
         activityLog.events.filter { event in
             guard selectedCategories.contains(event.category) else { return false }
             guard event.severity >= minimumSeverity else { return false }
@@ -48,7 +48,7 @@ struct ActivityLogView: View {
                 return false
             }
             if !searchText.isEmpty {
-                let roomDisplay = event.roomId.flatMap { roomName(for: $0) } ?? event.roomId ?? ""
+                let roomDisplay = event.roomId.flatMap { names[$0] } ?? event.roomId ?? ""
                 let haystack = "\(event.summary) \(event.detail ?? "") \(event.source) \(roomDisplay)"
                 if !haystack.localizedStandardContains(searchText) {
                     return false
@@ -59,14 +59,9 @@ struct ActivityLogView: View {
     }
 
     /// Unique room IDs present in the current event buffer, sorted by display name.
-    private var availableRoomIds: [String] {
+    private func availableRoomIds(names: [String: String]) -> [String] {
         Array(Set(activityLog.events.compactMap(\.roomId)))
-            .sorted { roomName(for: $0) ?? $0 < roomName(for: $1) ?? $1 }
-    }
-
-    /// Returns the display name for a room ID, or `nil` if the room is unknown.
-    private func roomName(for roomId: String) -> String? {
-        matrixService.rooms.first { $0.id == roomId }?.name
+            .sorted { names[$0] ?? $0 < names[$1] ?? $1 }
     }
 
     private var selectedEvents: [ActivityEvent] {
@@ -80,9 +75,14 @@ struct ActivityLogView: View {
     }
 
     var body: some View {
-        eventTable
+        // Share one index and one filtered snapshot across the table, menu,
+        // inspector and export. A room rename is reflected on the next render.
+        let names = Dictionary(matrixService.rooms.lazy.map { ($0.id, $0.name) },
+                               uniquingKeysWith: { first, _ in first })
+        let events = filteredEvents(names: names)
+        eventTable(filteredEvents: events, names: names)
             .inspector(isPresented: $showingInspector) {
-                detailPane
+                detailPane(names: names)
                     .inspectorColumnWidth(min: 220, ideal: 300, max: 400)
             }
             .searchable(text: $searchText, prompt: "Filter events")
@@ -102,7 +102,7 @@ struct ActivityLogView: View {
                 Text("This can\u{2019}t be undone.")
             }
             .toolbar {
-                toolbarContent
+                toolbarContent(filteredEvents: events, names: names)
             }
             .onChange(of: selectedEventIds) { _, newValue in
                 if !newValue.isEmpty {
@@ -114,7 +114,7 @@ struct ActivityLogView: View {
 
     // MARK: - Event Table
 
-    private var eventTable: some View {
+    private func eventTable(filteredEvents: [ActivityEvent], names: [String: String]) -> some View {
         ScrollViewReader { proxy in
             Table(filteredEvents, selection: $selectedEventIds) {
                 TableColumn("Time") { event in
@@ -141,7 +141,7 @@ struct ActivityLogView: View {
                 }
                 .width(min: 70, ideal: 100)
                 TableColumn("Room") { event in
-                    Text(event.roomId.map { roomName(for: $0) ?? $0 } ?? "").foregroundStyle(.secondary)
+                    Text(event.roomId.map { names[$0] ?? $0 } ?? "").foregroundStyle(.secondary)
                 }
                 .width(min: 70, ideal: 100)
             }
@@ -175,7 +175,7 @@ struct ActivityLogView: View {
     // MARK: - Inspector Detail Pane
 
     @ViewBuilder
-    private var detailPane: some View {
+    private func detailPane(names: [String: String]) -> some View {
         if selectedEventIds.count > 1 {
             ContentUnavailableView(
                 "\(selectedEventIds.count) Events Selected",
@@ -203,7 +203,7 @@ struct ActivityLogView: View {
 
                 if let roomId = event.roomId {
                     Section("Room") {
-                        if let name = roomName(for: roomId) {
+                        if let name = names[roomId] {
                             LabeledContent("Name", value: name)
                         }
                         LabeledContent("ID") {
@@ -253,18 +253,18 @@ struct ActivityLogView: View {
     }
 
     @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
+    private func toolbarContent(filteredEvents: [ActivityEvent], names: [String: String]) -> some ToolbarContent {
         ToolbarItemGroup {
             Toggle("Follow", systemImage: "arrow.down.to.line", isOn: $isAutoScrollEnabled)
                 .help(isAutoScrollEnabled ? "Stop following new events" : "Follow new events")
 
-            filterMenu
+            filterMenu(names: names)
         }
 
         ToolbarSpacer(.fixed)
 
         ToolbarItemGroup {
-            Button("Export", systemImage: "square.and.arrow.up", action: exportEvents)
+            Button("Export", systemImage: "square.and.arrow.up", action: { exportEvents(filteredEvents) })
                 .disabled(filteredEvents.isEmpty)
                 .help("Export filtered events as JSON")
                 .keyboardShortcut("s", modifiers: .command)
@@ -286,7 +286,7 @@ struct ActivityLogView: View {
         }
     }
 
-    private var filterMenu: some View {
+    private func filterMenu(names: [String: String]) -> some View {
         Menu("Filter", systemImage: "line.3.horizontal.decrease") {
             Picker("Minimum Severity", selection: $minimumSeverity) {
                 ForEach(ActivityEvent.Severity.allCases) { Text($0.label).tag($0) }
@@ -294,8 +294,8 @@ struct ActivityLogView: View {
             .pickerStyle(.menu)
             Picker("Room", selection: $selectedRoomId) {
                 Text("All Rooms").tag(String?.none)
-                ForEach(availableRoomIds, id: \.self) { roomId in
-                    Text(roomName(for: roomId) ?? roomId).tag(String?.some(roomId))
+                ForEach(availableRoomIds(names: names), id: \.self) { roomId in
+                    Text(names[roomId] ?? roomId).tag(String?.some(roomId))
                 }
             }
             .pickerStyle(.menu)
@@ -343,7 +343,7 @@ struct ActivityLogView: View {
     }
 
     /// Encodes the currently filtered events as JSON and asks where to save them.
-    private func exportEvents() {
+    private func exportEvents(_ filteredEvents: [ActivityEvent]) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601

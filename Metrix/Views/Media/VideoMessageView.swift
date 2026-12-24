@@ -20,22 +20,39 @@ import UniformTypeIdentifiers
 /// Renders a video attachment with a thumbnail preview, play button overlay,
 /// download button, and a click that plays it in Metrix's own player.
 struct VideoMessageView: View {
+    let message: TimelineMessage
+    var inGallery = false
+
+    private struct Source: Hashable {
+        let id: String
+        let video: String
+        let poster: String?
+    }
+
+    var body: some View {
+        if let media = message.mediaInfo {
+            // A recycled tile must never inherit a different video's poster
+            // or its tap-to-reveal state, including a replaced thumbnail.
+            VideoSurface(message: message, mediaInfo: media, inGallery: inGallery)
+                .id(Source(id: message.id, video: media.mxcURL, poster: media.thumbnailURL))
+        }
+    }
+}
+
+private struct VideoSurface: View {
     @Environment(\.mediaNeighbours) private var mediaNeighbours
     @Environment(\.matrixService) private var matrixService
     @Environment(\.mediaAutoReveal) private var autoReveal
     @Environment(\.errorReporter) private var errorReporter
     let message: TimelineMessage
-    var inGallery = false
+    let mediaInfo: TimelineMessage.MediaInfo
+    let inGallery: Bool
 
     @State private var thumbnail: NSImage?
     @State private var isLoading = true
     @State private var isHovering = false
     @State private var isLoadingMedia = false
     @State private var isRevealed = false
-
-    private var mediaInfo: TimelineMessage.MediaInfo {
-        message.mediaInfo!
-    }
 
     private var displaySize: CGSize {
         mediaInfo.displaySize(defaultHeight: 180)

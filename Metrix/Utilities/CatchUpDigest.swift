@@ -65,6 +65,9 @@ final class CatchUpDigest {
         content.body = NotificationPreview.current == .nothing
             ? String(localized: "New messages")
             : String(localized: "New messages in \(conversations) conversations")
+        #if os(iOS)
+        if InAppBanners.shared.presentDigest(body: content.body) { return }
+        #endif
         try? await UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         )

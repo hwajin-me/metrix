@@ -22,6 +22,33 @@ import UserNotifications
 @MainActor
 struct NotificationPreviewTests {
 
+    @Test func slowGroupPictureKeepsSender() async {
+        let result = await BannerSupport.pictures(space: nil, sender: "person", room: "group", limit: .milliseconds(200)) { url in
+            if url == "group" { try? await Task.sleep(for: .seconds(5)) }
+            return Data(url.utf8)
+        }
+        #expect(result.sender == Data("person".utf8))
+        #expect(result.room == nil)
+    }
+
+    @Test func slowSpaceFallsBackToSender() async {
+        let result = await BannerSupport.pictures(space: "space", sender: "person", room: nil, limit: .milliseconds(300)) { url in
+            if url == "space" { try? await Task.sleep(for: .seconds(5)) }
+            return Data(url.utf8)
+        }
+        #expect(result.sender == Data("person".utf8))
+        #expect(result.room == nil)
+    }
+
+    @Test func mediaRequiresAllPermissions() {
+        for mode in NotificationPreview.allCases {
+            for mask in 0..<8 {
+                let allowed = mode.permitsMedia(enabled: mask & 1 != 0, locked: mask & 2 != 0, gatewayAllows: mask & 4 != 0)
+                #expect(allowed == (mode == .nameAndMessage && mask == 5))
+            }
+        }
+    }
+
     @Test func finalDeliveryDropsPreviouslyPreparedContent() {
         let original = UNMutableNotificationContent()
         original.title = "Alice"
@@ -85,5 +112,26 @@ struct NotificationPreviewTests {
         #expect(!"\(shown.title) \(shown.body)".contains("Alice"))
         #expect(!"\(shown.title) \(shown.body)".contains("Book Club"))
         #expect(!"\(shown.title) \(shown.body)".contains("secret"))
+    }
+
+    @Test func notificationIconSelectsBannerSource() {
+        let profile = NotificationIcon.profile.bannerPicture(
+            roomID: "room", senderName: "Alice", roomName: "Club",
+            senderURL: "mxc://sender", roomURL: "mxc://room", photoURL: "mxc://photo", isDirect: true)
+        #expect(profile.name == "Alice" && profile.url == "mxc://sender")
+
+        let photo = NotificationIcon.photo.bannerPicture(
+            roomID: "room", senderName: "Alice", roomName: "Club",
+            senderURL: "mxc://sender", roomURL: "mxc://room", photoURL: "mxc://photo", isDirect: true)
+        #expect(photo.url == "mxc://photo")
+        let fallback = NotificationIcon.photo.bannerPicture(
+            roomID: "room", senderName: "Alice", roomName: "Club",
+            senderURL: "mxc://sender", roomURL: "mxc://room", photoURL: nil, isDirect: true)
+        #expect(fallback.url == "mxc://sender")
+
+        let app = NotificationIcon.appIcon.bannerPicture(
+            roomID: "room", senderName: "Alice", roomName: "Club",
+            senderURL: "mxc://sender", roomURL: "mxc://room", photoURL: "mxc://photo")
+        #expect(app.name == "Metrix" && app.url == nil)
     }
 }

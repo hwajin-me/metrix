@@ -1,6 +1,6 @@
 // AppIconChoice.swift
 //
-// The icons Metrix can wear: the green it ships with, other colours, and a
+// The icons Metrix can wear: a light and dark default, other colours, and a
 // simpler flat set. On iPhone and iPad the Home Screen icon changes; on the
 // Mac, the Dock's while Metrix runs.
 
@@ -14,6 +14,7 @@ import AppKit
 enum AppIconChoice: String, CaseIterable, Identifiable {
     // Preserve the original empty Violet ID in saved profiles and Dock preferences.
     // Only the system icon name changes when an existing profile is applied.
+    case automatic = "Automatic"
     case green = "Green"
     case mint = "AppIcon-Mint"
     case teal = "AppIcon-Teal"
@@ -39,18 +40,20 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
     /// The name the system knows the icon by; none for the one it ships with.
     var iconName: String? {
         switch self {
-        case .green: nil
+        case .automatic: nil
+        case .green: "AppIcon-Green"
         case .violet: "AppIcon-Violet"
         default: rawValue
         }
     }
 
     static func installed(_ name: String?) -> Self {
-        allCases.first { $0.iconName == name } ?? .green
+        allCases.first { $0.iconName == name } ?? .automatic
     }
 
     var label: LocalizedStringKey {
         switch self {
+        case .automatic: "Automatic"
         case .green: "Green"
         case .mint: "Mint"
         case .teal: "Teal"
@@ -71,7 +74,7 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
     }
 
     /// Flat colour and no glass: the simpler set.
-    var isSimple: Bool { [.midnight, .paper, .ink].contains(self) }
+    var isSimple: Bool { [.automatic, .paper, .graphite, .midnight, .ink].contains(self) }
 
     static let colorful: [AppIconChoice] = allCases.filter { !$0.isSimple }
     static let simple: [AppIconChoice] = allCases.filter(\.isSimple)
@@ -85,6 +88,7 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
             AnyShapeStyle(LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.85)))
         }
         switch self {
+        case .automatic: return AnyShapeStyle(Color.primary.opacity(0.08))
         case .green: return gradient(p3(0.39, 0.94, 0.36), p3(0.05, 0.74, 0.24))
         case .mint: return gradient(p3(0.3, 0.9, 0.72), p3(0.03, 0.4, 0.38))
         case .teal: return gradient(p3(0.29, 0.85, 0.87), p3(0.01, 0.47, 0.6))
@@ -97,9 +101,9 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
         case .cherry: return gradient(p3(1, 0.41, 0.39), p3(0.84, 0.06, 0.19))
         case .sunset: return gradient(p3(1, 0.62, 0.3), p3(0.85, 0.2, 0.42))
         case .amber: return gradient(p3(1, 0.79, 0.19), p3(0.97, 0.43, 0.015))
-        case .graphite: return gradient(p3(0.42, 0.44, 0.48), p3(0.12, 0.13, 0.15))
-        case .midnight: return AnyShapeStyle(p3(0.04, 0.04, 0.06))
-        case .paper: return AnyShapeStyle(p3(0.97, 0.97, 0.96))
+        case .graphite: return AnyShapeStyle(p3(0.42, 0.42, 0.42))
+        case .midnight: return AnyShapeStyle(Color.black)
+        case .paper: return AnyShapeStyle(Color.white)
         case .ink: return AnyShapeStyle(Self.inkColor)
         }
     }
@@ -116,7 +120,7 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
         #if os(iOS)
         installed(UIApplication.shared.alternateIconName)
         #else
-        UserDefaults.standard.string(forKey: key).flatMap(Self.init(rawValue:)) ?? .green
+        UserDefaults.standard.string(forKey: key).flatMap(Self.init(rawValue:)) ?? .automatic
         #endif
     }
 
@@ -136,12 +140,12 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
     /// runs: put back at each launch.
     @MainActor static func showStoredInDock() {
         let choice = current
-        guard choice != .green else { return }
+        guard choice != .automatic else { return }
         showInDock(choice)
     }
 
     @MainActor private static func showInDock(_ choice: AppIconChoice) {
-        guard choice != .green else {
+        guard choice != .automatic else {
             NSApp?.applicationIconImage = nil
             return
         }
@@ -160,16 +164,18 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
 /// A picture of an icon, drawn from its colours and the glyph.
 struct AppIconPreview: View {
     let choice: AppIconChoice
+    @Environment(\.colorScheme) private var scheme
+    private var visible: AppIconChoice { choice == .automatic ? (scheme == .dark ? .midnight : .paper) : choice }
     var size: CGFloat = 56
 
     var body: some View {
         RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
-            .fill(choice.background)
+            .fill(visible.background)
             .overlay {
                 Image("AppIconGlyph")
                     .resizable()
                     .scaledToFit()
-                    .foregroundStyle(choice.glyphColor.gradient)
+                    .foregroundStyle(visible.glyphColor.gradient)
                     .shadow(color: .black.opacity(choice.isSimple ? 0 : 0.18), radius: size * 0.04, y: size * 0.02)
             }
             .overlay {
@@ -191,7 +197,7 @@ struct AppIconPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: UIArea.pages.gap(14)) {
-            row(AppIconChoice.colorful + AppIconChoice.simple)
+            row([.automatic, .paper, .graphite, .midnight] + AppIconChoice.colorful + [.ink])
             if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote)

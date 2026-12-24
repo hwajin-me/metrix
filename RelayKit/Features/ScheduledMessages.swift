@@ -60,16 +60,42 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         problem = nil
     }
     private let url: URL
-    private var inFlight: Set<UUID> = []
+    @ObservationIgnored private var inFlight: Set<UUID> = []
+    @ObservationIgnored private var automaticPass = false
     public var onQueueChange: (() -> Void)?
     private var blockedAccounts: Set<String> {
         get { Set(UserDefaults.standard.stringArray(forKey: "ScheduledMessages.blocked." + url.path) ?? []) }
         set { UserDefaults.standard.set(Array(newValue), forKey: "ScheduledMessages.blocked." + url.path) }
     }
-    public var nextDue: Date? {
-        items.filter { !blockedAccounts.contains($0.accountUserId) && $0.nonRetryable != true && ($0.queuedAt == nil && $0.deliveryUncertain != true && ($0.attempts ?? 0) < 5) }
-            .map { max($0.sendAt, $0.retryAt ?? .distantPast) }.min()
+    public var nextDue: Date? { nextDue(for: nil) }
+
+    public func nextDue(for account: String?) -> Date? {
+        guard !items.isEmpty else { return nil }
+        let blocked = blockedAccounts
+        var earliest: Date?
+        for item in items where (account == nil || account == item.accountUserId) &&
+                !blocked.contains(item.accountUserId) && item.canRetry && (item.attempts ?? 0) < 5 {
+            let date = max(item.sendAt, item.retryAt ?? .distantPast)
+            earliest = min(earliest ?? date, date)
+        }
+        return earliest
     }
+
+    /// A missing room can simply be on a later sync page. Only defer before
+    /// submission, never replay a message already handed to the SDK.
+    func deferMissingRoom(_ id: UUID, now: Date) throws {
+        guard let index = items.firstIndex(where: { $0.id == id }), items[index].canRetry else { return }
+        let attempt = items[index].attempts ?? 0
+        guard attempt < 4 else {
+            try fail(id, reason: "Conversation unavailable. Check your connection and room membership, then retry.")
+            return
+        }
+        var next = items
+        next[index].attempts = attempt + 1
+        next[index].retryAt = now.addingTimeInterval([15.0, 30, 60, 120][max(0, attempt)])
+        try save(next)
+    }
+
     public init(url: URL? = nil) {
         self.url = url ?? URL.applicationSupportDirectory.appending(path: "ScheduledMessages/messages.json")
         do {
@@ -84,7 +110,7 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         }
     }
     /// Retry protected storage after the device has been unlocked.
-    private func reloadIfNeeded() {
+    public func reloadIfNeeded() {
         guard problem != nil, !quarantined else { return }
         do {
             let loaded = try Self.load(from: url)
@@ -184,7 +210,9 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         catch { quarantined = false; problem = error.localizedDescription }
     }
     public func due(account: String, now: Date = .now) -> [ScheduledMessage] {
-        items.filter { $0.accountUserId == account && !blockedAccounts.contains(account) && $0.nonRetryable != true && ($0.queuedAt == nil && $0.deliveryUncertain != true && ($0.attempts ?? 0) < 5) && $0.sendAt <= now && ($0.retryAt ?? .distantPast) <= now }.sorted { $0.sendAt < $1.sendAt }
+        guard !items.isEmpty, !blockedAccounts.contains(account) else { return [] }
+        return items.filter { $0.accountUserId == account && $0.canRetry && ($0.attempts ?? 0) < 5 &&
+            $0.sendAt <= now && ($0.retryAt ?? .distantPast) <= now }.sorted { $0.sendAt < $1.sendAt }
     }
     private func fail(_ id: UUID, reason: String, permanent: Bool = false) throws {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return }
@@ -224,26 +252,42 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
         reloadIfNeeded()
         guard service.hasLoadedRooms else { return }
         guard (problem == nil || quarantined), case let .loggedIn(userId: account) = service.authState else { return }
+        // The UI timer, background refresh and push can wake together.
+        // Only one automatic pass may walk the queue in send-time order.
+        if id == nil {
+            guard !automaticPass else { return }
+            automaticPass = true
+        }
+        defer { if id == nil { automaticPass = false } }
+        let session = service.callSessionGeneration
+        func ready() -> Bool {
+            !Task.isCancelled && service.callSessionGeneration == session &&
+                service.authState == .loggedIn(userId: account) && !service.awaitingSessionConfirmation &&
+                !service.errorReporter.needsSignIn && (id != nil || service.syncState == .running)
+        }
         let selected = id.map { id in items.filter { $0.id == id && $0.accountUserId == account } } ?? due(account: account, now: now)
         for item in selected {
-            guard !Task.isCancelled, service.authState == .loggedIn(userId: account) else { break }
+            guard ready() else { break }
             guard !blockedAccounts.contains(account), !inFlight.contains(item.id),
                   items.contains(item), item.canRetry else { continue }
             guard !PendingRoomLeaves.shared.hiddenRooms(account: account).contains(item.roomId) else { continue }
             inFlight.insert(item.id)
             defer { inFlight.remove(item.id) }
             do {
-                guard service.rooms.contains(where: { $0.id == item.roomId && $0.membership == .joined }),
+                guard let room = service.publishedRoom(item.roomId) else {
+                    if id == nil { try deferMissingRoom(item.id, now: now) }
+                    else { try fail(item.id, reason: "Conversation unavailable. Check your connection and room membership, then retry.") }
+                    continue
+                }
+                guard room.membership == .joined,
                       let timeline = service.makeTimelineViewModel(roomId: item.roomId) as? TimelineViewModel else {
-                    // The first room-list page can arrive long before the target room.
-                    // Hold for manual retry without inferring a permanent membership loss.
                     try fail(item.id, reason: "Conversation unavailable. Check your connection and room membership, then retry.")
                     continue
                 }
                 // This is a service-owned cached VM. Release our reference at scope exit;
                 // suspending it would also suspend an open conversation owned by the UI.
                 await timeline.loadTimeline()
-                guard !Task.isCancelled, service.authState == .loggedIn(userId: account),
+                guard ready(), service.publishedRoom(item.roomId)?.membership == .joined,
                       !blockedAccounts.contains(account),
                       // Asked again: leaving may have been chosen meanwhile.
                       !PendingRoomLeaves.shared.hiddenRooms(account: account).contains(item.roomId),
@@ -257,13 +301,15 @@ public nonisolated struct ScheduledMessage: Codable, Identifiable, Equatable, Se
                 next[index].deliveryUncertain = true
                 next[index].queuedAt = .now
                 next[index].retryAt = Date.now.addingTimeInterval(60)
-                next[index].priorMessageIDs = timeline.messages.filter { $0.body == item.text }.map(\.id)
+                // Legacy body matching is ambiguous across devices. Do not
+                // scan the timeline or persist unrelated message IDs.
+                next[index].priorMessageIDs = nil
                 next[index].failureReason = nil
                 next[index].attempts = (next[index].attempts ?? 0) + 1
                 try save(next)
                 var submissionError: String?
                 let accepted = await timeline.send(text: item.text, inReplyTo: item.inReplyTo, mentionedUserIds: item.mentionedUserIds ?? [], reportsErrors: false, onFailure: { submissionError = $0 })
-                guard service.authState == .loggedIn(userId: account), !blockedAccounts.contains(account) else { continue }
+                guard service.callSessionGeneration == session, service.authState == .loggedIn(userId: account), !blockedAccounts.contains(account) else { continue }
                 if !accepted {
                     let reason: String
                     if let detail = submissionError {

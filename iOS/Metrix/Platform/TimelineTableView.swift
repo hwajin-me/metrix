@@ -113,18 +113,27 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     /// Chronological order, matching the diffable snapshot.
     private var rows = TimelineRowOrder()
     private var isNearBottom = true
+    #if DEBUG && targetEnvironment(simulator)
+    func isReviewTargetVisible(_ id: String) -> Bool {
+        guard let path = dataSource?.indexPath(for: id) else { return false }
+        return tableView.indexPathsForVisibleRows?.contains(path) == true
+    }
+    #endif
     private var menuPresented = false
     private var scrolling: Bool { tableView.isDragging || tableView.isDecelerating || menuPresented }
-    // A stationary touch can become a context menu before dragging begins.
-    // Unlike a drag, a tap has no UIScrollViewDelegate end callback.
-    private var checkingTouch = false
+    // A tap or an interrupted programmatic jump may have no end callback.
+    // Keep one retry outstanding until the table can accept queued changes.
+    private var checkingInteraction = false
     private var deferSnapshot: Bool {
+        if animatingTailInsertion { return true }
         if scrolling { return true }
-        guard tableView.isTracking else { return false }
-        if !checkingTouch {
-            checkingTouch = true
+        // Reapplying the reading anchor mid-jump stops the animation at an
+        // intermediate offset when a receipt or a new message arrives.
+        guard tableView.isTracking || tableView.isScrollAnimating else { return false }
+        if !checkingInteraction {
+            checkingInteraction = true
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(80)) { [weak self] in
-                self?.checkingTouch = false
+                self?.checkingInteraction = false
                 self?.flushUpdates()
             }
         }
@@ -136,6 +145,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     private var measured: [String: CGFloat] = [:]
     private var measuredWidth: CGFloat = 0
     private var restoringAnchor = false
+    private var animatingTailInsertion = false
     private var followsLatest = true
     private var latestOffset: CGFloat {
         max(-tableView.contentInset.top, tableView.contentSize.height - tableView.bounds.height + tableView.contentInset.bottom)
@@ -482,9 +492,41 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     private func apply(_ snapshot: NSDiffableDataSourceSnapshot<Int, String>, anchor: Anchor?) {
         guard let dataSource else { return }
         let pinned = pinnedToLatest && isLive
+        let currentIDs = dataSource.snapshot().itemIdentifiers
+        let nextIDs = snapshot.itemIdentifiers
+        let appendsAtLatest = pinned && !currentIDs.isEmpty && nextIDs.count > currentIDs.count
+            && nextIDs.starts(with: currentIDs)
         let firstPage = pinned && snapshot.numberOfItems > 0
             && (tableView.numberOfSections == 0 || tableView.numberOfRows(inSection: 0) == 0)
         heldAnchor = anchor
+        if appendsAtLatest, !firstPage, nextIDs.count - currentIDs.count <= 8,
+           UIView.areAnimationsEnabled, !UIAccessibility.isReduceMotionEnabled,
+           !UIAccessibility.isVoiceOverRunning, tableView.window != nil {
+            followsLatest = true
+            animatingTailInsertion = true
+            restoringAnchor = true
+            dataSource.apply(snapshot, animatingDifferences: true) { [weak self] in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    guard self.animatingTailInsertion else { return }
+                    self.restoringAnchor = false
+                    self.animatingTailInsertion = false
+                    // A drag or an explicit jump wins over the pending follow.
+                    guard self.followsLatest, self.isLive, !self.scrolling, !self.tableView.isTracking else {
+                        self.scrollViewDidScroll(self.tableView)
+                        self.flushUpdates()
+                        return
+                    }
+                    self.scrollToBottom(animated: true)
+                    if !self.isNearBottom {
+                        self.isNearBottom = true
+                        self.callbacks.onNearBottomChanged(true)
+                    }
+                    self.flushUpdates()
+                }
+            }
+            return
+        }
         UIView.performWithoutAnimation {
             restoringAnchor = true
             dataSource.apply(snapshot, animatingDifferences: false)
@@ -510,6 +552,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     // Self-sizing can replace an estimate several layouts after apply().
     // Restore against the same row until the reader chooses another position.
     private func restoreReadingPosition(explicit: Bool = false) {
+        guard !animatingTailInsertion else { return }
         guard !restoringAnchor,
               explicit || (!scrolling && !tableView.isTracking && !UIAccessibility.isVoiceOverRunning) else { return }
         guard let anchor = heldAnchor else {
@@ -550,13 +593,17 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { finishScrolling() }
 
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        flushUpdates()
+    }
+
     private func finishScrolling() {
         // The delegate may still see isDragging during the end callback.
         DispatchQueue.main.async { [weak self] in
             guard let self, !scrolling else { return }
             followsLatest = latestOffset - tableView.contentOffset.y <= 4
             flushUpdates()
-            if isNearBottom { revealLiveTail() }
+            if followsLatest { revealLiveTail() }
             guard !pinnedToLatest, let anchor = readingAnchor() else { return }
             heldAnchor = anchor
             // Only rows shown at a height other than their measured one are
@@ -650,7 +697,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     }
 
     func scrollToBottom(animated: Bool) {
-        guard !tableView.isTracking, !scrolling else { return }
+        guard !tableView.isTracking, !scrolling, !animatingTailInsertion else { return }
         revealLiveTail()
         heldAnchor = nil
         followsLatest = true
@@ -738,7 +785,29 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
               let row = rows[id], !row.message.isSystemEvent else { return nil }
         let frame = cell.contentView.convert(cell.contentView.bounds, to: nil)
         guard let menu = callbacks.makeMenu?(row, frame) else { return nil }
-        return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { _ in menu }
+        // UIKit scales the entire cell down to fit above its menu. For a
+        // tall message keep the text readable in a bounded scrolling preview.
+        let available = tableView.window?.bounds.size ?? tableView.bounds.size
+        let height = min(230, available.height * 0.27)
+        let width = min(360, max(1, available.width - 48))
+        let message = row.message
+        let preview: UIContextMenuContentPreviewProvider? = message.kind == .text && frame.height > height
+            ? {
+                let controller = UIViewController()
+                let text = UITextView()
+                text.isEditable = false
+                text.isSelectable = false
+                text.adjustsFontForContentSizeCategory = true
+                text.font = .preferredFont(forTextStyle: .body)
+                text.textColor = .label
+                text.backgroundColor = .secondarySystemBackground
+                text.textContainerInset = .init(top: 12, left: 10, bottom: 12, right: 10)
+                text.text = message.body
+                controller.view = text
+                controller.preferredContentSize = CGSize(width: width, height: height)
+                return controller
+            } : nil
+        return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: preview) { _ in menu }
     }
 
     func contextMenuInteraction(
@@ -793,11 +862,12 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard !animatingTailInsertion else { return }
         let fromLatest = latestOffset - scrollView.contentOffset.y
         guard !restoringAnchor, !scrollView.bounds.isEmpty else { return }
         // Estimated heights change before afterLayout restores the pinned
         // offset. That transient distance is not a scroll into history.
-        let nearBottom = fromLatest < 100 || (isLive && followsLatest && !scrollView.isScrollAnimating
+        let nearBottom = fromLatest <= 4 || (isLive && followsLatest && !scrollView.isScrollAnimating
             && !scrollView.isTracking && !scrolling && !UIAccessibility.isVoiceOverRunning)
         if nearBottom != isNearBottom {
             isNearBottom = nearBottom
@@ -983,6 +1053,11 @@ private enum TimelineMessageMenu {
             }
         }
         var current: [UIMenuElement] = []
+        if actions.historyAvailable(), message.eventID.hasPrefix("$") {
+            current.append(UIAction(title: String(localized: "View History"), image: UIImage(systemName: "clock.arrow.circlepath")) { _ in
+                actions.showHistory(message)
+            })
+        }
         if hasReaders {
             current.append(UIAction(title: String(localized: "Read by"), image: UIImage(systemName: "person.2")) { _ in
                 actions.showReaders(message)

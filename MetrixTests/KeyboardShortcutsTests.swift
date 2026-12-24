@@ -17,7 +17,7 @@ struct KeyboardShortcutsTests {
     /// Snapshot of explicit keyboardShortcut declarations in menus and views.
     @Test func auditedCommandsMatchCatalog() {
         let shared: [(String, String, EventModifiers)] = [
-            ("New Message", "n", .command), ("Create Room", "n", [.command, .option]),
+            ("Create Room", "n", [.command, .option]),
             ("Create Space", "n", [.command, .shift]), ("Join Room", "j", .command),
             ("Public Rooms", "d", [.command, .shift]), ("Edit Last Message", "e", [.command, .option]),
             ("Search", "f", .command), ("Next Conversation", "⇥", .control),
@@ -31,7 +31,8 @@ struct KeyboardShortcutsTests {
             ("Recent Conversations", "e", .command), ("Save Activity Log", "s", .command)
         ]
         for platform in KeyboardShortcuts.Platform.allCases {
-            let expected = shared + (platform == .macOS ? mac : [])
+            let action = platform == .macOS ? "Open Conversation in New Window or New Message" : "New Message"
+            let expected = shared + (platform == .macOS ? mac : []) + [(action, "n", EventModifiers.command)]
             let actual = KeyboardShortcuts.catalog().filter { $0.platforms.contains(platform) && $0.category != "Compose" }
             #expect(actual.count == expected.count)
             for (name, key, modifiers) in expected {

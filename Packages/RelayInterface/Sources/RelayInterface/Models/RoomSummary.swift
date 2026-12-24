@@ -49,6 +49,15 @@ public final class RoomSummary: Identifiable {
     /// The `mxc://` URL of the room's avatar image, if set.
     public var avatarURL: String?
 
+    /// Some bridges omit the hero photo. Only use the verified room member
+    /// matching the sole hero, never the last person who sent a message.
+    public var memberPicture: (userID: String, url: String)?
+    public var conversationPicture: String? {
+        if let avatarURL, !avatarURL.isEmpty { return avatarURL }
+        guard let memberPicture, memberPicture.userID == directUserId else { return nil }
+        return memberPicture.url
+    }
+
     /// The room's most recent author, if available
     public var lastAuthor: String?
 

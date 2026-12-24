@@ -22,6 +22,79 @@ import Foundation
 /// Pins the sync state machine: what each phase does with each input, and
 /// how long it waits before trying again.
 struct SyncManagerTests {
+    @MainActor @Test func activityBurstRespectsRetryAfter() {
+        var retry = MatrixService.ActivityRetry()
+        let now = ContinuousClock.now
+        let running = retry.claim(state: .running, online: true, retryDelay: 0, now: now)
+        #expect(!running)
+        let noNetwork = retry.claim(state: .offline, online: false, retryDelay: 0, now: now)
+        #expect(!noNetwork)
+        let rateLimited = retry.claim(state: .offline, online: true, retryDelay: 5, now: now)
+        #expect(!rateLimited)
+        let first = retry.claim(state: .offline, online: true, retryDelay: 0, now: now)
+        #expect(first)
+        let duplicate = (0..<1000).contains { i in
+            retry.claim(state: .offline, online: true, retryDelay: 0, now: now + .milliseconds(i))
+        }
+        #expect(!duplicate)
+        let afterDelay = retry.claim(state: .idle, online: true, retryDelay: 0, now: now + .seconds(3))
+        #expect(afterDelay)
+    }
+
+    @Test func indexedSearchScope() {
+        let all = MessageSearchService.Scope(nil)
+        #expect(all.includes(room: "a", sender: "me"))
+        #expect(MessageSearchService.Scope(.init(roomIds: [])).empty)
+        #expect(MessageSearchService.Scope(.init(senderIds: [])).empty)
+        let scope = MessageSearchService.Scope(.init(roomIds: ["a", "a", "b"], senderIds: ["me"]))
+        #expect(scope.rooms?.count == 2)
+        #expect(scope.includes(room: "a", sender: "me"))
+        #expect(!scope.includes(room: "c", sender: "me"))
+        #expect(!scope.includes(room: "b", sender: "other"))
+    }
+
+    @MainActor @Test func publishedRoomIndexScansOncePerSnapshot() {
+        let rooms = (0..<10_000).map { RelayInterface.RoomSummary(id: "!\($0):example.org", name: "R\($0)") }
+        var index = RoomListManager.PublishedIndex()
+        #expect(index.lookup(rooms[4].id, in: rooms)?.name == "R4")
+        #expect(index.scanned == 5)
+        #expect(index.lookup("missing", in: rooms) == nil)
+        for room in rooms.reversed() {
+            if index.lookup(room.id, in: rooms)?.name != room.name { Issue.record("Wrong room"); break }
+        }
+        #expect(index.scanned == rooms.count)
+        index = RoomListManager.PublishedIndex()
+        #expect(index.lookup(rooms[4].id, in: [rooms[9]]) == nil)
+    }
+
+    @MainActor @Test func queueTransactionsAreScopedToExactRooms() {
+        var items = MatrixService.QueueItems()
+        items.insert(room: "!a", id: "b/c")
+        items.insert(room: "!a/b", id: "c")
+        items.insert(room: "!a/b", id: "second")
+        items.remove(room: "!a", id: "b/c")
+        #expect(!items.contains(room: "!a"))
+        items.remove(room: "!a/b", id: "c")
+        #expect(items.contains(room: "!a/b"))
+        items.remove(room: "!a/b", id: "second")
+        #expect(items.isEmpty)
+    }
+
+    @Test func transientRouteChangesDoNotRestartLiveSync() {
+        var routes = SyncManager.RouteChange()
+        #expect(routes.observe("wifi") == .cancel)
+        #expect(routes.observe("cell") == .wait)
+        #expect(routes.observe("cell") == .keep)
+        #expect(routes.observe("wifi") == .cancel)
+        #expect(routes.commit("cell") == false)
+        #expect(routes.observe("cell") == .wait)
+        #expect(routes.commit("cell") == true)
+        #expect(routes.commit("cell") == false)
+        #expect(routes.observe("vpn") == .wait)
+        #expect(routes.observe(nil) == .cancel)
+        #expect(routes.commit("vpn") == false)
+    }
+
     @Test func conversationReceiptsRespectAccountAndRoom() throws {
         let suite = "receipts-" + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -162,7 +235,7 @@ extension SyncManagerTests {
     @Test("The first change of network is followed at once, more no sooner than the backoff")
     func networkChangesOffline() {
         #expect(SyncManager.pathWait(sinceLast: nil, offlineWindow: 64) == .seconds(2))
-        #expect(SyncManager.pathWait(sinceLast: .seconds(5), offlineWindow: nil) == .seconds(15))
+        #expect(SyncManager.pathWait(sinceLast: .seconds(5), offlineWindow: nil) == .seconds(3))
         #expect(SyncManager.pathWait(sinceLast: .seconds(5), offlineWindow: 4) == .seconds(15))
         #expect(SyncManager.pathWait(sinceLast: .seconds(24), offlineWindow: 64) == .seconds(40))
         #expect(SyncManager.pathWait(sinceLast: .seconds(90), offlineWindow: 64) == .seconds(2))

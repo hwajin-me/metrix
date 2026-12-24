@@ -38,6 +38,8 @@ struct MessageBubbleContent: View {
     @AppStorage(MessageBubbleStyle.key) private var bubbleStyle = MessageBubbleStyle.standard
     @Environment(\.timelineActions) private var actions
 
+    @AppStorage("chat.tracking") private var tracking = 0.0
+    @AppStorage("chat.leading") private var leading = 0.0
     @State private var pendingIsStale = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -122,6 +124,7 @@ struct MessageBubbleContent: View {
         if let font = plainFont(body) {
             Text(verbatim: body.string)
                 .font(Font(font))
+                .tracking(tracking).lineSpacing(leading)
                 .foregroundStyle(Color(uiColor: style.usesWhiteText ? .white : .label))
                 .fixedSize(horizontal: false, vertical: true)
         } else {
@@ -145,7 +148,7 @@ struct MessageBubbleContent: View {
 
     private func richText(_ body: NSAttributedString) -> some View {
         MessageTextView(
-            attributedString: body,
+            attributedString: ChatTypography.styled(body, tracking: tracking, leading: leading),
             isOutgoing: style.usesWhiteText,
             onUserTap: { actions.userTap($0) },
             onRoomTap: actions.roomTap,
@@ -269,7 +272,7 @@ struct MessageBubbleContent: View {
     private var emoteContent: some View {
         VStack(alignment: message.isOutgoing ? .trailing : .leading, spacing: 2) {
             MessageTextView(
-                attributedString: emoteParsedBody,
+                attributedString: ChatTypography.styled(emoteParsedBody, tracking: tracking, leading: leading),
                 isOutgoing: false,
                 onUserTap: { actions.userTap($0) },
                 onRoomTap: actions.roomTap,

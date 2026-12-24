@@ -279,10 +279,7 @@ final class MetrixAppDelegate: NSObject, UIApplicationDelegate {
     private var voip: PKPushRegistry?
 
     func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
-        guard PushServer.acceptsSyncWake(userInfo,
-            pushEnabled: UserDefaults.standard.object(forKey: PushServer.enabledKey) as? Bool != false,
-            backgroundEnabled: BackgroundFetch.shared.isOn) else { return .noData }
-        return await BackgroundFetch.shared.refreshFromPush()
+        await BackgroundFetch.shared.receivePush(userInfo, active: application.applicationState == .active)
     }
 
     func application(_ application: UIApplication,

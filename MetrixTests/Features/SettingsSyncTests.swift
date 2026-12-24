@@ -32,6 +32,42 @@ struct SettingsSyncTests {
         return (SettingsSync(cloud: cloud, defaults: defaults, platform: platform, device: kind), defaults)
     }
 
+    @Test func deviceLabelsFollowOnlyTheSignedInAccount() throws {
+        let (first, local) = device()
+        let (second, remote) = device(platform: "ios")
+        first.begin(account: alice)
+        second.begin(account: alice)
+        let key = DeviceLabel.key(alice.userId)
+        let label = DeviceLabel(name: "Kitchen", kind: .tablet)
+        local.set(try JSONEncoder().encode(["TABLET": label]), forKey: key)
+        first.push()
+        second.pull()
+        let synced = try JSONDecoder().decode([String: DeviceLabel].self, from: #require(remote.data(forKey: key)))
+        #expect(synced["TABLET"] == label)
+        let (other, store) = device()
+        let bob = KnownAccount(userId: "@bob:example.org", homeserver: "https://matrix.example.org")
+        other.begin(account: bob)
+        other.pull()
+        #expect(store.data(forKey: key) == nil)
+        #expect(store.data(forKey: DeviceLabel.key(bob.userId)) == nil)
+        #expect(DeviceLabel.Kind.inferred("Element (iOS)") == .ios)
+        #expect(DeviceLabel.Kind.inferred("iPadOS") == .tablet)
+        #expect(DeviceLabel.Kind.inferred("Studios") == .unknown)
+        #expect(DeviceLabel.Kind.inferred("KakaoBridge") == .bridge)
+        #expect(DeviceLabel.Kind.inferred(nil) == .unknown)
+    }
+
+    @Test func conversationPictureRequiresTheSamePeer() {
+        let room = RelayInterface.RoomSummary(id: "!r:example.org", name: "Chat")
+        room.directUserId = "@a:example.org"
+        room.memberPicture = ("@a:example.org", "mxc://example.org/a")
+        #expect(room.conversationPicture == "mxc://example.org/a")
+        room.directUserId = "@b:example.org"
+        #expect(room.conversationPicture == nil)
+        room.avatarURL = "mxc://example.org/room"
+        #expect(room.conversationPicture == room.avatarURL)
+    }
+
     @Test func sizesStayOnTheirPlatform() {
         let key = LayoutValue.composeSize.key
         let (mac, macStore) = device()
@@ -961,7 +997,7 @@ extension SettingsSyncTests {
         one.begin(account: alice)
         first.set("system", forKey: "appearance.mode")
         one.push()
-        let other = KnownAccount(userId: "@other:example.org", homeserver: alice.homeserver)
+        let other = KnownAccount(userId: "@other:example.org", homeserver: "https://matrix.example.org")
         let (two, second) = device()
         two.begin(account: alice)
         second.set("light", forKey: "appearance.mode")
@@ -1216,7 +1252,7 @@ extension SettingsSyncTests {
         mac.pull()
         #expect(other.data(forKey: key) == encoded)
         let (another, unrelated) = device()
-        another.begin(account: KnownAccount(userId: bob.id, homeserver: alice.homeserver))
+        another.begin(account: KnownAccount(userId: bob.id, homeserver: "https://matrix.example.org"))
         another.pull()
         #expect(unrelated.data(forKey: PinnedPerson.key(bob.id)) == nil)
         #expect(unrelated.data(forKey: key) == nil)

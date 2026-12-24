@@ -14,11 +14,13 @@ extension View {
 private struct ReadableContentWidth: ViewModifier {
     let width: CGFloat
     let margin: CGFloat
-    @State private var available: CGFloat = 0
+    @State private var extraMargin: CGFloat = 0
 
     func body(content: Content) -> some View {
         content
-            .contentMargins(.horizontal, max(margin, (available - width) / 2), for: .scrollContent)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { available = $0 }
+            .contentMargins(.horizontal, max(margin, extraMargin), for: .scrollContent)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                max(margin, (proxy.size.width - width) / 2)
+            } action: { extraMargin = $0 }
     }
 }

@@ -10,17 +10,99 @@ import Testing
 /// What the conversation's table draws and measures again when rows change.
 @MainActor
 struct TimelineTableRefreshTests {
+    @Test func slowScrollPassesThroughWithoutDisablingReply() {
+        var axis = BottomAnchoredTableView.GestureAxis.undecided
+        let deltas: [CGFloat] = [0.25, 0.5, 1, 2, 3, -3, -2, -1, -0.5, -0.25]
+        let forwarded = deltas.filter { !axis.consumesSwipe(dx: 0, dy: $0, locked: false) }
+        #expect(forwarded == deltas)
+        let startsReply = axis.consumesSwipe(dx: 5, dy: 1, locked: false)
+        #expect(startsReply)
+        let continuesReply = axis.consumesSwipe(dx: 0, dy: 8, locked: false)
+        #expect(continuesReply)
+    }
+
+    @Test func verticalLockAndLeftSwipeRespectActionBar() {
+        var axis = BottomAnchoredTableView.GestureAxis.undecided
+        let vertical = axis.consumesSwipe(dx: 1, dy: 3, locked: false)
+        #expect(!vertical)
+        let drift = axis.consumesSwipe(dx: 6, dy: 0, locked: false)
+        #expect(!drift)
+        axis = .undecided
+        let unlockedLeft = axis.consumesSwipe(dx: -5, dy: 0, locked: false)
+        #expect(!unlockedLeft)
+        axis = .undecided
+        let lockedLeft = axis.consumesSwipe(dx: -5, dy: 0, locked: true)
+        #expect(lockedLeft)
+    }
+
+    @Test func sidebarResizeOnlyPublishesBreakpointChanges() {
+        for threshold: CGFloat in [100, 140] {
+            let bands = (60...600).map { RoomRowWidth(width: CGFloat($0), threshold: threshold) }
+            #expect(zip(bands, bands.dropFirst()).filter { $0 != $1 }.count == 2)
+            #expect(RoomRowWidth(width: 0, threshold: threshold) == .regular)
+            for rail in [false, true] {
+                for (offset, band) in bands.enumerated() {
+                    let width = CGFloat(60 + offset) - (rail ? 0 : SpaceRail.width)
+                    #expect(band.isCompact(hasSpaceRail: rail) == (width < threshold))
+                }
+            }
+        }
+    }
+
+    @Test func photoMeasurementOnlyMatchesPlainRowsAtTheSameSize() throws {
+        typealias Layout = TimelineTableViewController.PhotoLayout
+        var info = MessageGroupInfo()
+        info.isLastInGroup = false
+        func photo(_ id: String, height: UInt64 = 480) -> MessageRow {
+            let message = TimelineMessage(id: id, senderID: "@a:example.org", body: id, timestamp: .now,
+                                          isOutgoing: false, kind: .image,
+                                          mediaInfo: .init(mxcURL: "mxc://example.org/" + id, filename: "x.jpg",
+                                                           mimetype: "image/jpeg", width: 640, height: height, size: 1024))
+            return MessageRow(message: message, info: info, isPaginationTrigger: false)
+        }
+        let base = try #require(Layout(photo("a"), width: 400, unread: false))
+        #expect(Layout(photo("b"), width: 400, unread: false) == base)
+        #expect(Layout(photo("b", height: 900), width: 400, unread: false) != base)
+        #expect(Layout(photo("b"), width: 300, unread: false) != base)
+        #expect(Layout(photo("b"), width: 400, unread: true) == nil)
+        info.showDateHeader = true
+        #expect(Layout(photo("b"), width: 400, unread: false) == nil)
+        info.showDateHeader = false
+        info.readerPreview = ["@reader:example.org"]
+        #expect(Layout(photo("b"), width: 400, unread: false) == nil)
+    }
+
+    @Test func pinnedThumbnailRequestsReuseSizesWithoutUndersampling() {
+        let sizes = (32...112).map { CGFloat($0) }
+        let requests = sizes.map { PinnedStyle.thumbnailSize(for: $0) }
+        #expect(Set(requests).count == 11)
+        #expect(zip(sizes, requests).allSatisfy { size, request in request >= size && request < size + 8 })
+    }
+
+    @Test func railExpandsEveryParentAndPreservesOrder() {
+        let spaces = [RoomSummary(id: "b", name: "B"), RoomSummary(id: "a", name: "A"),
+                      RoomSummary(id: "z", name: "Z", parentSpaceIds: ["a"]),
+                      RoomSummary(id: "c", name: "C", parentSpaceIds: ["a", "b"])]
+        let rail = SpaceRailHierarchy(spaces: spaces, selected: "c")
+        #expect(rail.roots.map(\.id) == ["b", "a"])
+        #expect(rail.expanded["a"]?.map(\.id) == ["z", "c"])
+        #expect(rail.expanded["b"]?.map(\.id) == ["c"])
+        #expect(SpaceRailHierarchy(spaces: spaces, selected: nil).expanded.isEmpty)
+    }
+
     private final class Table {
         let controller = TimelineTableViewController()
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 600, height: 400), styleMask: [], backing: .buffered, defer: true)
         var unreadID: String?
         var previews = false
+        var rowBuilds = 0
 
         init() {
             window.isReleasedWhenClosed = false
             controller.isLive = true
             controller.callbacks.makeRowView = { [unowned self] row, _, _, _ in
-                TimelineRowView(row: row, isNewlyAppended: false, isHighlighted: false, isUnreadDivider: row.id == unreadID,
+                rowBuilds += 1
+                return TimelineRowView(row: row, isNewlyAppended: false, isHighlighted: false, isUnreadDivider: row.id == unreadID,
                                 showURLPreviews: previews, onAppear: { _ in }, injectedActions: nil)
             }
             window.contentView = controller.view
@@ -52,6 +134,89 @@ struct TimelineTableRefreshTests {
         info.isLastInGroup = last
         return MessageRow(message: .init(id: id, senderID: "@ann:example.org", body: body, timestamp: .init(timeIntervalSince1970: 1), isOutgoing: false),
                           info: info, isPaginationTrigger: false)
+    }
+
+    @Test func resizeReusesHostsAndSkipsHeightOnlyInvalidation() async throws {
+        let table = Table()
+        table.show([row("$a", long)])
+        try await Task.sleep(for: .milliseconds(100))
+        let view = try #require(table.view as? BottomAnchoredTableView)
+        let original = try #require(view.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        // Settle the first layout separately from the height-only drag.
+        table.controller.view.layoutSubtreeIfNeeded()
+        view.onLiveResizeEnd?()
+        let height = view.rect(ofRow: 0).height
+        let count = table.rowBuilds
+        table.window.setContentSize(.init(width: 600, height: 450))
+        table.controller.view.layoutSubtreeIfNeeded()
+        view.onLiveResizeEnd?()
+        #expect(table.rowBuilds == count)
+        table.window.setContentSize(.init(width: 340, height: 450))
+        table.controller.view.layoutSubtreeIfNeeded()
+        view.onLiveResizeEnd?()
+        #expect(view.tableColumns[0].width < 400)
+        #expect(view.rect(ofRow: 0).height > height)
+        #expect(view.view(atColumn: 0, row: 0, makeIfNecessary: true) === original)
+    }
+
+    @Test func oldRowsRewrapWhenScrolledBackAfterResize() async throws {
+        let table = Table()
+        let rows = (0..<100).map { row("$\($0)", String(long.prefix(230))) }
+        table.show(rows)
+        let view = try #require(table.view as? BottomAnchoredTableView)
+        try await Task.sleep(for: .milliseconds(100))
+        view.scrollRowToVisible(80)
+        table.controller.view.layoutSubtreeIfNeeded()
+        let wide = view.rect(ofRow: 80).height
+        view.scrollRowToVisible(0)
+        table.controller.view.layoutSubtreeIfNeeded()
+        #expect(!NSLocationInRange(80, view.rows(in: view.visibleRect)))
+        table.window.setContentSize(.init(width: 340, height: 400))
+        table.controller.view.layoutSubtreeIfNeeded()
+        view.onLiveResizeEnd?()
+        let clip = try #require(view.enclosingScrollView?.contentView)
+        clip.scroll(to: .init(x: 0, y: view.rect(ofRow: 80).minY - 48))
+        table.controller.view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        let actual = view.rect(ofRow: 80).height
+        let measured = table.controller.tableView(view, heightOfRow: 80)
+        #expect(measured > wide)
+        print("WRAP wide=\(wide) actual=\(actual) measured=\(measured) viewport=\(view.rows(in: view.visibleRect))")
+        #expect(NSLocationInRange(80, view.rows(in: view.visibleRect)))
+        // Row rectangles include the spacing between cells.
+        #expect(abs(actual - view.intercellSpacing.height - measured) <= 1)
+    }
+
+    @Test func jumpsRespectBothEdgesOfTheDocument() async throws {
+        let table = Table()
+        table.show((0..<50).map { row("$\($0)") })
+        try await Task.sleep(for: .milliseconds(100))
+        let clip = try #require(table.view.enclosingScrollView?.contentView)
+        for animated in [true, false] {
+            for id in ["$0", "$49"] {
+                table.controller.scrollToRow(id: id, animated: animated)
+                let actual = clip.bounds
+                #expect(abs(actual.minY - clip.constrainBoundsRect(actual).minY) <= 1)
+            }
+        }
+    }
+
+    @Test func singleLineReuseDoesNotHideEditsOrWraps() async throws {
+        let table = Table()
+        let plain = row("$a", "Short message")
+        table.show([plain])
+        try await Task.sleep(for: .milliseconds(100))
+        let height = table.view.rect(ofRow: 0).height
+        let builds = table.rowBuilds
+        table.window.setContentSize(.init(width: 510, height: 400))
+        table.controller.view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(table.view.rect(ofRow: 0).height == height)
+        #expect(table.rowBuilds == builds)
+        table.show([row("$a", long)])
+        #expect(table.view.rect(ofRow: 0).height > height)
+        table.show([plain])
+        #expect(table.view.rect(ofRow: 0).height == height)
     }
 
     @Test func anEditThatArrivesWithANewMessageIsDrawn() {
@@ -111,6 +276,48 @@ struct TimelineTableRefreshTests {
         #expect(table.view.rect(ofRow: 0).height == before)
     }
 
+    @Test func rewrappingReusesStorageWithoutChangingTextHeight() {
+        let text = NSAttributedString(matrixMarkdown: String(repeating: "Hello, **Swift** 한글 줄바꿈 🙂 ", count: 10))
+        let widths = (0..<100).map { CGFloat(180 + ($0 * 31) % 260) }
+        func sweep(reset: Bool) -> [CGFloat] {
+            let coordinator = MessageTextView.Coordinator()
+            _ = coordinator.measureStackReady
+            return widths.enumerated().map { index, width in
+                if reset || index == 0 {
+                    coordinator.measureContentStorage.textStorage?.setAttributedString(text)
+                    coordinator.measureContainer.size = NSSize(width: CGFloat.greatestFiniteMagnitude,
+                                                               height: CGFloat.greatestFiniteMagnitude)
+                    let manager = coordinator.measureLayoutManager
+                    manager.ensureLayout(for: manager.documentRange)
+                }
+                return coordinator.wrappedSize(width: width).height
+            }
+        }
+        let start = CACurrentMediaTime()
+        let baseline = sweep(reset: true)
+        let split = CACurrentMediaTime()
+        let reused = sweep(reset: false)
+        let end = CACurrentMediaTime()
+        #expect(baseline == reused)
+        #expect(Set(reused).count > 1)
+        print("REWRAP 100 resetMs=\((split - start) * 1000) reuseMs=\((end - split) * 1000)")
+    }
+
+    @Test func outgoingGroupChangeKeepsThePreviousHost() throws {
+        let table = Table()
+        func outgoing(_ id: String, last: Bool) -> MessageRow {
+            let item = row(id, last: last)
+            var message = item.message
+            message.isOutgoing = true
+            return MessageRow(message: message, info: item.info, isPaginationTrigger: false)
+        }
+        table.show([outgoing("$a", last: true)])
+        let original = try #require(table.view.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        table.show([outgoing("$a", last: false), outgoing("$b", last: true)])
+        #expect(table.drawn(1)?.info.isLastInGroup == false)
+        #expect(table.view.view(atColumn: 0, row: 1, makeIfNecessary: true) === original)
+    }
+
     @Test func onlyWhatMayChangeTheHeightCounts() {
         let plain = row("$a")
         var message = plain.message
@@ -121,6 +328,12 @@ struct TimelineTableRefreshTests {
         #expect(!other.mayDifferInHeight(from: plain))
         #expect(row("$a", "Hello again").mayDifferInHeight(from: plain))
         #expect(row("$a", last: false).mayDifferInHeight(from: plain))
+        var outgoing = plain.message
+        outgoing.isOutgoing = true
+        let end = MessageRow(message: outgoing, info: plain.info, isPaginationTrigger: false)
+        var middle = end
+        middle.info.isLastInGroup = false
+        #expect(!middle.mayDifferInHeight(from: end))
         var read = plain.info
         read.readerPreview = ["@bob:example.org"]
         #expect(MessageRow(message: plain.message, info: read, isPaginationTrigger: false).mayDifferInHeight(from: plain))

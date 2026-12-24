@@ -69,13 +69,17 @@ nonisolated enum PinnedStyle: String, CaseIterable {
         return max(32, min(largest * scale, tileWidth - 12))
     }
 
+    static func thumbnailSize(for size: CGFloat) -> CGFloat {
+        (size / 8).rounded(.up) * 8
+    }
+
     /// Changes with the height of the tiles. On the Mac a list keeps the height
     /// this row first had, so a new height needs a new row.
     func layoutID(count: Int, width: CGFloat, mark: SpaceMark, scale: CGFloat = 1, gap: CGFloat = 1) -> String {
         guard width > 0 else { return "unmeasured" }
         let columns = columns(count: count, width: width)
         // In steps, so that dragging the sidebar does not make a row for every point.
-        let size = (avatarSize(tileWidth: width / CGFloat(columns), scale: scale) / 8).rounded(.up)
+        let size = Self.thumbnailSize(for: avatarSize(tileWidth: width / CGFloat(columns), scale: scale)) / 8
         return "\(rawValue) \(columns) \((count + columns - 1) / columns) \(size) \(mark) \(scale) \(gap)"
     }
 
@@ -132,15 +136,24 @@ struct PinnedRooms<MenuItems: View>: View {
     @ViewBuilder let menuItems: (RoomSummary) -> MenuItems
 
     @State private var page: Int?
+    @State private var measuredWidth: CGFloat?
+    private var tileAreaWidth: CGFloat { measuredWidth ?? width }
+
+    // Only changes that affect row height need to reach the enclosing List.
+    private var layoutID: String {
+        style.layoutID(count: rooms.count, width: tileAreaWidth, mark: .off,
+                       scale: AppearanceLayout.shared[.pinsSize], gap: AppearanceLayout.shared[.pinsGap])
+    }
 
     var body: some View {
         VStack(spacing: UIArea.pins.gap(4)) {
             // An avatar loads its picture for the size it first has.
-            if width > 0 { layout }
+            if tileAreaWidth > 0 { layout }
         }
         // The least lets it follow a sidebar narrower than the tiles it has.
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measuredWidth = $0 }
+        .onChange(of: layoutID, initial: true) { width = tileAreaWidth }
         .padding(.vertical, UIArea.pins.gap(6))
         .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
         .listRowSeparator(.hidden)
@@ -152,20 +165,20 @@ struct PinnedRooms<MenuItems: View>: View {
 
     @ViewBuilder
     private var layout: some View {
-        let pages = style.pages(rooms)
         if style == .strip {
             ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 0) {
+                LazyHStack(alignment: .top, spacing: 0) {
                     ForEach(rooms) { tile($0, width: 64) }
                 }
             }
             .scrollIndicators(.hidden)
-        } else if pages.count == 1 {
-            grid(pages[0])
+        } else if rooms.count <= style.pageSize {
+            grid(rooms)
         } else {
+            let pages = style.pages(rooms)
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 0) {
-                    ForEach(pages.indices, id: \.self) { grid(pages[$0]).frame(width: width) }
+                    ForEach(pages.indices, id: \.self) { grid(pages[$0]).frame(width: tileAreaWidth) }
                 }
                 .scrollTargetLayout()
             }
@@ -178,8 +191,8 @@ struct PinnedRooms<MenuItems: View>: View {
 
     private func grid(_ rooms: [RoomSummary]) -> some View {
         // The count of all, so a last page with one is not larger than the others.
-        let columns = style.columns(count: self.rooms.count, width: width)
-        let tileWidth = width / CGFloat(columns)
+        let columns = style.columns(count: self.rooms.count, width: tileAreaWidth)
+        let tileWidth = tileAreaWidth / CGFloat(columns)
         let rows = stride(from: 0, to: rooms.count, by: columns).map { Array(rooms[$0..<min($0 + columns, rooms.count)]) }
         return VStack(alignment: .leading, spacing: UIArea.pins.gap(8)) {
             ForEach(rows, id: \.first?.id) { row in
@@ -188,13 +201,13 @@ struct PinnedRooms<MenuItems: View>: View {
                 }
             }
         }
-        .frame(width: width, alignment: .leading)
+        .frame(width: tileAreaWidth, alignment: .leading)
     }
 
     @ViewBuilder
     private func dots(_ count: Int) -> some View {
         let current = min(page ?? 0, count - 1)
-        let room = min(20, width / CGFloat(count))
+        let room = min(20, tileAreaWidth / CGFloat(count))
         if room < 11 {
             // More pages than there is room for dots.
             HStack(spacing: UIArea.pins.gap(8)) {
@@ -232,20 +245,21 @@ struct PinnedRooms<MenuItems: View>: View {
         }
     }
 
+    @Environment(\.horizontalSizeClass) private var pinSizeClass
+
     private func tile(_ room: RoomSummary, width: CGFloat) -> some View {
-        let shown = rooms.map(\.id)
-        return PinTileControl { selectedRoomId = room.id } label: {
+        PinTileControl { selectedRoomId = room.id } label: {
             PinnedTile(
                 room: room, style: style, avatarSize: style.avatarSize(tileWidth: width, scale: AppearanceLayout.shared[.pinsSize]),
-                isSelected: selectedRoomId == room.id, space: spaces.space(of: room)
+                isSelected: pinSizeClass != .compact && selectedRoomId == room.id, space: spaces.space(of: room)
             )
             .frame(width: width)
             .contentShape(Rectangle())
         } menu: {
-            if room.id != shown.first {
+            if room.id != rooms.first?.id {
                 Button("Move Earlier", systemImage: "arrow.backward") { move(room, by: -1) }
             }
-            if room.id != shown.last {
+            if room.id != rooms.last?.id {
                 Button("Move Later", systemImage: "arrow.forward") { move(room, by: 1) }
             }
             menuItems(room)
@@ -353,6 +367,7 @@ private struct PinnedTile: View {
 
     private var avatar: some View {
         ContactAvatarView(room: room, size: avatarSize)
+            .environment(\.avatarRequestSize, PinnedStyle.thumbnailSize(for: avatarSize))
             .spaceBadge(spaceMark == .badge ? space : nil, corner: badgeCorner, size: avatarSize)
             .overlay(alignment: badgeCorner == .bottomTrailing && spaceMark == .badge && space != nil ? .topTrailing : .bottomTrailing) {
                 if room.isMuted {

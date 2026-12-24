@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import os
 import RelayInterface
 import SwiftUI
 
@@ -22,10 +23,13 @@ import SwiftUI
 /// other spaces down. Clicking Home or a different space collapses the previous group.
 struct SpaceRail: View {
     /// The fixed width of the space rail column.
-    static let width: CGFloat = 52
+    nonisolated static let width: CGFloat = 52
 
     @Environment(\.matrixService) private var matrixService
     @Binding var selectedSpaceId: String?
+    @State private var railIndex = SpaceRailIndex()
+    /// A supplied snapshot is self-contained, e.g. for an isolated preview.
+    var unreadSnapshot: SpaceUnread.Snapshot?
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #endif
@@ -35,53 +39,50 @@ struct SpaceRail: View {
     var onOpenSettings: ((RoomSummary) -> Void)?
     var onInvite: ((RoomSummary) -> Void)?
 
-    /// Top-level spaces (those not nested inside another joined space).
-    private var topLevelSpaces: [RoomSummary] {
-        matrixService.spaces.filter { $0.parentSpaceIds.isEmpty }
-    }
-
-    /// All joined sub-spaces that belong to the given top-level space, at any depth.
-    ///
-    /// This flattens the hierarchy so that a chain like Work → Engineering → Backend
-    /// shows Engineering and Backend as peers under Work in the rail.
-    private func subSpaces(of parentId: String) -> [RoomSummary] {
-        matrixService.spaces.filter {
-            !$0.parentSpaceIds.isEmpty && $0.parentSpaceIds.contains(parentId)
-        }
-    }
-
-    /// Whether a top-level space should show its sub-spaces (the space itself or any
-    /// of its sub-spaces at any depth is currently selected).
-    private func isExpanded(_ spaceId: String) -> Bool {
-        guard let selectedSpaceId else { return false }
-        if selectedSpaceId == spaceId { return true }
-        // Check if the selected space is a sub-space of this top-level space
-        return subSpaces(of: spaceId).contains(where: { $0.id == selectedSpaceId })
-    }
-
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         // From the index, not from every room: the rail follows one value.
-        let snapshot = SpaceUnreadIndex.shared.snapshot
+        let snapshot = unreadSnapshot ?? SpaceUnreadIndex.shared.snapshot
+        let hierarchy = railIndex.hierarchy(service: matrixService, selected: selectedSpaceId)
+        ScrollViewReader { proxy in
+            rail(hierarchy: hierarchy, snapshot: snapshot)
+                .transaction { transaction in
+                    if reduceMotion || hierarchy.roots.count > 300 { transaction.animation = nil }
+                }
+                .onChange(of: hierarchy.selectionRoot, initial: true) { _, root in
+                    if let root {
+                        // A selection can come from outside the rail. Reveal
+                        // its group without animating past thousands of icons.
+                        var transaction = Transaction(animation: nil)
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { proxy.scrollTo(root) }
+                    } else if selectedSpaceId == nil {
+                        proxy.scrollTo(HomeAnchor.home)
+                    }
+                }
+        }
+    }
+
+    private enum HomeAnchor: Hashable { case home }
+
+    private func rail(hierarchy: SpaceRailHierarchy, snapshot: SpaceUnread.Snapshot) -> some View {
         let unread = snapshot.bySpace
-        ScrollView {
-            VStack(spacing: UIArea.spaces.gap(4)) {
-                homeButton
+        return ScrollView {
+            LazyVStack(spacing: UIArea.spaces.gap(4)) {
+                homeButton.id(HomeAnchor.home)
                 ForEach(CombinedSpaces.shared.groups) { combinedButton($0, unread: snapshot.together($0.spaces)) }
 
                 if !matrixService.spaces.isEmpty {
                     SpaceRailDivider()
                 }
 
-                ForEach(topLevelSpaces) { space in
-                    spaceButton(space, unread: unread[space.id])
-
-                    // Expanded sub-spaces
-                    if isExpanded(space.id) {
-                        let children = subSpaces(of: space.id)
-                        if !children.isEmpty {
+                ForEach(hierarchy.roots) { space in
+                    // One lazy item per root, even when a Space expands.
+                    LazyVStack(spacing: UIArea.spaces.gap(4)) {
+                        spaceButton(space, unread: unread[space.id])
+                        if let children = hierarchy.expanded[space.id] {
                             ForEach(children) { child in
                                 subSpaceButton(child, unread: unread[child.id])
                                     .transition(reduceMotion ? .opacity : .scale(scale: 0.5).combined(with: .opacity))
@@ -111,16 +112,19 @@ struct SpaceRail: View {
             // in the room list, which sits lower because of the list's own row
             // insets. Tuned by eye against that alignment — if the room row's
             // padding changes, this needs revisiting.
+            .frame(width: Self.width)
             .padding(.top, UIArea.spaces.gap(14))
             .padding(.bottom, UIArea.spaces.gap(8))
-            .animation(.easeInOut(duration: 0.25), value: selectedSpaceId)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: selectedSpaceId)
         }
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.never)
         // As the sidebar's own icons do in a window behind another.
         .opacity(appearsActive ? 1 : 0.6)
         .frame(width: Self.width)
         .accessibilityLabel("Spaces")
-        .task(id: ObjectIdentifier(matrixService)) { await SpaceUnreadIndex.shared.follow(matrixService) }
+        .task(id: ObjectIdentifier(matrixService)) {
+            if unreadSnapshot == nil { await SpaceUnreadIndex.shared.follow(matrixService) }
+        }
     }
 
     // MARK: - Buttons
@@ -140,7 +144,7 @@ struct SpaceRail: View {
                     selectedSpaceId == nil ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.tertiary),
                     in: .rect(cornerRadius: Radius.scaled(36) * 0.28, style: .continuous)
                 )
-                .animation(.easeInOut(duration: 0.15), value: selectedSpaceId == nil)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: selectedSpaceId == nil)
         }
         .accessibilityLabel("All Rooms")
         .contextMenu {
@@ -270,6 +274,7 @@ struct SpaceRailButton<Label: View>: View {
     let action: () -> Void
     @ViewBuilder let label: Label
     @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
@@ -281,7 +286,7 @@ struct SpaceRailButton<Label: View>: View {
                         .opacity(isSelected ? 1 : 0)
                 }
                 .brightness(isHovered && !isSelected ? 0.06 : 0)
-                .animation(.snappy(duration: 0.18), value: isSelected)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: isSelected)
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
@@ -314,4 +319,72 @@ struct SpaceRailDivider: View {
     SpaceRail(selectedSpaceId: $selectedSpace)
         .frame(height: 300)
         .background(.background)
+}
+
+/// Keep parent edges in service order. Selecting a child only visits its
+/// parents, including the case where several roots share the child.
+struct SpaceRailHierarchy {
+    let roots: [RoomSummary]
+    var expanded: [String: [RoomSummary]] = [:]
+    var selectionRoot: String?
+
+    struct Membership {
+        var roots = [RoomSummary]()
+        var positions = [String: Int]()
+        var parents = [String: Set<String>]()
+        var children = [String: [RoomSummary]]()
+
+        init(_ spaces: [RoomSummary]) {
+            for space in spaces {
+                let ids = space.parentSpaceIds
+                if ids.isEmpty {
+                    positions[space.id] = roots.count
+                    roots.append(space)
+                } else {
+                    parents[space.id] = ids
+                    for id in ids { children[id, default: []].append(space) }
+                }
+            }
+        }
+    }
+
+    init(spaces: [RoomSummary], selected: String?) {
+        self.init(membership: Membership(spaces), selected: selected)
+    }
+
+    init(membership: Membership, selected: String?) {
+        roots = membership.roots
+        guard let selected else { return }
+        var open = membership.parents[selected] ?? []
+        open.insert(selected)
+        selectionRoot = open.compactMap { membership.positions[$0] }.min().map { membership.roots[$0].id }
+        for id in open { expanded[id] = membership.children[id] }
+    }
+}
+
+@MainActor @Observable
+final class SpaceRailIndex {
+    @ObservationIgnored private weak var owner: (any MatrixServiceProtocol)?
+    @ObservationIgnored private var membership = SpaceRailHierarchy.Membership([])
+    @ObservationIgnored private var dirty = OSAllocatedUnfairLock(initialState: true)
+    private var revision = 0
+
+    func hierarchy(service: any MatrixServiceProtocol, selected: String?) -> SpaceRailHierarchy {
+        _ = revision
+        if owner !== service || dirty.withLock({ $0 }) {
+            owner = service
+            let flag = OSAllocatedUnfairLock(initialState: false)
+            dirty = flag
+            membership = withObservationTracking {
+                SpaceRailHierarchy.Membership(service.spaces)
+            } onChange: { [weak self] in
+                flag.withLock { $0 = true }
+                Task { @MainActor [weak self] in
+                    guard let self, dirty.withLock({ $0 }) else { return }
+                    revision &+= 1
+                }
+            }
+        }
+        return SpaceRailHierarchy(membership: membership, selected: selected)
+    }
 }

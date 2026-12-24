@@ -568,6 +568,7 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
 
     /// Fetches the list of all devices (sessions) associated with the current user's account.
     func getDevices() async throws -> [DeviceInfo]
+    func renameDevice(id: String, name: String) async throws
 
     /// Signs other devices out of the account. Servers using OIDC answer
     /// with their account page instead; others may ask for the password,
@@ -969,6 +970,7 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
 }
 
 public extension MatrixServiceProtocol {
+    func renameDevice(id: String, name: String) async throws { throw URLError(.unsupportedURL) }
     func cachedAvatar(mxcURL: String) -> PlatformImage? { nil }
     var isSyncFailing: Bool { false }
     var reconnectAllowedAt: Date? { nil }

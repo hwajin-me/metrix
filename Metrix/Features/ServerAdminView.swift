@@ -63,6 +63,56 @@ private struct ServerAdminView: View {
     /// Whether the server is a Tuwunel with tuwunel-ext.
     @State private var isExtended = false
     @State private var version: String?
+    @State private var userCount: Int?
+    @State private var roomCount: Int?
+    @State private var refreshing = false
+    @State private var checked: Date?
+    @State private var failed = false
+
+    private func refresh() async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
+        let owner = service.userId()
+        async let extended = service.hasAdminExtensions()
+        async let server = service.adminServerVersion()
+        async let users = try? service.adminUsers(search: "", from: nil)
+        async let rooms = try? service.adminRooms(search: "", from: nil)
+        let result = await (extended, server, users, rooms)
+        guard !Task.isCancelled, owner == service.userId() else { return }
+        isExtended = result.0
+        version = result.1
+        userCount = result.2?.total
+        roomCount = result.3?.total
+        failed = result.2 == nil || result.3 == nil
+        checked = .now
+    }
+
+    private var overview: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(service.homeserverAddress() ?? "Matrix", systemImage: "server.rack")
+                    .font(.headline).textSelection(.enabled)
+                Spacer()
+                if refreshing { ProgressView().controlSize(.small) }
+                else { Button("Refresh", systemImage: "arrow.clockwise") { Task { await refresh() } }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).accessibilityLabel("Refresh Server Information") }
+            }
+            if let version { Text(version).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+            if failed { Text("Some statistics are unavailable. Check server support and your permissions.").font(.caption) }
+            if let checked { Text("Checked \(checked, style: .time)").font(.caption2).foregroundStyle(.secondary) }
+        }.padding(.vertical, 4)
+    }
+
+    private func destination(_ item: Pane) -> some View {
+        HStack {
+            Label(item.rawValue, systemImage: item.symbol)
+            Spacer()
+            if let count = item == .users ? userCount : item == .rooms ? roomCount : nil {
+                Text(count, format: .number).monospacedDigit().foregroundStyle(.secondary)
+            }
+        }
+    }
 
     private var sections: [Pane] {
         Pane.allCases.filter { isExtended || ![.media, .server].contains($0) }
@@ -72,8 +122,9 @@ private struct ServerAdminView: View {
         Group {
             #if os(macOS)
             NavigationSplitView {
-                List(sections, id: \.self, selection: $pane) { section in
-                    Label(section.rawValue, systemImage: section.symbol).tag(section)
+                List(selection: $pane) {
+                    overview.selectionDisabled()
+                    ForEach(sections, id: \.self) { section in destination(section).tag(section) }
                 }
                 .navigationTitle("Administration")
                 .navigationSplitViewColumnWidth(min: 180, ideal: 210)
@@ -84,26 +135,25 @@ private struct ServerAdminView: View {
             .frame(minWidth: 820, idealWidth: 980, minHeight: 560, idealHeight: 720)
             #else
             NavigationStack {
-                List(sections, id: \.self) { section in
-                    NavigationLink {
-                        content(section).navigationTitle(section.rawValue)
-                    } label: {
-                        Label(section.rawValue, systemImage: section.symbol)
+                List {
+                    Section { overview }
+                    Section("Manage") {
+                        ForEach(sections, id: \.self) { section in
+                            NavigationLink { content(section).navigationTitle(section.rawValue) } label: { destination(section) }
+                        }
                     }
                 }
+                .refreshable { await refresh() }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
                 .navigationTitle("Administration")
             }
             #endif
         }
+        #if os(macOS)
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
-        .safeAreaInset(edge: .bottom) {
-            if let version { Text(version).font(.caption).foregroundStyle(.secondary).padding(UIArea.pages.gap(6)) }
-        }
+        #endif
         .environment(\.isTuwunelExtended, isExtended)
-        .task {
-            isExtended = await service.hasAdminExtensions()
-            version = await service.adminServerVersion()
-        }
+        .task { await refresh() }
     }
 
     @ViewBuilder private func content(_ pane: Pane) -> some View {

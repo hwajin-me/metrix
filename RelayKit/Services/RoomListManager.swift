@@ -79,7 +79,35 @@ public struct NotificationPhoto: Sendable, Equatable {
 @MainActor
 final class RoomListManager {
     /// The current list of room summaries, updated reactively via SDK diffs.
-    private(set) var rooms: [RelayInterface.RoomSummary] = []
+    private(set) var rooms: [RelayInterface.RoomSummary] = [] {
+        didSet { publishedIndex = PublishedIndex() }
+    }
+
+    // SDK entries may include departed rooms or a partially rebuilt list.
+    // Index only the published snapshot, lazily, up to the requested room.
+    struct PublishedIndex {
+        private var positions: [String: Int] = [:]
+        private(set) var scanned = 0
+
+        mutating func lookup(_ id: String, in rooms: [RelayInterface.RoomSummary]) -> RelayInterface.RoomSummary? {
+            if let index = positions[id] { return rooms[index] }
+            while scanned < rooms.count {
+                let index = scanned
+                scanned += 1
+                let room = rooms[index]
+                if positions[room.id] == nil { positions[room.id] = index }
+                if room.id == id { return room }
+            }
+            return nil
+        }
+    }
+
+    @ObservationIgnored private var publishedIndex = PublishedIndex()
+
+    func publishedRoom(_ id: String) -> RelayInterface.RoomSummary? {
+        let snapshot = rooms
+        return publishedIndex.lookup(id, in: snapshot)
+    }
 
     /// Whether the initial room list has been loaded.
     private(set) var hasLoadedRooms = false
@@ -354,7 +382,29 @@ final class RoomListManager {
     /// Passes on a message of the sync to the room it is in.
     func announce(_ item: NotificationItem, roomId: String) {
         let now = Date.now
-        if case .timeline(let event) = item.event { noteSynced(eventID: event.eventId(), roomId: roomId) }
+        if case .timeline(let event) = item.event {
+            noteSynced(eventID: event.eventId(), roomId: roomId)
+            // Capture the readable original even when its room has no mounted
+            // timeline. Replacements and deletions require the SDK projection.
+            if let account = currentUserId, UserDefaults.standard.bool(forKey: MessageRevisions.key(account)),
+               case .messageLike(.roomMessage(let type, _)) = try? event.content() {
+                let body: String? = switch type {
+                case .text(let text): text.body
+                case .notice(let text): text.body
+                case .emote(let text): text.body
+                default: nil
+                }
+                if let body {
+                    let row = TimelineMessage(id: event.eventId(), eventID: event.eventId(), senderID: event.senderId(),
+                        body: body, timestamp: Date(timeIntervalSince1970: Double(event.timestamp()) / 1000),
+                        isOutgoing: event.senderId() == account)
+                    Task(priority: .utility) {
+                        do { try await MessageRevisions.shared.record([row], room: roomId, account: account, now: now) }
+                        catch { UserDefaults.standard.set(true, forKey: MessageRevisions.key(account) + ".failed") }
+                    }
+                }
+            }
+        }
         pendingAnnouncements.removeAll { now.timeIntervalSince($0.received) >= 120 }
         if let entry = entriesByID[roomId] {
             entry.announce(item)
@@ -1016,9 +1066,10 @@ private final class RoomEntry: Identifiable {
         if summary.topic != info.topic { summary.topic = info.topic }
         // For DM rooms without an explicit room avatar, fall back to the
         // first hero's avatar so the sidebar shows the other user's picture.
-        if let explicit = info.avatarUrl {
+        if let explicit = info.avatarUrl, !explicit.isEmpty {
             if summary.avatarURL != explicit { summary.avatarURL = explicit }
-        } else if info.isDirect, let heroAvatar = info.heroes.first?.avatarUrl {
+        } else if info.heroes.count == 1, info.isDirect || info.joinedMembersCount == 2,
+                  let heroAvatar = info.heroes.first?.avatarUrl, !heroAvatar.isEmpty {
             if summary.avatarURL != heroAvatar { summary.avatarURL = heroAvatar }
         } else {
             if summary.avatarURL != nil { summary.avatarURL = nil }

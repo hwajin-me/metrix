@@ -127,9 +127,7 @@ nonisolated struct MatrixHTTP: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         // Ephemeral: no cookies, no cache, nothing on disk.
-        let session = URLSession(configuration: injectedSession?.configuration ?? configuration ?? .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-        let (data, response) = try await session.boundedData(for: request)
+        let (data, response) = try await MatrixResponse.load(request, using: injectedSession?.configuration ?? configuration ?? .ephemeral)
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 
@@ -170,6 +168,56 @@ extension MatrixHTTP {
         guard (response as? HTTPURLResponse)?.statusCode == 200, data.count < 1_000_000,
               let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw RoomToolError.unavailable }
         return json
+    }
+}
+
+/// A single request per delegate. URLSession serializes all delegate callbacks.
+/// Cap decoded bytes as chunks arrive, without an async suspension per byte.
+nonisolated private final class MatrixResponse: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let maximum = 4 * 1024 * 1024
+    private var buffer = Data()
+    private var tooLarge = false
+    private let result = AsyncThrowingStream<(Data, URLResponse), Error>.makeStream()
+
+    static func load(_ request: URLRequest, using configuration: URLSessionConfiguration) async throws -> (Data, URLResponse) {
+        try Task.checkCancellation()
+        let receiver = MatrixResponse()
+        let session = URLSession(configuration: configuration, delegate: receiver, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: request)
+        task.resume()
+        var replies = receiver.result.stream.makeAsyncIterator()
+        guard let reply = try await replies.next() else { throw CancellationError() }
+        try Task.checkCancellation()
+        return reply
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        tooLarge = response.expectedContentLength > Int64(maximum)
+        completionHandler(tooLarge ? .cancel : .allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !tooLarge, data.count <= maximum - buffer.count else {
+            tooLarge = true
+            dataTask.cancel()
+            return
+        }
+        buffer.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if tooLarge { result.continuation.finish(throwing: URLError(.dataLengthExceedsMaximum)) }
+        else if let error { result.continuation.finish(throwing: error) }
+        else if let response = task.response {
+            result.continuation.yield((buffer, response))
+            result.continuation.finish()
+        } else { result.continuation.finish(throwing: URLError(.badServerResponse)) }
     }
 }
 

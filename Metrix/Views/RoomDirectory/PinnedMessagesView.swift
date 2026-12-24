@@ -61,19 +61,17 @@ struct PinnedMessagesView: View {
 
     @ViewBuilder
     private func messageList(_ messages: [TimelineMessage]) -> some View {
-        let content = VStack(spacing: 2) {
-            ForEach(messages) { pinnedMessageRow($0) }
-        }
+        let rows = ForEach(messages) { pinnedMessageRow($0) }
 
         if scrollable {
             ScrollView {
-                content
+                LazyVStack(spacing: 2) { rows }
                     .padding(UIArea.search.gap(8))
             }
             .frame(width: 340)
             .frame(maxHeight: 400)
         } else {
-            content
+            VStack(spacing: 2) { rows }
         }
     }
 

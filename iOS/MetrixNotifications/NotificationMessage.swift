@@ -170,48 +170,49 @@ struct NotificationMessage: Sendable {
             message.ownUserId = stored.userId
             // Commit the verified actions before optional profile and media lookups.
             guard textReady(message) else { return .message(message) }
-            // Some servers send no name with the notification: the room's
-            // member list has it, as the room list finds it, or failing that
-            // the sender's profile.
-            if preview != .nothing, message.author == message.senderId {
-                if let name = try? await client.getRoom(roomId: roomId)?.memberDisplayName(userId: message.senderId) {
-                    message.author = name
-                } else if let name = try? await client.getProfile(userId: message.senderId).displayName {
-                    message.author = name
-                }
-            }
             if preview != .nothing {
-                // As with the name, the room's member list or the sender's
-                // profile has the picture when the notification lacks it.
-                if presentation.showIcon, presentation.icon == nil, message.senderAvatarUrl == nil {
-                    if let url = try? await client.getRoom(roomId: roomId)?.memberAvatarUrl(userId: message.senderId) {
-                        message.senderAvatarUrl = url
-                    } else {
-                        message.senderAvatarUrl = try? await client.getProfile(userId: message.senderId).avatarUrl
+                let icon = NotificationIcon.chosen
+                let space = presentation.icon ?? (icon == .space ? Self.spacePicture(of: roomId) : nil)
+                let wantsName = message.author == message.senderId
+                let wantsAvatar = presentation.showIcon && icon != .appIcon && space == nil && message.senderAvatarUrl == nil
+                if wantsName || wantsAvatar {
+                    let sender = message.senderId
+                    let identity = await BannerSupport.withinDeadline(.seconds(2)) { () -> PicturesIdentity? in
+                        var found = PicturesIdentity()
+                        if let room = try? client.getRoom(roomId: roomId) {
+                            if wantsName { found.name = try? await room.memberDisplayName(userId: sender) }
+                            if wantsAvatar && !Task.isCancelled { found.avatar = try? await room.memberAvatarUrl(userId: sender) }
+                        }
+                        if !Task.isCancelled, (wantsName && found.name == nil) || (wantsAvatar && found.avatar == nil),
+                           let profile = try? await client.getProfile(userId: sender) {
+                            found.name = found.name ?? profile.displayName
+                            found.avatar = found.avatar ?? profile.avatarUrl
+                        }
+                        return found
                     }
+                    if wantsName, let name = identity?.name { message.author = name }
+                    if wantsAvatar { message.senderAvatarUrl = identity?.avatar }
                 }
                 // The pictures together, and not for long: the banner has its
                 // words already and must not wait on them.
-                let icon = NotificationIcon.chosen
                 if presentation.showIcon, icon != .appIcon {
-                    let space = presentation.icon ?? (icon == .space ? Self.spacePicture(of: roomId) : nil)
-                    let sender = message.senderAvatarUrl
-                    let room = message.roomAvatarUrl
-                    let found = await BannerSupport.withinDeadline(.seconds(4)) {
-                        await Self.pictures(space: space, sender: sender, room: room, client: client)
-                    }
-                    message.senderImage = found?.sender
-                    message.roomImage = found?.room
+                    let isGroup = !message.isDirect && message.roomName != message.author
+                    let found = await BannerSupport.pictures(
+                        space: space, sender: message.senderAvatarUrl, room: isGroup ? message.roomAvatarUrl : nil
+                    ) { await Self.thumbnail($0, client: client) }
+                    message.senderImage = found.sender
+                    message.roomImage = found.room
                 }
-                // A photo shows only what the message itself would: with the
-                // message in the banner.
-                if presentation.showImage, preview == .nameAndMessage, let artwork = presentation.image {
-                    message.photo = await BannerSupport.withinDeadline(.seconds(4)) {
-                        await Self.thumbnail(artwork, client: client)
-                    }
-                } else if presentation.showImage, icon == .photo, preview == .nameAndMessage, let source = message.photoSource {
-                    message.photo = await BannerSupport.withinDeadline(.seconds(5)) { [size = message.photoSize] in
-                        await Self.photo(source, size: size, client: client)
+                if Self.allowsMedia(presentation), message.call == nil, message.photoSource != nil || presentation.image != nil {
+                    let source = message.photoSource
+                    let size = message.photoSize
+                    message.photo = await BannerSupport.withinDeadline(.seconds(5)) {
+                        if let source, let image = await Self.photo(source, size: size, client: client) {
+                            return image
+                        }
+                        guard !Task.isCancelled, let url = presentation.image,
+                              let fallback = try? MediaSource.fromUrl(url: url) else { return nil }
+                        return await Self.photo(fallback, size: nil, client: client)
                     }
                 }
             }
@@ -223,22 +224,29 @@ struct NotificationMessage: Sendable {
         }
     }
 
+    static func allowsMedia(_ presentation: PushPresentation) -> Bool {
+        guard let store = UserDefaults(suiteName: AppGroup.identifier) else { return false }
+        return preview.permitsMedia(enabled: store.object(forKey: NotificationIcon.mediaKey) as? Bool != false,
+                                    locked: store.bool(forKey: appLockKey), gatewayAllows: presentation.showImage)
+    }
+
+    // Never download a full movie. Prefer the sender’s poster, otherwise
+    // request a server thumbnail only for media the server can resize.
+    private mutating func selectPreview(_ thumbnail: MediaSource?, size: UInt64?, original: MediaSource?) {
+        if let thumbnail, !Self.isEncrypted(thumbnail) || (size ?? .max) <= Self.largestPhoto {
+            photoSource = thumbnail
+            photoSize = size
+        } else if let original, !Self.isEncrypted(original) {
+            photoSource = original
+        }
+    }
+
     /// Big enough for a clear banner, small enough for the extension's memory.
     private static let largestPhoto: UInt64 = 1_500_000
 
-    struct Pictures: Sendable {
-        var sender: Data?
-        var room: Data?
-    }
-
-    /// The sender's and the room's pictures, fetched together; the Space's
-    /// in place of both, where the room is in one that has a picture.
-    private static func pictures(space: String?, sender: String?, room: String?, client: Client) async -> Pictures {
-        async let spaceImage = thumbnail(space, client: client)
-        async let senderImage = thumbnail(sender, client: client)
-        async let roomImage = thumbnail(room, client: client)
-        if let image = await spaceImage { return Pictures(sender: image, room: image) }
-        return Pictures(sender: await senderImage, room: await roomImage)
+    private struct PicturesIdentity: Sendable {
+        var name: String?
+        var avatar: String?
     }
 
     /// Whether the server cannot see into it: an encrypted file has an "iv".
@@ -317,15 +325,19 @@ struct NotificationMessage: Sendable {
             } else if case .messageLike(.poll) = content {
                 focusText = ""
             }
-            if case .messageLike(.roomMessage(.image(let image), _)) = content {
-                if let thumbnail = image.info?.thumbnailSource {
-                    photoSource = thumbnail
-                    photoSize = image.info?.thumbnailInfo?.size
-                } else if !Self.isEncrypted(image.source) {
-                    // The server makes it small. An encrypted photo with no
-                    // thumbnail would have to be fetched whole: not here.
-                    photoSource = image.source
-                    photoSize = image.info?.size
+            if case .messageLike(.roomMessage(let media, _)) = content {
+                switch media {
+                case .image(let item):
+                    selectPreview(item.info?.thumbnailSource, size: item.info?.thumbnailInfo?.size, original: item.source)
+                case .video(let item):
+                    selectPreview(item.info?.thumbnailSource, size: item.info?.thumbnailInfo?.size, original: item.source)
+                case .file(let item):
+                    let mime = item.info?.mimetype?.lowercased() ?? ""
+                    let visual = mime.hasPrefix("image/") || mime.hasPrefix("video/") ||
+                        ["jpg", "jpeg", "png", "gif", "heic", "webp", "mp4", "mov", "m4v"].contains((item.filename as NSString).pathExtension.lowercased())
+                    selectPreview(item.info?.thumbnailSource, size: item.info?.thumbnailInfo?.size,
+                                  original: visual ? item.source : nil)
+                default: break
                 }
             }
             if case .messageLike(.rtcNotification(let type, let expirationTs, let intent)) = content {
@@ -345,10 +357,10 @@ struct NotificationMessage: Sendable {
         case .roomMessage(let messageType, _):
             return switch messageType {
             case .text(let text): NotificationBodyText.plain(text.body, formatted: text.formatted?.body)
-            case .image: "Sent an image"
-            case .video: "Sent a video"
+            case .image(let item): item.caption ?? "Sent an image"
+            case .video(let item): item.caption ?? "Sent a video"
             case .audio: "Sent audio"
-            case .file: "Sent a file"
+            case .file(let item): item.caption ?? (item.filename.isEmpty ? "Sent a file" : String(item.filename.prefix(200)))
             case .emote(let emote): "* \(emote.body)"
             case .notice(let notice): NotificationBodyText.plain(notice.body, formatted: notice.formatted?.body)
             case .location: "Shared a location"

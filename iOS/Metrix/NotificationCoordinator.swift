@@ -101,7 +101,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         }
         CallCenter.shared.postMissed = { [weak self] roomId in
             guard let self else { return }
-            let room = self.matrixService?.rooms.first(where: { $0.id == roomId })
+            let room = self.matrixService?.publishedRoom(roomId)
                 ?? RoomSummary(id: roomId, name: "Metrix Call", isDirect: true)
             self.postCallNotice(in: room, watching: self.isWatching(roomId), silent: true, missed: true)
         }
@@ -181,7 +181,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [placeholder])
         }
         if let eventId = event.callEventId, let expiry = event.callExpiresAt,
-           let room = matrixService?.rooms.first(where: { $0.id == event.roomId }) {
+           let room = matrixService?.publishedRoom(event.roomId) {
             CallCenter.shared.noteRing(in: room.id)
             announceCall(in: room, ring: CallPush(eventId: eventId, roomId: room.id, expiresAt: min(expiry, .now + CallPush.longestRing),
                 isVideo: event.callIsVideo, callerName: NotificationPreview.current.callName(roomName: room.name)))
@@ -200,7 +200,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         guard !Task.isCancelled, account == service.userId() else { return }
         if let id = event.replacementID, placeholders[id] != ticket { return }
         var presentation = push?.presentation(owner: account, room: event.roomId, sender: event.senderId ?? "",
-            bridges: bridgeIDs, spaces: Array(service.rooms.first { $0.id == event.roomId }?.parentSpaceIds ?? []))
+            bridges: bridgeIDs, spaces: Array(service.publishedRoom(event.roomId)?.parentSpaceIds ?? []))
         if presentation?.alert == .blocked { return }
         if presentation?.alert == .silent { event.playsSound = false }
         // Out of sight, the push brings this message in; a banner from here
@@ -234,7 +234,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         if push?.policyRevision != policyRevision {
             // Account rules can change during the cross-process receipt claim.
             presentation = push?.presentation(owner: account, room: event.roomId, sender: event.senderId ?? "",
-                bridges: nil, spaces: Array(service.rooms.first { $0.id == event.roomId }?.parentSpaceIds ?? []))
+                bridges: nil, spaces: Array(service.publishedRoom(event.roomId)?.parentSpaceIds ?? []))
             if presentation?.alert == .blocked { return }
             if presentation?.alert == .silent { event.playsSound = false }
         }
@@ -383,6 +383,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     ) async -> UNNotificationPresentationOptions {
         let content = notification.request.content
         if notification.request.trigger is UNPushNotificationTrigger {
+            _ = await BackgroundFetch.shared.receivePush(content.userInfo, active: true)
             guard content.categoryIdentifier == Self.roomMessageCategory,
                   content.userInfo["metrixDuplicate"] as? Bool != true,
                   let owner = content.userInfo["userId"] as? String, !owner.isEmpty,
@@ -407,7 +408,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
                   FocusAudience.allows(in: NotificationIcon.defaults, owner: owner, sender: sender,
                                        room: room, checkedRevision: content.userInfo[FocusAudience.matchedKey] as? String),
                   MessageAlert.Filter.current(in: NotificationIcon.defaults).allows(kind) else { return [] }
-            let summary = matrixService?.rooms.first { $0.id == room }
+            let summary = matrixService?.publishedRoom(room)
             if let summary, let mode = matrixService?.effectiveNotificationMode(
                 summary.notificationMode, isDirect: summary.isDirect) {
                 if mode == .mute || (mode == .mentionsAndKeywordsOnly && kind != .mention) { return [] }
@@ -448,7 +449,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             }
             let policy = push?.presentation(owner: owner, room: room, sender: sender,
                 bridges: push?.cachedBridges(owner: owner, sender: sender),
-                spaces: Array(matrixService?.rooms.first { $0.id == room }?.parentSpaceIds ?? []))
+                spaces: Array(matrixService?.publishedRoom(room)?.parentSpaceIds ?? []))
             if call == nil, InAppNotificationStyle.current == .off || policy?.alert == .blocked { return [] }
             if content.userInfo["burstSummary"] as? Bool == true { return [.list] }
             let preview: NotificationPreview = policy?.generic == true ? .nothing : .current

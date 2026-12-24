@@ -25,6 +25,8 @@ struct OfflineBanner: View {
     @Environment(\.matrixService) private var matrixService
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var retrying = false
+    @State private var sustainedFailure = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var remaining = 0
     private var stopped: Bool {
         if case .error = matrixService.syncState { return true }
@@ -84,27 +86,46 @@ struct OfflineBanner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if matrixService.syncState == .offline || stopped {
-            ViewThatFits(in: .horizontal) {
-                if !dynamicTypeSize.isAccessibilitySize {
-                    regularContent
-                }
-                compactContent
+        let offline = matrixService.syncState == .offline
+        let checking = offline && !isNetworkOffline && !matrixService.isSyncFailing && scenePhase == .active
+        ZStack {
+            if stopped || (offline && (isNetworkOffline || matrixService.isSyncFailing || (checking && sustainedFailure))) {
+                notice
             }
-            .transaction { transaction in
-                if reduceMotion { transaction.animation = nil }
-            }
-            .floatingNotice()
-            .task(id: matrixService.reconnectAllowedAt) {
-                let until = matrixService.reconnectAllowedAt ?? .distantPast
-                while !Task.isCancelled {
-                    remaining = max(0, Int(ceil(until.timeIntervalSinceNow)))
-                    if remaining == 0 { break }
-                    do { try await Task.sleep(for: .seconds(1)) } catch { break }
-                }
-            }
-            .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
+        .task(id: checking) {
+            sustainedFailure = false
+            guard checking else { return }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard !Task.isCancelled else { return }
+            sustainedFailure = true
+        }
+    }
+
+    private var notice: some View {
+        ViewThatFits(in: .horizontal) {
+            if !dynamicTypeSize.isAccessibilitySize {
+                regularContent
+            }
+            compactContent
+        }
+        .transaction { transaction in
+            if reduceMotion { transaction.animation = nil }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, 8)
+        .task(id: matrixService.reconnectAllowedAt) {
+            let until = matrixService.reconnectAllowedAt ?? .distantPast
+            while !Task.isCancelled {
+                remaining = max(0, Int(ceil(until.timeIntervalSinceNow)))
+                if remaining == 0 { break }
+                do { try await Task.sleep(for: .seconds(1)) } catch { break }
+            }
+        }
+        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
     }
 
     @ViewBuilder
@@ -126,7 +147,7 @@ struct OfflineBanner: View {
             .labelStyle(.titleOnly)
             .buttonStyle(.bordered)
             .buttonBorderShape(.capsule)
-            .controlSize(PlatformActions.noticeControlSize)
+            .controlSize(.small)
             .disabled(retrying || isReconnecting)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("offline.retry")
@@ -135,11 +156,10 @@ struct OfflineBanner: View {
 
     private var regularContent: some View {
         HStack(spacing: UIArea.banners.gap(10)) {
-            statusIcon(size: UIArea.banners.size(17))
+            statusIcon(size: UIArea.banners.size(14))
             Text(titleText)
-                .font(.callout.weight(.semibold))
+                .font(.caption.weight(.semibold))
                 .fixedSize(horizontal: true, vertical: true)
-            Spacer(minLength: 0)
             retryButton
         }
     }

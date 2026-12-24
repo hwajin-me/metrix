@@ -55,14 +55,29 @@ final class MessageSearchService: MessageSearchServiceProtocol {
     /// further than the user is likely to scroll.
     nonisolated private static let batchSize: UInt32 = 30
 
-    private let loadedMessages: @MainActor () -> [String: [TimelineMessage]]
+    private let loadedMessages: @MainActor (Set<String>?) -> [String: [TimelineMessage]]
     private var seenEventIDs = Set<String>()
-    private var activeFilter: MessageSearchFilter?
+    struct Scope: Sendable {
+        let rooms: Set<String>?
+        let senders: Set<String>?
+
+        nonisolated init(_ filter: MessageSearchFilter?) {
+            rooms = filter?.roomIds.map(Set.init)
+            senders = filter?.senderIds.map(Set.init)
+        }
+
+        nonisolated var empty: Bool { rooms?.isEmpty == true || senders?.isEmpty == true }
+
+        nonisolated func includes(room: String, sender: String) -> Bool {
+            (rooms?.contains(room) ?? true) && (senders?.contains(sender) ?? true)
+        }
+    }
+    private var scope = Scope(nil)
     private var cursor: LoadedSearchCursor?
     private var indexedBuffer: [MessageSearchResult] = []
     private var localBuffer: [MessageSearchResult] = []
 
-    init(client: ClientProxyProtocol, loadedMessages: @escaping @MainActor () -> [String: [TimelineMessage]] = { [:] }) {
+    init(client: ClientProxyProtocol, loadedMessages: @escaping @MainActor (Set<String>?) -> [String: [TimelineMessage]] = { _ in [:] }) {
         self.loadedMessages = loadedMessages
         self.client = client
     }
@@ -96,15 +111,17 @@ final class MessageSearchService: MessageSearchServiceProtocol {
     }
 
     private func runSearch(_ query: String, filter: MessageSearchFilter?, request: UInt64) async throws {
-        activeFilter = filter
+        let selection = Scope(filter)
+        guard !selection.empty else { return }
+        scope = selection
         // Avoid snapshotting every open timeline for queries with no local matcher.
-        async let local = Self.localMatches(query, snapshot: loadedMessages, filter: filter)
+        async let local = Self.localMatches(query, snapshot: { [loadedMessages] in loadedMessages(selection.rooms) }, filter: filter)
         if EastAsianSearch.usesInitials(query) {
             let (continuation, matches) = await local
             guard request == generation, !Task.isCancelled else { return }
             cursor = continuation
             queue([], supplemental: matches)
-            await continueIfEmpty(request, previousCount: 0)
+            try await continueIfEmpty(request, previousCount: 0)
             return
         }
 
@@ -130,7 +147,7 @@ final class MessageSearchService: MessageSearchServiceProtocol {
             iterator = nil
             cursor = continuation
             queue([], supplemental: fallback)
-            await continueIfEmpty(request, previousCount: 0)
+            try await continueIfEmpty(request, previousCount: 0)
             guard request == generation else { throw CancellationError() }
             // The caller can display the matches and explain their limited coverage.
             throw error
@@ -141,7 +158,7 @@ final class MessageSearchService: MessageSearchServiceProtocol {
         let indexed = (batch ?? []).compactMap(Self.searchResult(from:))
         cursor = continuation
         queue(indexed, supplemental: supplemental)
-        await continueIfEmpty(request, previousCount: 0)
+        try await continueIfEmpty(request, previousCount: 0)
 
         // Counts only. The search term is what the user is looking for in their
         // own messages, and the unified log is readable by anyone with access to
@@ -164,8 +181,7 @@ final class MessageSearchService: MessageSearchServiceProtocol {
 
     private func queue(_ candidates: [MessageSearchResult], supplemental: [MessageSearchResult]) {
         indexedBuffer += candidates.filter { item in
-            (activeFilter?.roomIds?.contains(item.roomId) ?? true)
-                && (activeFilter?.senderIds?.contains(item.sender) ?? true)
+            scope.includes(room: item.roomId, sender: item.sender)
         }
         localBuffer += supplemental
         // Only merge the lookahead pages. Late SDK pages can arrive out of order.
@@ -232,19 +248,29 @@ final class MessageSearchService: MessageSearchServiceProtocol {
         }
         let previousCount = results.count
         queue(indexed, supplemental: local)
-        await continueIfEmpty(request, previousCount: previousCount)
+        try await continueIfEmpty(request, previousCount: previousCount)
     }
 
-    // Do not make users page manually through a run of empty local windows.
-    // Yield CPU between windows, and stop as soon as there is something to show.
-    private func continueIfEmpty(_ request: UInt64, previousCount: Int) async {
-        while request == generation, results.count == previousCount, let cursor, !Task.isCancelled {
-            do { try await Task.sleep(for: .milliseconds(2)) } catch { return }
+    // The SDK can return a whole page outside a room/sender filter.
+    // Bound automatic lookahead and keep the iterator for manual paging.
+    private func continueIfEmpty(_ request: UInt64, previousCount: Int) async throws {
+        var extraPages = 0
+        while request == generation, results.count == previousCount, !Task.isCancelled {
+            guard cursor != nil || (iterator != nil && extraPages < 8) else { return }
+            try await Task.sleep(for: .milliseconds(2))
             guard request == generation else { return }
-            let page = await cursor.next(limit: Int(Self.batchSize))
-            guard request == generation else { return }
-            if !page.more { self.cursor = nil }
-            queue([], supplemental: page.hits)
+            if let cursor {
+                let page = await cursor.next(limit: Int(Self.batchSize))
+                guard request == generation, !Task.isCancelled else { return }
+                if !page.more { self.cursor = nil }
+                queue([], supplemental: page.hits)
+            } else if let iterator {
+                extraPages += 1
+                let batch = try await withPresentableFailure { try await iterator.nextEvents() }
+                guard request == generation, !Task.isCancelled else { return }
+                if batch == nil { self.iterator = nil }
+                queue((batch ?? []).compactMap(Self.searchResult(from:)), supplemental: [])
+            }
         }
     }
 
@@ -292,7 +318,7 @@ final class MessageSearchService: MessageSearchServiceProtocol {
         activeSearch = nil
         generation &+= 1
         seenEventIDs.removeAll()
-        activeFilter = nil
+        scope = Scope(nil)
         cursor = nil
         indexedBuffer = []
         localBuffer = []

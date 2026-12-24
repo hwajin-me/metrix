@@ -77,9 +77,11 @@ final class PreviewTimelineViewModel: TimelineViewModelProtocol {
             hasReachedStart = true
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
+            let longPreview = ProcessInfo.processInfo.arguments.contains("-metrix-long-preview")
+            let longText = String(repeating: "A long message with multiple lines. 긴 메시지의 메뉴를 확인합니다. ", count: 25)
             messages = (1...40).map { index in
                 TimelineMessage(id: "$row-\(index)", senderID: "@preview:matrix.org", senderDisplayName: "You",
-                                body: "Sent message \(index)", timestamp: Date.now.addingTimeInterval(Double(index - 41)),
+                                body: longPreview && index == 40 ? longText : "Sent message \(index)", timestamp: Date.now.addingTimeInterval(Double(index - 41)),
                                 isOutgoing: true, readByUserIds: index == 40 ? ["@reader:example.org"] : [])
             }
             messagesVersion &+= 1

@@ -52,6 +52,7 @@ enum CreationAction: String, CaseIterable {
 struct CreationMenuItems: View {
     let actions: AppActions
     var shortcuts = false
+    var messageShortcut = true
     @AppStorage(CreationAction.key) private var first = CreationAction.message
     @AppStorage(MenuAppearance.symbols) private var symbols = true
 
@@ -63,7 +64,7 @@ struct CreationMenuItems: View {
                 if symbols { Label(action.title, systemImage: action.symbol) }
                 else { Text(action.title) }
             }
-            .keyboardShortcut(shortcuts ? action.shortcut : nil)
+            .keyboardShortcut(shortcuts && (action != .message || messageShortcut) ? action.shortcut : nil)
         }
     }
 }
