@@ -234,19 +234,14 @@ struct PinnedRooms<MenuItems: View>: View {
 
     private func tile(_ room: RoomSummary, width: CGFloat) -> some View {
         let shown = rooms.map(\.id)
-        return Button { selectedRoomId = room.id } label: {
+        return PinTileControl { selectedRoomId = room.id } label: {
             PinnedTile(
                 room: room, style: style, avatarSize: style.avatarSize(tileWidth: width, scale: AppearanceLayout.shared[.pinsSize]),
                 isSelected: selectedRoomId == room.id, space: spaces.space(of: room)
             )
             .frame(width: width)
             .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        #if os(iOS)
-        .modifier(ConversationVisibility(room: room))
-        #endif
-        .contextMenu {
+        } menu: {
             if room.id != shown.first {
                 Button("Move Earlier", systemImage: "arrow.backward") { move(room, by: -1) }
             }
@@ -255,6 +250,9 @@ struct PinnedRooms<MenuItems: View>: View {
             }
             menuItems(room)
         }
+        #if os(iOS)
+        .modifier(ConversationVisibility(room: room))
+        #endif
     }
 
     private func move(_ room: RoomSummary, by step: Int) {
@@ -399,5 +397,215 @@ struct PinnedStylePicker: View {
             ForEach(PinnedStyle.allCases, id: \.self) { Label($0.label, systemImage: $0.icon).tag($0) }
         }
         .pickerStyle(.menu)
+    }
+}
+
+/// A shortcut to a person is independent of Matrix's per-room favourite tag.
+nonisolated struct PinnedPerson: Identifiable, Codable, Equatable {
+    let id: String
+    let name: String
+    static func key(_ owner: String) -> String { "pinnedPeople." + owner }
+
+    static func read(_ data: Data, owner: String) -> [Self] {
+        guard let people = try? JSONDecoder().decode([Self].self, from: data) else { return [] }
+        var seen: Set<String> = [owner]
+        return people.filter { $0.id.hasPrefix("@") && $0.id.contains(":") && seen.insert($0.id).inserted }
+    }
+}
+
+struct PersonPinButton: View {
+    @Environment(\.matrixService) private var service
+    let owner: String
+    let person: PinnedPerson
+    @AppStorage private var data: Data
+
+    init(owner: String, person: PinnedPerson) {
+        self.owner = owner
+        self.person = person
+        _data = AppStorage(wrappedValue: Data(), PinnedPerson.key(owner))
+    }
+
+    var body: some View {
+        let people = PinnedPerson.read(data, owner: owner)
+        let pinned = people.contains { $0.id == person.id }
+        Button(pinned ? "Unpin Person" : "Pin Person", systemImage: pinned ? "pin.slash" : "pin") {
+            guard service.userId() == owner, person.id != owner else { return }
+            var next = PinnedPerson.read(data, owner: owner)
+            next.removeAll { $0.id == person.id }
+            if !pinned { next.append(person) }
+            if let encoded = try? JSONEncoder().encode(next) { data = encoded }
+        }
+        .accessibilityIdentifier("person.pin")
+    }
+}
+
+struct PinnedPeopleRow: View {
+    let owner: String
+    @Binding var selection: String?
+    @AppStorage private var data: Data
+    @Environment(\.matrixService) private var service
+    @Environment(\.errorReporter) private var errors
+    @State private var confirm: PinnedPerson?
+    @State private var opening = false
+
+    init(owner: String, selection: Binding<String?>) {
+        self.owner = owner
+        _selection = selection
+        _data = AppStorage(wrappedValue: Data(), PinnedPerson.key(owner))
+    }
+
+    var body: some View {
+        let people = PinnedPerson.read(data, owner: owner)
+        if !people.isEmpty {
+            Section("Pinned People") {
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(people) { person in
+                            PinTileControl {
+                                guard service.userId() == owner else { return }
+                                if let room = direct(person) { selection = room.id }
+                                else { confirm = person }
+                            } label: {
+                                VStack(spacing: 5) {
+                                    AvatarView(name: person.name, mxcURL: direct(person)?.avatarURL,
+                                               size: 52, colorID: person.id)
+                                    Text(person.name).font(.caption).lineLimit(1)
+                                }
+                                .frame(width: 80)
+                                .contentShape(Rectangle())
+                            } menu: {
+                                PersonPinButton(owner: owner, person: person)
+                            }
+                            .disabled(opening)
+                            .accessibilityIdentifier("person.shortcut")
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .confirmationDialog("Start a conversation?", isPresented: Binding(
+                    get: { confirm != nil }, set: { if !$0 { confirm = nil } }
+                ), presenting: confirm) { person in
+                    Button("Message \(person.id)") {
+                        opening = true
+                        Task {
+                            defer { opening = false }
+                            guard service.userId() == owner else { return }
+                            do {
+                                let id = try await service.createDirectMessage(userId: person.id)
+                                if service.userId() == owner, !id.isEmpty { selection = id }
+                            } catch {
+                                if service.userId() == owner { errors.report(.dmCreationFailed(error.localizedDescription)) }
+                            }
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                }
+            }
+        }
+    }
+
+    private func direct(_ person: PinnedPerson) -> RoomSummary? {
+        service.rooms.first { $0.membership == .joined && $0.isOneToOne && $0.directUserId == person.id }
+    }
+}
+
+struct ConversationPinButton: View {
+    let room: RoomSummary
+    @Environment(\.matrixService) private var service
+    @Environment(\.errorReporter) private var errors
+
+    var body: some View {
+        if let owner = service.userId(), room.membership == .joined {
+            let pinned = ConversationPins.shared.changes(owner)[room.id] ?? room.isFavourite
+            Button(pinned ? "Unpin Conversation" : "Pin Conversation", systemImage: pinned ? "pin.slash" : "pin") {
+                ConversationPins.shared.toggle(room, service: service)
+                if service.isNetworkConnected && !errors.needsSignIn {
+                    ConversationPins.shared.flush(owner: owner, service: service) { errors.report(.pinFailed($0)) }
+                }
+            }
+            .accessibilityIdentifier("room.pin")
+        }
+    }
+}
+
+/// Serialize writes per room. A pending tap wins over a stale sync echo.
+@MainActor @Observable
+final class ConversationPins {
+    static let shared = ConversationPins()
+    private var pending: [String: [String: Bool]] = [:]
+    private let defaults: UserDefaults
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    private func key(_ owner: String) -> String { "pendingRoomPins." + owner }
+
+    func changes(_ owner: String) -> [String: Bool] {
+        pending[owner] ?? (defaults.dictionary(forKey: key(owner)) as? [String: Bool]) ?? [:]
+    }
+
+    private func save(_ changes: [String: Bool], owner: String) {
+        pending[owner] = changes
+        if changes.isEmpty { defaults.removeObject(forKey: key(owner)) }
+        else { defaults.set(changes, forKey: key(owner)) }
+    }
+
+    private var writing: [String: Set<String>] = [:]
+
+    func toggle(_ room: RoomSummary, service: any MatrixServiceProtocol) {
+        guard let owner = service.userId() else { return }
+        var next = changes(owner)
+        next[room.id] = !(next[room.id] ?? room.isFavourite)
+        save(next, owner: owner)
+    }
+
+    func flush(owner: String, service: any MatrixServiceProtocol, failure: @escaping (String) -> Void) {
+        guard service.userId() == owner else { return }
+        for id in changes(owner).keys {
+            guard writing[owner, default: []].insert(id).inserted else { continue }
+            Task {
+                defer { writing[owner]?.remove(id) }
+                while service.userId() == owner, let target = changes(owner)[id] {
+                    do {
+                        try await service.setFavourite(roomId: id, isFavourite: target)
+                        guard service.userId() == owner, changes(owner)[id] != nil else { return }
+                        service.rooms.first { $0.id == id }?.isFavourite = target
+                    } catch {
+                        guard service.userId() == owner else { return }
+                        if changes(owner)[id] == target {
+                            failure(error.localizedDescription)
+                            // Retain interrupted writes through restart until the next connection.
+                            if !service.isNetworkConnected || service.syncState == .offline || error is URLError { return }
+                        }
+                    }
+                    var next = changes(owner)
+                    if next[id] == target {
+                        next[id] = nil
+                        save(next, owner: owner)
+                    }
+                }
+            }
+        }
+    }
+
+    func forget(_ owner: String) { save([:], owner: owner) }
+}
+
+/// A List row can contain several tiles. On iOS a contextMenu may be
+/// promoted to the whole row, routing every long press to its first tile.
+private struct PinTileControl<Label: View, Actions: View>: View {
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+    @ViewBuilder let menu: () -> Actions
+
+    var body: some View {
+        #if os(iOS)
+        Menu(content: menu, label: label, primaryAction: action)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .tint(.primary)
+        #else
+        Button(action: action, label: label)
+            .buttonStyle(.plain)
+            .contextMenu(menuItems: menu)
+        #endif
     }
 }

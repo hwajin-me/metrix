@@ -824,3 +824,56 @@ extension Flow {
         }
     }
 }
+
+extension Flow {
+    func testConversationPinAndPersonShortcut() {
+        let args = ["-metrix-ui-fixture", "-metrix-pin-fixture"]
+        start(args + ["-metrix-reset-pin-fixture"])
+        let room = element("서울 디자인 회의")
+        XCTAssertTrue(room.waitForExistence(timeout: 12))
+        room.press(forDuration: 0.9)
+        hit(app.buttons["Pin"].firstMatch, "pinAction")
+        let tile = element("서울 디자인 회의, Pinned")
+        XCTAssertTrue(tile.waitForExistence(timeout: 8))
+        capture("pinnedConversation")
+        tile.press(forDuration: 0.9)
+        hit(app.buttons["Unpin"].firstMatch, "unpinAction")
+        let removed = tile.waitForNonExistence(timeout: 6)
+        capture("afterUnpin")
+        XCTAssertTrue(removed)
+        XCTAssertTrue(element("Design Team, Pinned").exists)
+        let bob = element("Bob Chen")
+        XCTAssertTrue(bob.waitForExistence(timeout: 6))
+        bob.press(forDuration: 0.9)
+        hit(app.buttons["Pin Person"].firstMatch, "pinBob")
+        let person = app.buttons["person.shortcut"].firstMatch
+        XCTAssertTrue(person.waitForExistence(timeout: 8))
+        capture("pinnedPerson")
+        start(args)
+        XCTAssertTrue(person.waitForExistence(timeout: 10))
+        hit(person, "openPinnedDM")
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 8))
+        hit(app.buttons["Show profile"].firstMatch, "profile")
+        hit(app.buttons["person.pin"].firstMatch, "unpinBob")
+        start(args)
+        XCTAssertTrue(bob.waitForExistence(timeout: 10))
+        XCTAssertFalse(person.exists)
+    }
+
+    func testQuickReactionPalette() {
+        start(["-metrix-ui-fixture", "-metrix-reader-fixture"])
+        hit(element("서울 디자인 회의"), "openForReactions")
+        let message = element("Sent message 40")
+        XCTAssertTrue(message.waitForExistence(timeout: 8))
+        message.press(forDuration: 0.9)
+        let more = app.buttons["More Reactions"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        capture("quickReactions")
+        hit(more, "openMore")
+        let keyboard = app.buttons["More Emoji"].firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 6))
+        XCTAssertTrue(keyboard.isHittable)
+        XCTAssertTrue(app.frame.contains(keyboard.frame))
+        capture("moreReactions")
+    }
+}

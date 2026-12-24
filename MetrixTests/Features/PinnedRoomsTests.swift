@@ -1,6 +1,8 @@
 // PinnedRoomsTests.swift
 
 import CoreGraphics
+import Foundation
+import RelayInterface
 import Testing
 @testable import Metrix
 
@@ -37,5 +39,43 @@ struct PinnedRoomsTests {
         #expect(PinnedStyle.four.pages(Array(0..<16)).count == 1)
         #expect(PinnedStyle.one.pages([1, 2]) == [[1], [2]])
         #expect(PinnedStyle.one.pages([Int]()).isEmpty)
+    }
+}
+
+@MainActor
+struct ConversationPinTests {
+    private final class Service: PreviewMatrixService {
+        var writes: [Bool] = []
+        var next: (() throws -> Void)?
+        override func setFavourite(roomId: String, isFavourite: Bool) async throws {
+            writes.append(isFavourite)
+            let action = next
+            next = nil
+            try action?()
+        }
+    }
+
+    @Test func queuedRoomPinSurvivesOfflineAndTheLatestTapWins() async throws {
+        let service = Service()
+        let room = RoomSummary(id: "!chat:example.org", name: "Chat")
+        service.rooms = [room]
+        let owner = try #require(service.userId())
+        let defaults = try #require(UserDefaults(suiteName: "test-pin-" + UUID().uuidString))
+        let pins = ConversationPins(defaults: defaults)
+        pins.toggle(room, service: service)
+        #expect(pins.changes("@other:example.org").isEmpty)
+        service.next = { throw URLError(.notConnectedToInternet) }
+        var interrupted = false
+        pins.flush(owner: owner, service: service) { _ in interrupted = true }
+        for _ in 0..<100 where !interrupted { await Task.yield() }
+        #expect(interrupted)
+        let restored = ConversationPins(defaults: defaults)
+        #expect(restored.changes(owner) == [room.id: true])
+        service.next = { restored.toggle(room, service: service) }
+        restored.flush(owner: owner, service: service) { _ in Issue.record("Unexpected failure") }
+        for _ in 0..<100 where !restored.changes(owner).isEmpty { await Task.yield() }
+        #expect(service.writes == [true, true, false])
+        #expect(!room.isFavourite)
+        #expect(ConversationPins(defaults: defaults).changes(owner).isEmpty)
     }
 }

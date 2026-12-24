@@ -25,23 +25,38 @@ import SwiftUI
 /// system Character Palette for the full emoji catalog. A glass
 /// capsule intended to float above a message bubble inside ``ReactionPickerOverlay``.
 struct ReactionPickerCapsule: View {
+    var availableWidth: CGFloat = 360
+
     /// Called with the selected emoji string when the user taps an emoji.
     let onSelect: (String) -> Void
 
     @Environment(\.recentEmojiStore) private var recentEmojiStore
     @State private var openCharacterPalette = false
 
+
+    private var choices: [String] {
+        let expanded = recentEmojiStore.expandedEmoji
+        #if os(iOS)
+        let count = MenuAppearance.reactions()
+        return Array(expanded.dropFirst(count)) + expanded.prefix(count)
+        #else
+        return expanded
+        #endif
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             ScrollView(.horizontal) {
-                HStack(spacing: 0) {
+                LazyHGrid(rows: Array(repeating: GridItem(.fixed(reactionTarget), spacing: 0), count: 3), spacing: 0) {
                     // swiftlint:disable:next identifier_name
-                    ForEach(recentEmojiStore.recentEmoji, id: \.self) { e in
+                    ForEach(choices, id: \.self) { e in
                         EmojiCell(emoji: e) { onSelect(e) }
                     }
                 }
             }
             .scrollIndicators(.hidden)
+            .frame(width: max(reactionTarget, min(6 * reactionTarget,
+                availableWidth - reactionTarget - 2 * UIArea.reactions.gap(4) - 16)), height: reactionTarget * 3)
 
             Button {
                 openCharacterPalette = true
@@ -57,7 +72,7 @@ struct ReactionPickerCapsule: View {
         }
         .padding(.horizontal, UIArea.reactions.gap(4))
         .padding(.vertical, UIArea.reactions.gap(4))
-        .glassEffect(.regular, in: .capsule)
+        .glassEffect(.regular, in: .rect(cornerRadius: 26))
         .fixedSize(horizontal: true, vertical: true)
         .background {
             EmojiCaptureField(activate: $openCharacterPalette) { text in

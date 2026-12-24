@@ -782,6 +782,9 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     /// does not invalidate child views.
     private func configureTimelineActions() {
         let actions = timelineActionsRef
+        actions.isMessagePinned = { [matrixService, roomId] event in
+            matrixService.rooms.first { $0.id == roomId }?.pinnedEventIds.contains(event) == true
+        }
         actions.showReaders = { readerTarget = $0 }
         actions.toggleReaction = { messageId, key in
             guard !self.readOnly else { return }

@@ -103,6 +103,12 @@ struct RoomInfoSheet: View {
                     .listRowInsets(EdgeInsets())
             }
             Section {
+                if let room, let owner = matrixService.userId(), room.membership == .joined {
+                    ConversationPinButton(room: room)
+                    if room.isOneToOne, let id = room.directUserId, id != owner {
+                        PersonPinButton(owner: owner, person: .init(id: id, name: room.name))
+                    }
+                }
                 row("Photos and Videos", "photo.on.rectangle") { sheet = .media }
                 row("Threads", "bubble.left.and.text.bubble.right") { sheet = .threads }
                 row("Widgets", "square.grid.2x2") { sheet = .widgets }

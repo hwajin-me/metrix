@@ -65,7 +65,7 @@ struct AppearanceProfile: Codable, Equatable {
             SettingsIconStyle.key: .options(SettingsIconStyle.automatic),
             MenuAppearance.symbols: .flag,
             MenuAppearance.inlineFilters: .flag,
-            MenuAppearance.reactionCount: .number(5, 0...5),
+            MenuAppearance.reactionCount: .number(Double(MenuAppearance.maximumReactions), 0...Double(MenuAppearance.maximumReactions)),
             "roomSortOrder": .options(RoomSortOrder.lastMessage),
             "roomSortDirection": .options(RoomSortDirection.descending),
             ListTextSize.key: .options(ListTextSize.standard),

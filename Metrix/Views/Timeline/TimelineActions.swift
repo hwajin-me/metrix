@@ -79,6 +79,7 @@ final class TimelineActions: Equatable {
     }
 
     /// Toggles a reaction on a message. Parameters: (event ID, emoji key).
+    var isMessagePinned: (String) -> Bool = { _ in false }
     var toggleReaction: (String, String) -> Void = { _, _ in }
 
     /// Scrolls to a replied-to message by event ID.

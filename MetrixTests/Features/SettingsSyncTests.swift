@@ -74,11 +74,11 @@ struct SettingsSyncTests {
         #expect(MessageMenuPriority.copy.ordered(menu) == [.copyMessage, .reply, .selectText, .separatorBeforeReport, .report])
         #expect(MessageMenuPriority.select.ordered([]).isEmpty)
         let (_, store) = device()
-        #expect(MenuAppearance.reactions(in: store) == 5)
+        #expect(MenuAppearance.reactions(in: store) == MenuAppearance.maximumReactions)
         store.set(-1, forKey: MenuAppearance.reactionCount)
         #expect(MenuAppearance.reactions(in: store) == 0)
         store.set(99, forKey: MenuAppearance.reactionCount)
-        #expect(MenuAppearance.reactions(in: store) == 5)
+        #expect(MenuAppearance.reactions(in: store) == MenuAppearance.maximumReactions)
     }
 
     @Test func menuAndListPreferencesTravelLiveAndAsProfiles() throws {
@@ -1157,5 +1157,40 @@ extension SettingsSyncTests {
         let writes = cloud.writes
         restarted.pull()
         #expect(cloud.writes == writes)
+    }
+}
+
+extension SettingsSyncTests {
+    @Test func pinnedPeopleStayWithTheirOwner() throws {
+        let (phone, local) = device(platform: "ios")
+        let (mac, other) = device()
+        phone.begin(account: alice)
+        mac.begin(account: alice)
+        let key = PinnedPerson.key(alice.userId)
+        let bob = PinnedPerson(id: "@bob:example.org", name: "Bob")
+        let encoded = try JSONEncoder().encode([bob])
+        local.set(encoded, forKey: key)
+        phone.push()
+        mac.pull()
+        #expect(other.data(forKey: key) == encoded)
+        let (another, unrelated) = device()
+        another.begin(account: KnownAccount(userId: bob.id, homeserver: alice.homeserver))
+        another.pull()
+        #expect(unrelated.data(forKey: PinnedPerson.key(bob.id)) == nil)
+        #expect(unrelated.data(forKey: key) == nil)
+        let repeated = try JSONEncoder().encode([bob, bob, .init(id: alice.userId, name: "Self")])
+        #expect(PinnedPerson.read(repeated, owner: alice.userId) == [bob])
+        #expect(PinnedPerson.read(Data(), owner: alice.userId).isEmpty)
+        local.set(try JSONEncoder().encode([PinnedPerson]()), forKey: key)
+        phone.push()
+        mac.pull()
+        #expect(PinnedPerson.read(try #require(other.data(forKey: key)), owner: alice.userId).isEmpty)
+    }
+
+    @Test func moreReactionsAreUniqueAndIncludeTheQuickOnes() {
+        let store = RecentEmojiStore.shared
+        #expect(store.expandedEmoji.count >= 32)
+        #expect(Set(store.expandedEmoji).count == store.expandedEmoji.count)
+        #expect(store.expandedEmoji.starts(with: store.recentEmoji))
     }
 }

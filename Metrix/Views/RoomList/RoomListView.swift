@@ -88,6 +88,10 @@ struct RoomListView: View {
             }
             invitesSection(invites)
 
+            if let owner = matrixService.userId(), selectedSpaceId == nil, !showsHiddenRooms, !unreadOnly,
+               typeFilter == .all {
+                PinnedPeopleRow(owner: owner, selection: $selectedRoomId).id(owner)
+            }
             pinnedSection(pinned, spaces: spaces)
 
             roomsSection(rows: rows, total: allRows.count, folded: folded, spaces: spaces,
@@ -160,6 +164,12 @@ struct RoomListView: View {
         // Sync snapshots do not animate the entire list.
         .focusSectionOnMac()
         .syncsSettings()
+        .onChange(of: pinDelivery, initial: true) { _, request in
+            guard let owner = request.owner, request.ready else { return }
+            ConversationPins.shared.flush(owner: owner, service: matrixService) { reason in
+                errorReporter.report(.pinFailed(reason))
+            }
+        }
         .toolbar {
             #if os(iOS)
             ToolbarItem(placement: .topBarTrailing) { sortMenu }
@@ -268,6 +278,7 @@ struct RoomListView: View {
                 width: $pinnedWidth
             ) { room in
                 Button("Unpin", systemImage: "pin.slash") { toggleFavourite(room) }
+                contactMenuItems(room)
                 Divider()
                 roomFlagMenuItems(room)
                 #if os(iOS)
@@ -292,10 +303,11 @@ struct RoomListView: View {
                         #endif
                         .roomActionsPreview(room) {
                             Button(
-                                room.isFavourite ? "Unpin" : "Pin",
-                                systemImage: room.isFavourite ? "pin.slash" : "pin",
+                                isPinned(room) ? "Unpin" : "Pin",
+                                systemImage: isPinned(room) ? "pin.slash" : "pin",
                                 action: { toggleFavourite(room) }
                             )
+                            contactMenuItems(room)
                             roomFlagMenuItems(room)
                             Divider()
                             Button("Leave", systemImage: "door.right.hand.open", role: .destructive, action: { confirmLeave(room) })
@@ -463,6 +475,9 @@ extension RoomListView {
     /// Linking a conversation to a contact, or taking a contact off it.
     @ViewBuilder
     private func contactMenuItems(_ room: RoomSummary) -> some View {
+        if let owner = matrixService.userId(), room.isOneToOne, let id = room.directUserId, id != owner {
+            PersonPinButton(owner: owner, person: .init(id: id, name: room.name))
+        }
         let ownServer = matrixService.ownServer
         if let person = ContactLinks.suggestion(for: room, ownServer: ownServer) {
             Button("Link to \(person.name)", systemImage: "person.crop.circle.badge.plus") {
@@ -498,8 +513,8 @@ extension RoomListView {
             }
             contactMenuItems(room)
             Button(
-                room.isFavourite ? "Unpin" : "Pin",
-                systemImage: room.isFavourite ? "pin.slash" : "pin",
+                isPinned(room) ? "Unpin" : "Pin",
+                systemImage: isPinned(room) ? "pin.slash" : "pin",
                 action: { toggleFavourite(room) }
             )
             roomFlagMenuItems(room)
@@ -624,7 +639,7 @@ extension RoomListView {
             Button("Unread", systemImage: "envelope.badge") { setMarkedUnread(room, true) }
                 .tint(.blue)
         }
-        Button(room.isFavourite ? "Unpin" : "Pin", systemImage: room.isFavourite ? "pin.slash" : "pin") {
+        Button(isPinned(room) ? "Unpin" : "Pin", systemImage: isPinned(room) ? "pin.slash" : "pin") {
             toggleFavourite(room)
         }
         .tint(.yellow)
@@ -694,14 +709,31 @@ extension RoomListView {
         }
     }
 
+    private struct PinDelivery: Equatable {
+        let owner: String?
+        let ready: Bool
+        let changes: [String: Bool]
+    }
+
+    private var pinDelivery: PinDelivery {
+        let owner = matrixService.userId()
+        return PinDelivery(owner: owner, ready: matrixService.isNetworkConnected && matrixService.syncState != .offline && !errorReporter.needsSignIn,
+                           changes: owner.map { ConversationPins.shared.changes($0) } ?? [:])
+    }
+
+    private func isPinned(_ room: RoomSummary) -> Bool {
+        pinDelivery.changes[room.id] ?? room.isFavourite
+    }
+
     private func toggleFavourite(_ room: RoomSummary) {
-        let target = !room.isFavourite
-        Task {
-            do {
-                try await matrixService.setFavourite(roomId: room.id, isFavourite: target)
-            } catch {
-                errorReporter.report(.pinFailed(error.localizedDescription))
-            }
+        ConversationPins.shared.toggle(room, service: matrixService)
+        // A context menu can dismiss without ending the list's touch hold.
+        // Apply the requested section change even during that hold.
+        let query = roomListQuery
+        let service = matrixService
+        feed.follow(query) { query.snapshot(of: service, ordering: ordering) }
+        if let owner = pinDelivery.owner, pinDelivery.ready {
+            ConversationPins.shared.flush(owner: owner, service: service) { errorReporter.report(.pinFailed($0)) }
         }
     }
 
@@ -796,7 +828,7 @@ extension RoomListView {
         RoomListQuery(hidden: HiddenRooms.shared.ids(account: matrixService.userId()), showsHidden: showsHiddenRooms,
                       space: selectedSpaceId, unreadOnly: unreadOnly, type: typeFilter, archived: showArchivedRooms,
                       order: sortOrder, direction: sortDirection, ownServer: matrixService.ownServer,
-                      combined: CombinedSpaces.shared.spaces(in: selectedSpaceId))
+                      combined: CombinedSpaces.shared.spaces(in: selectedSpaceId), pinChanges: pinDelivery.changes)
     }
 }
 
@@ -813,13 +845,14 @@ struct RoomListQuery: Equatable {
     var ownServer: String?
     /// The spaces shown together, when ``space`` is their selection.
     var combined: Set<String> = []
+    var pinChanges: [String: Bool] = [:]
 
     func snapshot(of service: any MatrixServiceProtocol, ordering: RoomListOrdering.Cache? = nil) -> RoomListSnapshot {
         let isCombined = CombinedSpaces.isCombined(space)
         let sections = RoomListSections(service.rooms, hidden: hidden, showsHidden: showsHidden,
                                         space: isCombined ? nil : space, within: isCombined ? combined : nil,
                                         unreadOnly: unreadOnly, type: type, archived: archived,
-                                        order: order, direction: direction, ordering: ordering)
+                                        order: order, direction: direction, ordering: ordering, pinChanges: pinChanges)
         // Combined, one person's conversations are one row: the others open with it.
         let (unpinned, folded) = isCombined
             ? (CombinedSpaces.group(sections.regular, ownServer: ownServer).shown, [:])
@@ -1040,7 +1073,7 @@ struct RoomListSections {
 
     init(_ rooms: [RoomSummary], hidden: Set<String>, showsHidden: Bool, space: String?, within: Set<String>? = nil, unreadOnly: Bool,
          type: RoomTypeFilter, archived: Bool, order: RoomSortOrder, direction: RoomSortDirection,
-         ordering: RoomListOrdering.Cache? = nil) {
+         ordering: RoomListOrdering.Cache? = nil, pinChanges: [String: Bool] = [:]) {
         var joined: [RoomSummary] = []
         joined.reserveCapacity(rooms.count)
         for room in rooms {
@@ -1065,7 +1098,7 @@ struct RoomListSections {
         let sorted = ordering?.ordered(joined, by: order, direction: direction)
             ?? RoomListOrdering.ordered(joined, by: order, direction: direction)
         for room in sorted {
-            if room.isFavourite { pinned.append(room) }
+            if pinChanges[room.id] ?? room.isFavourite { pinned.append(room) }
             else if room.isLowPriority { low.append(room) }
             else { regular.append(room) }
         }

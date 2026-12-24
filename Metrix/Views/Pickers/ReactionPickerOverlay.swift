@@ -66,7 +66,7 @@ struct ReactionPickerOverlay: View {
                 let centerX = min(max(halfWidth, desiredX), max(halfWidth, geo.size.width - halfWidth))
                 let centerY = min(max(halfHeight, desiredY), max(halfHeight, geo.size.height - halfHeight))
 
-                ReactionPickerCapsule { emoji in
+                ReactionPickerCapsule(availableWidth: geo.size.width) { emoji in
                     onSelect(emoji)
                     onDismiss()
                 }

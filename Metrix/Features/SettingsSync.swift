@@ -604,6 +604,7 @@ final class SettingsSync {
 
     private var mapped: [(local: String, remote: String)] {
         Self.general.map { ($0, Self.perPlatform.contains($0) ? "\(platform).\($0)" : $0) } + Self.perAccount.compactMap { key in cloudKey(key).map { (key, $0) } }
+            + (account.flatMap { account in cloudKey("pinnedPeople").map { [(PinnedPerson.key(account.userId), $0)] } } ?? [])
             + (account.flatMap { account in cloudKey(Self.moreSpacesKey).map { [(CombinedSpaces.extraKey(account.userId), $0)] } } ?? [])
     }
 
@@ -701,6 +702,8 @@ enum OverlayAccountData {
             ContactLinks.forget(account: account)
             RecentRooms.forget(account: account)
             HiddenRooms.forget(account: account)
+            ConversationPins.shared.forget(account)
+            UserDefaults.standard.removeObject(forKey: PinnedPerson.key(account))
         }
         ContactLinks.account = nil
         CombinedSpaces.shared.account = nil

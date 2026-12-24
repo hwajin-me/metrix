@@ -150,6 +150,15 @@ struct MemberDetailPanel: View {
             if isSelf, !(matrixService is DemoMatrixService) {
                 Section { OwnStatusButton() }
             }
+            if !isSelf, let owner = matrixService.userId() {
+                Section {
+                    PersonPinButton(owner: owner, person: .init(id: profile.userId, name: name))
+                    if let room = matrixService.rooms.first(where: { $0.id == roomId }),
+                       room.isOneToOne, room.directUserId == profile.userId {
+                        ConversationPinButton(room: room)
+                    }
+                }
+            }
             infoSection
             if !isSelf {
                 if !(matrixService is DemoMatrixService) {

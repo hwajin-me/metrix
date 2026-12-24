@@ -96,10 +96,11 @@ enum MenuAppearance {
     static let symbols = "appearance.menu.creationSymbols"
     static let inlineFilters = "appearance.menu.filters"
     static let reactionCount = "appearance.menu.reactions"
+    static let maximumReactions = 8
 
     static func reactions(in defaults: UserDefaults = .standard) -> Int {
-        guard defaults.object(forKey: reactionCount) != nil else { return 5 }
-        return min(5, max(0, defaults.integer(forKey: reactionCount)))
+        guard defaults.object(forKey: reactionCount) != nil else { return maximumReactions }
+        return min(maximumReactions, max(0, defaults.integer(forKey: reactionCount)))
     }
 }
 
@@ -165,7 +166,7 @@ struct MenuAppearanceSection: View {
     @AppStorage(MenuAppearance.inlineFilters) private var inlineFilters = true
     @AppStorage(MessageMenuPriority.key) private var priority = MessageMenuPriority.standard
     @AppStorage(SettingsIconStyle.key) private var icons = SettingsIconStyle.automatic
-    @AppStorage(MenuAppearance.reactionCount) private var reactions = 5.0
+    @AppStorage(MenuAppearance.reactionCount) private var reactions = Double(MenuAppearance.maximumReactions)
 
     var body: some View {
         Section {
@@ -180,7 +181,7 @@ struct MenuAppearanceSection: View {
                 ForEach(MessageMenuPriority.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
             }
             #if os(iOS)
-            Stepper(value: $reactions, in: 0...5, step: 1) {
+            Stepper(value: $reactions, in: 0...Double(MenuAppearance.maximumReactions), step: 1) {
                 LabeledContent("Quick Reactions", value: reactions.formatted(.number.precision(.fractionLength(0))))
             }
             #endif

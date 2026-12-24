@@ -47,6 +47,12 @@ class PreviewMatrixService: MatrixServiceProtocol {
         PendingRoomLeaves.shared.observe(self) { [weak self] in self?.hideLeavingRooms() }
         #if DEBUG
         #if os(iOS) && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-metrix-pin-fixture") {
+            if ProcessInfo.processInfo.arguments.contains("-metrix-reset-pin-fixture") {
+                UserDefaults.standard.removeObject(forKey: PinnedPerson.key("@preview:matrix.org"))
+            }
+            rooms.first { $0.id == "!bob:matrix.org" }?.directUserId = "@bob:matrix.org"
+        }
         if ProcessInfo.processInfo.arguments.contains("-metrix-reader-fixture") {
             loadTimeline = PreviewTimelineViewModel(messages: [], isLoading: true)
         }

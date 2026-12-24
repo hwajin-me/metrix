@@ -29,7 +29,12 @@ final class RecentEmojiStore {
     private static let maxEntries = 8
 
     /// Default emoji seeded on first launch before the user has any history.
-    private static let defaults = ["👍", "👎", "❤️", "🤣"]
+    private static let defaults = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🎉", "👎"]
+
+    var expandedEmoji: [String] {
+        let extras = Self.defaults + ["🔥", "👏", "🥹", "😍", "🤣", "💯", "✅", "🤔", "😅", "😭", "🥰", "🤗", "😡", "👀", "🫶", "💪", "🙌", "✨", "🤝", "🫡", "😎", "🤩", "💜", "🚀"]
+        return recentEmoji + extras.filter { !recentEmoji.contains($0) }
+    }
 
     private static let storageKey = "recentEmoji"
 
@@ -73,7 +78,11 @@ final class RecentEmojiStore {
             seedDefaults()
             return
         }
-        entries = decoded
+        let missingDefaults = Self.defaults.filter { emoji in !decoded.contains { $0.emoji == emoji } }
+        entries = Array((decoded + missingDefaults.enumerated().map { index, emoji in
+            Entry(emoji: emoji, usageCount: 0, lastUsed: .distantPast.addingTimeInterval(Double(index)))
+        }).prefix(Self.maxEntries))
+        if entries.count != decoded.count { saveToDisk() }
     }
 
     /// Seeds the store with the default emoji set so the picker is fully

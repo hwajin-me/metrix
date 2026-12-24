@@ -926,6 +926,15 @@ private struct SwipeableTimelineRow: View {
 /// The same entries as the Mac's message menu, as a UIKit menu, with the
 /// most used reactions on top as Messages offers its tapbacks.
 private enum TimelineMessageMenu {
+    private static func glyph(_ emoji: String) -> UIImage {
+        let size = CGSize(width: 30, height: 30)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            let text = NSAttributedString(string: emoji, attributes: [.font: UIFont.systemFont(ofSize: 24)])
+            let extent = text.size()
+            text.draw(at: CGPoint(x: (size.width - extent.width) / 2, y: (size.height - extent.height) / 2))
+        }.withRenderingMode(.alwaysOriginal)
+    }
+
     static func make(for message: TimelineMessage, hasReaders: Bool, frame: CGRect, actions: TimelineActions) -> UIMenu {
         let entries = TimelineMessageContextMenu.entries(
             for: message, permissions: actions.permissions, inThread: actions.inThread
@@ -933,7 +942,7 @@ private enum TimelineMessageMenu {
         var sections: [UIMenuElement] = []
         if entries.contains(.addReaction) {
             var reactions: [UIMenuElement] = RecentEmojiStore.shared.recentEmoji.prefix(MenuAppearance.reactions()).map { emoji in
-                UIAction(title: emoji) { _ in
+                UIAction(title: emoji, image: glyph(emoji)) { _ in
                     RecentEmojiStore.shared.recordUsage(emoji)
                     actions.toggleReaction(message.eventID, emoji)
                 }
@@ -941,7 +950,12 @@ private enum TimelineMessageMenu {
             reactions.append(UIAction(title: "More Reactions", image: UIImage(systemName: "face.smiling")) { _ in
                 actions.presentReactionPicker(message.eventID, frame, message.isOutgoing)
             })
-            sections.append(UIMenu(options: [.displayInline, .displayAsPalette], children: reactions))
+            // Keep at most five targets across, even with eight shortcuts.
+            let columns = reactions.count > 5 ? (reactions.count + 1) / 2 : reactions.count
+            for start in stride(from: 0, to: reactions.count, by: columns) {
+                let row = Array(reactions.dropFirst(start).prefix(columns))
+                sections.append(UIMenu(options: [.displayInline, .displayAsPalette], children: row))
+            }
         }
         var current: [UIMenuElement] = []
         if hasReaders {
@@ -985,7 +999,11 @@ private enum TimelineMessageMenu {
             return item("Add Reaction\u{2026}", "face.smiling") {
                 actions.presentReactionPicker(message.eventID, frame, message.isOutgoing)
             }
-        case .togglePin: return item("Pin/Unpin", "pin") { actions.contextAction(.togglePin(message.eventID)) }
+        case .togglePin:
+            let pinned = actions.isMessagePinned(message.eventID)
+            return item(pinned ? "Unpin Message" : "Pin Message", pinned ? "pin.slash" : "pin") {
+                actions.contextAction(.togglePin(message.eventID))
+            }
         case .edit: return item("Edit Message", "pencil") { actions.contextAction(.edit(message)) }
         case .report:
             return item("Report Content\u{2026}", "exclamationmark.bubble", destructive: true) { actions.contextAction(.report(message)) }
