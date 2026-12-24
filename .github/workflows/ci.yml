@@ -50,20 +50,35 @@ jobs:
 
       - name: Test
         run: |
-          xcodebuild -project Metrix.xcodeproj \
-            -scheme Metrix \
-            -destination 'platform=macOS' \
-            -configuration Debug \
-            CODE_SIGNING_ALLOWED=NO \
-            -resultBundlePath TestResults.xcresult \
-            test-without-building
+          # Keep deadline-sensitive tests off the main actor used by bulk fixtures.
+          suites=(FailedSendTests ContentArchiveTests PushContractTests SyncManagerTests
+                  TimelineTableRefreshTests NotificationPreviewTests HistoryFetcherTests)
+          focused=()
+          remaining=()
+          for suite in "${suites[@]}"; do
+            focused+=("-only-testing:MetrixTests/$suite")
+            remaining+=("-skip-testing:MetrixTests/$suite")
+          done
+          run_tests() {
+            local group="$1"
+            shift
+            xcodebuild -project Metrix.xcodeproj \
+              -scheme Metrix -destination 'platform=macOS' \
+              -configuration Debug CODE_SIGNING_ALLOWED=NO \
+              -resultBundlePath "TestResults-$group.xcresult" \
+              test-without-building "$@"
+          }
+          result=0
+          run_tests timing "${focused[@]}" || result=1
+          run_tests remaining "${remaining[@]}" || result=1
+          exit "$result"
 
       - name: Keep the test results when they fail
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: test-results
-          path: TestResults.xcresult
+          path: TestResults-*.xcresult
 
   ios:
     name: Build for iPhone and iPad
