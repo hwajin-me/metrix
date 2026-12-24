@@ -329,6 +329,14 @@ private struct PinnedTile: View {
             if let space, spaceMark == .name {
                 Text(space.name).font(.caption2).foregroundStyle(.secondary).lineLimit(1).padding(.horizontal, UIArea.pins.gap(4))
             }
+            if style == .messages, newMessage == nil, AppearanceLayout.shared[.previewLines] > 0,
+               let message = room.lastMessage {
+                Text(message.visualizeLinksOnly())
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, UIArea.pins.gap(4))
+            }
         }
         .help(room.name)
     }
@@ -360,7 +368,7 @@ private struct PinnedTile: View {
 
     /// What is said over the picture until it is read.
     private var newMessage: AttributedString? {
-        !typeSize.isAccessibilitySize && style == .messages && isUnread ? room.lastMessage : nil
+        !typeSize.isAccessibilitySize && style == .messages && isUnread && AppearanceLayout.shared[.previewLines] > 0 ? room.lastMessage : nil
     }
 
     /// A new message covers the top of the picture, and the count its bottom right.
@@ -475,11 +483,12 @@ struct PinnedPeopleRow: View {
     var body: some View {
         let people = PinnedPerson.read(data, owner: owner)
         if !people.isEmpty {
+            let conversations = Self.conversations(for: Set(people.map(\.id)), in: service.rooms)
             Section("Pinned People") {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(people) { person in
-                            let conversation = direct(person)
+                            let conversation = conversations[person.id]
                             PinTileControl {
                                 guard service.userId() == owner else { return }
                                 if let room = conversation { selection = room.id }
@@ -529,8 +538,15 @@ struct PinnedPeopleRow: View {
         }
     }
 
-    private func direct(_ person: PinnedPerson) -> RoomSummary? {
-        service.rooms.first { $0.membership == .joined && $0.isOneToOne && $0.directUserId == person.id }
+    static func conversations(for people: Set<String>, in rooms: [RoomSummary]) -> [String: RoomSummary] {
+        var result: [String: RoomSummary] = [:]
+        for room in rooms where room.membership == .joined && room.isOneToOne {
+            guard let id = room.directUserId, people.contains(id) else { continue }
+            if let previous = result[id],
+               (previous.listOrder.timestamp ?? .distantPast) >= (room.listOrder.timestamp ?? .distantPast) { continue }
+            result[id] = room
+        }
+        return result
     }
 }
 

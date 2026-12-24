@@ -8,6 +8,8 @@ import Testing
 @testable import Metrix
 
 /// What the conversation's table draws and measures again when rows change.
+// These tests resize real AppKit windows and share the application event loop.
+@Suite(.serialized)
 @MainActor
 struct TimelineTableRefreshTests {
     @Test func slowScrollPassesThroughWithoutDisablingReply() {

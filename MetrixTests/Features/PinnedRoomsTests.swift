@@ -7,6 +7,21 @@ import Testing
 @testable import Metrix
 
 struct PinnedRoomsTests {
+    @MainActor @Test func pinnedPersonSelectsLatestJoinedConversation() {
+        let older = RoomSummary(id: "!old", name: "A", lastMessageTimestamp: .distantPast, isDirect: true)
+        let newest = RoomSummary(id: "!new", name: "A", lastMessageTimestamp: .now, notificationCount: 105,
+                                 isDirect: true, parentSpaceIds: ["!space"])
+        let invite = RoomSummary(id: "!invite", name: "A", lastMessageTimestamp: .distantFuture,
+                                 isDirect: true, membership: .invited)
+        for room in [older, newest, invite] { room.directUserId = "@a:test" }
+        for rooms in [[older, newest, invite], [invite, newest, older]] {
+            let result = PinnedPeopleRow.conversations(for: ["@a:test"], in: rooms)
+            #expect(result["@a:test"] === newest)
+            #expect(result["@a:test"]?.notificationCount == 105)
+            #expect(result["@a:test"]?.parentSpaceIds == ["!space"])
+        }
+    }
+
     private struct Item: Identifiable { let id: String }
 
     private func arranged(_ order: PinnedOrder, _ ids: String...) -> [String] {
