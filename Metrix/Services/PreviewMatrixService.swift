@@ -297,10 +297,18 @@ class PreviewMatrixService: MatrixServiceProtocol {
         ]
     }
 
-    func mediaContent(mxcURL: String, mediaSourceJSON: String?) async -> Data? { nil }
+    func mediaContent(mxcURL: String, mediaSourceJSON: String?) async -> Data? {
+        #if DEBUG && os(iOS) && targetEnvironment(simulator)
+        if mxcURL == "mxc://example.org/animated", ProcessInfo.processInfo.arguments.contains("-metrix-webp-fixture") {
+            return Data(base64Encoded: "UklGRoQAAABXRUJQVlA4WAoAAAACAAAAAQAAAQAAQU5JTQYAAAD/////AABBTk1GKAAAAAAAAAAAAAEAAAEAAHgAAABWUDhMEAAAAC8BQAAAB1Cy/kf/AxHR/wBBTk1GKAAAAAAAAAAAAAEAAAEAAPAAAABWUDhMEAAAAC8BQAAAB1Dk/kf/AxHR/wA=")
+        }
+        #endif
+        return nil
+    }
     func mediaThumbnail(mxcURL: String, mediaSourceJSON: String?, width: UInt64, height: UInt64) async -> Data? {
         #if DEBUG && os(iOS) && targetEnvironment(simulator)
         if ProcessInfo.processInfo.arguments.contains("-metrix-gallery-fixture") { return DemoArt.data(for: mxcURL) }
+        if mxcURL == "mxc://example.org/animated" { return await mediaContent(mxcURL: mxcURL, mediaSourceJSON: nil) }
         #endif
         return nil
     }

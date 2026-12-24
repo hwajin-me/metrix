@@ -148,3 +148,21 @@ extension EnvironmentValues {
         set { self[WebPAnimationOverrideKey.self] = newValue }
     }
 }
+
+/// Inline playback shares four slots across windows. Only visible, playing
+/// rows participate. Removing a row admits the next waiting one in order.
+@MainActor @Observable
+final class InlinePlayback {
+    static let shared = InlinePlayback()
+    private var order: [UUID] = []
+
+    func request(_ id: UUID, active: Bool) {
+        if active {
+            if !order.contains(id) { order.append(id) }
+        } else if let index = order.firstIndex(of: id) {
+            order.remove(at: index)
+        }
+    }
+
+    func permits(_ id: UUID) -> Bool { order.prefix(4).contains(id) }
+}

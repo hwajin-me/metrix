@@ -60,6 +60,16 @@ final class PreviewTimelineViewModel: TimelineViewModelProtocol {
 
     func loadTimeline() async {
         #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-metrix-webp-fixture") {
+            messages = [TimelineMessage(id: "$webp", senderID: "@preview:matrix.org", body: "sample.webp",
+                                        timestamp: .now, isOutgoing: true, kind: .image,
+                                        mediaInfo: .init(mxcURL: "mxc://example.org/animated", filename: "sample.webp",
+                                                         mimetype: "image/webp", width: 180, height: 180, size: 140))]
+            isLoading = false
+            hasReachedStart = true
+            messagesVersion &+= 1
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("-metrix-reader-fixture") {
             guard messages.isEmpty else { return }
             // The empty initial SDK batch settles before the history page.

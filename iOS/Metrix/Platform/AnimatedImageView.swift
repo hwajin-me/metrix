@@ -22,7 +22,29 @@ import UIKit
 ///
 /// Frames are decoded at no more than the animated-image pixel budget the
 /// Mac applies; a larger animation shows its first frame only.
-struct AnimatedImageView: UIViewRepresentable {
+struct AnimatedImageView: View {
+    let data: Data?
+    let isAnimating: Bool
+    let isWebP: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var slot = UUID()
+    @State private var visible = false
+
+    var body: some View {
+        let active = visible && isAnimating && scenePhase == .active
+        InlineImageRenderer(data: data, isAnimating: active && InlinePlayback.shared.permits(slot), isWebP: isWebP)
+            .onAppear { visible = true }
+            .onChange(of: active, initial: true) { _, playing in
+                InlinePlayback.shared.request(slot, active: playing)
+            }
+            .onDisappear {
+                visible = false
+                InlinePlayback.shared.request(slot, active: false)
+            }
+    }
+}
+
+private struct InlineImageRenderer: UIViewRepresentable {
     let data: Data?
     let isAnimating: Bool
     let isWebP: Bool
@@ -33,7 +55,7 @@ struct AnimatedImageView: UIViewRepresentable {
         self.isWebP = isWebP
     }
 
-    /// Holds what was decoded, so that pausing and resuming decodes nothing.
+    /// Paused rows keep only the still frame.
     @MainActor
     final class Coordinator {
         var data: Data?
@@ -69,6 +91,7 @@ struct AnimatedImageView: UIViewRepresentable {
         }
         guard let data else { return }
 
+        if !isAnimating { coordinator.animated = nil }
         if let ready = isAnimating ? coordinator.animated : coordinator.still {
             coordinator.task?.cancel()
             coordinator.task = nil
@@ -85,13 +108,13 @@ struct AnimatedImageView: UIViewRepresentable {
         coordinator.task = Task { [weak imageView] in
             // The first frame comes quickly and stands in for the rest.
             if coordinator.still == nil {
-                let still = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: 2_048)
+                let still = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: 960)
                 guard !Task.isCancelled else { return }
                 coordinator.still = still
                 imageView?.image = still
             }
             if isAnimating {
-                let animated = await Self.animatedImage(from: data, isWebP: isWebP)
+                let animated = await AnimatedImageView.animatedImage(from: data, isWebP: isWebP, pixelBudget: 4_000_000)
                 guard !Task.isCancelled else { return }
                 coordinator.animated = animated ?? coordinator.still
                 imageView?.image = coordinator.animated
@@ -104,13 +127,14 @@ struct AnimatedImageView: UIViewRepresentable {
         coordinator.task?.cancel()
     }
 
-    /// The most pixels one animation may hold decoded, over all its frames:
-    /// 40 MB. Beyond that its frames are scaled down.
-    private nonisolated static let maximumDecodedPixels = 10_000_000.0
+}
+
+extension AnimatedImageView {
+    // One full-screen animation can use 10 MP. Each inline animation gets 4 MP.
 
     /// The animation, or `nil` when there is none or it is too large to play.
     @concurrent
-    static func animatedImage(from data: Data, isWebP: Bool) async -> UIImage? {
+    static func animatedImage(from data: Data, isWebP: Bool, pixelBudget: Double = 10_000_000) async -> UIImage? {
         guard let source = CGImageSourceCreateWithData(
             data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary
         ) else { return nil }
@@ -123,7 +147,7 @@ struct AnimatedImageView: UIViewRepresentable {
               ImageDecoding.canAnimate(data) else { return nil }
 
         let total = Double(width) * Double(height) * Double(count)
-        let scale = min(1, (maximumDecodedPixels / total).squareRoot())
+        let scale = min(1, (pixelBudget / total).squareRoot())
         let options = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

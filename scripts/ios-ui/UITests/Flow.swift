@@ -905,3 +905,32 @@ extension Flow {
         }
     }
 }
+
+extension Flow {
+    func testWebPPlayback() throws {
+        for mode in ["always", "never"] {
+            start(["-metrix-ui-fixture", "-metrix-reader-fixture", "-metrix-webp-fixture", "-behavior.animateWebP", mode])
+            hit(element("서울 디자인 회의"), "openWebP")
+            var colors = Set<Int>()
+            // Sample the two solid fixture colors, ignoring clock and chrome.
+            for frame in 0..<12 {
+                let shot = app.screenshot()
+                let bitmap = try XCTUnwrap(shot.image.cgImage)
+                let context = try XCTUnwrap(CGContext(data: nil, width: 128, height: 256, bitsPerComponent: 8,
+                    bytesPerRow: 512, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(bitmap, in: CGRect(x: 0, y: 0, width: 128, height: 256))
+                let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+                var orange = 0, gold = 0
+                for i in stride(from: 0, to: 512 * 256, by: 4) where pixels[i] > 220 && pixels[i + 2] < 60 {
+                    if pixels[i + 1] < 150 { orange += 1 } else { gold += 1 }
+                }
+                if orange > 500 { colors.insert(0) }
+                if gold > 500 { colors.insert(1) }
+                if frame == 5 { capture("webp" + mode) }
+                if colors.count == 2 { break }
+            }
+            XCTAssertEqual(colors, mode == "always" ? [0, 1] : [0])
+            app.terminate()
+        }
+    }
+}

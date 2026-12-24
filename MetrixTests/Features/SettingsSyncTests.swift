@@ -1262,3 +1262,21 @@ extension SettingsSyncTests {
         #expect(service.requests.last == "mxc://example/main|main")
     }
 }
+
+extension SettingsSyncTests {
+    @MainActor @Test func inlineAnimationBudgetFollowsVisibleRows() {
+        let slots = InlinePlayback()
+        let rows = (0..<6).map { _ in UUID() }
+        for id in rows {
+            slots.request(id, active: true)
+            slots.request(id, active: true)
+        }
+        #expect(rows.filter { slots.permits($0) } == Array(rows.prefix(4)))
+        slots.request(rows[1], active: false)
+        slots.request(rows[1], active: false)
+        #expect(slots.permits(rows[4]))
+        #expect(!slots.permits(rows[5]))
+        for id in rows { slots.request(id, active: false) }
+        #expect(rows.allSatisfy { !slots.permits($0) })
+    }
+}
