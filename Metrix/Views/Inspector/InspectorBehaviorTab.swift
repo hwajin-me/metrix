@@ -41,6 +41,9 @@ struct InspectorBehaviorTab: View {
         Form {
             if let owner = matrixService.userId() {
                 let key = ConversationPreferences.key(account: owner, room: roomId)
+                if let room = matrixService.rooms.first(where: { $0.id == roomId && $0.membership == .joined }) {
+                    Section { ConversationIconButton(room: room, owner: owner) }
+                }
                 RoomPersonalization(key: key, owner: owner).id(key)
             }
             mediaSection

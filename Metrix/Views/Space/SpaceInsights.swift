@@ -134,7 +134,7 @@ struct SpaceRecentMessagesCard: View {
 
     private func row(_ room: RoomSummary) -> some View {
         HStack(alignment: .top, spacing: UIArea.spaces.gap(12)) {
-            AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.spaces.size(36), symbol: room.avatarSymbol)
+            ContactAvatarView(room: room, size: UIArea.spaces.size(36))
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(room.name)

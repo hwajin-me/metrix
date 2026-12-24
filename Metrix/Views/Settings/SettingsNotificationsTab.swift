@@ -327,7 +327,7 @@ struct SettingsNotificationsTab: View {
             ForEach(viewModel.roomsWithCustomSettings, id: \.self) { roomId in
                 if let room = matrixService.rooms.first(where: { $0.id == roomId }) {
                     HStack(spacing: UIArea.pages.gap(10)) {
-                        AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.pages.size(24), symbol: room.avatarSymbol)
+                        ContactAvatarView(room: room, size: UIArea.pages.size(24))
                         Text(room.name)
                             .lineLimit(1)
                         Spacer()

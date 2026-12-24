@@ -104,6 +104,7 @@ struct RoomInfoSheet: View {
             }
             Section {
                 if let room, let owner = matrixService.userId(), room.membership == .joined {
+                    ConversationIconButton(room: room, owner: owner)
                     ConversationPinButton(room: room)
                     if room.isOneToOne, let id = room.directUserId, id != owner {
                         PersonPinButton(owner: owner, person: .init(id: id, name: room.name))

@@ -105,7 +105,7 @@ private struct RoomPickerRow: View {
 
     var body: some View {
         HStack(spacing: UIArea.pages.gap(12)) {
-            AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.pages.size(32), symbol: room.avatarSymbol)
+            ContactAvatarView(room: room, size: UIArea.pages.size(32))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(room.name)

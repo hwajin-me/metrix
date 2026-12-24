@@ -80,9 +80,9 @@ private struct ConversationHeader: ViewModifier {
                     if AppearanceLayout.shared[.headerPicture] { Button(action: onAvatar) {
                         // Solid behind: messages pass under it.
                         ContactAvatarView(room: room, size: avatarSize)
-                            .background(Color(uiColor: .systemBackground), in: .circle)
+                            .background(Color(uiColor: .systemBackground), in: ConversationIcon.shape(avatarSize))
                             .frame(width: max(44, avatarSize), height: max(44, avatarSize))
-                            .contentShape(.circle)
+                            .contentShape(.rect)
                     }
                         .buttonStyle(.plain)
                         .offset(y: Self.avatarDrop + clearance)

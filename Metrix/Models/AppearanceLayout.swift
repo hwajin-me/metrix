@@ -5,7 +5,7 @@ enum LayoutValue: String, CaseIterable {
     case radius, horizontal, vertical, width, messageGap, senderGap, picture, pictureGap, margin
     case listPicture, listPadding, previewLines, headerPicture, rowSpacing, fieldRadius, outline
     /// Corners of cards, fields and panels, as a share of the usual.
-    case corners, headerFade, fadeLength, titleWidth, profileSize, handleWidth
+    case corners, roomCorners, headerFade, fadeLength, titleWidth, profileSize, handleWidth
     static let navigation: [Self] = [.headerFade, .fadeLength, .titleWidth, .profileSize, .handleWidth]
     // Every other part of the app: its elements and the space between them, as
     // a share of the usual. See ``UIArea``.
@@ -27,7 +27,7 @@ enum LayoutValue: String, CaseIterable {
     var key: String { "appearance.layout." + rawValue }
     var range: ClosedRange<Double> {
         switch self {
-        case .radius: 4...24
+        case .radius: 0...24
         case .horizontal: 6...20
         case .vertical: 3...16
         case .width: 0.55...1
@@ -41,7 +41,7 @@ enum LayoutValue: String, CaseIterable {
         case .previewLines: 0...3
         case .headerPicture: 28...64
         case .rowSpacing: 2...24
-        case .fieldRadius: 4...24
+        case .fieldRadius: 0...24
         case .outline: 0...3
         case .headerFade: 0...1
         case .fadeLength: 8...64
@@ -49,13 +49,14 @@ enum LayoutValue: String, CaseIterable {
         case .profileSize: 22...36
         case .handleWidth: 24...96
         case .corners: 0...1.6
+        case .roomCorners: 0...1
         default: isGap ? 0.4...1.8 : 0.8...1.4
         }
     }
     var step: Double { self == .width || isShare ? 0.05 : 1 }
     private var isGap: Bool { UIArea.allCases.contains { $0.gapSetting == self } }
     /// A share of the usual size, where the others are points.
-    var isShare: Bool { self == .headerFade || self == .corners || UIArea.allCases.contains { $0.gapSetting == self || $0.sizeSetting == self } }
+    var isShare: Bool { self == .headerFade || self == .corners || self == .roomCorners || UIArea.allCases.contains { $0.gapSetting == self || $0.sizeSetting == self } }
     var standard: Double {
         switch self {
         case .radius: 17
@@ -83,6 +84,7 @@ enum LayoutValue: String, CaseIterable {
             10
             #endif
         case .fieldRadius: 20
+        case .roomCorners: 1
         case .outline, .headerFade: 0
         case .fadeLength: 28
         case .titleWidth: 280
@@ -133,7 +135,7 @@ enum LayoutFlag: String, CaseIterable {
         if flags[.senderCorner] != nextFlags[.senderCorner] { return true }
         return LayoutValue.allCases.contains { setting in
             switch setting {
-            case .headerFade, .fadeLength, .titleWidth, .profileSize, .handleWidth, .listPicture, .listPadding, .previewLines, .headerPicture, .rowSpacing, .fieldRadius,
+            case .headerFade, .fadeLength, .titleWidth, .profileSize, .handleWidth, .listPicture, .listPadding, .previewLines, .headerPicture, .rowSpacing, .fieldRadius, .roomCorners,
                  .listSize, .listGap, .pinsSize, .pinsGap, .searchSize, .searchGap, .sendMenuSize, .sendMenuGap,
                  .infoSize, .infoGap, .spacesSize, .spacesGap, .pagesSize, .pagesGap:
                 return false

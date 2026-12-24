@@ -74,6 +74,11 @@ struct SettingsAppearanceTab: View {
                 } content: {
                     MessageLayoutSections()
                 }
+                AppearanceLink("Rounding", symbol: "square.dashed", id: "rounding") {
+                    RoomCornerPreview()
+                } content: {
+                    RoundingLayoutSections()
+                }
                 AppearanceLink("Background", symbol: "circle.lefthalf.filled", id: "background") {
                     groundPreview
                 } content: {
@@ -170,7 +175,6 @@ struct SettingsAppearanceTab: View {
 
     @ViewBuilder
     private var groundSliders: some View {
-        LayoutSlider("Message Field Corners", .fieldRadius)
         shadeSlider(
             title: "Background",
             value: $groundDepth,

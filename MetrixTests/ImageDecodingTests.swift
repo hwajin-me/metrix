@@ -16,6 +16,7 @@ import AppKit
 import UniformTypeIdentifiers
 import Foundation
 import RelayInterface
+import enum RelayKit.ConversationPreferences
 import Testing
 @testable import Metrix
 
@@ -101,5 +102,29 @@ extension ImageDecodingTests {
         #expect(payload.mimeType == "image/png")
         #expect(ImageDecoding.pixelSize(of: payload.data) == CGSize(width: 1024, height: 512))
         #expect(throws: (any Error).self) { try AvatarUpload(Data("not a photo".utf8)) }
+    }
+}
+
+extension ImageDecodingTests {
+    @MainActor @Test func privateRoomIconIsScopedAndSquare() async throws {
+        let owner = "@icon-test-" + UUID().uuidString + ":example.org"
+        let key = ConversationIcon.key(owner: owner, room: "!one:example.org")
+        #expect(key != ConversationIcon.key(owner: owner, room: "!two:example.org"))
+        #expect(key != ConversationIcon.key(owner: "@other:example.org", room: "!one:example.org"))
+        #expect(key.hasSuffix(".icon"))
+        let data = try await ConversationIcon.thumbnail(png(width: 2400, height: 1600))
+        let size = try #require(ImageDecoding.pixelSize(of: data))
+        #expect(size.width == size.height)
+        #expect(size.width > 0 && size.width <= 768)
+        let url = ConversationPreferences.photoURL(key: key)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try ConversationIcon.save(data, key: key)
+        #expect(try Data(contentsOf: url) == data)
+        let thumbnail = await ImageDecoding.decodedThumbnail(file: url, maxPixelSize: 384)
+        #expect(thumbnail != nil)
+        do {
+            _ = try await ConversationIcon.thumbnail(Data("invalid".utf8))
+            Issue.record("Invalid icon was accepted")
+        } catch {}
     }
 }

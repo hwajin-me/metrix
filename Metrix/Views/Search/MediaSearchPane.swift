@@ -19,7 +19,7 @@ struct MediaSearchPane: View {
             Button { choosing = true } label: {
                 HStack(spacing: UIArea.search.gap(10)) {
                     if let room {
-                        AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.search.size(22), symbol: room.avatarSymbol)
+                        ContactAvatarView(room: room, size: UIArea.search.size(22))
                     } else {
                         Image(systemName: "bubble.left.and.bubble.right")
                     }
@@ -69,7 +69,7 @@ private struct MediaRoomPicker: View {
                     dismiss()
                 } label: {
                     HStack(spacing: UIArea.search.gap(12)) {
-                        AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.search.size(36), symbol: room.avatarSymbol)
+                        ContactAvatarView(room: room, size: UIArea.search.size(36))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(room.name).font(.headline).lineLimit(1)
                             Text(room.topic ?? room.directUserId ?? room.canonicalAlias ?? room.id)

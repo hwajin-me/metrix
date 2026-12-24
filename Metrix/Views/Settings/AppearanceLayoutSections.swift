@@ -68,13 +68,15 @@ struct LayoutToggle: View {
 /// Puts back what a page changed; there only once something was.
 struct LayoutReset: View {
     let values: [LayoutValue]
+    var title: LocalizedStringKey = "Reset Sizes and Spacing"
     var flags: [LayoutFlag] = []
+    var resetTitle: LocalizedStringKey = "Reset Sizes and Spacing"
     private var layout: AppearanceLayout { .shared }
 
     var body: some View {
         if values.contains(where: { layout[$0] != CGFloat($0.standard) }) || flags.contains(where: { !layout[$0] }) {
             Section {
-                Button("Reset Sizes and Spacing") {
+                Button(title) {
                     for value in values { layout.set(value.standard, for: value) }
                     for flag in flags { layout.set(true, for: flag) }
                 }
@@ -99,7 +101,6 @@ struct MessageLayoutSections: View {
                 ForEach(MessageBubbleStyle.allCases) { Text(LocalizedStringKey($0.title)).tag($0) }
             }
             .accessibilityIdentifier("bubbles.style")
-            LayoutSlider("Corner Radius", .radius)
             LayoutToggle("Tighten the Sender Corner", .senderCorner)
             LayoutSlider("Bubble Outline", .outline)
             LayoutSlider("Padding at the Sides", .horizontal)
@@ -118,6 +119,9 @@ struct MessageLayoutSections: View {
             LayoutSlider("Size", .picture)
             if layout[.picture] > 0 { LayoutSlider("Gap to the Bubble", .pictureGap) }
         }
+        #if os(macOS)
+        RoundingLayoutSections()
+        #endif
         Section("Text") {
             Picker("Font", selection: $font) {
                 ForEach(MessageFontStyle.allCases, id: \.self) { option in
@@ -153,8 +157,62 @@ struct MessageLayoutSections: View {
     }
 
     private static let values: [LayoutValue] = [
-        .radius, .outline, .horizontal, .vertical, .width, .messageGap, .senderGap, .margin, .picture, .pictureGap,
+        .outline, .horizontal, .vertical, .width, .messageGap, .senderGap, .margin, .picture, .pictureGap,
     ]
+}
+
+struct RoomCornerPreview: View {
+    private let size: CGFloat = 44
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Image(systemName: "person.2.fill")
+                    .foregroundStyle(.white)
+                    .frame(width: size, height: size)
+                    .background(.indigo, in: ConversationIcon.shape(size))
+                Text("Design Team")
+                    .font(.headline)
+                Spacer(minLength: 0)
+            }
+            Text("See you soon!")
+                .padding(.vertical, 9).padding(.horizontal, 14)
+                .foregroundStyle(.white)
+                .background(Color.accentColor, in: .rect(cornerRadius: AppearanceLayout.shared[.radius]))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            Text("Message")
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 9).padding(.horizontal, 14)
+                .background(.background, in: .rect(cornerRadius: AppearanceLayout.shared[.fieldRadius]))
+        }
+        .padding(14)
+        .background(.quaternary, in: .rect(cornerRadius: Radius.large))
+        .padding(12)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Room icon rounding preview")
+    }
+}
+
+struct RoundingLayoutSections: View {
+    private static let values: [LayoutValue] = [.corners, .radius, .fieldRadius, .roomCorners]
+
+    var body: some View {
+        Section {
+            LayoutSlider("Overall UI Corners", .corners)
+            LayoutSlider("Message Bubbles", .radius)
+            LayoutSlider("Message Field", .fieldRadius)
+            LayoutSlider("Room Icons", .roomCorners)
+            #if os(macOS)
+            RoomCornerPreview()
+            #endif
+        } header: {
+            Text("Rounding")
+        } footer: {
+            Text("Adjust the corners of cards, message bubbles, the message field and room icons.")
+        }
+        LayoutReset(values: Self.values, title: "Reset Rounding")
+    }
 }
 
 /// A short conversation, of the views the real one is made of.

@@ -1029,3 +1029,57 @@ extension Flow {
         hit(app.buttons["photo.cancel"], "closePhoto")
     }
 }
+
+extension Flow {
+    func testConversationIcon() {
+        func openInfo() {
+            fixture()
+            hit(element("서울 디자인 회의"), "room")
+            hit(app.buttons["Conversation info"].firstMatch, "info")
+            XCTAssertTrue(app.navigationBars["Info"].waitForExistence(timeout: 8))
+        }
+        openInfo()
+        let change = app.buttons["room.changeIcon"]
+        hit(change, "change")
+        let rocket = app.buttons["room.icon.🚀"]
+        XCTAssertTrue(rocket.waitForExistence(timeout: 6))
+        capture("iconPicker")
+        hit(rocket, "rocket")
+        XCTAssertTrue(rocket.waitForNonExistence(timeout: 6))
+        capture("iconChanged")
+        hit(app.navigationBars["Info"].buttons.firstMatch, "done")
+        XCTAssertTrue(app.navigationBars["Info"].waitForNonExistence(timeout: 6))
+        capture("iconHeader")
+        app.terminate()
+        openInfo()
+        hit(change, "changeAgain")
+        let reset = app.buttons["room.defaultIcon"]
+        XCTAssertTrue(reset.waitForExistence(timeout: 6))
+        capture("iconRelaunch")
+        hit(reset, "default")
+        XCTAssertTrue(reset.waitForNonExistence(timeout: 6))
+        hit(change, "checkDefault")
+        XCTAssertTrue(rocket.waitForExistence(timeout: 6))
+        XCTAssertFalse(reset.exists)
+    }
+
+    func testRoundingControls() {
+        fixture()
+        openAppearance()
+        let link = app.descendants(matching: .any)["appearance.rounding"].firstMatch
+        for _ in 0..<4 where !link.isHittable { app.swipeUp(velocity: .slow) }
+        hit(link, "rounding")
+        let icon = app.sliders["layout.roomCorners"]
+        XCTAssertTrue(icon.waitForExistence(timeout: 6))
+        capture("rounding")
+        icon.adjust(toNormalizedSliderPosition: 0)
+        XCTAssertEqual(icon.value as? String, "0%")
+        app.sliders["layout.radius"].adjust(toNormalizedSliderPosition: 0)
+        app.sliders["layout.fieldRadius"].adjust(toNormalizedSliderPosition: 0)
+        app.sliders["layout.corners"].adjust(toNormalizedSliderPosition: 0)
+        capture("squareCorners")
+        hit(app.buttons["layout.reset"], "reset")
+        XCTAssertEqual(icon.value as? String, "100%")
+        capture("roundingReset")
+    }
+}

@@ -184,7 +184,7 @@ private struct QuickSwitchRow: View {
 
     var body: some View {
         HStack(spacing: UIArea.search.gap(12)) {
-            AvatarView(name: room.name, mxcURL: room.avatarURL, size: UIArea.search.size(32), symbol: room.avatarSymbol)
+            ContactAvatarView(room: room, size: UIArea.search.size(32))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(room.name)

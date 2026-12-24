@@ -223,6 +223,20 @@ struct ContactAvatarView: View {
     let room: RoomSummary
     let size: CGFloat
     @Environment(\.matrixService) private var matrixService
+
+    var body: some View {
+        if let owner = matrixService.userId() {
+            PersonalConversationAvatar(room: room, size: size, owner: owner)
+        } else {
+            DefaultConversationAvatar(room: room, size: size)
+        }
+    }
+}
+
+struct DefaultConversationAvatar: View {
+    let room: RoomSummary
+    let size: CGFloat
+    @Environment(\.matrixService) private var matrixService
     @State private var photo: (id: String, image: PlatformImage)?
 
     var body: some View {
@@ -235,11 +249,11 @@ struct ContactAvatarView: View {
                         .accessibilityHidden(true)
                         .transition(.identity)
                 } else {
-                    AvatarView(name: person?.name ?? room.name, mxcURL: room.avatarURL, size: size, symbol: room.avatarSymbol)
+                    AvatarView(name: person?.name ?? room.name, mxcURL: room.avatarURL, size: size, shape: ConversationIcon.shape(size), symbol: room.avatarSymbol)
                         .transition(.identity)
                 }
             }
-            .clipShape(.circle)
+            .clipShape(ConversationIcon.shape(size))
             .transaction { $0.animation = nil }
             .task(id: "\(person?.id ?? ""):\(person?.hasImage == true):\(ContactsDirectory.shared.revision)") {
                 guard let person, person.hasImage else { photo = nil; return }

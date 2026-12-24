@@ -11,6 +11,7 @@ import Testing
         #expect(LayoutFlag.profileGlass.read(store))
         #expect(LayoutFlag.spaceBadges.read(store))
         #expect(LayoutValue.radius.read(store) == 17)
+        #expect(LayoutValue.roomCorners.read(store) == 1)
         #expect(LayoutValue.horizontal.read(store) == 12)
         #expect(LayoutValue.vertical.read(store) == 7)
         #expect(LayoutValue.messageGap.read(store) == 4)
@@ -24,6 +25,13 @@ import Testing
             store.set(1000, forKey: setting.key)
             #expect(setting.read(store) == setting.range.upperBound)
         }
+        #expect(LayoutValue.radius.range.lowerBound == 0)
+        #expect(LayoutValue.fieldRadius.range.lowerBound == 0)
+        #expect(LayoutValue.roomCorners.isShare)
+        #expect(LayoutValue.roomCorners.step == 0.05)
+        #expect(LayoutValue.roomCorners.read(store) == 1)
+        store.set(0, forKey: LayoutValue.roomCorners.key)
+        #expect(LayoutValue.roomCorners.read(store) == 0)
     }
     @Test func legacyChoices() {
         let cases: [(String, String, LayoutValue, Double)] = [
