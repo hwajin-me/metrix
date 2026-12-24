@@ -585,7 +585,8 @@ public final class MatrixService: MatrixServiceProtocol {
             if let account = currentClient?.userID {
                 startArchiveMaintenance(account)
             }
-            if syncState == .offline || syncManager.isSleeping { startSyncIfNeeded() }
+            if syncManager.isSleeping { syncManager.wake() }
+            else { resumeForMessageActivity() }
         case .retryKeychain:
             Task { [weak self] in
                 guard let self, generation == sessionGeneration, authState == .keychainUnavailable else { return }

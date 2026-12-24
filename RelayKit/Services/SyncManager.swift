@@ -633,7 +633,7 @@ final class SyncManager {
             let delay = Self.syncAfterLeaving
             pendingSleep = Task { @MainActor [weak self] in
                 if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self, UIApplication.shared.applicationState == .background else { return }
                 // A push or scheduled refresh already owns the live sync.
                 // Its last store hold will stop it once the work completes.
                 slept = true
@@ -812,6 +812,10 @@ final class SyncManager {
             scheduleReconnect()
 
         case .tearDownForSleep:
+            #if os(iOS)
+            // A queued background signal can arrive after foregrounding.
+            guard UIApplication.shared.applicationState == .background else { return }
+            #endif
             await tearDownSyncForSleep()
 
         case .publishRunning:
@@ -1020,12 +1024,18 @@ final class SyncManager {
         // SDK .running means the sync loop started. In offline mode that
         // can precede the first response, even with a stopped server.
         if recovering {
-            let reachable = await Self.responds(at: client.homeserver, rateLimited: { [weak self] in self?.deferReconnect(seconds: $0) })
+            let reachable = await Self.responds(at: client.homeserver, quick: true, rateLimited: { [weak self] in self?.deferReconnect(seconds: $0) })
             guard !Task.isCancelled, session == stops else { return }
-            if !reachable || !networkMonitor.isConnected {
+            // The unauthenticated versions route can fail independently
+            // of authenticated sync. Let the SDK try the actual connection.
+            if retryNotBefore > .now || !networkMonitor.isConnected {
                 transitionPhase(to: .offline)
                 scheduleReconnect()
                 return
+            }
+            if !reachable {
+                activityLog.log(category: .sync, severity: .debug, source: "SyncManager",
+                                summary: "Versions probe failed; attempting authenticated sync")
             }
         }
 
@@ -1272,7 +1282,7 @@ final class SyncManager {
     // Only check the signed-in homeserver, without cookies, credentials
     // or cached responses. A reverse proxy can block the public endpoint;
     // leave authorization and unsupported routes to the SDK.
-    nonisolated static func responds(at homeserver: String, rateLimited: (@MainActor @Sendable (TimeInterval) -> Void)? = nil) async -> Bool {
+    nonisolated static func responds(at homeserver: String, quick: Bool = false, rateLimited: (@MainActor @Sendable (TimeInterval) -> Void)? = nil) async -> Bool {
         guard let url = URL(string: homeserver), url.host != nil,
               ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
               url.user == nil, url.password == nil else { return false }
@@ -1280,13 +1290,13 @@ final class SyncManager {
         configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil
         configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = 8
-        configuration.timeoutIntervalForResource = 10
+        configuration.timeoutIntervalForRequest = quick ? 2 : 8
+        configuration.timeoutIntervalForResource = quick ? 2 : 10
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
         // Twice: the first request after a wake or a network change often
         // fails on a cold connection to a server that is up.
-        for attempt in 0..<2 {
+        for attempt in 0..<(quick ? 1 : 2) {
             if attempt > 0 {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return false }
             }
@@ -1298,9 +1308,8 @@ final class SyncManager {
                     data.append(byte)
                 }
                 if let http = response as? HTTPURLResponse, http.statusCode == 429 {
-                    if let delay = retryAfter(header: http.value(forHTTPHeaderField: "Retry-After"), body: data) {
-                        await rateLimited?(delay)
-                    }
+                    let delay = retryAfter(header: http.value(forHTTPHeaderField: "Retry-After"), body: data)
+                    await rateLimited?(max(1, delay ?? 5))
                     return false
                 }
                 if let http = response as? HTTPURLResponse, acceptsResponse(http.statusCode, body: data) { return true }

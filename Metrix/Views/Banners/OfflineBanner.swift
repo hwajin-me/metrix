@@ -52,7 +52,7 @@ struct OfflineBanner: View {
         if isReconnecting { return "Reconnecting\u{2026}" }
         if stopped { return String(localized: "Sync Stopped") }
         if remaining > 0 { return String(localized: "Retry in \(remaining)s") }
-        return matrixService.isSyncFailing ? "Messages Not Updating" : "Server Unreachable"
+        return String(localized: "Messages Not Updating")
     }
 
     /// Status icon. For "Network Offline" we use the standard
@@ -87,16 +87,16 @@ struct OfflineBanner: View {
 
     var body: some View {
         let offline = matrixService.syncState == .offline
-        let checking = offline && !isNetworkOffline && !matrixService.isSyncFailing && scenePhase == .active
+        let checking = offline && !isNetworkOffline && scenePhase == .active
         ZStack {
-            if stopped || (offline && (isNetworkOffline || matrixService.isSyncFailing || (checking && sustainedFailure))) {
+            if stopped || (offline && (isNetworkOffline || (checking && sustainedFailure))) {
                 notice
             }
         }
         .task(id: checking) {
             sustainedFailure = false
             guard checking else { return }
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
             guard !Task.isCancelled else { return }
             sustainedFailure = true
         }
