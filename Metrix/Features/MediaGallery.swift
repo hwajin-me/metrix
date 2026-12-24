@@ -53,7 +53,7 @@ struct MediaGallery: View {
     @State private var refresh = 0
 
     #if DEBUG && os(macOS)
-    private var observeFiles: (([TimelineMessage]) -> Void)?
+    var observeFiles: (([TimelineMessage]) -> Void)?
 
     static func filesPreview(roomId: String, model: PreviewTimelineViewModel,
                              observe: @escaping ([TimelineMessage]) -> Void) -> MediaGallery {
