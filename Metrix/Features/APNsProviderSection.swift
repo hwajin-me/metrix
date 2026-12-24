@@ -20,13 +20,6 @@ nonisolated enum APNsDestination: String {
         #endif
     }
 
-    static func matches(_ app: String, environment: String) -> Bool {
-        switch app {
-        case development.appID: environment == development.gateway
-        case production.appID: environment == production.gateway
-        default: !app.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-    }
 }
 
 struct APNsProviderSection: View {
@@ -104,8 +97,8 @@ private struct APNsEditor: View {
                         password = ""
                     }
                     TextField("Matrix app ID", text: $app)
-                    if !APNsDestination.matches(app, environment: environment) {
-                        Text("Choose a Matrix app ID for the selected Apple environment.").foregroundStyle(.red)
+                    if !APNsRoute.accepts(app: app, environment: environment, topic: topic) {
+                        Text("Check the Matrix app ID, Apple environment and bundle ID together.").foregroundStyle(.red)
                     }
                     TextField("APNs topic (iOS bundle ID)", text: $topic)
                     Button(file == nil ? "Choose .p8 or .p12…" : "Replace .\(kind) file…") { picking = true }
@@ -125,7 +118,7 @@ private struct APNsEditor: View {
                     if !failure.isEmpty { Text(failure).foregroundStyle(.red) }
                     if !status.isEmpty { Text(status) }
                     Button("Upload and Activate") { confirm = true }
-                        .disabled(file == nil || topic.isEmpty || !APNsDestination.matches(app, environment: environment) || (kind == "p8" && (team.count != 10 || key.count != 10)))
+                        .disabled(file == nil || topic.isEmpty || !APNsRoute.accepts(app: app, environment: environment, topic: topic) || (kind == "p8" && (team.count != 10 || key.count != 10)))
                 } footer: {
                     Text("Replaces this environment’s provider for all mapped apps. Use a .p8 signing key or a .p12 containing the certificate and private key. Maximum 64 KiB.")
                 }
@@ -155,7 +148,7 @@ private struct APNsEditor: View {
         .frame(minWidth: 510, minHeight: 590)
         #endif
         .onAppear {
-            if topic.isEmpty { topic = Bundle.main.bundleIdentifier ?? "" }
+            if topic.isEmpty { topic = APNsRoute.topic }
         }
     }
 

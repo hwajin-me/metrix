@@ -33,7 +33,8 @@ struct PushServerSection: View {
                     if !chosen.isEmpty { Text("Custom") }
                     else if push.gatewayActive == false { Text("Inactive") }
                     else if push.gatewayActive == nil { Text("Status unavailable") }
-                    else { Text("Active") }
+                    else if push.confirmedAlert(for: service.userId()) { Text("Recent alert accepted by Apple") }
+                    else { Text("Active · Delivery unconfirmed") }
                 }
             }
             if enabled && push.registrationMissing {

@@ -7,6 +7,18 @@ import UserNotifications
 /// Synthetic responses from the native tuwunel-ext push policy endpoint.
 /// PUT replaces the entire policy, including scopes the editor never opened.
 struct PushContractTests {
+    @Test func providerMapping() {
+        for destination in [APNsDestination.production, .development] {
+            #expect(APNsRoute.accepts(app: destination.appID, environment: destination.gateway, topic: APNsRoute.topic))
+            #expect(!APNsRoute.accepts(app: destination.appID, environment: destination.gateway, topic: "us.myong.plic"))
+            #expect(!APNsRoute.accepts(app: "us.myong.plic.ios", environment: destination.gateway, topic: "us.myong.plic"))
+        }
+        #expect(!APNsRoute.accepts(app: "us.myong.metrix.ios", environment: "sandbox", topic: APNsRoute.topic))
+        #expect(!APNsRoute.accepts(app: "custom.app", environment: "sandbox", topic: "us.myong.metrix.dev"))
+        #expect(!APNsRoute.accepts(app: "US.MYONG.PLIC.ios", environment: "sandbox", topic: "custom.bundle"))
+        #expect(APNsRoute.accepts(app: "custom.app", environment: "sandbox", topic: "custom.bundle"))
+    }
+
     @MainActor @Test(.timeLimit(.minutes(1))) func pushDeadlineLeavesSharedRestoreRunning() async {
         // Release the restore only after the timed waiter returns. This checks
         // ordering without relying on spare CPU time on a busy build host.
@@ -114,11 +126,7 @@ struct PushContractTests {
         let prod = APNsDestination.production
         #expect(dev.gateway == "sandbox" && dev.appID == "us.myong.metrix.ios.dev")
         #expect(prod.gateway == "production" && prod.appID == "us.myong.metrix.ios")
-        #expect(APNsDestination.matches(prod.appID, environment: "production"))
-        #expect(!APNsDestination.matches(dev.appID, environment: "production"))
-        #expect(!APNsDestination.matches(prod.appID, environment: "sandbox"))
         #expect(APNsDestination(rawValue: "unknown") == nil)
-        #expect(APNsDestination.matches("custom.app", environment: "sandbox"))
     }
 
     @Test func localRulesUseOnlyMatchedBridgesAndSpaces() throws {

@@ -90,7 +90,18 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
 
     private final class TimelineTable: UITableView {
         var afterLayout: (() -> Void)?
+        var entering = true
         override func layoutSubviews() {
+            // UIKit can lay out newly measured cells in the surrounding
+            // navigation animation, after the diffable update has returned.
+            if entering {
+                UIView.performWithoutAnimation { self.layoutRows() }
+            } else {
+                layoutRows()
+            }
+        }
+
+        private func layoutRows() {
             super.layoutSubviews()
             afterLayout?()
         }
@@ -197,6 +208,19 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     private let tableHost = UIViewController()
     private let keyboardMarker = UIView()
     private var keyboardOverlap: CGFloat = 0
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // Reconcile the final viewport after the navigation controller
+        // finishes assigning safe areas. Never override a jump or a drag.
+        if isLive, followsLatest, !scrolling, !tableView.isTracking {
+            UIView.performWithoutAnimation {
+                tableView.layoutIfNeeded()
+                scrollToBottom(animated: false)
+            }
+        }
+        tableView.entering = false
+    }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -651,9 +675,17 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         let next = UIEdgeInsets(top: header, left: 0, bottom: below, right: 0)
         guard tableView.contentInset != next else { return }
         let wasPinned = pinnedToLatest && isLive
+        if tableView.entering {
+            UIView.performWithoutAnimation { self.setInsets(next, pinned: wasPinned) }
+        } else {
+            setInsets(next, pinned: wasPinned)
+        }
+    }
+
+    private func setInsets(_ next: UIEdgeInsets, pinned: Bool) {
         tableView.contentInset = next
         tableView.verticalScrollIndicatorInsets = next
-        if wasPinned { scrollToBottom(animated: false) }
+        if pinned { scrollToBottom(animated: false) }
     }
 
     // MARK: - UITableViewDelegate
@@ -738,7 +770,10 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         let fromLatest = latestOffset - scrollView.contentOffset.y
         guard !restoringAnchor, !scrollView.bounds.isEmpty else { return }
-        let nearBottom = fromLatest < 100
+        // Estimated heights change before afterLayout restores the pinned
+        // offset. That transient distance is not a scroll into history.
+        let nearBottom = fromLatest < 100 || (isLive && followsLatest && !scrollView.isScrollAnimating
+            && !scrollView.isTracking && !scrolling && !UIAccessibility.isVoiceOverRunning)
         if nearBottom != isNearBottom {
             isNearBottom = nearBottom
             callbacks.onNearBottomChanged(nearBottom)

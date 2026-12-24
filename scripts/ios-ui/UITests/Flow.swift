@@ -705,7 +705,9 @@ extension Flow {
                 let latest = element("Sent message 40")
                 XCTAssertTrue(latest.waitForExistence(timeout: 8))
                 let initial = latest.frame
-                XCTAssertTrue(app.frame.intersects(initial))
+                let viewport = app.frame
+                if !viewport.intersects(initial) { capture("offscreen-\(size)-\(visit)") }
+                XCTAssertTrue(viewport.intersects(initial), "visit \(visit) at \(size): \(initial), viewport \(viewport)")
                 let readers = app.buttons.matching(NSPredicate(format: "label == 'Read by'"))
                 XCTAssertTrue(readers.firstMatch.waitForExistence(timeout: 6))
                 Thread.sleep(forTimeInterval: 0.8)

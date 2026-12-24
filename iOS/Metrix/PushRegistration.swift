@@ -153,6 +153,11 @@ final class PushRegistration {
         state == .registered && !tokenFailed && !registrationMissing && gatewayActive == true
     }
 
+    func confirmedAlert(for owner: String?) -> Bool {
+        guard acceptsVisiblePush(for: owner), let currentPusher else { return false }
+        return preferences?.readyPushers?.contains(currentPusher) == true
+    }
+
     func acceptsVisiblePush(for owner: String?) -> Bool {
         guard let owner, account == owner, isDelivering else { return false }
         guard preferences?.deliveryReady == true, let currentPusher else { return false }

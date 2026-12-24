@@ -20,6 +20,7 @@ import OSLog
 import RelayInterface
 import enum RelayKit.ConversationPreferences
 import class RelayKit.ContentArchive
+import class RelayKit.MatrixService
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -112,6 +113,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var fullyReadDebounceTask: Task<Void, Never>?
     @State private var lastFullyReadEventId: String?
     @State private var isTimelineVisible = false
+    @State private var visibilityToken = UUID()
     /// The furthest message read while offline, sent when back online.
     @State private var offlineFullyReadEventId: String?
     @State private var isDirectRoom = false
@@ -420,7 +422,9 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                                         lazyVStackScrollPosition.scrollTo(edge: .bottom)
                                     }
                                 } else {
+                                    #if os(macOS)
                                     tableProxy.scrollToBottom(animated: true)
+                                    #endif
                                 }
                             }
                         }
@@ -588,11 +592,19 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
         }
         .onAppear {
+            #if os(iOS)
+            if threadRootEventId == nil {
+                (matrixService as? MatrixService)?.trackTimeline(visibilityToken, roomId: roomId)
+            }
+            #endif
             isTimelineVisible = true
             if let pending = offlineFullyReadEventId { advanceFullyReadMarker(to: pending) }
         }
         .onDisappear {
             saveReadingPosition()
+            #if os(iOS)
+            (matrixService as? MatrixService)?.trackTimeline(visibilityToken, roomId: nil)
+            #endif
             isTimelineVisible = false
             fullyReadDebounceTask?.cancel()
             replyJump?.cancel()
@@ -691,13 +703,16 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 if pendingScrollToBottom, newLastID != previousLastID {
                     pendingScrollToBottom = false
                     scrollToBottom(animated: previousLastID != nil && !viewModel.isLoading)
-                } else if newLastID != previousLastID {
-                    if viewModel.timelineFocus == .live, !viewModel.isLoadingMore {
-                        if shouldFollowLatest {
-                            scrollToBottom(animated: previousLastID != nil && !viewModel.isLoading)
-                        }
-                    }
+                    return markAsReadIfNeeded()
                 }
+                // UIKit pins the tail inside the snapshot transaction.
+                // A second animated scroll races the next SDK batch.
+                #if os(macOS)
+                if newLastID != previousLastID, viewModel.timelineFocus == .live,
+                   !viewModel.isLoadingMore, shouldFollowLatest {
+                    scrollToBottom(animated: previousLastID != nil && !viewModel.isLoading)
+                }
+                #endif
 
                 if newLastID != previousLastID {
                     markAsReadIfNeeded()

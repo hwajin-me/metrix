@@ -321,6 +321,7 @@ public final class MatrixService: MatrixServiceProtocol {
     /// When exceeded, the least-recently-used entry is evicted.
     /// Going back to a recent conversation shows it at once.
     private let timelineCacheCapacity = 16
+    @ObservationIgnored private var visibleTimelines: [UUID: String] = [:]
     @ObservationIgnored private var preparedRooms: Set<String> = []
     #if os(iOS)
     @ObservationIgnored private var preparation: Task<Void, Never>?
@@ -1805,9 +1806,31 @@ public final class MatrixService: MatrixServiceProtocol {
         client?.deviceID
     }
 
+    #if os(iOS)
+    public func trackTimeline(_ token: UUID, roomId: String?) {
+        visibleTimelines[token] = roomId
+    }
+    #endif
+
     public func makeTimelineViewModel(roomId: String) -> (any TimelineViewModelProtocol)? {
         preparedRooms.remove(roomId)
-        return timelineModel(roomId: roomId, preparing: false)
+        let model = timelineModel(roomId: roomId, preparing: false)
+        #if os(iOS)
+        // Only navigation may retire opened rooms. Keep space for one
+        // preparation batch even after visiting more than a cacheful.
+        if model != nil {
+            discardTimelines(ids: Self.retiredRooms(cached: timelineAccessOrder, prepared: preparedRooms,
+                                                    capacity: timelineCacheCapacity, visible: Set(visibleTimelines.values)))
+        }
+        #endif
+        return model
+    }
+
+    nonisolated static func retiredRooms(cached: [String], prepared: Set<String>, capacity: Int,
+                                          visible: Set<String> = []) -> [String] {
+        let opened = cached.filter { !prepared.contains($0) }
+        let excess = max(0, opened.count - max(1, capacity - 4))
+        return Array(opened.dropLast().filter { !visible.contains($0) }.prefix(excess))
     }
 
     private func timelineModel(roomId: String, preparing: Bool) -> TimelineViewModel? {
@@ -1990,6 +2013,7 @@ public final class MatrixService: MatrixServiceProtocol {
     private func discardTimelines(ids: [String]) {
         for id in ids {
             preparedRooms.remove(id)
+            visibleTimelines = visibleTimelines.filter { $0.value != id }
             #if os(iOS)
             preparingIDs.remove(id)
             #endif
@@ -2005,7 +2029,8 @@ public final class MatrixService: MatrixServiceProtocol {
     /// if all are active, the oldest is suspended then evicted.
     private func evictStaleTimelines() {
         while timelineViewModels.count > timelineCacheCapacity, !timelineAccessOrder.isEmpty {
-            let candidateId = timelineAccessOrder.first(where: preparedRooms.contains) ?? timelineAccessOrder[0]
+            guard let candidateId = timelineAccessOrder.first(where: preparedRooms.contains)
+                ?? timelineAccessOrder.dropLast().first(where: { !visibleTimelines.values.contains($0) }) else { break }
             discardTimelines(ids: [candidateId])
             _activityLog.log(
                 category: .timeline, severity: .info, source: "MatrixService",

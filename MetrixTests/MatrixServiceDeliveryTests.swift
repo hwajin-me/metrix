@@ -25,6 +25,24 @@ struct MatrixServiceDeliveryTests {
         #expect(plan.drop.isEmpty)
     }
 
+    @Test func navigationKeepsPreparingAfterManyOpens() {
+        var cache: [String] = []
+        for i in 0..<40 {
+            cache.append(String(i))
+            let retired = MatrixService.retiredRooms(cached: cache, prepared: [], capacity: 16)
+            cache.removeAll { retired.contains($0) }
+        }
+        #expect(cache == (28..<40).map(String.init))
+        #expect(MatrixService.retiredRooms(cached: cache + ["x"], prepared: [], capacity: 16,
+                                           visible: ["28", "29"]) == ["30"])
+        #expect(MatrixService.retiredRooms(cached: cache + ["x"], prepared: [], capacity: 16,
+                                           visible: Set(cache)).isEmpty)
+        let plan = MatrixService.preparationPlan(visible: ["x", "y", "z", "w"], cached: cache,
+                                                 prepared: [], capacity: 16)
+        #expect(plan.load == ["x", "y", "z"])
+        #expect(MatrixService.retiredRooms(cached: ["y"] + cache + ["x"], prepared: ["y"], capacity: 16) == ["28"])
+    }
+
     @Test func emptyReceiptBatch() {
         #expect(MatrixService.receiptBatch(keys: [], cursor: 42).isEmpty)
     }

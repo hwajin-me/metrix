@@ -14,6 +14,22 @@ public nonisolated struct APNsHealth: Decodable, Sendable {
     public let providers: [Provider]
 }
 
+public nonisolated enum APNsRoute {
+    public static let topic = "us.myong.metrix"
+
+    public static func accepts(app: String, environment: String, topic: String) -> Bool {
+        guard !app.isEmpty, !topic.isEmpty, ["production", "sandbox"].contains(environment),
+              [app, topic].allSatisfy({ !$0.contains(where: { $0.isWhitespace }) }) else { return false }
+        let expected = Self.topic + (environment == "production" ? ".ios" : ".ios.dev")
+        let names = [app.lowercased(), topic.lowercased()]
+        func belongs(to root: String) -> Bool {
+            names.contains { $0 == root || $0.hasPrefix(root + ".") }
+        }
+        if belongs(to: Self.topic) { return topic == Self.topic && app == expected }
+        return !belongs(to: "us.myong.plic")
+    }
+}
+
 extension MatrixService {
     public func checkAPNs(owner: String) async throws -> APNsHealth {
         try await http { http in
@@ -29,6 +45,7 @@ extension MatrixService {
                             topic: String, app: String, team: String, key: String, password: String, file: Data) async throws {
         try await http { http in
             guard self.userId() == owner, http.homeserver.scheme == "https", URL(string: server) == http.homeserver,
+                  APNsRoute.accepts(app: app, environment: environment, topic: topic),
                   !file.isEmpty, file.count <= 65536 else { throw RoomToolError.unavailable }
             var request = http
             request.root = "/_tuwunel/ext/admin/v1/push/"
