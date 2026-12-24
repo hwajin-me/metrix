@@ -19,9 +19,12 @@
     {
       "layers": [
         {
-          "glass": true,
+          "glass": false,
           "image-name": "glyph.png",
-          "name": "glyph"
+          "name": "glyph",
+          "fill": {
+            "solid": "display-p3:1,1,1,1"
+          }
         }
       ],
       "shadow": {

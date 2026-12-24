@@ -9,7 +9,7 @@
           "fill-specializations": [
             {
               "value": {
-                "solid": "display-p3:0.3,0.22,0.8,1"
+                "solid": "display-p3:0,0,0,1"
               }
             },
             {

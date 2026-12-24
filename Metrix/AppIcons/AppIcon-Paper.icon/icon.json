@@ -10,7 +10,7 @@
           "image-name": "glyph.png",
           "name": "glyph",
           "fill": {
-            "solid": "display-p3:0.30000,0.22000,0.80000,1.00000"
+            "solid": "display-p3:0,0,0,1"
           }
         }
       ],

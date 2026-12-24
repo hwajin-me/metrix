@@ -729,8 +729,15 @@ private struct InAppBannerHost: ViewModifier {
                         onDismiss: { banners.dismiss() },
                         onHold: { banners.hold($0) })
                         .id(message.id)
-                        .padding(.horizontal, UIArea.banners.gap(12))
-                        .padding(.top, UIArea.banners.gap(6))
+                        #if os(iOS)
+                        // The host overlays the navigation container. Clear its
+                        // toolbar and use the same inset as the header controls.
+                        .padding(.horizontal, 16)
+                        .padding(.top, 52)
+                        #else
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        #endif
                 }
             }
             .onAppear {

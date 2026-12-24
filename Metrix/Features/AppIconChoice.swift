@@ -108,11 +108,14 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Ink's violet: its background, and the glyph on paper.
+    /// Ink's violet background.
     private static let inkColor = Color(.displayP3, red: 0.30, green: 0.22, blue: 0.80)
 
     var glyphColor: Color {
-        self == .paper ? Self.inkColor : .white
+        switch self {
+        case .paper, .amber, .green: .black
+        default: .white
+        }
     }
 
     /// The icon in use.
@@ -175,7 +178,7 @@ struct AppIconPreview: View {
                 Image("AppIconGlyph")
                     .resizable()
                     .scaledToFit()
-                    .foregroundStyle(visible.glyphColor.gradient)
+                    .foregroundStyle(visible.glyphColor)
                     .shadow(color: .black.opacity(choice.isSimple ? 0 : 0.18), radius: size * 0.04, y: size * 0.02)
             }
             .overlay {
