@@ -52,7 +52,7 @@ jobs:
         run: |
           # Keep deadline-sensitive tests off the main actor used by bulk fixtures.
           suites=(FailedSendTests ContentArchiveTests PushContractTests SyncManagerTests
-                  TimelineTableRefreshTests NotificationPreviewTests HistoryFetcherTests)
+                  TimelineTableRefreshTests NotificationPreviewTests HistoryFetcherTests PendingRoomLeavesTests)
           focused=()
           remaining=()
           for suite in "${suites[@]}"; do
@@ -70,7 +70,9 @@ jobs:
           }
           result=0
           run_tests timing "${focused[@]}" || result=1
-          run_tests remaining "${remaining[@]}" || result=1
+          # The in-process homeserver needs its own scheduling window for SDK timeouts.
+          run_tests sync -only-testing:MetrixTests/SendQueueFaultTests || result=1
+          run_tests remaining "${remaining[@]}" -skip-testing:MetrixTests/SendQueueFaultTests || result=1
           exit "$result"
 
       - name: Keep the test results when they fail
