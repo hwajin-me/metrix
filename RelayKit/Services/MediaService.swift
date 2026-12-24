@@ -583,11 +583,24 @@ public final class DownloadedMediaFile: Sendable {
 }
 
 extension MatrixService {
-    public func attachmentFile(mxcURL: String, mediaSourceJSON: String?, filename: String, mimeType: String?) async throws -> DownloadedMediaFile {
+    nonisolated static func attachmentSizeMatches(actual: Int?, expected: UInt64?) -> Bool {
+        guard let actual, actual >= 0 else { return false }
+        if actual == 0 { return expected == 0 }
+        return expected.map { $0 == 0 || UInt64(actual) == $0 } ?? true
+    }
+
+    @concurrent
+    private static func attachmentSize(at url: URL) async -> Int? {
+        try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+    }
+
+    public func attachmentFile(mxcURL: String, mediaSourceJSON: String?, filename: String, mimeType: String?,
+                               expectedSize: UInt64? = nil) async throws -> DownloadedMediaFile {
         guard let client = currentClient else { throw URLError(.userAuthenticationRequired) }
         let key = MediaService.mediaKey(mxcURL, mediaSourceJSON)
         let account = client.userID
-        if let url = await ContentArchive.shared.preview(key, account: account, filename: filename) {
+        if let url = await ContentArchive.shared.preview(key, account: account, filename: filename,
+                                                         expectedSize: expectedSize) {
             let copy = DownloadedMediaFile(archived: url)
             try Task.checkCancellation()
             guard currentClient === client else { throw CancellationError() }
@@ -601,26 +614,42 @@ extension MatrixService {
         } else {
             source = try MediaSource.fromUrl(url: mxcURL)
         }
-        let handle: MediaFileHandle
+        let type = mimeType ?? "application/octet-stream"
+        var handle: MediaFileHandle
         do {
-            handle = try await client.getMediaFile(mediaSource: source, filename: filename,
-                                                   mimeType: mimeType ?? "application/octet-stream")
+            handle = try await client.getMediaFile(mediaSource: source, filename: filename, mimeType: type)
         } catch {
             guard !Task.isCancelled, currentClient === client,
-                  let url = await ContentArchive.shared.preview(key, account: account, filename: filename, waitForDrive: true)
+                  let url = await ContentArchive.shared.preview(key, account: account, filename: filename,
+                                                                waitForDrive: true, expectedSize: expectedSize)
             else { throw error }
             let copy = DownloadedMediaFile(archived: url)
             try Task.checkCancellation()
             guard currentClient === client else { throw CancellationError() }
             return copy
         }
+        var file = try DownloadedMediaFile(handle: handle)
+        var size = await Self.attachmentSize(at: file.url)
         try Task.checkCancellation()
         guard currentClient === client else { throw CancellationError() }
-        let downloaded = try DownloadedMediaFile(handle: handle)
+        if !Self.attachmentSizeMatches(actual: size, expected: expectedSize) {
+            handle = try await client.getMediaFile(mediaSource: source, filename: filename, mimeType: type,
+                                                   useCache: false)
+            file = try DownloadedMediaFile(handle: handle)
+            size = await Self.attachmentSize(at: file.url)
+            try Task.checkCancellation()
+            guard currentClient === client else { throw CancellationError() }
+        }
+        let downloaded = file
+        guard Self.attachmentSizeMatches(actual: size, expected: expectedSize) else {
+            throw NSError(domain: "MediaIntegrity", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Downloaded attachment size does not match its message metadata."])
+        }
         // Keep the SDK handle alive even if Quick Look closes before the copy finishes.
         Task(priority: .utility) {
             defer { withExtendedLifetime(downloaded) {} }
-            await ContentArchive.shared.save(key, account: account, source: downloaded.url)
+            await ContentArchive.shared.save(key, account: account, source: downloaded.url,
+                                             replacingExisting: true)
         }
         return downloaded
     }

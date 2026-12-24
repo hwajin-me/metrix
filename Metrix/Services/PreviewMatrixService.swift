@@ -298,7 +298,12 @@ class PreviewMatrixService: MatrixServiceProtocol {
     }
 
     func mediaContent(mxcURL: String, mediaSourceJSON: String?) async -> Data? { nil }
-    func mediaThumbnail(mxcURL: String, mediaSourceJSON: String?, width: UInt64, height: UInt64) async -> Data? { nil }
+    func mediaThumbnail(mxcURL: String, mediaSourceJSON: String?, width: UInt64, height: UInt64) async -> Data? {
+        #if DEBUG && os(iOS) && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.arguments.contains("-metrix-gallery-fixture") { return DemoArt.data(for: mxcURL) }
+        #endif
+        return nil
+    }
     func userDisplayName() async -> String? { "John Appleseed" }
     func setDisplayName(_ name: String) async throws {}
     func userAvatarURL() async -> String? { nil }

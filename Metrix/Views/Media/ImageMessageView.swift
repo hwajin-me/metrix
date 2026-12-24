@@ -26,10 +26,12 @@ struct ImageMessageView: View {
     @Environment(\.mediaAutoReveal) private var autoReveal
     @Environment(\.errorReporter) private var errorReporter
     @Environment(\.gifAnimationOverride) private var gifAnimationOverride
+    @Environment(\.webPAnimationOverride) private var webPAnimationOverride
     #if os(iOS)
     @Environment(\.accessibilityPlayAnimatedImages) private var playsAnimatedImages
     #endif
     @AppStorage("behavior.animateGIFs") private var globalAnimateGIFs = GIFAnimationMode.onHover
+    @AppStorage("behavior.animateWebP") private var globalAnimateWebP = GIFAnimationMode.always
 
     private var animateGIFs: GIFAnimationMode {
         if let override = gifAnimationOverride, let mode = GIFAnimationMode(rawValue: override) {
@@ -59,12 +61,8 @@ struct ImageMessageView: View {
         mediaInfo.displaySize()
     }
 
-    /// Whether this message contains a GIF image, detected by MIME type or file extension.
-    private var isGIF: Bool {
-        if let mime = mediaInfo.mimetype, mime.lowercased() == "image/gif" {
-            return true
-        }
-        return mediaInfo.filename.lowercased().hasSuffix(".gif")
+    private var animatedImageFormat: AnimatedImageFormat? {
+        AnimatedImageFormat.identify(mimeType: mediaInfo.mimetype, filename: mediaInfo.filename, data: imageData)
     }
 
     /// Whether the GIF should currently be animating, based on the user preference.
@@ -82,6 +80,21 @@ struct ImageMessageView: View {
         }
     }
 
+    private var shouldAnimateWebP: Bool {
+        let mode = webPAnimationOverride.flatMap(GIFAnimationMode.init(rawValue:)) ?? globalAnimateWebP
+        return switch mode {
+        case .always: true
+        case .onHover:
+            #if os(iOS)
+            playsAnimatedImages
+            #else
+            isHovering
+            #endif
+        case .never: false
+        }
+    }
+
+    @State private var loadedSource: String?
     private var shouldShow: Bool { autoReveal || isRevealed }
 
     /// What VoiceOver says for the image: its caption when the sender wrote
@@ -94,8 +107,9 @@ struct ImageMessageView: View {
     var body: some View {
         ZStack {
             if shouldShow {
-                if isGIF, let imageData {
-                    AnimatedImageView(data: imageData, isAnimating: shouldAnimateGIF)
+                if let format = animatedImageFormat, let imageData {
+                    AnimatedImageView(data: imageData, isAnimating: format == .gif ? shouldAnimateGIF : shouldAnimateWebP,
+                                      isWebP: format == .webP)
                         .frame(width: displaySize.width, height: displaySize.height)
                         .clipped()
                         .accessibilityElement()
@@ -180,36 +194,41 @@ struct ImageMessageView: View {
         }
         .onHover { isHovering = $0 }
         .animation(.easeInOut(duration: 0.15), value: isHovering)
-        .task(id: shouldShow ? mediaInfo.mxcURL : nil) {
-            guard shouldShow, image == nil else { return }
-            do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
+        .task(id: shouldShow ? mediaInfo.mxcURL + (animatedImageFormat == .webP && shouldAnimateWebP ? "#play" : "#still") : nil) {
+            guard shouldShow else { return }
+            if loadedSource != mediaInfo.mxcURL {
+                loadedSource = mediaInfo.mxcURL
+                image = nil
+                imageData = nil
+            }
+            guard image == nil || (animatedImageFormat == .webP && shouldAnimateWebP && imageData == nil) else {
+                isLoading = false
+                return
+            }
             isLoading = true
             defer { if !Task.isCancelled { isLoading = false } }
-            if isGIF && (mediaInfo.size ?? UInt64.max) <= 8_000_000 {
-                // Load full content for GIFs to preserve animation frames.
-                if let data = await matrixService.mediaContent(
+            let format = animatedImageFormat
+            let shouldLoadAnimation = format == .gif || (format == .webP && shouldAnimateWebP)
+            if shouldLoadAnimation, mediaInfo.size.map({ $0 <= 8_000_000 }) ?? true,
+               let data = await matrixService.mediaContent(
                     mxcURL: mediaInfo.mxcURL,
                     mediaSourceJSON: mediaInfo.mediaSourceJSON
-                ) {
-                    // Animation decodes every frame at full size, so a GIF too
-                    // large to play safely is shown as its first frame.
-                    let decoded = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: maxPixelSize)
-                    guard !Task.isCancelled else { return }
-                    imageData = ImageDecoding.canAnimate(data) ? data : nil
-                    image = decoded
-                }
-            } else {
-                if let data = await matrixService.mediaThumbnail(
-                    mxcURL: mediaInfo.mxcURL,
-                    mediaSourceJSON: mediaInfo.mediaSourceJSON,
-                    width: UInt64(displaySize.width * 2),
-                    height: UInt64(displaySize.height * 2)
-                ) {
-                    guard !Task.isCancelled else { return }
-                    let decoded = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: maxPixelSize)
-                    guard !Task.isCancelled else { return }
-                    image = decoded
-                }
+               ) {
+                guard !Task.isCancelled else { return }
+                // ImageIO only builds frame animations within this bounded budget.
+                let decoded = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: maxPixelSize)
+                guard !Task.isCancelled else { return }
+                let actualFormat = AnimatedImageFormat.identify(mimeType: mediaInfo.mimetype,
+                                                                filename: mediaInfo.filename, data: data)
+                let animates = data.count <= 8_000_000 && actualFormat != nil
+                    && ImageDecoding.isAnimated(data) && ImageDecoding.canAnimate(data)
+                imageData = animates ? data : nil
+                image = decoded
+            }
+            if image == nil {
+                let preview = await mediaInfo.previewImage(using: matrixService, pixels: maxPixelSize, allowOriginal: true)
+                guard !Task.isCancelled else { return }
+                image = preview
             }
         }
     }
@@ -259,11 +278,14 @@ struct MediaNeighbours {
         let mimeType: String?
         let load: @MainActor () async -> Data?
         var loadFile: (@MainActor () async -> DownloadedMediaFile?)? = nil
+        var needsSignIn: @MainActor () -> Bool = { false }
+        var size: UInt64?
 
         var title: String {
             "\(filename) — \(sender), \(date.formatted(date: .abbreviated, time: .shortened))"
         }
     }
+    var roomId: String?
     let items: [Item]
     let index: Int
 
@@ -278,15 +300,22 @@ struct MediaNeighbours {
     }
 
     init?(messages: [TimelineMessage], selectedID: String, service: any MatrixServiceProtocol) {
+        let account = service.userId()
         self.init(items: messages.compactMap { message in
-            guard let info = message.mediaInfo, message.kind == .image || message.kind == .video else { return nil }
-            return Item(id: message.id, kind: message.kind == .image ? .image : .video,
+            guard let info = message.mediaInfo, [.image, .sticker, .video].contains(message.kind) else { return nil }
+            return Item(id: message.id, kind: message.kind == .video ? .video : .image,
                         filename: info.filename, sender: message.displayName, date: message.timestamp,
                         mimeType: info.mimetype, load: {
-                await service.mediaContent(mxcURL: info.mxcURL, mediaSourceJSON: info.mediaSourceJSON)
+                guard service.userId() == account else { return nil }
+                let content = await service.mediaContent(mxcURL: info.mxcURL, mediaSourceJSON: info.mediaSourceJSON)
+                return service.userId() == account ? content : nil
             }, loadFile: {
-                try? await AttachmentFiles.download(info, service: service)
-            })
+                guard service.userId() == account else { return nil }
+                let file = try? await AttachmentFiles.download(info, service: service)
+                return service.userId() == account ? file : nil
+            }, needsSignIn: {
+                (service as? MatrixService)?.errorReporter.needsSignIn == true
+            }, size: info.size)
         }, selectedID: selectedID)
     }
 
@@ -302,12 +331,15 @@ struct MediaNeighbours {
 final class MediaNeighbourSource {
     nonisolated static let empty = MediaNeighbourSource()
     nonisolated init() {}
+    var roomId: String?
     weak var timeline: (any TimelineViewModelProtocol)?
     weak var service: (any MatrixServiceProtocol)?
 
     func callAsFunction(_ id: String) -> MediaNeighbours? {
         guard let timeline, let service else { return nil }
-        return MediaNeighbours(messages: timeline.messages, selectedID: id, service: service)
+        var neighbours = MediaNeighbours(messages: timeline.messages, selectedID: id, service: service)
+        neighbours?.roomId = roomId
+        return neighbours
     }
 }
 
@@ -326,6 +358,19 @@ struct MediaPagingViewer: View {
     @State private var zoomed = false
     @State private var chrome = true
     @State private var retry = 0
+    #if os(iOS)
+    @AppStorage("behavior.animateWebP") private var playback = GIFAnimationMode.always
+    @Environment(\.accessibilityPlayAnimatedImages) private var systemPlayback
+    @State private var animation: (index: Int, image: UIImage)?
+    private var playsWebP: Bool {
+        let override = neighbours.roomId.flatMap { RoomBehaviorStore.shared.overrides(for: $0).animateWebP }
+        let mode = override.flatMap(GIFAnimationMode.init(rawValue:)) ?? playback
+        return mode == .always || (mode == .onHover && systemPlayback)
+    }
+    #endif
+    @State private var sharing = false
+    @State private var shareTask: Task<Void, Never>?
+    @State private var shareFailed = false
 
     init(neighbours: MediaNeighbours, close: @escaping () -> Void, titleChanged: @escaping (String) -> Void = { _ in }, installNavigation: @escaping (@escaping (Int) -> Void) -> Void = { _ in }) {
         self.neighbours = neighbours
@@ -394,7 +439,7 @@ struct MediaPagingViewer: View {
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 0) {
-                        Text(neighbours.items[index].sender).font(.subheadline.weight(.semibold))
+                        Text(MatrixName.short(neighbours.items[index].sender)).font(.subheadline.weight(.semibold)).truncationMode(.middle)
                         Text(neighbours.items[index].date, format: .dateTime.month().day().hour().minute())
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -409,11 +454,23 @@ struct MediaPagingViewer: View {
                 ToolbarItem(placement: .primaryAction) {
                     if let image = pages[index]?.image {
                         #if os(macOS)
-                        let picture = Image(nsImage: image)
+                        ShareLink(item: Image(nsImage: image), preview: SharePreview(title, image: Image(nsImage: image)))
                         #else
-                        let picture = Image(uiImage: image)
+                        if let original = neighbours.items[index].loadFile {
+                            Button("Share Original", systemImage: "square.and.arrow.up") {
+                                let selected = index
+                                sharing = true
+                                shareTask = Task {
+                                    defer { sharing = false }
+                                    let file = await original()
+                                    guard selected == index, !Task.isCancelled else { return }
+                                    if let file { AttachmentFiles.share(file) } else { shareFailed = true }
+                                }
+                            }.disabled(sharing)
+                        } else {
+                            ShareLink(item: Image(uiImage: image), preview: SharePreview(title, image: Image(uiImage: image)))
+                        }
                         #endif
-                        ShareLink(item: picture, preview: SharePreview(title, image: picture))
                     } else if let source = pages[index]?.source {
                         ShareLink(item: source.url, preview: SharePreview(title))
                     }
@@ -430,8 +487,14 @@ struct MediaPagingViewer: View {
         #endif
         .onDisappear {
             #if os(iOS)
+            shareTask?.cancel()
             AudioSession.end()
             #endif
+        }
+        .alert("Original unavailable", isPresented: $shareFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Check your connection and sign-in, then try again.")
         }
         .task(id: "\(index)-\(retry)") {
             zoomed = false
@@ -444,25 +507,43 @@ struct MediaPagingViewer: View {
                 guard !Task.isCancelled else { return }
                 guard pages[target] == nil, !failures.contains(target) else { continue }
                 let item = neighbours.items[target]
+                // A swipe must not automatically download adjacent movies
+                // or cache failures for pages the user has not opened.
+                if target != index, (item.kind == .video || (item.size ?? .max) > 8_000_000) { continue }
                 if item.kind == .video {
                     let file = await item.loadFile?()
                     guard !Task.isCancelled else { return }
                     if let file { pages[target] = LoadedMediaPage(source: file) }
-                    else { failures.insert(target) }
+                    else if target == index { failures.insert(target) }
                     continue
                 }
-                let data = await item.load()
+                // Open large originals directly from disk. A truncated in-memory
+                // copy must also pass through the size-checked file path.
+                let fromDisk = (item.size ?? 0) > 8_000_000 && item.loadFile != nil
+                let data = fromDisk ? nil : await item.load()
                 guard !Task.isCancelled else { return }
-                if let data {
-                    if item.kind == .image {
-                        let image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: Self.maximumPixels)
+                if let data, item.size == nil || item.size == 0 || item.size == UInt64(data.count),
+                   let image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: Self.maximumPixels) {
+                    guard !Task.isCancelled else { return }
+                    var page = LoadedMediaPage(image: image)
+                    #if os(iOS)
+                    if data.count <= 8_000_000,
+                       AnimatedImageFormat.identify(mimeType: item.mimeType, filename: item.filename, data: data) == .webP,
+                       ImageDecoding.isAnimated(data) { page.webP = data }
+                    #endif
+                    pages[target] = page
+                } else if target == index, !Task.isCancelled {
+                    if let file = await item.loadFile?() {
+                        defer { withExtendedLifetime(file) {} }
+                        let image = await ImageDecoding.decodedThumbnail(file: file.url, maxPixelSize: Self.maximumPixels)
                         guard !Task.isCancelled else { return }
-                        if let image { pages[target] = LoadedMediaPage(image: image) }
-                        else { failures.insert(target) }
-                    } else {
-                        failures.insert(target)
+                        if let image {
+                            pages[target] = LoadedMediaPage(image: image)
+                            continue
+                        }
                     }
-                } else { failures.insert(target) }
+                    if !Task.isCancelled { failures.insert(target) }
+                }
             }
         }
     }
@@ -471,7 +552,16 @@ struct MediaPagingViewer: View {
         if let page = pages[number] {
             if let image = page.image {
                 #if os(iOS)
-                ZoomingImage(image: image, description: neighbours.items[number].title, zoomed: $zoomed)
+                ZoomingImage(image: animation?.index == number && number == index && playsWebP ? animation?.image ?? image : image,
+                             description: neighbours.items[number].title, zoomed: $zoomed)
+                    .task(id: number == index && playsWebP) {
+                        guard number == index else { return }
+                        animation = nil
+                        guard playsWebP, let data = page.webP,
+                              let result = await AnimatedImageView.animatedImage(from: data, isWebP: true),
+                              !Task.isCancelled, number == index else { return }
+                        animation = (number, result)
+                    }
                 #else
                 MediaMacImage(image: image).id(number)
                 #endif
@@ -479,10 +569,24 @@ struct MediaPagingViewer: View {
                 MediaPageVideo(source: source, active: number == index)
             }
         } else if failures.contains(number) {
-            VStack {
-                ContentUnavailableView("Attachment Unavailable", systemImage: "exclamationmark.triangle")
-                Button("Retry") { failures.remove(number); retry += 1 }
+            let expired = neighbours.items[number].needsSignIn()
+            VStack(spacing: 14) {
+                Image(systemName: expired ? "person.crop.circle.badge.exclamationmark" : "photo")
+                    .font(.system(size: 38, weight: .light)).foregroundStyle(.secondary)
+                Text(expired ? "Sign In Again" : "Attachment Unavailable").font(.headline)
+                Text(expired ? "Return to the conversation and sign in to download this attachment."
+                     : "Check your connection. The original may no longer be available.")
+                    .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Button {
+                    if expired { close() } else { failures.remove(number); retry += 1 }
+                } label: {
+                    Label(expired ? "Close" : "Retry", systemImage: expired ? "xmark" : "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
             }
+            .frame(maxWidth: 300).padding(24)
+            .background(.regularMaterial, in: .rect(cornerRadius: 28))
+            .padding(16)
         } else { ProgressView().accessibilityLabel("Loading attachment") }
     }
 
@@ -497,6 +601,7 @@ private struct LoadedMediaPage {
     var image: NSImage?
     #else
     var image: UIImage?
+    var webP: Data?
     #endif
     var source: DownloadedMediaFile?
 }

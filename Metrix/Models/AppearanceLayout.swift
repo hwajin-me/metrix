@@ -237,3 +237,12 @@ enum UIArea: String, CaseIterable, Identifiable {
 
     @MainActor func gap(_ usual: CGFloat) -> CGFloat { usual * AppearanceLayout.shared[gapSetting] }
 }
+
+nonisolated enum ConversationBackdrop: String, CaseIterable {
+    case transparent, black, white, automatic
+    static let key = "appearance.conversationBackdrop"
+    static func effective(_ color: Self, strength: CGFloat) -> Self {
+        // Earlier builds stored only the fade strength.
+        strength == 0 ? .transparent : (color == .transparent ? .automatic : color)
+    }
+}

@@ -22,6 +22,9 @@ struct RoomBehaviorOverrides: Codable, Equatable {
     /// Override for GIF animation behavior. `nil` uses the global default.
     var animateGIFs: String?
 
+    /// Override for animated WebP behavior. `nil` uses the app-wide choice.
+    var animateWebP: String?
+
     /// Override for showing media previews. `nil` uses the global default.
     var showMediaPreviews: Bool?
 
@@ -37,10 +40,30 @@ struct RoomBehaviorOverrides: Codable, Equatable {
     /// Whether all overrides are nil (i.e. the room uses all global defaults).
     var isEmpty: Bool {
         animateGIFs == nil
+            && animateWebP == nil
             && showMediaPreviews == nil
             && showURLPreviews == nil
             && showMembershipEvents == nil
             && showStateEvents == nil
+    }
+}
+
+enum AnimatedImageFormat: Equatable {
+    case gif, webP
+
+    static func identify(mimeType: String?, filename: String, data: Data? = nil) -> Self? {
+        if let data, data.count >= 6 {
+            if data.starts(with: Array("GIF87a".utf8)) || data.starts(with: Array("GIF89a".utf8)) { return .gif }
+            if data.count >= 12, data.starts(with: Array("RIFF".utf8)),
+               data.dropFirst(8).prefix(4).elementsEqual("WEBP".utf8) { return .webP }
+        }
+        let mime = mimeType?.split(separator: ";", maxSplits: 1).first.map {
+            String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        let ext = URL(fileURLWithPath: filename).pathExtension.lowercased()
+        if mime == "image/gif" || ext == "gif" { return .gif }
+        if mime == "image/webp" || ext == "webp" { return .webP }
+        return nil
     }
 }
 
@@ -108,11 +131,20 @@ private struct GIFAnimationOverrideKey: EnvironmentKey {
     static let defaultValue: String? = nil
 }
 
+private struct WebPAnimationOverrideKey: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
 extension EnvironmentValues {
     /// A per-room override for GIF animation mode.
     /// When set, ``ImageMessageView`` uses this value instead of the global `@AppStorage` default.
     var gifAnimationOverride: String? {
         get { self[GIFAnimationOverrideKey.self] }
         set { self[GIFAnimationOverrideKey.self] = newValue }
+    }
+
+    var webPAnimationOverride: String? {
+        get { self[WebPAnimationOverrideKey.self] }
+        set { self[WebPAnimationOverrideKey.self] = newValue }
     }
 }

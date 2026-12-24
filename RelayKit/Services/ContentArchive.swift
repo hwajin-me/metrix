@@ -152,8 +152,11 @@ public actor ContentArchive {
     }
 
     /// Quick Look and sharing require an extension and a disposable file.
-    func preview(_ key: String, account: String, filename: String, waitForDrive: Bool = false) async -> URL? {
+    func preview(_ key: String, account: String, filename: String, waitForDrive: Bool = false,
+                 expectedSize: UInt64? = nil) async -> URL? {
         guard let original = await lookup(key, account: account, waitForDrive: waitForDrive) else { return nil }
+        guard let size = try? original.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              MatrixService.attachmentSizeMatches(actual: size, expected: expectedSize) else { return nil }
         let suffix = (filename as NSString).pathExtension
         var url = URL.temporaryDirectory.appending(path: UUID().uuidString)
         if !suffix.isEmpty, suffix.count <= 32, suffix.allSatisfy({ $0.isLetter || $0.isNumber }) {
@@ -172,12 +175,24 @@ public actor ContentArchive {
         return try? Data(contentsOf: file, options: .mappedIfSafe)
     }
 
-    func save(_ key: String, account: String, data: Data? = nil, source: URL? = nil) {
+    func save(_ key: String, account: String, data: Data? = nil, source: URL? = nil,
+              replacingExisting: Bool = false) {
         guard enabled, !account.isEmpty, rule(.media, account).enabled, !Task.isCancelled else { return }
         let file = media(key, account)
         do {
             try FileManager.default.createDirectory(at: folder(account), withIntermediateDirectories: true)
-            if !FileManager.default.fileExists(atPath: file.path) {
+            if replacingExisting {
+                if let data {
+                    try data.write(to: file, options: .atomic)
+                } else if let source, FileManager.default.fileExists(atPath: file.path) {
+                    let staged = folder(account).appending(path: "." + UUID().uuidString)
+                    defer { try? FileManager.default.removeItem(at: staged) }
+                    try FileManager.default.copyItem(at: source, to: staged)
+                    _ = try FileManager.default.replaceItemAt(file, withItemAt: staged)
+                } else if let source {
+                    try Self.copy(source, to: file)
+                }
+            } else if !FileManager.default.fileExists(atPath: file.path) {
                 if let data { try data.write(to: file, options: .atomic) }
                 else if let source { try Self.copy(source, to: file) }
                 else { return }

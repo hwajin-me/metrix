@@ -16,7 +16,7 @@ struct MediaGallery: View {
         func includes(_ message: TimelineMessage) -> Bool {
             guard message.mediaInfo != nil else { return false }
             return switch self {
-            case .photos: message.kind == .image
+            case .photos: message.kind == .image || message.kind == .sticker
             case .videos: message.kind == .video
             case .files: message.kind == .file || message.kind == .audio
             }
@@ -43,11 +43,13 @@ struct MediaGallery: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.errorReporter) private var errorReporter
     @State private var unavailable = false
+    @State private var timelineAttempt = 0
     @State private var stalled = false
     @State private var viewModel: (any TimelineViewModelProtocol)?
     @State private var neighbourSource = MediaNeighbourSource()
     @State private var kind = Kind.photos
     @State private var isAtEnd = false
+    @State private var refresh = 0
 
     private var messages: [TimelineMessage] {
         (viewModel?.messages ?? []).filter(kind.includes).reversed()
@@ -58,24 +60,37 @@ struct MediaGallery: View {
             EmptyView()
         } content: {
             ScrollView {
+                if errorReporter.needsSignIn, !messages.isEmpty {
+                    Label("Sign in again to load uncached attachments.", systemImage: "person.crop.circle.badge.exclamationmark")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16).padding(.bottom, 8)
+                }
                 if kind == .photos {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: UIArea.media.gap(4))], spacing: UIArea.media.gap(4)) {
-                        ForEach(messages) { GalleryTile(message: $0) }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: UIArea.media.gap(6))], spacing: UIArea.media.gap(6)) {
+                        ForEach(messages) { GalleryTile(message: $0, refresh: refresh) }
                     }
-                    .clipShape(.rect(cornerRadius: Radius.medium, style: .continuous))
-                    .padding(.horizontal, UIArea.media.gap(12))
+                    .padding(.horizontal, UIArea.media.gap(16))
                 } else {
                     LazyVStack(alignment: .leading, spacing: UIArea.media.gap(16)) {
                         ForEach(messages) { message in
                             VStack(alignment: .leading, spacing: UIArea.media.gap(6)) {
                                 switch message.kind {
-                                case .video: VideoMessageView(message: message)
-                                case .audio: AudioMessageView(message: message)
-                                default: FileMessageView(message: message)
+                                case .video: VideoMessageView(message: message, inGallery: true).id(refresh)
+                                case .audio: AudioMessageView(message: message, inGallery: true)
+                                default: FileMessageView(message: message, inGallery: true)
                                 }
-                                Text("\(MatrixName.short(message.displayName)) · \(message.timestamp.formatted(date: .abbreviated, time: .shortened))")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 8) {
+                                    Text(MatrixName.short(message.displayName))
+                                        .fontWeight(.medium).truncationMode(.middle)
+                                    Spacer(minLength: 0)
+                                    Text(message.timestamp, format: .dateTime.month().day().hour().minute())
+                                        .monospacedDigit().layoutPriority(1)
+                                }
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 4)
                             }
                         }
                     }
@@ -84,12 +99,17 @@ struct MediaGallery: View {
                 }
                 older
             }
+            .refreshable { refresh &+= 1; stalled = false }
+            .id(kind)
             .overlay {
                 if errorReporter.needsSignIn, messages.isEmpty {
-                    ContentUnavailableView("Sign In Again", systemImage: "person.crop.circle.badge.exclamationmark",
-                        description: Text("Your session expired. Sign in again to load attachments."))
+                    ContentUnavailableView {
+                        Label("Session expired", systemImage: "person.crop.circle.badge.exclamationmark")
+                    } actions: { SignInAgainButton().buttonStyle(.borderedProminent) }
                 } else if unavailable {
-                    ContentUnavailableView("Media Unavailable", systemImage: "photo.on.rectangle.angled")
+                    ContentUnavailableView {
+                        Label("Media Unavailable", systemImage: "photo.on.rectangle.angled")
+                    } actions: { Button("Try Again") { timelineAttempt &+= 1 } }
                 } else if viewModel?.hasReachedStart == true, messages.isEmpty {
                     ContentUnavailableView(kind.emptyTitle, systemImage: kind.symbol,
                         description: Text("What people share in this conversation shows up here."))
@@ -104,13 +124,22 @@ struct MediaGallery: View {
                     #endif
             }
         }
+        .onChange(of: errorReporter.needsSignIn) { _, expired in
+            if !expired {
+                refresh &+= 1
+                stalled = false
+                if viewModel == nil { timelineAttempt &+= 1 }
+            }
+        }
         .environment(\.mediaNeighbours, neighbourSource)
-        .task {
+        .task(id: timelineAttempt) {
             guard viewModel == nil else { return }
+            unavailable = false
             guard let made = matrixService.roomMedia(roomId) else {
                 unavailable = true
                 return
             }
+            neighbourSource.roomId = roomId
             neighbourSource.timeline = made
             neighbourSource.service = matrixService
             viewModel = made
@@ -159,6 +188,7 @@ struct MediaGallery: View {
 private struct GalleryTile: View {
     @Environment(\.mediaNeighbours) private var mediaNeighbours
     let message: TimelineMessage
+    let refresh: Int
 
     @Environment(\.matrixService) private var matrixService
     @Environment(\.mediaAutoReveal) private var autoReveal
@@ -179,29 +209,27 @@ private struct GalleryTile: View {
                     if let image, isVisible {
                         Image(nsImage: image).resizable().scaledToFill()
                     } else {
-                        Image(systemName: isVisible ? (thumbnailFailed ? "exclamationmark.triangle" : "photo") : "eye.slash")
-                            .foregroundStyle(.secondary)
+                        if isVisible, !thumbnailFailed {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: isVisible ? "photo.badge.exclamationmark" : "eye.slash")
+                                .font(.title3).foregroundStyle(.secondary)
+                        }
                     }
                     if isOpening { ProgressView() }
                 }
-                .clipped()
+                .clipShape(.rect(cornerRadius: Radius.medium, style: .continuous))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(isVisible ? "Photo" : "Hidden photo") from \(message.displayName), \(message.timestamp.formatted(date: .abbreviated, time: .shortened))")
-        .task(id: isVisible) {
-            guard isVisible, image == nil, let info = message.mediaInfo else { return }
-            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
-            let data = await matrixService.mediaThumbnail(
-                mxcURL: info.mxcURL, mediaSourceJSON: info.mediaSourceJSON, width: 300, height: 300
-            )
+        .task(id: "\(isVisible)-\(refresh)-\(message.mediaInfo?.mxcURL ?? "")") {
+            guard isVisible, let info = message.mediaInfo else { image = nil; return }
+            thumbnailFailed = false
+            let result = await info.previewImage(using: matrixService, pixels: 384, allowOriginal: true)
             guard !Task.isCancelled else { return }
-            if let data {
-                let thumbnail = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: 300)
-                guard !Task.isCancelled else { return }
-                image = thumbnail
-            }
-            thumbnailFailed = image == nil
+            image = result
+            thumbnailFailed = result == nil
         }
     }
 
@@ -228,5 +256,29 @@ private struct GalleryTile: View {
                 errorReporter.report(.mediaPreviewFailed(filename: info.filename, reason: "The image could not be displayed."))
             }
         }
+    }
+}
+
+extension TimelineMessage.MediaInfo {
+    /// Do not ask a server to resize ciphertext. Prefer the sender's
+    /// independently encrypted poster, then the homeserver thumbnail.
+    @MainActor
+    func previewImage(using service: any MatrixServiceProtocol, pixels: CGFloat, allowOriginal: Bool) async -> NSImage? {
+        let side = UInt64(min(2048, max(1, pixels.isFinite ? pixels : 384)))
+        if let thumbnailURL, thumbnailURL.hasPrefix("mxc://"), thumbnailURL != mxcURL,
+           let data = await service.mediaContent(mxcURL: thumbnailURL, mediaSourceJSON: thumbnailSourceJSON),
+           !Task.isCancelled, let image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: CGFloat(side)) {
+            return image
+        }
+        guard !Task.isCancelled else { return nil }
+        if let data = await service.mediaThumbnail(mxcURL: mxcURL, mediaSourceJSON: mediaSourceJSON, width: side, height: side),
+           !Task.isCancelled, let image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: CGFloat(side)) {
+            return image
+        }
+        // A gallery scroll must never fetch a movie or a large original.
+        guard allowOriginal, let size, size > 0, size <= 8_000_000, !Task.isCancelled,
+              let data = await service.mediaContent(mxcURL: mxcURL, mediaSourceJSON: mediaSourceJSON),
+              !Task.isCancelled else { return nil }
+        return await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: CGFloat(side))
     }
 }

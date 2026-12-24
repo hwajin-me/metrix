@@ -27,6 +27,7 @@ struct SettingsBehaviorTab: View {
     @AppStorage(TimeHeaderSpacing.key) private var timeHeaders = TimeHeaderSpacing.standard
     @AppStorage(LinkPreviewSetting.key) private var showURLPreviews = LinkPreviewSetting.standard
     @AppStorage("behavior.animateGIFs") private var animateGIFs = GIFAnimationMode.onHover
+    @AppStorage("behavior.animateWebP") private var animateWebP = GIFAnimationMode.always
     @AppStorage("behavior.alwaysLoadNewest") private var alwaysLoadNewest = true
     @AppStorage("behavior.showMembershipEvents") private var showMembershipEvents = true
     @AppStorage("behavior.showStateEvents") private var showStateEvents = true
@@ -106,6 +107,15 @@ struct SettingsBehaviorTab: View {
                     // A Mac may have synced its choice here.
                     get: { GIFAnimationMode.choices.contains(animateGIFs) ? animateGIFs : .always },
                     set: { animateGIFs = $0 }
+                )) {
+                    ForEach(GIFAnimationMode.choices, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+
+                Picker("Animate WebP", selection: Binding(
+                    get: { GIFAnimationMode.choices.contains(animateWebP) ? animateWebP : .always },
+                    set: { animateWebP = $0 }
                 )) {
                     ForEach(GIFAnimationMode.choices, id: \.self) { mode in
                         Text(mode.label).tag(mode)

@@ -46,7 +46,6 @@ private struct ConversationHeader: ViewModifier {
         guard AppearanceLayout.shared[LayoutFlag.headerPicture] else { return 0 }
         return clearance + max(0, (avatarSize - LayoutValue.headerPicture.standard) / 2)
     }
-    @AppStorage(ConversationGround.Depth.key) private var depth = ConversationGround.Depth.standard
     @State private var measuredHeight: CGFloat?
     private var fadeLength: CGFloat { AppearanceLayout.shared[.fadeLength] }
     private var nameHeight: CGFloat { measuredHeight ?? initialHeight }
@@ -55,16 +54,9 @@ private struct ConversationHeader: ViewModifier {
         content
             .environment(\.timelineTopInset, nameHeight + extraDrop)
             .overlay(alignment: .top) {
-                // The table extends under the status bar. Keep text out of the
-                // controls even when the optional fade is completely off.
-                ConversationGround(depth: depth)
+                ConversationHeaderFade()
                     .ignoresSafeArea(edges: verticalSizeClass == .compact ? [.top, .horizontal] : .top)
-                    .frame(height: nameHeight + extraDrop)
-                    .overlay(alignment: .bottom) {
-                        ConversationHeaderFade()
-                            .frame(height: fadeLength)
-                            .offset(y: fadeLength)
-                    }
+                    .frame(height: nameHeight + extraDrop + fadeLength)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -127,16 +119,65 @@ struct ConversationNamePill: View {
     }
 }
 
-/// Keep the system glass clear by default. Only draw a scrim when requested.
+/// The mask fades the material and its tint together, including behind the status bar.
 struct ConversationHeaderFade: View {
+    @AppStorage(ConversationBackdrop.key) private var color = ConversationBackdrop.automatic
+    @AppStorage(ConversationGround.Depth.key) private var depth = ConversationGround.Depth.standard
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     var body: some View {
         let strength = AppearanceLayout.shared[.headerFade]
-        if strength > 0 {
-            LinearGradient(colors: [Color(uiColor: .systemBackground), .clear],
-                           startPoint: .top, endPoint: .bottom)
-                .opacity(Double(strength))
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+        let mode = ConversationBackdrop.effective(color, strength: strength)
+        if mode != .transparent {
+            ZStack {
+                if !reduceTransparency { Rectangle().fill(.regularMaterial) }
+                switch mode {
+                case .black: Color.black.opacity(reduceTransparency ? 1 : 0.76)
+                case .white: Color.white.opacity(reduceTransparency ? 1 : 0.82)
+                case .automatic:
+                    ZStack {
+                        Color(uiColor: .systemBackground)
+                        ConversationGround(depth: depth)
+                    }.opacity(reduceTransparency ? 1 : 0.82)
+                case .transparent: Color.clear
+                }
+            }
+            .opacity(Double(strength))
+            .mask {
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .black.opacity(0.85), .black.opacity(0.5), .black.opacity(0.15), .clear],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: AppearanceLayout.shared[.fadeLength] + 18)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
+    }
+}
+
+struct ConversationBackdropPicker: View {
+    @AppStorage(ConversationBackdrop.key) private var color = ConversationBackdrop.automatic
+    private var layout: AppearanceLayout { .shared }
+
+    var body: some View {
+        Picker("Header Background", selection: Binding(
+            get: { ConversationBackdrop.effective(color, strength: layout[.headerFade]) },
+            set: { mode in
+                if mode == .transparent {
+                    layout.set(0, for: .headerFade)
+                } else {
+                    color = mode
+                    if layout[.headerFade] == 0 { layout.set(0.85, for: .headerFade) }
+                }
+            }
+        )) {
+            Text("Transparent").tag(ConversationBackdrop.transparent)
+            Text("Black + Blur").tag(ConversationBackdrop.black)
+            Text("White + Blur").tag(ConversationBackdrop.white)
+            Text("Match Conversation").tag(ConversationBackdrop.automatic)
+        }
+        .accessibilityIdentifier("appearance.headerBackground")
     }
 }

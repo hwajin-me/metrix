@@ -35,6 +35,7 @@ struct MainView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var selectedRoomId: String?
+    @State private var checkedRoom: String?
     @Bindable private var uploads = UploadsRequest.shared
     @State private var showingSpaces = false
     /// Opened by the grabber, the Spaces rise out of it.
@@ -148,6 +149,7 @@ struct MainView: View {
         .onChange(of: CombinedSpaces.shared.groups) { leaveCombinedIfGone() }
         .onChange(of: matrixService.spaces.map(\.id)) { leaveCombinedIfGone() }
         .onChange(of: selectedRoomId, initial: true) { _, roomId in
+            checkedRoom = nil
             if searchJump?.roomID != roomId { searchJump = nil }
             conversationFocus.roomId = roomId
         }
@@ -375,6 +377,25 @@ struct MainView: View {
                 },
                 onClose: { selectedRoomId = nil }
             )
+        } else if let selectedRoomId {
+            if errorReporter.needsSignIn {
+                SessionExpiredNotice()
+            } else if checkedRoom != selectedRoomId && matrixService.isNetworkConnected {
+                ProgressView("Loading conversation…")
+                    .task(id: selectedRoomId) {
+                        await matrixService.refreshNow()
+                        guard !Task.isCancelled, self.selectedRoomId == selectedRoomId else { return }
+                        checkedRoom = selectedRoomId
+                    }
+            } else {
+                ContentUnavailableView {
+                    Label("Conversation not loaded", systemImage: "bubble.left.and.bubble.right")
+                } description: {
+                    Text("Check your connection and make sure you’re still a member.")
+                } actions: {
+                    Button("Try Again") { checkedRoom = nil }.disabled(!matrixService.isNetworkConnected)
+                }
+            }
         } else {
             ContentUnavailableView(
                 "No Conversation Selected",

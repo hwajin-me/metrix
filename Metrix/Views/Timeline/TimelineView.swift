@@ -67,6 +67,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var showLoadingIndicator = false
     @State private var showEmptyConversation = false
     @State private var missingResult = false
+    @State private var retryEventID: String?
 
     /// Called when a user's profile should be shown (e.g. after double-tapping an avatar).
     var onUserTap: ((UserProfile) -> Void)?
@@ -275,31 +276,36 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             guard !Task.isCancelled, searchJump == jump else { return }
             let found = await scrollToEventWhenAvailable(jump.eventID)
             guard !Task.isCancelled, searchJump == jump else { return }
+            retryEventID = found ? nil : jump.eventID
             missingResult = !found
             searchJump = nil
         }
         .alert("Message unavailable", isPresented: $missingResult) {
-            Button("OK", role: .cancel) {}
+            if let retryEventID, !errorReporter.needsSignIn {
+                Button("Try Again") { focusedMessageId = retryEventID }
+            }
+            Button("OK", role: .cancel) { retryEventID = nil }
+        } message: {
+            if errorReporter.needsSignIn {
+                Text("Sign in again to load messages that aren’t on this device.")
+            } else {
+                Text("The original message couldn’t be loaded. Check your connection or try again after syncing.")
+            }
         }
         .onChange(of: focusedMessageId) {
             guard let eventId = focusedMessageId else { return }
             focusedMessageId = nil
-
-            if let message = viewModel.messages.first(where: { $0.eventID == eventId }) {
-                // Message is already loaded — scroll to it and highlight
-                replyJump?.cancel()
-                scrollToRow(id: message.id)
-                highlightedMessageId = eventId
-            } else {
-                // Message is not in the loaded timeline — load an event-focused timeline.
-                // One at a time, and none once the room is left.
-                replyJump?.cancel()
-                replyJump = Task {
+            missingResult = false
+            pendingScrollToBottom = false
+            retryEventID = eventId
+            replyJump?.cancel()
+            replyJump = Task {
+                if !viewModel.messages.contains(where: { $0.eventID == eventId }) {
                     await viewModel.focusOnEvent(eventId: eventId)
-                    guard !Task.isCancelled else { return }
-                    let found = await scrollToEventWhenAvailable(eventId)
-                    if !Task.isCancelled, !found { missingResult = true }
                 }
+                guard !Task.isCancelled else { return }
+                let found = await scrollToEventWhenAvailable(eventId)
+                if !Task.isCancelled, !found { missingResult = true }
             }
         }
         .alert("Delete Message", isPresented: isDeleteAlertShown) {
@@ -355,6 +361,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             .threadList(roomId: roomId, isThread: threadRootEventId != nil, onOpenThread: onOpenThread)
             .environment(\.mediaAutoReveal, shouldAutoRevealMedia)
             .environment(\.gifAnimationOverride, roomOverrides.animateGIFs)
+            .environment(\.webPAnimationOverride, roomOverrides.animateWebP)
             // An overlay, like the compose bar below, with its height fed to
             // the list as a content inset. A safe-area inset here reached the
             // table's scroll view as an automatic inset and sent its layout
@@ -796,14 +803,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         actions.cancelSend = { messageId in
             Task { await self.viewModel.cancelSend(messageId: messageId) }
         }
-        actions.tapReply = { eventID in
-            if let message = self.viewModel.messages.first(where: { $0.eventID == eventID }) {
-                self.scrollToRow(id: message.id)
-                self.highlightedMessageId = eventID
-            } else {
-                self.focusedMessageId = eventID
-            }
-        }
+        actions.tapReply = { self.focusedMessageId = $0 }
         actions.reply = { message in
             guard !self.readOnly else { return }
             withAnimation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.15)) {
@@ -820,6 +820,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             self.onUserTap?(profile)
         }
         actions.roomTap = onRoomTap
+        actions.mediaNeighbours.roomId = roomId
         actions.mediaNeighbours.timeline = viewModel
         actions.mediaNeighbours.service = matrixService
         actions.openThread = { rootEventId in
@@ -1084,22 +1085,39 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     // MARK: - Scroll-to-Event Helpers
 
-    /// Bound the wait even when no more timeline diffs arrive.
+    /// Wait for both the event model and the rendered row. The event model
+    /// can update one observation cycle before the row cache, so treating
+    /// that short gap as a missing message caused intermittent false alerts.
     @discardableResult
     private func scrollToEventWhenAvailable(_ eventId: String) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(5)
+        // A failed SDK focus leaves the live timeline in place and reports its
+        // own error. Do not wait another twelve seconds for a nonexistent row.
+        if viewModel.timelineFocus != .focusedOnEvent(eventId),
+           !viewModel.messages.contains(where: { $0.eventID == eventId }), !viewModel.isLoading {
+            return false
+        }
+        let deadline = ContinuousClock.now + .seconds(12)
         while !Task.isCancelled, ContinuousClock.now < deadline {
             if let message = viewModel.messages.first(where: { $0.eventID == eventId }) {
-                guard cachedMessageRows.contains(where: { $0.id == message.id }) else { return false }
-                // Allow the table to apply the new snapshot before scrolling.
-                do { try await Task.sleep(for: .milliseconds(80)) } catch { return false }
-                guard !Task.isCancelled else { return false }
-                scrollToRow(id: message.id)
-                // Once the scroll has brought it in, so the lift is seen.
-                try? await Task.sleep(for: .milliseconds(reduceMotion ? 0 : 280))
-                guard !Task.isCancelled else { return true }
-                highlightedMessageId = eventId
-                return true
+                if cachedMessageRows.contains(where: { $0.id == message.id }) {
+                    #if os(iOS)
+                    if !timelineUseLazyVStack {
+                        guard tableProxy.scrollToRow(id: message.id, animated: !reduceMotion) else {
+                            do { try await Task.sleep(for: .milliseconds(40)) } catch { return false }
+                            continue
+                        }
+                    } else {
+                        scrollToRow(id: message.id)
+                    }
+                    #else
+                    scrollToRow(id: message.id)
+                    #endif
+                    // Once the scroll has brought it in, so the lift is seen.
+                    try? await Task.sleep(for: .milliseconds(reduceMotion ? 0 : 280))
+                    guard !Task.isCancelled else { return true }
+                    highlightedMessageId = eventId
+                    return true
+                }
             }
             do { try await Task.sleep(for: .milliseconds(80)) } catch { return false }
         }

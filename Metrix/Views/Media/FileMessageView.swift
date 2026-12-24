@@ -28,6 +28,7 @@ struct FileMessageView: View {
     @Environment(\.matrixService) private var matrixService
     @Environment(\.errorReporter) private var errorReporter
     let message: TimelineMessage
+    var inGallery = false
 
     @State private var isLoadingMedia = false
     @State private var isHovering = false
@@ -48,7 +49,7 @@ struct FileMessageView: View {
 
     /// The resolved UTType for this file, derived from the MIME type or filename extension.
     private var resolvedContentType: UTType {
-        if let mime = mediaInfo.mimetype, let type = UTType(mimeType: mime) {
+        if let mime = mediaInfo.mimetype, let type = UTType(mimeType: mime), type != .data {
             return type
         }
         let ext = (mediaInfo.filename as NSString).pathExtension
@@ -83,34 +84,45 @@ struct FileMessageView: View {
             fileIcon
                 .resizable()
                 .scaledToFit()
-                .frame(width: UIArea.media.size(40), height: UIArea.media.size(40))
+                .frame(width: UIArea.media.size(28), height: UIArea.media.size(32))
+                .padding(7)
+                .background(.primary.opacity(0.065), in: .rect(cornerRadius: 11))
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(mediaInfo.filename)
                     .font(.callout)
                     .fontWeight(.medium)
-                    .lineLimit(1)
+                    .lineLimit(inGallery ? 2 : 1)
                     .truncationMode(.middle)
 
                 if let size = mediaInfo.size, size > 0 {
                     Text(formatFileSize(size))
                         .font(.caption)
-                        .foregroundStyle(style.usesWhiteText ? .white.opacity(0.7) : .secondary)
+                        .foregroundStyle(!inGallery && style.usesWhiteText ? .white.opacity(0.7) : .secondary)
                 }
             }
 
             Spacer(minLength: 0)
 
-            if isHovering {
-                downloadButton
-            }
+            #if os(macOS)
+            if isHovering { downloadButton }
+            #else
+            Image(systemName: "ellipsis.circle")
+                .font(.title3).opacity(0.72).accessibilityHidden(true)
+            #endif
         }
         .padding(.horizontal, BubbleStyle.horizontalPadding)
         // A little more than around a line of text.
         .padding(.vertical, BubbleStyle.verticalPadding + 3)
-        .frame(minWidth: 130, maxWidth: 300)
-        .background(style.backgroundColor)
-        .foregroundStyle(style.usesWhiteText ? .white : .primary)
+        .frame(minWidth: 130, maxWidth: inGallery ? .infinity : 300)
+        .background {
+            if inGallery {
+                RoundedRectangle(cornerRadius: Radius.large, style: .continuous).fill(.regularMaterial)
+            } else {
+                BubbleStyle.shape.fill(style.backgroundColor)
+            }
+        }
+        .foregroundStyle(!inGallery && style.usesWhiteText ? .white : .primary)
         .contentShape(.rect)
         .onTapGesture { if !isLoadingMedia { isChoosing = true } }
         .accessibilityElement(children: .combine)
@@ -152,8 +164,8 @@ struct FileMessageView: View {
                 .font(.title2)
                 .symbolRenderingMode(.palette)
                 .foregroundStyle(
-                    style.usesWhiteText ? .white : .primary,
-                    style.usesWhiteText ? .white.opacity(0.25) : Color(.systemGray).opacity(0.2)
+                    !inGallery && style.usesWhiteText ? .white : .primary,
+                    !inGallery && style.usesWhiteText ? .white.opacity(0.25) : Color(.systemGray).opacity(0.2)
                 )
         }
         .buttonStyle(.plain)
@@ -229,7 +241,7 @@ enum AttachmentFiles {
     static func download(_ info: TimelineMessage.MediaInfo, service: any MatrixServiceProtocol) async throws -> DownloadedMediaFile {
         guard let service = service as? MatrixService else { throw URLError(.unsupportedURL) }
         return try await service.attachmentFile(mxcURL: info.mxcURL, mediaSourceJSON: info.mediaSourceJSON,
-                                                filename: info.filename, mimeType: info.mimetype)
+                                                filename: info.filename, mimeType: info.mimetype, expectedSize: info.size)
     }
 
     static func saveToFile(mediaInfo: TimelineMessage.MediaInfo, matrixService: any MatrixServiceProtocol,

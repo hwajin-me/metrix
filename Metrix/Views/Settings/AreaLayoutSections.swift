@@ -79,6 +79,7 @@ struct AreaLayoutSections: View {
                 LayoutToggle("Glass Behind Title", .titleGlass)
                 LayoutToggle("Show Title Chevron", .titleChevron)
                 LayoutSlider("Maximum Title Width", .titleWidth)
+                ConversationBackdropPicker()
                 LayoutSlider("Conversation Top Fade", .headerFade)
                 if AppearanceLayout.shared[.headerFade] > 0 {
                     LayoutSlider("Fade Length", .fadeLength)

@@ -25,10 +25,12 @@ import UIKit
 struct AnimatedImageView: UIViewRepresentable {
     let data: Data?
     let isAnimating: Bool
+    let isWebP: Bool
 
-    init(data: Data?, isAnimating: Bool = true) {
+    init(data: Data?, isAnimating: Bool = true, isWebP: Bool = false) {
         self.data = data
         self.isAnimating = isAnimating
+        self.isWebP = isWebP
     }
 
     /// Holds what was decoded, so that pausing and resuming decodes nothing.
@@ -89,7 +91,7 @@ struct AnimatedImageView: UIViewRepresentable {
                 imageView?.image = still
             }
             if isAnimating {
-                let animated = await Self.animatedImage(from: data)
+                let animated = await Self.animatedImage(from: data, isWebP: isWebP)
                 guard !Task.isCancelled else { return }
                 coordinator.animated = animated ?? coordinator.still
                 imageView?.image = coordinator.animated
@@ -103,12 +105,12 @@ struct AnimatedImageView: UIViewRepresentable {
     }
 
     /// The most pixels one animation may hold decoded, over all its frames:
-    /// 160 MB. Beyond that its frames are scaled down.
-    private nonisolated static let maximumDecodedPixels = 40_000_000.0
+    /// 40 MB. Beyond that its frames are scaled down.
+    private nonisolated static let maximumDecodedPixels = 10_000_000.0
 
     /// The animation, or `nil` when there is none or it is too large to play.
     @concurrent
-    private static func animatedImage(from data: Data) async -> UIImage? {
+    static func animatedImage(from data: Data, isWebP: Bool) async -> UIImage? {
         guard let source = CGImageSourceCreateWithData(
             data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary
         ) else { return nil }
@@ -129,22 +131,38 @@ struct AnimatedImageView: UIViewRepresentable {
             kCGImageSourceShouldCacheImmediately: true,
         ] as CFDictionary
         var frames: [UIImage] = []
-        var duration: TimeInterval = 0
+        var delays: [TimeInterval] = []
         for index in 0..<count {
             guard !Task.isCancelled else { return nil }
             guard let frame = CGImageSourceCreateThumbnailAtIndex(source, index, options) else { continue }
             frames.append(UIImage(cgImage: frame))
-            duration += frameDuration(source: source, index: index)
+            delays.append(frameDuration(source: source, index: index, isWebP: isWebP))
         }
-        return UIImage.animatedImage(with: frames, duration: max(duration, 0.1))
+        guard frames.count > 1 else { return nil }
+        let duration = delays.reduce(0, +)
+        // UIImage spaces its frames evenly. Repeat references, not bitmaps,
+        // to preserve uneven WebP frame delays within a bounded time grid.
+        let tick = max(0.02, duration / 1_000)
+        var timed: [UIImage] = []
+        for (frame, delay) in zip(frames, delays) {
+            timed.append(contentsOf: repeatElement(frame, count: max(1, Int((delay / tick).rounded()))))
+        }
+        return UIImage.animatedImage(with: timed, duration: duration)
     }
 
-    private nonisolated static func frameDuration(source: CGImageSource, index: Int) -> TimeInterval {
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
-              let gif = properties[kCGImagePropertyGIFDictionary] as? [CFString: Any] else { return 0.1 }
-        let delay = (gif[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
-            ?? (gif[kCGImagePropertyGIFDelayTime] as? Double) ?? 0.1
+    private nonisolated static func frameDuration(source: CGImageSource, index: Int, isWebP: Bool) -> TimeInterval {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] else { return 0.1 }
+        let gif = properties[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+        let webP = properties[kCGImagePropertyWebPDictionary] as? [CFString: Any]
+        let delay: Double
+        if isWebP {
+            delay = (webP?[kCGImagePropertyWebPUnclampedDelayTime] as? Double)
+                ?? (webP?[kCGImagePropertyWebPDelayTime] as? Double) ?? 0.1
+        } else {
+            delay = (gif?[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
+                ?? (gif?[kCGImagePropertyGIFDelayTime] as? Double) ?? 0.1
+        }
         // Browsers treat delays this short as 0.1 s; so does Metrix.
-        return delay < 0.02 ? 0.1 : delay
+        return delay.isFinite && delay >= 0.02 ? min(delay, 60) : 0.1
     }
 }

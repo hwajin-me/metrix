@@ -37,6 +37,19 @@ public enum ImageDecoding {
         guard let source = CGImageSourceCreateWithData(
             data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary
         ) else { return nil }
+        return thumbnail(source, maxPixelSize: maxPixelSize)
+    }
+
+    /// Decode large attachments from a file without making an in-memory copy.
+    @concurrent
+    public static func decodedThumbnail(file: URL, maxPixelSize: CGFloat) async -> PlatformImage? {
+        guard let source = CGImageSourceCreateWithURL(
+            file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary
+        ) else { return nil }
+        return thumbnail(source, maxPixelSize: maxPixelSize)
+    }
+
+    private static func thumbnail(_ source: CGImageSource, maxPixelSize: CGFloat) -> PlatformImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

@@ -83,7 +83,11 @@ struct TimelineBottomBar: View {
 
     private var composeBarSection: some View {
         VStack(spacing: 0) {
-            if errorReporter.needsSignIn { SessionExpiredNotice() } else { OfflineBanner() }
+            if errorReporter.needsSignIn {
+                SessionExpiredNotice().padding(.bottom, UIArea.banners.gap(6))
+            } else {
+                OfflineBanner()
+            }
             #if os(iOS)
             scheduledPill
             #endif

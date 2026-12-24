@@ -23,6 +23,7 @@ struct AudioMessageView: View {
     @Environment(\.matrixService) private var matrixService
     @Environment(\.errorReporter) private var errorReporter
     let message: TimelineMessage
+    var inGallery = false
 
     @State private var isHovering = false
     @Environment(\.audioPlayback) private var playback
@@ -42,6 +43,7 @@ struct AudioMessageView: View {
         message.mediaInfo!
     }
 
+    private var usesWhiteText: Bool { !inGallery && style.usesWhiteText }
     private var style: BubbleStyle {
         .message(for: message, style: bubbleStyle)
     }
@@ -62,11 +64,26 @@ struct AudioMessageView: View {
                 downloadButton
             }
         }
-        .padding(.horizontal, BubbleStyle.horizontalPadding)
-        .padding(.vertical, BubbleStyle.verticalPadding + 3)
-        .frame(minWidth: 130, idealWidth: 220, maxWidth: 300)
-        .background(style.backgroundColor)
-        .foregroundStyle(style.usesWhiteText ? .white : .primary)
+        .padding(.horizontal, inGallery ? UIArea.media.gap(16) : BubbleStyle.horizontalPadding)
+        .padding(.vertical, inGallery ? UIArea.media.gap(14) : BubbleStyle.verticalPadding + 3)
+        .frame(minWidth: inGallery ? 0 : 130, idealWidth: inGallery ? nil : 220,
+               maxWidth: inGallery ? .infinity : 300, alignment: .leading)
+        .background {
+            if inGallery {
+                RoundedRectangle(cornerRadius: Radius.large, style: .continuous)
+                    .fill(.regularMaterial)
+            } else {
+                BubbleStyle.shape.fill(style.backgroundColor)
+            }
+        }
+        .overlay {
+            if inGallery {
+                RoundedRectangle(cornerRadius: Radius.large, style: .continuous)
+                    .strokeBorder(.primary.opacity(0.08), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
+        .foregroundStyle(usesWhiteText ? Color.white : Color.primary)
         .onTapGesture(count: 2) {
             // Plays in place: the bubble is its own player, and opening the
             // audio anywhere else would mean writing it out decrypted.
@@ -75,6 +92,7 @@ struct AudioMessageView: View {
         .onHover { isHovering = $0 }
         .animation(.easeInOut(duration: 0.15), value: isHovering)
         .task { await resolveWaveform() }
+        .accessibilityElement(children: .contain)
     }
 
     /// A voice message: waveform and elapsed time, no filename.
@@ -87,7 +105,7 @@ struct AudioMessageView: View {
             WaveformView(
                 amplitudes: waveform ?? Self.flatWaveform,
                 progress: playback.progress(messageID),
-                usesWhiteText: style.usesWhiteText,
+                usesWhiteText: usesWhiteText,
                 onSeek: { playback.seek($0, for: messageID) }
             )
             .frame(height: UIArea.media.size(26))
@@ -95,7 +113,7 @@ struct AudioMessageView: View {
             Text(displayedTime)
                 .font(.caption)
                 .monospacedDigit()
-                .foregroundStyle(style.usesWhiteText ? .white.opacity(0.7) : .secondary)
+                .foregroundStyle(usesWhiteText ? .white.opacity(0.7) : .secondary)
         }
     }
 
@@ -123,7 +141,7 @@ struct AudioMessageView: View {
                         .font(.caption)
                 }
             }
-            .foregroundStyle(style.usesWhiteText ? .white.opacity(0.7) : .secondary)
+            .foregroundStyle(usesWhiteText ? .white.opacity(0.7) : .secondary)
         }
     }
 
@@ -170,7 +188,7 @@ struct AudioMessageView: View {
         } label: {
             ZStack {
                 Circle()
-                    .fill(style.usesWhiteText ? Color.white.opacity(0.2) : Color.accentColor.opacity(0.15))
+                    .fill(usesWhiteText ? Color.white.opacity(0.2) : Color.accentColor.opacity(0.15))
                     .frame(width: UIArea.media.size(40), height: UIArea.media.size(40))
 
                 if isPreparingPlayback {
@@ -180,7 +198,7 @@ struct AudioMessageView: View {
                     Image(systemName: symbolName)
                         .font(.body)
                         .fontWeight(.medium)
-                        .foregroundStyle(style.usesWhiteText ? .white : .accentColor)
+                        .foregroundStyle(usesWhiteText ? .white : .accentColor)
                 }
             }
         }
@@ -240,8 +258,8 @@ struct AudioMessageView: View {
                 .font(.title2)
                 .symbolRenderingMode(.palette)
                 .foregroundStyle(
-                    style.usesWhiteText ? .white : .primary,
-                    style.usesWhiteText ? .white.opacity(0.25) : Color(.systemGray).opacity(0.2)
+                    usesWhiteText ? .white : .primary,
+                    usesWhiteText ? .white.opacity(0.25) : Color(.systemGray).opacity(0.2)
                 )
         }
         .buttonStyle(.plain)

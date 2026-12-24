@@ -33,11 +33,13 @@ struct SettingsAppearanceTab: View {
             #if os(iOS)
             Section("Navigation Style") {
                 Button("WWDC26 Style") {
+                    UserDefaults.standard.removeObject(forKey: ConversationBackdrop.key)
                     for flag in LayoutFlag.navigation { AppearanceLayout.shared.set(true, for: flag) }
                     for value in LayoutValue.navigation { AppearanceLayout.shared.set(value.standard, for: value) }
                 }
                 .accessibilityIdentifier("appearance.wwdc26")
                 LayoutToggle("Glass Around Profile Picture", .profileGlass)
+                ConversationBackdropPicker()
                 LayoutSlider("Conversation Top Fade", .headerFade)
                 LayoutSlider("Profile Picture Size", .profileSize)
             }

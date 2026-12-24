@@ -25,6 +25,7 @@ struct VideoMessageView: View {
     @Environment(\.mediaAutoReveal) private var autoReveal
     @Environment(\.errorReporter) private var errorReporter
     let message: TimelineMessage
+    var inGallery = false
 
     @State private var thumbnail: NSImage?
     @State private var isLoading = true
@@ -43,18 +44,49 @@ struct VideoMessageView: View {
     private var shouldShow: Bool { autoReveal || isRevealed }
 
     var body: some View {
+        if inGallery {
+            GeometryReader { geometry in
+                playerSurface(size: CGSize(width: geometry.size.width, height: geometry.size.width * 9 / 16))
+                    .frame(width: geometry.size.width, height: geometry.size.width * 9 / 16)
+                    .overlay(alignment: .bottomLeading) {
+                        Text(mediaInfo.filename)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .foregroundStyle(.white)
+                            .background(.black.opacity(0.58), in: .capsule)
+                            .padding(10)
+                            .allowsHitTesting(false)
+                    }
+                    .clipShape(.rect(cornerRadius: Radius.large, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Radius.large, style: .continuous)
+                            .strokeBorder(.primary.opacity(0.08), lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
+            }
+            .aspectRatio(16 / 9, contentMode: .fit)
+            .accessibilityElement(children: .contain)
+        } else {
+            playerSurface(size: displaySize)
+        }
+    }
+
+    private func playerSurface(size: CGSize) -> some View {
         ZStack {
             if shouldShow {
                 if let thumbnail {
                     Image(nsImage: thumbnail)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: displaySize.width, height: displaySize.height)
+                        .frame(width: size.width, height: size.height)
                         .clipped()
                 } else {
                     Rectangle()
                         .fill(Color(.systemGray).opacity(0.15))
-                        .frame(width: displaySize.width, height: displaySize.height)
+                        .frame(width: size.width, height: size.height)
                         .overlay {
                             if isLoading {
                                 ProgressView()
@@ -70,7 +102,7 @@ struct VideoMessageView: View {
                 } label: {
                     Rectangle()
                         .fill(Color(.systemGray).opacity(0.15))
-                        .frame(width: displaySize.width, height: displaySize.height)
+                        .frame(width: size.width, height: size.height)
                         .overlay {
                             VStack(spacing: UIArea.media.gap(6)) {
                                 Image(systemName: "eye.slash")
@@ -134,24 +166,13 @@ struct VideoMessageView: View {
         .animation(.easeInOut(duration: 0.15), value: isHovering)
         .task(id: shouldShow ? mediaInfo.mxcURL : nil) {
             guard shouldShow, thumbnail == nil else { return }
-            try? await Task.sleep(for: .milliseconds(100))
             guard !Task.isCancelled else { return }
             isLoading = true
 
-            // Try server-side thumbnail first.
-            if let data = await matrixService.mediaThumbnail(
-                mxcURL: mediaInfo.mxcURL,
-                mediaSourceJSON: mediaInfo.mediaSourceJSON,
-                width: UInt64(displaySize.width * 2),
-                height: UInt64(displaySize.height * 2)
-            ) {
-                guard !Task.isCancelled else { return }
-                let decoded = await ImageDecoding.decodedThumbnail(
-                    from: data, maxPixelSize: max(displaySize.width, displaySize.height) * 2
-                )
-                guard !Task.isCancelled else { return }
-                thumbnail = decoded
-            }
+            let decoded = await mediaInfo.previewImage(using: matrixService, pixels: max(size.width, size.height) * 2,
+                                                       allowOriginal: false)
+            guard !Task.isCancelled else { return }
+            thumbnail = decoded
 
             // Missing thumbnails get a play affordance. Download the movie only on tap.
             guard !Task.isCancelled else { return }

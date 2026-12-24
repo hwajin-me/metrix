@@ -225,9 +225,10 @@ public final class ClientProxy: ClientProxyProtocol, @unchecked Sendable {
         return data
     }
 
-    public func getMediaFile(mediaSource: MediaSource, filename: String?, mimeType: String) async throws -> MediaFileHandle {
+    public func getMediaFile(mediaSource: MediaSource, filename: String?, mimeType: String,
+                             useCache: Bool = true) async throws -> MediaFileHandle {
         try await client.getMediaFile(mediaSource: mediaSource, filename: filename,
-                                      mimeType: mimeType, useCache: true, tempDir: nil)
+                                      mimeType: mimeType, useCache: useCache, tempDir: nil)
     }
 
     public func getMediaThumbnail(mediaSource: MediaSource, width: UInt64, height: UInt64) async throws -> Data {

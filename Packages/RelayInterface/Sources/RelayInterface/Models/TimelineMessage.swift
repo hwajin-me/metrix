@@ -187,6 +187,10 @@ public struct TimelineMessage: Identifiable, Sendable, Equatable {
         /// ``mxcURL`` alone is sufficient).
         public var mediaSourceJSON: String?
 
+        /// A sender-supplied thumbnail may have its own encryption material.
+        public var thumbnailURL: String?
+        public var thumbnailSourceJSON: String?
+
         /// The original filename of the uploaded media.
         public var filename: String
 

@@ -341,7 +341,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         isLoading = true
         let focus = TimelineFocus.event(
             eventId: eventId, numContextEvents: 50,
-            threadMode: .automatic(hideThreadedEvents: true)
+            // A direct jump may target a threaded reply hidden in the live room.
+            threadMode: .automatic(hideThreadedEvents: false)
         )
         let config = TimelineConfiguration(
             focus: focus,

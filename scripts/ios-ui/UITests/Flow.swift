@@ -877,3 +877,31 @@ extension Flow {
         capture("moreReactions")
     }
 }
+
+extension Flow {
+    func testHeaderBackgroundModes() {
+        for mode in ["transparent", "black", "white", "automatic"] {
+            start(["-metrix-ui-fixture", "-metrix-reader-fixture", "-appearance.conversationBackdrop", mode,
+                   "-appearance.layout.headerFade", mode == "transparent" ? "0" : "0.95"])
+            hit(element("서울 디자인 회의"), "openBackdrop")
+            XCTAssertTrue(element("Sent message 40").waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["Conversation info"].firstMatch.isHittable)
+            capture("backdrop" + mode)
+            app.terminate()
+        }
+    }
+}
+
+extension Flow {
+    func testMediaGalleryCards() {
+        start(["-metrix-ui-fixture", "-metrix-reader-fixture", "-metrix-gallery-fixture"])
+        hit(element("서울 디자인 회의"), "openGalleryRoom")
+        hit(app.buttons["Conversation info"].firstMatch, "info")
+        hit(element("Photos and Videos"), "gallery")
+        for kind in ["Photos", "Videos", "Files"] {
+            hit(element(kind), kind)
+            XCTAssertTrue(app.navigationBars["Media"].firstMatch.waitForExistence(timeout: 5))
+            capture("gallery" + kind)
+        }
+    }
+}

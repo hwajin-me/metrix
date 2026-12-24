@@ -1,5 +1,6 @@
 // RoomExtras.swift
 
+import Foundation
 import RelayInterface
 import RelayKit
 
@@ -14,6 +15,23 @@ extension MatrixServiceProtocol {
 
     func roomMedia(_ roomId: String) -> (any TimelineViewModelProtocol)? {
         if let demo = self as? DemoMatrixService { return demo.mediaTimeline(roomId: roomId) }
+        #if DEBUG && os(iOS) && targetEnvironment(simulator)
+        if self is PreviewMatrixService, ProcessInfo.processInfo.arguments.contains("-metrix-gallery-fixture") {
+            let samples: [(TimelineMessage.Kind, String, String)] = [
+                (.image, "beach", "Beach.png"), (.image, "poster", "Poster.png"), (.image, "coffee", "Coffee.png"),
+                (.video, "ticket", "Metro.mov"), (.video, "garden", "Garden.mov"),
+                (.file, "brief", "Design exploration · December 2026 – sources and prototypes.zip"),
+                (.audio, "track", "Weekly recording.m4a")
+            ]
+            let messages = samples.enumerated().map { index, sample in
+                TimelineMessage(id: sample.1, senderID: "@mina:example.org", senderDisplayName: "Mina",
+                                body: sample.2, timestamp: Date.now.addingTimeInterval(Double(index)), isOutgoing: false,
+                                kind: sample.0, mediaInfo: .init(mxcURL: "mxc://demo/" + sample.1, filename: sample.2,
+                                    width: 640, height: 360, size: sample.0 == .file ? 230686720 : 480000, duration: 76))
+            }
+            return PreviewTimelineViewModel(messages: messages, hasReachedStart: true)
+        }
+        #endif
         return (self as? MatrixService)?.makeMediaTimeline(roomId: roomId)
     }
 }

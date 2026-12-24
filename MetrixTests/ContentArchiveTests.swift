@@ -11,6 +11,39 @@ private nonisolated func archiveDefaults(_ suite: String) throws -> sending User
 }
 
 struct ContentArchiveTests {
+    @Test func streamedAttachmentSizeValidation() {
+        #expect(MatrixService.attachmentSizeMatches(actual: 220 * 1_024 * 1_024, expected: 220 * 1_024 * 1_024))
+        #expect(MatrixService.attachmentSizeMatches(actual: 42, expected: nil))
+        #expect(MatrixService.attachmentSizeMatches(actual: 42, expected: 0))
+        #expect(MatrixService.attachmentSizeMatches(actual: 0, expected: 0))
+        #expect(!MatrixService.attachmentSizeMatches(actual: 41, expected: 42))
+        #expect(!MatrixService.attachmentSizeMatches(actual: 0, expected: nil))
+        #expect(!MatrixService.attachmentSizeMatches(actual: nil, expected: nil))
+    }
+
+    @Test func attachmentArchiveRejectsWrongSizeAndCanBeReplaced() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let suite = UUID().uuidString
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let defaults = try archiveDefaults(suite)
+        defaults.set(false, forKey: ContentArchive.driveKey)
+        let archive = ContentArchive(root: root, defaults: defaults)
+        await archive.save("mxc-key", account: "@me:example.org", data: Data("broken".utf8))
+        #expect(await archive.preview("mxc-key", account: "@me:example.org", filename: "file.zip",
+                                      expectedSize: 12) == nil)
+
+        let source = root.appending(path: "fresh.zip")
+        try Data("valid replacement".utf8).write(to: source)
+        await archive.save("mxc-key", account: "@me:example.org", source: source, replacingExisting: true)
+        let preview = try #require(await archive.preview("mxc-key", account: "@me:example.org",
+                                                         filename: "file.zip", expectedSize: 17))
+        #expect(try Data(contentsOf: preview) == Data("valid replacement".utf8))
+        try FileManager.default.removeItem(at: preview)
+    }
+
     @Test func historyCountsIncomingHighlightsOnlyOnce() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         let suite = UUID().uuidString

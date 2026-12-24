@@ -53,6 +53,8 @@ struct AppearanceProfile: Codable, Equatable {
             SpaceMarkCorner.key: .options(SpaceMarkCorner.standard),
             SpaceBadge.key: .options(SpaceBadge.standard),
             PinnedStyle.storageKey: .options(PinnedStyle.messages),
+            "behavior.animateWebP": .options(GIFAnimationMode.always),
+            ConversationBackdrop.key: .options(ConversationBackdrop.automatic),
             TimeHeaderSpacing.key: .options(TimeHeaderSpacing.standard),
             MessageBubbleStyle.key: .options(MessageBubbleStyle.standard),
             MessageFontStyle.key: .options(MessageFontStyle.system),
@@ -113,7 +115,7 @@ struct AppearanceProfile: Codable, Equatable {
         static func owner(of key: String) -> Self? {
             switch key {
             case InterfaceStyle.key, InterfaceStyle.tintKey: .mac
-            case LayoutValue.headerPicture.key, LayoutFlag.headerPicture.key, MenuAppearance.reactionCount: .mobile
+            case LayoutValue.headerPicture.key, LayoutFlag.headerPicture.key, ConversationBackdrop.key, MenuAppearance.reactionCount: .mobile
             default: nil
             }
         }

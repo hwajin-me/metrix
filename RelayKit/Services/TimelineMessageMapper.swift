@@ -232,6 +232,10 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
                         size: imageContent.info?.size,
                         caption: imageContent.caption
                     )
+                    if let thumbnail = imageContent.info?.thumbnailSource {
+                        mediaInfo?.thumbnailURL = thumbnail.url()
+                        mediaInfo?.thumbnailSourceJSON = thumbnail.toJson()
+                    }
                 case .video(let videoContent):
                     body = videoContent.caption ?? videoContent.filename
                     kind = .video
@@ -246,6 +250,10 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
                         caption: videoContent.caption,
                         duration: videoContent.info?.duration
                     )
+                    if let thumbnail = videoContent.info?.thumbnailSource {
+                        mediaInfo?.thumbnailURL = thumbnail.url()
+                        mediaInfo?.thumbnailSourceJSON = thumbnail.toJson()
+                    }
                 case .audio(let audioContent):
                     body = audioContent.caption ?? audioContent.filename
                     kind = .audio

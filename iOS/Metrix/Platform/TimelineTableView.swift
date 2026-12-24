@@ -26,8 +26,9 @@ final class TimelineTableProxy {
         controller?.scrollToBottom(animated: animated)
     }
 
-    func scrollToRow(id: String, animated: Bool = true) {
-        controller?.scrollToRow(id: id, animated: animated)
+    @discardableResult
+    func scrollToRow(id: String, animated: Bool = true) -> Bool {
+        controller?.scrollToRow(id: id, animated: animated) ?? false
     }
 
     func restoreTopAnchor(id: String) -> Bool {
@@ -639,13 +640,15 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
                                    animated: animated && distance > 12 && !UIAccessibility.isReduceMotionEnabled)
     }
 
-    func scrollToRow(id: String, animated: Bool) {
+    @discardableResult
+    func scrollToRow(id: String, animated: Bool) -> Bool {
         guard !scrolling, !tableView.isTracking, let indexPath = dataSource?.indexPath(for: id),
               indexPath.section < tableView.numberOfSections,
-              indexPath.row < tableView.numberOfRows(inSection: indexPath.section) else { return }
+              indexPath.row < tableView.numberOfRows(inSection: indexPath.section) else { return false }
         heldAnchor = nil
         followsLatest = false
         tableView.scrollToRow(at: indexPath, at: .middle, animated: animated)
+        return true
     }
 
     func restoreTopAnchor(id: String) -> Bool {

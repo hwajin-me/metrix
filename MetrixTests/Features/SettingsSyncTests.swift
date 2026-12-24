@@ -1,6 +1,8 @@
 // SettingsSyncTests.swift
 
 import Foundation
+import ImageIO
+import RelayInterface
 import Testing
 import SwiftUI
 @testable import Metrix
@@ -48,6 +50,36 @@ struct SettingsSyncTests {
         #expect(padStore.double(forKey: key) == 0.9)
     }
 
+    @Test func animatedWebPDecodesBothFrames() throws {
+        let data = try #require(Data(base64Encoded: "UklGRoQAAABXRUJQVlA4WAoAAAACAAAAAQAAAQAAQU5JTQYAAAD/////AABBTk1GKAAAAAAAAAAAAAEAAAEAAHgAAABWUDhMEAAAAC8BQAAAB1Cy/kf/AxHR/wBBTk1GKAAAAAAAAAAAAAEAAAEAAPAAAABWUDhMEAAAAC8BQAAAB1Dk/kf/AxHR/wA="))
+        #expect(ImageDecoding.isAnimated(data))
+        #expect(ImageDecoding.canAnimate(data))
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        #expect(CGImageSourceGetCount(source) == 2)
+        let frames = try (0..<2).map { index in
+            try #require(CGImageSourceCreateImageAtIndex(source, index, nil)?.dataProvider?.data) as Data
+        }
+        #expect(frames[0] != frames[1])
+        #expect(AnimatedImageFormat.identify(mimeType: nil, filename: "", data: (Data([1]) + data).dropFirst()) == .webP)
+    }
+
+    @Test func legacyHeaderStrengthAndColor() {
+        for mode in ConversationBackdrop.allCases {
+            #expect(ConversationBackdrop.effective(mode, strength: 0) == .transparent)
+            #expect(ConversationBackdrop.effective(mode, strength: 1) == (mode == .transparent ? .automatic : mode))
+        }
+    }
+
+    @Test func animatedMediaFormatRecognizesWebPByMIMEExtensionAndSignature() {
+        #expect(AnimatedImageFormat.identify(mimeType: "image/webp", filename: "upload.bin") == .webP)
+        #expect(AnimatedImageFormat.identify(mimeType: "IMAGE/WEBP; charset=binary", filename: "upload.bin") == .webP)
+        #expect(AnimatedImageFormat.identify(mimeType: nil, filename: "animation.WEBP") == .webP)
+        #expect(AnimatedImageFormat.identify(mimeType: nil, filename: "unknown", data: Data("RIFF0000WEBP".utf8)) == .webP)
+        #expect(AnimatedImageFormat.identify(mimeType: "image/gif", filename: "animation.bin") == .gif)
+        #expect(AnimatedImageFormat.identify(mimeType: "image/png", filename: "still.png") == nil)
+        #expect(AnimatedImageFormat.identify(mimeType: nil, filename: "short.webp", data: Data("bad".utf8)) == .webP)
+    }
+
     /// Up to build 34 both platforms wrote one key.
     @Test func sharedSizesAreKeptWhenTheySplit() throws {
         let key = LayoutValue.radius.key
@@ -92,6 +124,8 @@ struct SettingsSyncTests {
             ListNameWeight.key: ListNameWeight.unread.rawValue,
             ListUnreadStyle.key: ListUnreadStyle.count.rawValue,
             ListTimeStyle.key: ListTimeStyle.numeric.rawValue,
+            ConversationBackdrop.key: ConversationBackdrop.white.rawValue,
+            "behavior.animateWebP": GIFAnimationMode.never.rawValue,
             "roomSortOrder": "name", "roomSortDirection": "ascending"
         ]
         for (key, value) in choices { first.set(value, forKey: key) }
@@ -1192,5 +1226,39 @@ extension SettingsSyncTests {
         #expect(store.expandedEmoji.count >= 32)
         #expect(Set(store.expandedEmoji).count == store.expandedEmoji.count)
         #expect(store.expandedEmoji.starts(with: store.recentEmoji))
+    }
+}
+
+@MainActor
+private final class ThumbnailProbe: PreviewMatrixService {
+    var requests: [String] = []
+    override func mediaContent(mxcURL: String, mediaSourceJSON: String?) async -> Data? {
+        requests.append(mxcURL + "|" + (mediaSourceJSON ?? ""))
+        return DemoArt.data(for: "mxc://demo/poster")
+    }
+    override func mediaThumbnail(mxcURL: String, mediaSourceJSON: String?, width: UInt64, height: UInt64) async -> Data? {
+        requests.append("server")
+        return nil
+    }
+}
+
+extension SettingsSyncTests {
+    @MainActor @Test func independentThumbnailAndBoundedFallback() async {
+        let service = ThumbnailProbe()
+        var info = TimelineMessage.MediaInfo(mxcURL: "mxc://example/main", mediaSourceJSON: "main",
+                                             filename: "photo.png", size: 230_686_720)
+        info.thumbnailURL = "mxc://example/thumb"
+        info.thumbnailSourceJSON = "thumb"
+        let preview = await info.previewImage(using: service, pixels: 96, allowOriginal: true)
+        #expect(preview != nil)
+        #expect(service.requests == ["mxc://example/thumb|thumb"])
+        info.thumbnailURL = nil
+        service.requests = []
+        _ = await info.previewImage(using: service, pixels: 96, allowOriginal: true)
+        info.size = 512
+        _ = await info.previewImage(using: service, pixels: 96, allowOriginal: false)
+        #expect(service.requests == ["server", "server"])
+        _ = await info.previewImage(using: service, pixels: 96, allowOriginal: true)
+        #expect(service.requests.last == "mxc://example/main|main")
     }
 }

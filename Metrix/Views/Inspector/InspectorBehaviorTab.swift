@@ -26,6 +26,7 @@ struct InspectorBehaviorTab: View {
 
     @State private var overrides: RoomBehaviorOverrides = .init()
     @AppStorage("behavior.animateGIFs") private var globalAnimateGIFs = GIFAnimationMode.onHover
+    @AppStorage("behavior.animateWebP") private var globalAnimateWebP = GIFAnimationMode.always
     @AppStorage(LinkPreviewSetting.key) private var globalShowURLPreviews = LinkPreviewSetting
         .standard
     @AppStorage("behavior.showMembershipEvents") private var globalShowMembershipEvents = true
@@ -73,6 +74,13 @@ struct InspectorBehaviorTab: View {
                 icon: "play.circle",
                 selection: $overrides.animateGIFs,
                 standard: (GIFAnimationMode.choices.contains(globalAnimateGIFs) ? globalAnimateGIFs : .always).rawValue,
+                options: GIFAnimationMode.choices.map { ($0.rawValue, $0.label) }
+            )
+            OverridePicker(
+                label: "Animate WebP",
+                icon: "play.rectangle",
+                selection: $overrides.animateWebP,
+                standard: (GIFAnimationMode.choices.contains(globalAnimateWebP) ? globalAnimateWebP : .always).rawValue,
                 options: GIFAnimationMode.choices.map { ($0.rawValue, $0.label) }
             )
             OverridePicker(

@@ -8,12 +8,13 @@ import SwiftUI
 struct SessionExpiredNotice: View {
     var body: some View {
         let expired = Label("Session expired", systemImage: "person.crop.circle.badge.exclamationmark")
-            .font(.callout.weight(.medium))
+            .font(.subheadline.weight(.medium))
+            .symbolRenderingMode(.hierarchical)
         ViewThatFits(in: .horizontal) {
             HStack(spacing: UIArea.banners.gap(10)) {
                 expired.fixedSize()
                 Spacer(minLength: 2)
-                SignInAgainButton().fixedSize()
+                SignInAgainButton().labelStyle(.titleOnly).fixedSize()
             }
             VStack(alignment: .leading, spacing: UIArea.banners.gap(6)) {
                 expired
