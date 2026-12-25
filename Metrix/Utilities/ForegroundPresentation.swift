@@ -32,10 +32,13 @@ enum ForegroundPresentation {
     }
 
     /// `.passive` is also set for the conversation in view: it only sounds.
-    nonisolated static func onMac(_ content: UNNotificationContent) -> UNNotificationPresentationOptions {
+    /// While nobody can see the screen everything stays in the list as well: a
+    /// banner behind the lock is gone before anyone is back.
+    nonisolated static func onMac(_ content: UNNotificationContent, isAttended: Bool) -> UNNotificationPresentationOptions {
         let isPassive = content.interruptionLevel == .passive
         if isHandedOver(content) { return isPassive ? [.list] : [.banner, .list, .sound] }
-        return isPassive ? [.sound] : [.banner, .sound]
+        let options: UNNotificationPresentationOptions = isPassive ? [.sound] : [.banner, .sound]
+        return isAttended ? options : options.union(.list)
     }
 
     /// - Parameters:

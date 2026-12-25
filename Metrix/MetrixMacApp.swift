@@ -581,7 +581,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
             }
             guard allowed else { return [] }
         }
-        return ForegroundPresentation.onMac(content)
+        return ForegroundPresentation.onMac(content, isAttended: await MainActor.run { ScreenAttendance.shared.isAttended })
     }
 
     /// Sends a reply typed into a banner. One that cannot go out says so, and

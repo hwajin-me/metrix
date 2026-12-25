@@ -157,18 +157,26 @@ struct ScreenAttendanceTests {
                 owner: content.userInfo["userId"] as? String, account: me, isCall: false,
                 limit: content.userInfo[NotificationPreview.limitKey] as? String, isAppActive: false))
         }
-        #expect(ForegroundPresentation.onMac(posted[0]) == [.list])
+        #expect(ForegroundPresentation.onMac(posted[0], isAttended: false) == [.list])
         #expect(ForegroundPresentation.onPhone(posted[0]) == [.list])
         #expect(ForegroundPresentation.onPhone(posted[0], isSilenced: true) == [.list])
         // Never shown before, the next one still shows, and stays in the list.
-        #expect(ForegroundPresentation.onMac(posted[1]) == [.banner, .list, .sound])
+        #expect(ForegroundPresentation.onMac(posted[1], isAttended: false) == [.banner, .list, .sound])
         #expect(ForegroundPresentation.onPhone(posted[1]) == [.banner, .list, .sound])
         // The conversation in view only sounds.
         let watched = UNMutableNotificationContent()
         watched.interruptionLevel = .passive
-        #expect(ForegroundPresentation.onMac(watched) == [.sound] && ForegroundPresentation.onPhone(watched) == [.sound])
+        #expect(ForegroundPresentation.onMac(watched, isAttended: true) == [.sound] && ForegroundPresentation.onPhone(watched) == [.sound])
         #expect(ForegroundPresentation.onPhone(watched, isSilenced: true) == [])
         #expect(ForegroundPresentation.onPhone(watched, isRedacted: true) == [.list])
+    }
+
+    @Test func whatComesBehindTheLockStaysInTheList() {
+        let message = UNMutableNotificationContent()
+        #expect(ForegroundPresentation.onMac(message, isAttended: true) == [.banner, .sound])
+        #expect(ForegroundPresentation.onMac(message, isAttended: false) == [.banner, .list, .sound])
+        message.interruptionLevel = .passive
+        #expect(ForegroundPresentation.onMac(message, isAttended: false) == [.list, .sound])
     }
 
     /// An iPhone that locks itself, with the banner on its screen.
