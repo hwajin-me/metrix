@@ -113,7 +113,7 @@ final class MacAccountKeeper {
     ) {
         tasks.append(Task {
             var last: Value?
-            for await new in Observations(value) where new != last {
+            for await new in Observations({ value() }) where new != last {
                 change(last, new)
                 last = new
             }
