@@ -264,9 +264,14 @@ struct ActivityLogView: View {
         ToolbarSpacer(.fixed)
 
         ToolbarItemGroup {
-            Button("Export", systemImage: "square.and.arrow.up", action: { exportEvents(filteredEvents) })
+            Menu("Export", systemImage: "square.and.arrow.up") {
+                Button("Export Without Names and IDs") { exportEvents(filteredEvents, redacted: true) }
+                Button("Export With Names and IDs") { exportEvents(filteredEvents, redacted: false) }
+            } primaryAction: {
+                exportEvents(filteredEvents, redacted: true)
+            }
                 .disabled(filteredEvents.isEmpty)
-                .help("Export filtered events as JSON")
+                .help("Export filtered events as JSON, without the names of people and rooms")
                 .keyboardShortcut("s", modifiers: .command)
         }
 
@@ -343,12 +348,14 @@ struct ActivityLogView: View {
     }
 
     /// Encodes the currently filtered events as JSON and asks where to save them.
-    private func exportEvents(_ filteredEvents: [ActivityEvent]) {
+    private func exportEvents(_ filteredEvents: [ActivityEvent], redacted: Bool) {
+        let events = redacted ? ActivityLogRedactor.redact(filteredEvents, rooms: Dictionary(
+            matrixService.rooms.lazy.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })) : filteredEvents
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
 
-        guard let data = try? encoder.encode(filteredEvents) else { return }
+        guard let data = try? encoder.encode(events) else { return }
         export = ActivityLogExport(data: data)
     }
 
