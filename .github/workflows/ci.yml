@@ -52,6 +52,7 @@ jobs:
         run: |
           # Keep deadline-sensitive tests off the main actor used by bulk fixtures.
           suites=(FailedSendTests ContentArchiveTests PushContractTests SyncManagerTests
+                  IncomingMediaTests DemoScaleTests
                   TimelineTableRefreshTests NotificationPreviewTests HistoryFetcherTests PendingRoomLeavesTests)
           focused=()
           remaining=()

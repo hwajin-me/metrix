@@ -89,17 +89,24 @@ struct IncomingMediaTests {
     }
 
     @Test func accountChangeCancelsPendingTransfers() async throws {
-        var completed = 0
+        // Hold both transfer slots until sign-out, regardless of runner load.
+        var gates: [CheckedContinuation<Void, Never>] = []
+        var cancelled = 0
+        var started = 0
         let queue = IncomingMediaQueue { _ in
-            try await Task.sleep(for: .milliseconds(25))
-            completed += 1
+            started += 1
+            await withCheckedContinuation { gates.append($0) }
+            if Task.isCancelled { cancelled += 1 }
+            try Task.checkCancellation()
         }
         for index in 0..<5 {
             queue.enqueue(try MediaSource.fromUrl(url: "mxc://example.org/\(index)"))
         }
-        await Task.yield()
+        for _ in 0..<100 where gates.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
         queue.stop()
-        try await Task.sleep(for: .milliseconds(70))
-        #expect(completed == 0)
+        for gate in gates { gate.resume() }
+        for _ in 0..<100 where cancelled < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(started == 2)
+        #expect(cancelled == 2)
     }
 }
