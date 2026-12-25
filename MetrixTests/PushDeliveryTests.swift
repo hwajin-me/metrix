@@ -228,4 +228,30 @@ struct PushDeliveryTests {
             #expect(try Data(contentsOf: file).range(of: Data("deleted since".utf8)) == nil)
         }
     }
+
+    // MARK: - Privacy manifests
+
+    /// Required-reason APIs, by the file that uses them, are declared where
+    /// that file is built in.
+    @Test func manifestsDeclareWhatTheTargetsUse() throws {
+        let top = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        func reasons(_ path: String) throws -> [String: [String]] {
+            let data = try Data(contentsOf: top.appending(path: path))
+            let plist = try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+            #expect(plist["NSPrivacyTracking"] as? Bool == false)
+            let types = try #require(plist["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
+            return Dictionary(uniqueKeysWithValues: types.compactMap { type in
+                guard let name = type["NSPrivacyAccessedAPIType"] as? String else { return nil }
+                return (name.replacing("NSPrivacyAccessedAPICategory", with: ""),
+                        type["NSPrivacyAccessedAPITypeReasons"] as? [String] ?? [])
+            })
+        }
+        let app = try reasons("iOS/Metrix/PrivacyInfo.xcprivacy")
+        #expect(app["SystemBootTime"] == ["35F9.1"])
+        for path in ["iOS/MetrixNotifications/PrivacyInfo.xcprivacy", "iOS/MetrixShare/PrivacyInfo.xcprivacy"] {
+            let found = try reasons(path)
+            #expect(found["UserDefaults"] == ["1C8F.1"], "\(path)")
+            #expect(found["FileTimestamp"] == ["C617.1"], "\(path)")
+        }
+    }
 }
