@@ -219,11 +219,15 @@ struct ApiTunnelTests {
         let sent = Counter(), tunnel = ApiTunnel { data in if TunnelFrame(data)?.kind == .data { await sent.add(data.count - 5) } }
         let id = try await tunnel.open()
         let writing = Task { try await tunnel.write(Data(count: 1_000_000), to: id) }
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(await sent.total == TunnelFrame.window)
+        /// Gets there, and then sends no more.
+        func stops(at total: Int) async throws -> Bool {
+            for _ in 0..<1000 where await sent.total < total { try await Task.sleep(for: .milliseconds(10)) }
+            try await Task.sleep(for: .milliseconds(200))
+            return await sent.total == total
+        }
+        #expect(try await stops(at: TunnelFrame.window))
         await tunnel.receive(TunnelFrame.credit(id, 100).encoded)
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(await sent.total == TunnelFrame.window + 100)
+        #expect(try await stops(at: TunnelFrame.window + 100))
         await tunnel.close()
         await #expect(throws: TunnelError.closed) { try await writing.value }
     }
