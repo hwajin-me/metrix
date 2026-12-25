@@ -1068,9 +1068,10 @@ final class CallViewModel: CallViewModelProtocol {
             audioID = nil
             return
         }
-        let id = audioID ?? CallAudio.shared.begin { [weak self] in
-            Task { await self?.refreshAudioInputs() }
-        }
+        let id = audioID ?? CallAudio.shared.begin(
+            isMuted: { [weak self] in self?.isLocalMicrophoneEnabled != true },
+            onRouteChange: { [weak self] in Task { await self?.refreshAudioInputs() } }
+        )
         audioID = id
         if state == .connected { CallAudio.shared.join(id) }
     }

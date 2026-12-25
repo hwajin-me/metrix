@@ -86,6 +86,7 @@ struct CallAudioPolicy {
             return forgetReceiver() + [.start]
         case .joined:
             joined = true
+            return granted && !isPaused ? [.checkEngine] : []
         case .restored:
             guard owner != .liveKit else { return [] }
             begin(present ? .liveKit : .nobody)

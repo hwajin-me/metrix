@@ -10,7 +10,8 @@ import UIKit
 @MainActor
 protocol CallAudioDevice: AnyObject {
     var engineRuns: Bool { get }
-    func perform(_ action: CallAudioPolicy.Action) throws
+    /// - Parameter muted: What a microphone started by this begins with.
+    func perform(_ action: CallAudioPolicy.Action, muted: Bool) throws
     /// Tells of interruptions, resets and routes from now on.
     func watch(_ report: @escaping @MainActor (CallAudioPolicy.Event) -> Void)
 }
@@ -30,7 +31,7 @@ final class CallAudio {
     @ObservationIgnored private var policy = CallAudioPolicy()
     @ObservationIgnored private var watching = false
     @ObservationIgnored private var check: Task<Void, Never>?
-    @ObservationIgnored private var call: (id: UUID, onRouteChange: () -> Void)?
+    @ObservationIgnored private var call: (id: UUID, isMuted: () -> Bool, onRouteChange: () -> Void)?
     @ObservationIgnored private let log = Logger(subsystem: "RelayKit", category: "CallAudio")
 
     /// - Parameter checkAfter: Time for WebRTC to begin a rebuild of its own;
@@ -44,9 +45,9 @@ final class CallAudio {
     ///
     /// - Returns: What to end it with, so that a call that ends late does not
     ///   end the next one's sound.
-    func begin(onRouteChange: @escaping () -> Void) -> UUID {
+    func begin(isMuted: @escaping () -> Bool, onRouteChange: @escaping () -> Void) -> UUID {
         let id = UUID()
-        call = (id, onRouteChange)
+        call = (id, isMuted, onRouteChange)
         handle(.began)
         return id
     }
@@ -65,6 +66,20 @@ final class CallAudio {
 
     func resume() { handle(.resume) }
 
+    /// CallKit's call is over, and `work` gives the session back to LiveKit.
+    func restore(_ work: () throws -> Void) throws {
+        do {
+            try work()
+        } catch {
+            // A call that goes on without CallKit has no sound now: said, and
+            // tried again when the person asks.
+            handle(.restored)
+            handle(.failed)
+            throw error
+        }
+        handle(.restored)
+    }
+
     /// - Returns: Why the sound could not be started, if so.
     @discardableResult
     func handle(_ event: CallAudioPolicy.Event) -> (any Error)? {
@@ -80,7 +95,7 @@ final class CallAudio {
             log.info("\(String(describing: event), privacy: .public): \(String(describing: action), privacy: .public)")
             if action == .checkEngine { checkSoon(); continue }
             do {
-                try device.perform(action)
+                try device.perform(action, muted: call?.isMuted() ?? false)
             } catch {
                 log.error("\(String(describing: action), privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
                 guard action.startsSound else { continue }
@@ -107,7 +122,7 @@ final class CallAudio {
 private final class LiveKitAudioDevice: CallAudioDevice {
     var engineRuns: Bool { AudioManager.shared.isEngineRunning }
 
-    func perform(_ action: CallAudioPolicy.Action) throws {
+    func perform(_ action: CallAudioPolicy.Action, muted: Bool) throws {
         let audio = AudioManager.shared
         switch action {
         case .start:
@@ -126,9 +141,8 @@ private final class LiveKitAudioDevice: CallAudioDevice {
             #endif
             // A rebuild that failed inside WebRTC has forgotten that anyone
             // recorded. Asking for it unmutes, so only while nothing can run,
-            // and with the mute put back before it can.
+            // and with the call's own mute set before it can.
             if recording, !audio.engineAvailability.isInputAvailable {
-                let muted = audio.isMicrophoneMuted
                 defer { audio.isMicrophoneMuted = muted }
                 try audio.startLocalRecording()
             }
@@ -233,8 +247,7 @@ public enum SystemCallAudio {
 
     public static func restore() throws {
         AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = true
-        try AudioManager.shared.setEngineAvailability(.default)
-        CallAudio.shared.handle(.restored)
+        try CallAudio.shared.restore { try AudioManager.shared.setEngineAvailability(.default) }
     }
 }
 #endif

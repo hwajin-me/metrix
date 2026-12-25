@@ -13,10 +13,12 @@ struct CallAudioTests {
         var done: [Action] = []
         var failing: Set<Action> = []
         var engineRuns = true
+        var muted: Bool?
         var report: (@MainActor (Event) -> Void)?
 
-        func perform(_ action: Action) throws {
+        func perform(_ action: Action, muted: Bool) throws {
             done.append(action)
+            self.muted = muted
             if failing.contains(action) { throw CancellationError() }
         }
 
@@ -264,12 +266,59 @@ struct CallAudioTests {
         #expect(ended.isIdle)
     }
 
+    @Test func aCallThatOutlivesCallKitWithoutSoundSaysSo() {
+        var policy = policy(.prepared, .began, .activated, .joined, .released, .restored)
+        #expect(policy.apply(.failed) == [])
+        #expect(policy.isPaused)
+        #expect(policy.apply(.resume) == rebuilt)
+        #expect(!policy.isPaused)
+    }
+
     // MARK: Acting on it
+
+    @Test func aFailedRestoreLeavesTheCallPaused() {
+        let device = Device()
+        let audio = CallAudio(device: device)
+        audio.handle(.prepared)
+        let call = audio.begin(isMuted: { false }) {}
+        audio.handle(.activated)
+        audio.join(call)
+        audio.handle(.released)
+        #expect(throws: CancellationError.self) { try audio.restore { throw CancellationError() } }
+        #expect(audio.isPaused)
+        audio.resume()
+        #expect(!audio.isPaused && device.done.last == .restart(recording: true))
+    }
+
+    @Test func aRebuiltMicrophoneIsMutedAsTheCallIsNow() {
+        let device = Device()
+        let audio = CallAudio(device: device)
+        var muted = false
+        audio.join(audio.begin(isMuted: { muted }) {})
+        device.report?(.interrupted)
+        // Muted while there was no sound.
+        muted = true
+        device.report?(.interruptionEnded(shouldResume: true))
+        #expect(device.muted == true)
+        muted = false
+        device.report?(.servicesReset)
+        #expect(device.muted == false)
+    }
+
+    @Test func aCallIsLookedAtOnceItsMicrophoneIsLive() {
+        var policy = policy(.began)
+        #expect(policy.apply(.joined) == [.checkEngine])
+        var paused = self.policy(.began, .interrupted)
+        #expect(paused.apply(.joined) == [])
+        // CallKit has not given the session yet.
+        var waiting = self.policy(.prepared, .began)
+        #expect(waiting.apply(.joined) == [])
+    }
 
     @Test func whatDoesNotStartLeavesTheCallPausedAndIsTriedAgain() { // 12
         let device = Device()
         let audio = CallAudio(device: device)
-        audio.join(audio.begin {})
+        audio.join(audio.begin(isMuted: { false }) {})
         device.report?(.interrupted)
         device.failing = [.restart(recording: true)]
         device.report?(.interruptionEnded(shouldResume: true))
@@ -300,7 +349,7 @@ struct CallAudioTests {
         do {
             let owner = Owner()
             held = owner
-            let call = audio.begin { _ = owner; changes += 1 }
+            let call = audio.begin(isMuted: { false }) { _ = owner; changes += 1 }
             #expect(held != nil)
             device.report?(.routeChanged(lostHeadset: false))
             #expect(changes == 1)
@@ -316,9 +365,9 @@ struct CallAudioTests {
     @Test func anOldCallCannotEndTheNext() {
         let device = Device()
         let audio = CallAudio(device: device)
-        let first = audio.begin {}
+        let first = audio.begin(isMuted: { false }) {}
         audio.leave(first)
-        let second = audio.begin {}
+        let second = audio.begin(isMuted: { false }) {}
         audio.leave(first)
         audio.join(first)
         device.report?(.interrupted)
@@ -330,7 +379,7 @@ struct CallAudioTests {
     @Test func aWaitingCheckRebuildsADeadEngine() async { // 10
         let device = Device()
         let audio = CallAudio(device: device, checkAfter: .milliseconds(1))
-        audio.join(audio.begin {})
+        audio.join(audio.begin(isMuted: { false }) {})
         device.engineRuns = false
         device.report?(.routeChanged(lostHeadset: false))
         for _ in 0..<500 where !audio.isPaused { try? await Task.sleep(for: .milliseconds(5)) }
@@ -341,7 +390,7 @@ struct CallAudioTests {
     @Test func aWaitingCheckEndsWithTheCall() async {
         let device = Device()
         let audio = CallAudio(device: device, checkAfter: .milliseconds(30))
-        let call = audio.begin {}
+        let call = audio.begin(isMuted: { false }) {}
         audio.join(call)
         device.engineRuns = false
         device.report?(.routeChanged(lostHeadset: false))
@@ -353,7 +402,7 @@ struct CallAudioTests {
     @Test func aWaitingCheckDoesNotKeepIt() {
         var audio: CallAudio? = CallAudio(device: Device(), checkAfter: .seconds(60))
         weak let kept = audio
-        if let id = audio?.begin(onRouteChange: {}) { audio?.join(id) }
+        if let id = audio?.begin(isMuted: { false }, onRouteChange: {}) { audio?.join(id) }
         audio?.handle(.routeChanged(lostHeadset: false))
         audio = nil
         #expect(kept == nil)
