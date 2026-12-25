@@ -146,6 +146,44 @@ struct CallMembershipTrackerTests {
         #expect(targets(tracker) == ["@alice:a.org": ["MAC"]])
     }
 
+    @Test("Being put out of the room is told apart from hanging up, once")
+    func removalIsReported() {
+        var tracker = CallMembershipTracker()
+        tracker.apply(events: [member("@alice:a.org", "PHONE"), member("@bob:b.org", "BOBMAC")])
+        tracker.apply(event: departure("@bob:b.org", "BOBMAC"))
+        #expect(tracker.takeRemoved().isEmpty)
+        // Also of someone who hung up before: they still have the key.
+        tracker.apply(events: [room("@alice:a.org", "ban"), room("@bob:b.org", "leave")])
+        #expect(tracker.takeRemoved() == ["@alice:a.org", "@bob:b.org"])
+        tracker.apply(event: room("@alice:a.org", "leave"))
+        #expect(tracker.takeRemoved().isEmpty)
+    }
+
+    /// The room list asks for the memberships of those who write only, so the
+    /// widget driver may not know that someone has been removed.
+    @Test("Who the SDK says is not in the room gets no key")
+    func membershipIsLookedUp() async {
+        let targets = ["@alice:a.org": ["PHONE"], "@gone:b.org": ["MAC"], "@who:c.org": ["PC"]]
+        let result = await CallMembershipTracker.joined(targets) { user in
+            if user == "@who:c.org" { throw CancellationError() }
+            return user == "@alice:a.org"
+        }
+        #expect(result.targets == ["@alice:a.org": ["PHONE"]])
+        #expect(result.outside == ["@gone:b.org"])
+        #expect(result.unknown == ["@who:c.org"])
+    }
+
+    @Test("What was looked up holds until they join again")
+    func lookedUpRemovalHolds() {
+        var tracker = CallMembershipTracker()
+        tracker.apply(event: member("@alice:a.org", "PHONE"))
+        let changed = tracker.setJoined(false, user: "@alice:a.org")
+        #expect(changed && targets(tracker).isEmpty)
+        #expect(tracker.takeRemoved() == ["@alice:a.org"])
+        tracker.apply(events: [room("@alice:a.org", "join"), member("@alice:a.org", "PHONE")])
+        #expect(targets(tracker) == ["@alice:a.org": ["PHONE"]])
+    }
+
     @Test("A lapsed membership no longer receives keys")
     func expiredIsExcluded() {
         var tracker = CallMembershipTracker()
