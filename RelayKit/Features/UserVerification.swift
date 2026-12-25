@@ -33,6 +33,7 @@ extension MatrixService {
               let identity = try await client.encryption().userIdentity(userId: userId, fallbackToServer: false)
         else { throw RoomToolError.unavailable }
         try await identity.withdrawVerification()
+        if let key = identity.masterKey() { pins(client).accept(userId, key) }
     }
 
     /// Asks someone to verify. The returned view model is already waiting for them.

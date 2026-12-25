@@ -3129,7 +3129,7 @@ public final class MatrixService: MatrixServiceProtocol {
         return bridge.keyring
     }
 
-    private func pins(_ owner: ClientProxy) -> IdentityPins {
+    func pins(_ owner: ClientProxy) -> IdentityPins {
         if let identityPins, identityPins.account == owner.userID { return identityPins.pins }
         let pins = IdentityPins(account: owner.userID)
         identityPins = (owner.userID, pins)
@@ -3142,7 +3142,11 @@ public final class MatrixService: MatrixServiceProtocol {
         for user in users where user != owner.userID {
             do {
                 guard let identity = try await encryption.userIdentity(userId: user, fallbackToServer: false),
-                      let key = identity.masterKey() else { continue }
+                      let key = identity.masterKey() else {
+                    // The SDK also answers nil when its store fails.
+                    if pins.isKnown(user) { return nil }
+                    continue
+                }
                 if identity.isVerified() { pins.accept(user, key) }
                 if identity.hasVerificationViolation() || !pins.matches(user, key) {
                     timelineViewModels[id]?.noteIdentityChange(user, wasVerified: identity.hasVerificationViolation())
@@ -3178,7 +3182,12 @@ public final class MatrixService: MatrixServiceProtocol {
                     default: nil
                     }
                 },
-                isMember: { user in (try? await room.member(userId: user)).map { $0.membership == .join } },
+                introduces: { UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true },
+                isMember: { [weak owner] user in
+                    guard let ignored = try? await owner?.ignoredUsers() else { return nil }
+                    guard !ignored.contains(user) else { return false }
+                    return (try? await room.member(userId: user)).map { $0.membership == .join }
+                },
                 identitiesHold: { [weak self] in self?.timelineViewModels[id]?.settledIdentities != nil },
                 keyring: { [weak self, weak owner] in
                     guard let self, let owner, self.client === owner else { return nil }
@@ -3192,16 +3201,18 @@ public final class MatrixService: MatrixServiceProtocol {
                 guard let self, let owner, self.client === owner, let chat = self.liveChats[id] else { return }
                 Task { [weak self, weak chat] in
                     guard let ignored = try? await owner.ignoredUsers(), !ignored.contains(packet.sender),
+                          let member = try? await room.member(userId: packet.sender), member.membership == .join,
                           let self, let chat, self.liveChats[id] === chat else { return }
                     await self.timelineViewModels[id]?.receiveLiveHint(packet)
                 }
             } receiveMessage: { [weak self, weak owner] sender, message, picture in
                 guard let self, let owner, self.client === owner, let chat = self.liveChats[id] else { return }
-                Task { [weak self, weak chat] in
-                    guard let ignored = try? await owner.ignoredUsers(), !ignored.contains(sender),
-                          let self, let chat, self.liveChats[id] === chat else { return }
-                    self.timelineViewModels[id]?.receiveLiveMessage(message, picture: picture, from: sender)
-                }
+                // The homeserver would refuse the event itself.
+                guard let levels = try? await room.getPowerLevels(),
+                      (try? levels.canUserSendMessage(userId: sender, message: .roomMessage)) == true,
+                      let ignored = try? await owner.ignoredUsers(), !ignored.contains(sender),
+                      self.liveChats[id] === chat else { return }
+                self.timelineViewModels[id]?.receiveLiveMessage(message, picture: picture, from: sender)
             }
         }
     }

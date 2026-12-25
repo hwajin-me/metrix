@@ -1158,9 +1158,14 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         else { return }
         anchor = ScrollAnchor(eventId: eventId, isNearBottom: isNearBottom, updated: now)
         #endif
-        scrollAnchorStore.save(account: owner, roomId: roomId, anchor: anchor)
+        // A live row's ID means nothing later or on another device. Those rows
+        // are always last, so the event before them stands for the place.
+        let event = anchor.eventId.hasPrefix(TimelineMessage.livePrefix)
+            ? viewModel.messages.last { !$0.isLive }?.eventID : anchor.eventId
+        guard let event else { return }
+        scrollAnchorStore.save(account: owner, roomId: roomId, anchor: ScrollAnchor(
+            eventId: event, isNearBottom: anchor.isNearBottom, updated: anchor.updated))
         guard persistToArchive else { return }
-        let event = anchor.eventId
         let atBottom = anchor.isNearBottom
         Task(priority: .utility) { [roomId] in
             await ContentArchive.shared.savePosition(account: owner, room: roomId, event: event, atBottom: atBottom, date: now)

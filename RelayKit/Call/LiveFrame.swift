@@ -21,6 +21,8 @@ nonisolated struct LiveMessage: Codable, Sendable, Equatable {
     /// By the sender's clock, in seconds. It only helps to find the event this
     /// message became, when that arrived first.
     var sent = Date.now.timeIntervalSince1970
+    /// The sender discarded the message with this text, or picture of this name.
+    var withdrawn: Bool?
 
     var isValid: Bool {
         UUID(uuidString: id) != nil && body.utf8.count <= Self.maximumBody
@@ -134,7 +136,7 @@ nonisolated struct LiveSealer: Sendable {
 /// One participant's receiving keys. A replayed or altered frame opens to nil.
 nonisolated struct LiveOpener: Sendable {
     private static let window: UInt64 = 1024
-    private var epoch: UInt32?
+    private(set) var epoch: UInt32?
     private var key: SymmetricKey?
     private var floor: UInt64 = 0
     private var highest: UInt64 = 0

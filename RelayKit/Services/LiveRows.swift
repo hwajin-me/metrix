@@ -62,6 +62,13 @@ nonisolated struct LiveRows {
         return true
     }
 
+    /// The sender discarded it before it became an event.
+    mutating func withdraw(_ text: String, from sender: String) -> Bool {
+        guard let index = entries.lastIndex(where: { $0.row.senderID == sender && $0.row.body == text }) else { return false }
+        forget(entries.remove(at: index).row)
+        return true
+    }
+
     /// The event timeline with whatever is still waiting after it.
     mutating func merge(into messages: [TimelineMessage]) -> [TimelineMessage] {
         guard !entries.isEmpty else { return messages }

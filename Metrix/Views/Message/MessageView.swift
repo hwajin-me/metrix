@@ -119,6 +119,7 @@ struct MessageView: View {
         default: parts.append(message.body)
         }
         if case .notSentYet = message.sendState { parts.append("Sending") }
+        if message.isLive { parts.append("Not yet confirmed") }
         if case .sendingFailed(let reason) = message.sendState { parts.append("Not sent. " + reason) }
         if message.kind != .redacted {
             switch message.bridgeStatus {
@@ -193,6 +194,15 @@ struct MessageView: View {
                     }
                     #endif
                     messageBubble
+                        .overlay(alignment: .bottomTrailing) {
+                            if message.isLive {
+                                Image(systemName: "clock")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                                    .accessibilityLabel("Not yet confirmed")
+                                    .offset(x: 18, y: -2)
+                                    .allowsHitTesting(false)
+                            }
+                        }
                         .overlay(alignment: .bottomLeading) {
                             if message.isOutgoing, case .notSentYet = message.sendState {
                                 Image(systemName: "clock")

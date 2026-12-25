@@ -271,11 +271,22 @@ struct LiveMessageTests {
         let shown = [event("$1", "ok", at: .now.addingTimeInterval(-40))]
         var rows = LiveRows()
         _ = rows.add(message, picture: Data(), from: "@a:x", after: shown)
-        #expect(rows.merge(into: shown).count == 1)
+        let one = rows.merge(into: shown).count
+        #expect(one == 1)
         // The same words sent again are another message.
         var again = LiveRows()
         _ = again.add(LiveMessage(body: "ok"), picture: Data(), from: "@a:x", after: shown)
-        #expect(again.merge(into: shown).count == 2)
+        let two = again.merge(into: shown).count
+        #expect(two == 2)
+    }
+
+    @Test func discardedMessageIsWithdrawn() {
+        var rows = LiveRows()
+        _ = rows.add(LiveMessage(body: "", picture: picture), picture: Data([1]), from: "@a:x", after: [])
+        let name = picture.name
+        let byAnother = rows.withdraw(name, from: "@b:x"), bySender = rows.withdraw(name, from: "@a:x")
+        #expect(!byAnother && bySender)
+        #expect(rows.isEmpty && rows.pictures.isEmpty)
     }
 
     @Test func picturesAndExpiry() throws {

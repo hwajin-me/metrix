@@ -48,6 +48,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// The user accepted this identity key.
     @ObservationIgnored var onIdentityAccepted: ((_ user: String, _ key: String) -> Void)?
     @ObservationIgnored private var identityStretch = UUID()
+    @ObservationIgnored private var identityRetry: Task<Void, Never>?
     @ObservationIgnored private var liveRows = LiveRows()
     @ObservationIgnored private var liveExpiry: Task<Void, Never>?
 
@@ -80,6 +81,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// Shows a message from the data channel until the event itself arrives.
     func receiveLiveMessage(_ message: LiveMessage, picture: Data, from sender: String) {
         guard trackingLiveTimeline, !isSuspended, threadRootEventId == nil, sdkTimeline != nil else { return }
+        if message.withdrawn == true {
+            if liveRows.withdraw(message.body, from: sender) { showLiveRows() }
+            return
+        }
         let durable = messages.filter { !LiveRows.isLive($0) }
         guard liveRows.add(message, picture: picture, from: sender, after: durable) else { return }
         liveTyping[sender] = nil
@@ -868,7 +873,13 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             return
         }
         do {
+            let body = messages.first { $0.id == messageId }?.body
             let aborted = try await handle.abort()
+            if aborted, let body, !body.isEmpty {
+                var message = LiveMessage(body: body)
+                message.withdrawn = true
+                publishLive?(message, nil)
+            }
             if !aborted { errorReporter.report(.messageSendFailed("This message has already been sent.")) }
             activityLog?.log(
                 category: .timeline, severity: .info, source: "TimelineViewModel",
@@ -1294,6 +1305,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         paginationHandle = nil
         typingHandle = nil
         identityHandle = nil
+        identityRetry?.cancel()
         sdkTimeline = nil
         setupGeneration &+= 1
         // Keep the fully-read marker across a temporary store suspension.
@@ -1424,6 +1436,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         timelineHandle = nil
         paginationHandle = nil
         identityHandle = nil
+        identityRetry?.cancel()
         sdkTimeline = nil
         setupGeneration &+= 1
         // Retain the latest fully-read intent until a replacement timeline can send it.
@@ -1848,15 +1861,13 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// new ones. Without this, a replaced identity — an account reset, or a
     /// server reading along — went unmentioned, and the room kept
     /// encrypting to it.
-    private func observeIdentityChanges() async {
+    private func observeIdentityChanges(attempt: Int = 0) async {
         let listener = SDKListener<[IdentityStatusChange]> { [weak self] changes in
             Task { @MainActor in await self?.apply(identityChanges: changes) }
         }
-        // The first report lists every change still open.
-        identityChanges.removeAll()
         do {
             // Without the member list the SDK reports nothing.
-            _ = try await room.members()
+            if room.encryptionState() != .notEncrypted { _ = try await room.members() }
             guard !Task.isCancelled else { return }
             let handle = try await room.subscribeToIdentityStatusChanges(listener: listener)
             // Dropped on the spot if the timeline was suspended meanwhile.
@@ -1865,8 +1876,16 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             identityStretch = UUID()
             onIdentityChange?()
         } catch {
+            guard !Task.isCancelled else { return }
+            identityHandle = nil
             // An unencrypted room has no identities to watch.
-            if !Task.isCancelled { identityHandle = nil }
+            guard room.encryptionState() != .notEncrypted else { return }
+            identityRetry?.cancel()
+            identityRetry = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(min(5 << attempt, 300)))
+                guard !Task.isCancelled else { return }
+                await self?.observeIdentityChanges(attempt: min(attempt + 1, 6))
+            }
         }
     }
 

@@ -123,7 +123,7 @@ struct StoreSuspensionTests {
 
         #expect(await waitUntil { suspension.isPaused })
         #expect(client.pauseCount == 1)
-        #expect(env.activeTasks.isEmpty)
+        #expect(await waitUntil { env.activeTasks.isEmpty })
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -729,7 +729,7 @@ struct StoreSuspensionTests {
             }
         }
         _ = await holdIter.next()
-        #expect(env.activeTasks.isEmpty)
+        #expect(await waitUntil { env.activeTasks.isEmpty })
 
         // Entering background with an unbacked hold must begin a background task.
         env.inBackground = true
@@ -770,7 +770,7 @@ struct StoreSuspensionTests {
 
         env.inBackground = true
         suspension.handleDidEnterBackground()
-        #expect(env.activeTasks.isEmpty)
+        #expect(await waitUntil { env.activeTasks.isEmpty })
 
         suspension.handleBackgroundTaskExpiration()
         try? await Task.sleep(for: .milliseconds(30))

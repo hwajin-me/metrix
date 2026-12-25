@@ -40,7 +40,31 @@ struct LiveChatServerTests {
     }
 
     /// Stands in for the encrypted room: it carries key events to everyone in it.
-    private final class Board { var clients: [String: Client] = [:] }
+    private final class Board {
+        var clients: [String: Client] = [:]
+        var folder: URL?
+        private var read = Set<String>()
+
+        func share(_ content: [String: String], from user: String) {
+            guard let folder, let data = try? JSONEncoder().encode(["user": user].merging(content) { $1 }) else { return }
+            try? data.write(to: folder.appendingPathComponent(UUID().uuidString), options: .atomic)
+        }
+
+        /// Delivers what the other processes posted.
+        func follow() async {
+            while !Task.isCancelled, let folder {
+                for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where !read.contains(name) {
+                    guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
+                          let content = try? JSONDecoder().decode([String: String].self, from: data),
+                          let user = content["user"] else { continue }
+                    read.insert(name)
+                    guard clients[user] == nil else { continue }
+                    for client in clients.values { client.keyring?.receive(from: user, content: content) }
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
 
     private func connect(_ client: Client, user: String, room: String, encrypted: Bool = false,
                          mode: (() -> Bool?)? = nil, board: Board = Board()) throws {
@@ -48,6 +72,7 @@ struct LiveChatServerTests {
         let keyring = ChatKeyring(room: room) { [weak client] content in
             guard let client, !client.postsFail else { return false }
             client.posts += 1
+            board.share(content, from: user)
             for (name, other) in board.clients where name != user && other.reads && client.members.contains(name) {
                 other.keyring?.receive(from: user, content: content)
             }
@@ -174,6 +199,54 @@ struct LiveChatServerTests {
         try #require(await wait(20) { a.chat?.readyPeers == 8 })
         try await Task.sleep(for: .seconds(3))
         #expect(a.chat?.readyPeers == 8)
+    }
+
+    /// Many devices in one encrypted room: all pair up, every message reaches
+    /// everyone once, and the room is not filled with key events.
+    ///
+    /// LiveKit cannot run some thirty connections in one process, so a larger
+    /// crowd is split: `METRIX_LIVE_PART=0/4`, with key events going through
+    /// the folder `METRIX_LIVE_FOLDER`.
+    @Test(.timeLimit(.minutes(2))) func manyDevices() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let count = Int(environment["METRIX_LIVE_DEVICES"] ?? "") ?? 8
+        let part = (environment["METRIX_LIVE_PART"] ?? "0/1").split(separator: "/").compactMap { Int($0) }
+        let folder = environment["METRIX_LIVE_FOLDER"].map { URL(fileURLWithPath: $0) }
+        let room = "!" + (folder?.lastPathComponent ?? UUID().uuidString), board = Board()
+        let everyone = (0..<count).map { "@u\($0):x" }
+        let names = everyone.enumerated().filter { $0.offset % part[1] == part[0] }.map(\.element)
+        let people = names.map { _ in Client() }
+        defer { for person in people { person.chat?.stop() } }
+        board.folder = folder
+        let reader = Task { await board.follow() }
+        defer { reader.cancel() }
+        let start = ContinuousClock.now
+        for (name, person) in zip(names, people) {
+            person.members = Set(everyone)
+            try connect(person, user: name, room: room, encrypted: true, board: board)
+        }
+        let isPaired = try await wait(60) { people.allSatisfy { $0.chat?.readyPeers == count - 1 } }
+        let paired = ContinuousClock.now - start
+        // Every part has to be ready before any sends.
+        if folder != nil { try await Task.sleep(for: .seconds(5)) }
+        let sent = ContinuousClock.now, expected = (count - 1) * 3
+        for (name, person) in zip(names, people) {
+            for number in 0..<3 { person.chat?.publish(LiveMessage(body: "\(name)-\(number)")) }
+        }
+        _ = try await wait(15) { people.allSatisfy { $0.got.count >= expected } }
+        let took = ContinuousClock.now - sent
+        try await Task.sleep(for: .seconds(1))
+        // Whoever missed a key has asked for it by now.
+        for (name, person) in zip(names, people) { person.chat?.publish(LiveMessage(body: "\(name)-last")) }
+        _ = try await wait(10) { people.allSatisfy { $0.got.filter { $0.1.body.hasSuffix("last") }.count == count - 1 } }
+        let last = people.reduce(0) { $0 + $1.got.filter { $0.1.body.hasSuffix("last") }.count }
+        let received = people.map { $0.got.filter { !$0.1.body.hasSuffix("last") }.count }, posts = people.reduce(0) { $0 + $1.posts }
+        print("LIVE devices=\(count) here=\(people.count) paired=\(isPaired) \(paired) posts=\(posts) messages=\(received.reduce(0, +))/\(expected * people.count) in \(took) after=\(last)/\((count - 1) * people.count)")
+        #expect(isPaired, "ready: \(people.map { $0.chat?.readyPeers ?? -1 }.sorted())")
+        // Matrix delivers what was missed; nobody may stay cut off.
+        #expect(received.reduce(0, +) * 100 >= expected * people.count * 99)
+        #expect(last == (count - 1) * people.count)
+        #expect(posts <= people.count * 3)
     }
 
     /// Each arrival gets everyone a new key; earlier members keep reading.
