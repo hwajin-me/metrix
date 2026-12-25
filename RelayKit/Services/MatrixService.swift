@@ -245,6 +245,7 @@ public final class MatrixService: MatrixServiceProtocol {
                 suspendedManagedFetchForBackground = false
                 needsInitialSyncSetup = false
                 retryHistoryAfter = nil
+                historyFailures = 0
                 // By device too: a new sign-in starts with an empty store.
                 historyFetcher.begin(account: client == nil ? nil : userId().map { $0 + "/" + (deviceId() ?? "") })
             }
@@ -1633,7 +1634,7 @@ public final class MatrixService: MatrixServiceProtocol {
             category: .sync, severity: .info, source: "MatrixService",
             summary: "Space list manager started — sync pipeline complete"
         )
-        let keywords = (try? await getNotificationKeywords()) ?? []
+        let keywords = (try? await getNotificationKeywords()) ?? cachedNotificationKeywords
         try checkReady()
         cachedNotificationKeywords = keywords
         roomListManager.notificationKeywords = keywords
@@ -1865,6 +1866,13 @@ public final class MatrixService: MatrixServiceProtocol {
                         senderId: details.senderProfile.userId,
                         flowId: details.flowId
                     )
+                } else if !isVerificationFlowActive {
+                    // Withdrawn by the other device before it was answered:
+                    // asking about it further leads nowhere.
+                    switch flowState {
+                    case .cancelled, .failed: pendingVerificationRequest = nil
+                    default: break
+                    }
                 }
             }
         }
@@ -1959,6 +1967,8 @@ public final class MatrixService: MatrixServiceProtocol {
     // MARK: - Room Cache for Share Extension
 
     @ObservationIgnored private var roomCacheWriteTask: Task<Void, Never>?
+    /// The rooms changed while a write was waiting or under way.
+    @ObservationIgnored private var roomCacheChanged = false
     /// Avatar bytes already read for the share cache, by `mxc://` URL. The
     /// room list rebuilds on every message in any room, and each rebuild
     /// used to read every avatar from disk again.
@@ -1966,51 +1976,66 @@ public final class MatrixService: MatrixServiceProtocol {
     /// What was last written, so an identical snapshot is not written twice.
     @ObservationIgnored private var lastWrittenShareableRooms: [RelayInterface.ShareableRoom]?
 
-    /// Writes the room list to the app group container after a short debounce.
+    /// Writes the room list to the app group container a moment after a change.
+    ///
+    /// Changes meanwhile join that write or the one after it, and never put it
+    /// off: with an account where something always happens it would not come.
     ///
     /// Called after each room list rebuild so the share extension always has a
     /// recent snapshot of available rooms. Avatar data is read from the
     /// on-disk media cache (no network requests are made).
     private func scheduleRoomCacheWrite() {
-        roomCacheWriteTask?.cancel()
+        roomCacheChanged = true
+        guard roomCacheWriteTask == nil else { return }
         roomCacheWriteTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
-            guard let self, !Task.isCancelled else { return }
-
-            let joinedRooms = self.rooms.filter { !$0.isSpace && $0.membership == .joined }
-            var shareableRooms: [RelayInterface.ShareableRoom] = []
-            shareableRooms.reserveCapacity(joinedRooms.count)
-
-            for room in joinedRooms {
+            var wait = Duration.seconds(2)
+            while self?.roomCacheChanged == true {
+                // Whoever cancels this clears the slot.
+                do { try await Task.sleep(for: wait) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.roomCacheChanged = false
+                await self.writeRoomCache()
                 guard !Task.isCancelled else { return }
-                var avatarData: Data?
-                if let mxcURL = room.avatarURL {
-                    if let known = self.shareAvatarData[mxcURL] {
-                        avatarData = known
-                    } else {
-                        avatarData = await self.media.cachedAvatarData(mxcURL: mxcURL, size: 48)
-                        guard !Task.isCancelled else { return }
-                        if avatarData != nil { self.shareAvatarData[mxcURL] = avatarData }
-                    }
-                }
-                shareableRooms.append(RelayInterface.ShareableRoom(
-                    id: room.id,
-                    name: room.name,
-                    isDirect: room.isDirect,
-                    avatarData: avatarData,
-                    lastActivityTimestamp: room.lastMessageTimestamp
-                ))
+                wait = .seconds(10)
             }
-
-            guard shareableRooms != self.lastWrittenShareableRooms else { return }
-            // Encoding carries every avatar, so it runs off the main actor.
-            // The write stays on it, after the check: sign-out cancels this
-            // task and removes the file, and nothing may put it back.
-            guard let encoded = await PendingShareStore.encodeRoomCache(shareableRooms),
-                  !Task.isCancelled else { return }
-            self.lastWrittenShareableRooms = shareableRooms
-            PendingShareStore.writeRoomCache(encoded)
+            self?.roomCacheWriteTask = nil
         }
+    }
+
+    private func writeRoomCache() async {
+        let joinedRooms = self.rooms.filter { !$0.isSpace && $0.membership == .joined }
+        var shareableRooms: [RelayInterface.ShareableRoom] = []
+        shareableRooms.reserveCapacity(joinedRooms.count)
+
+        for room in joinedRooms {
+            guard !Task.isCancelled else { return }
+            var avatarData: Data?
+            if let mxcURL = room.avatarURL {
+                if let known = self.shareAvatarData[mxcURL] {
+                    avatarData = known
+                } else {
+                    avatarData = await self.media.cachedAvatarData(mxcURL: mxcURL, size: 48)
+                    guard !Task.isCancelled else { return }
+                    if avatarData != nil { self.shareAvatarData[mxcURL] = avatarData }
+                }
+            }
+            shareableRooms.append(RelayInterface.ShareableRoom(
+                id: room.id,
+                name: room.name,
+                isDirect: room.isDirect,
+                avatarData: avatarData,
+                lastActivityTimestamp: room.lastMessageTimestamp
+            ))
+        }
+
+        guard shareableRooms != self.lastWrittenShareableRooms else { return }
+        // Encoding carries every avatar, so it runs off the main actor.
+        // The write stays on it, after the check: sign-out cancels this
+        // task and removes the file, and nothing may put it back.
+        guard let encoded = await PendingShareStore.encodeRoomCache(shareableRooms),
+              !Task.isCancelled else { return }
+        self.lastWrittenShareableRooms = shareableRooms
+        PendingShareStore.writeRoomCache(encoded)
     }
 
     // MARK: - Room Access
@@ -2028,6 +2053,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     private final class HistoryMediaPass {
         let id = UUID()
+        let started = ContinuousClock.now
         var replies: [String: Set<String>] = [:]
         var readyReplies: [String: [String: InReplyToDetails]] = [:]
         var edits: [String: Set<String>] = [:]
@@ -2125,6 +2151,16 @@ public final class MatrixService: MatrixServiceProtocol {
     private var managedFetchIsBackground: Bool { managedFetchSlot.isBackground }
     @ObservationIgnored private var suspendedManagedFetchForBackground = false
     private var retryHistoryAfter: ContinuousClock.Instant?
+    /// Automatic passes over the whole history that did not complete, in a row.
+    @ObservationIgnored private var historyFailures = 0
+
+    /// How long until the history is gone through again by itself. A message
+    /// that never decrypts or a file the server lost keeps a pass from ever
+    /// completing, so the wait grows: every pass reads every room.
+    nonisolated static func historyRetryDelay(failures: Int, changed: Bool) -> Duration {
+        if changed, failures <= 1 { return .seconds(5) }
+        return .seconds(min(300 << min(max(failures - 1, 0), 7), 6 * 3600))
+    }
 
     public var shouldStartInitialHistory: Bool {
         guard case .loggedIn = authState, client != nil, !isTearingDown, !awaitingSessionConfirmation,
@@ -2277,7 +2313,10 @@ public final class MatrixService: MatrixServiceProtocol {
             suspendedManagedFetchForBackground = false
             retryHistoryAfter = nil
         } else {
-            retryHistoryAfter = success ? nil : .now + .seconds(pass.hierarchyChanged ? 5 : 300)
+            // One that ran out of time has more to do, and is not a failure.
+            if success || ContinuousClock.now - pass.started > .seconds(25 * 60) { historyFailures = 0 } else { historyFailures += 1 }
+            retryHistoryAfter = success ? nil
+                : .now + Self.historyRetryDelay(failures: historyFailures, changed: pass.hierarchyChanged)
         }
         historyFetcher.recordFullFetch(success: success, joined: pass.membersLoaded)
         if success { nextDirectoryRefresh = .now + .seconds(1800) }
@@ -2349,6 +2388,7 @@ public final class MatrixService: MatrixServiceProtocol {
     /// Refresh membership independently of message pagination while sync is active.
     public func refreshDirectoryWhileActive() async {
         guard let session = directorySession else { return }
+        var failures = 0
         while !Task.isCancelled, directorySession == session {
             if let nextDirectoryRefresh, nextDirectoryRefresh > .now {
                 try? await Task.sleep(until: nextDirectoryRefresh, clock: .continuous)
@@ -2364,7 +2404,8 @@ public final class MatrixService: MatrixServiceProtocol {
             guard directoryRefreshID == id else { return }
             directoryRefreshID = nil
             guard !Task.isCancelled, directorySession == session else { return }
-            nextDirectoryRefresh = .now + .seconds(ok ? 1800 : 300)
+            failures = ok ? 0 : failures + 1
+            nextDirectoryRefresh = .now + .seconds(ok ? 1800 : min(300 << min(failures - 1, 3), 1800))
         }
     }
 
@@ -3583,6 +3624,7 @@ public final class MatrixService: MatrixServiceProtocol {
         let vm = TimelineViewModel(
             room: room,
             currentUserId: userId(),
+            notificationKeywords: cachedNotificationKeywords,
             errorReporter: errorReporter,
             activityLog: _activityLog,
             encryption: client?.encryption()
@@ -3724,13 +3766,13 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     public func acceptInvite(roomId: String) async throws {
-        guard let sdkRoom = room(id: roomId) else { return }
+        guard let sdkRoom = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         try await sdkRoom.join()
         roomListManager.roomJoined(id: roomId)
     }
 
     public func declineInvite(roomId: String) async throws {
-        guard let sdkRoom = room(id: roomId) else { return }
+        guard let sdkRoom = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         try await sdkRoom.leave()
     }
 
@@ -3780,7 +3822,9 @@ public final class MatrixService: MatrixServiceProtocol {
         // made by a client that never wrote the account data. A joined
         // two-person room flagged direct, with this user in it, is the
         // conversation; opening a second one beside it helps no one.
-        for summary in rooms where summary.isDirect && summary.membership == .joined {
+        // One known to be with someone else needs no asking about its members.
+        for summary in rooms where summary.isDirect && summary.membership == .joined
+            && (summary.directUserId == nil || summary.directUserId == userId) {
             guard let candidate = room(id: summary.id), candidate.joinedMembersCount() == 2,
                   let member = try? await candidate.member(userId: userId),
                   member.membership == .join else { continue }
@@ -3944,34 +3988,34 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     public func inviteUser(roomId: String, userId: String) async throws {
-        guard let room = room(id: roomId) else { return }
+        guard let room = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         try await room.inviteUserById(userId: userId)
     }
 
     public func setRoomName(roomId: String, name: String) async throws {
-        guard let room = room(id: roomId) else { return }
+        guard let room = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         try await room.setName(name: name)
     }
 
     public func setRoomTopic(roomId: String, topic: String) async throws {
-        guard let room = room(id: roomId) else { return }
+        guard let room = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         try await room.setTopic(topic: topic)
     }
 
     public func uploadRoomAvatar(roomId: String, mimeType: String, data: Data) async throws {
-        guard let room = room(id: roomId) else { return }
+        guard let room = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         try await room.uploadAvatar(mimeType: mimeType, data: data, mediaInfo: nil)
     }
 
     public func removeRoomAvatar(roomId: String) async throws {
-        guard let room = room(id: roomId) else { return }
+        guard let room = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         try await room.removeAvatar()
     }
 
     // MARK: Room Alias Management
 
     public func updateCanonicalAlias(roomId: String, alias: String?, altAliases: [String]) async throws {
-        guard let room = room(id: roomId) else { return }
+        guard let room = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         try await room.updateCanonicalAlias(alias: alias, altAliases: altAliases)
     }
 
@@ -4908,7 +4952,9 @@ public final class MatrixService: MatrixServiceProtocol {
         )
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
 
-        let (data, _) = try await URLSession.withoutRedirects.data(for: request)
+        let (data, response) = try await URLSession.withoutRedirects.data(for: request)
+        // An error is not an account without keywords.
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         guard let ruleset = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let content = ruleset["content"] as? [[String: Any]]
         else {
@@ -5040,24 +5086,31 @@ public final class MatrixService: MatrixServiceProtocol {
     // MARK: - Power Levels
 
     public func setMemberPowerLevel(roomId: String, userId: String, powerLevel: Int64) async throws {
-        guard let sdkRoom = room(id: roomId) else { return }
+        guard let sdkRoom = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         let update = UserPowerLevelUpdate(userId: userId, powerLevel: powerLevel)
         try await sdkRoom.updatePowerLevelsForUsers(updates: [update])
     }
 
-    public func updatePowerLevelSettings(roomId: String, settings: RoomPowerLevelSettings) async throws {
-        guard let sdkRoom = room(id: roomId) else { return }
+    /// Sends only what differs: the rest, sent along, would undo a change
+    /// made elsewhere or one that has yet to come back in the sync.
+    public func updatePowerLevelSettings(
+        roomId: String, from old: RoomPowerLevelSettings, to new: RoomPowerLevelSettings
+    ) async throws {
+        guard let sdkRoom = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
+        func changed(_ field: KeyPath<RoomPowerLevelSettings, Int64>) -> Int64? {
+            old[keyPath: field] == new[keyPath: field] ? nil : new[keyPath: field]
+        }
         let changes = RoomPowerLevelChanges(
-            ban: settings.ban,
-            invite: settings.invite,
-            kick: settings.kick,
-            redact: settings.redact,
-            eventsDefault: settings.eventsDefault,
-            stateDefault: settings.stateDefault,
-            usersDefault: settings.usersDefault,
-            roomName: settings.roomName,
-            roomAvatar: settings.roomAvatar,
-            roomTopic: settings.roomTopic
+            ban: changed(\.ban),
+            invite: changed(\.invite),
+            kick: changed(\.kick),
+            redact: changed(\.redact),
+            eventsDefault: changed(\.eventsDefault),
+            stateDefault: changed(\.stateDefault),
+            usersDefault: changed(\.usersDefault),
+            roomName: changed(\.roomName),
+            roomAvatar: changed(\.roomAvatar),
+            roomTopic: changed(\.roomTopic)
         )
         try await sdkRoom.applyPowerLevelChanges(changes: changes)
     }
@@ -5065,7 +5118,7 @@ public final class MatrixService: MatrixServiceProtocol {
     // MARK: - Room Access Settings
 
     public func updateJoinRule(roomId: String, rule: String) async throws {
-        guard let sdkRoom = room(id: roomId) else { return }
+        guard let sdkRoom = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         let joinRule: JoinRule = switch rule {
         case "public": .public
         case "invite": .invite
@@ -5076,7 +5129,7 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     public func updateHistoryVisibility(roomId: String, visibility: String) async throws {
-        guard let sdkRoom = room(id: roomId) else { return }
+        guard let sdkRoom = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         let histVis: MatrixRustSDK.RoomHistoryVisibility = switch visibility {
         case "joined": .joined
         case "invited": .invited
@@ -5088,25 +5141,30 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     public func updateRoomVisibility(roomId: String, isPublic: Bool) async throws {
-        guard let sdkRoom = room(id: roomId) else { return }
+        guard let sdkRoom = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         let visibility: RoomVisibility = isPublic ? .public : .private
         try await sdkRoom.updateRoomVisibility(visibility: visibility)
+    }
+
+    public func isRoomInDirectory(roomId: String) async throws -> Bool {
+        guard let sdkRoom = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
+        return try await sdkRoom.getRoomVisibility() == .public
     }
 
     // MARK: - Member Moderation
 
     public func kickMember(roomId: String, userId: String, reason: String?) async throws {
-        guard let sdkRoom = room(id: roomId) else { return }
+        guard let sdkRoom = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         try await sdkRoom.kickUser(userId: userId, reason: reason)
     }
 
     public func banMember(roomId: String, userId: String, reason: String?) async throws {
-        guard let sdkRoom = room(id: roomId) else { return }
+        guard let sdkRoom = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         try await sdkRoom.banUser(userId: userId, reason: reason)
     }
 
     public func unbanMember(roomId: String, userId: String) async throws {
-        guard let sdkRoom = room(id: roomId) else { return }
+        guard let sdkRoom = room(id: roomId) else { throw RelayError.roomNotFound(roomId) }
         try await sdkRoom.unbanUser(userId: userId, reason: nil)
     }
 
@@ -5364,7 +5422,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func recoverWithKey(_ recoveryKey: String) async throws {
         let client = try requireClient()
-        try await client.encryption().recover(recoveryKey: recoveryKey)
+        try await client.encryption().recover(recoveryKey: recoveryKey.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     // MARK: - Devices

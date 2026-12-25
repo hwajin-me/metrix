@@ -52,7 +52,9 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
     /// Told of every room joined here.
     private let onJoined: (String) -> Void
 
-    private let knownChildren: [SpaceChild]
+    private var knownChildren: [SpaceChild]
+    /// While the list starts over: the empty steps between are not shown.
+    private var isRefreshing = false
     private var spaceRoomList: SpaceRoomList?
     private var spaceRooms: [SpaceRoom] = []
     private var entriesHandle: TaskHandle?
@@ -90,6 +92,7 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
     isolated deinit {
         entriesTask?.cancel()
         paginationTask?.cancel()
+        entriesHandle?.cancel()
         paginationHandle?.cancel()
     }
 
@@ -121,9 +124,9 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
             canManageChildren = editable.contains { $0.roomId == spaceId }
 
             // Subscribe to room entry updates
-            let (entriesStream, entriesContinuation) = AsyncStream<[SpaceListUpdate]>.makeStream()
-            let entriesListener = SpaceRoomListEntriesListenerProxy { updates in
-                entriesContinuation.yield(updates)
+            let (entriesStream, entriesContinuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let entriesListener = SpaceRoomListEntriesListenerProxy { _ in
+                entriesContinuation.yield()
             }
             entriesHandle = await roomList.subscribeToRoomUpdate(listener: entriesListener)
 
@@ -135,10 +138,15 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
             paginationHandle = roomList.subscribeToPaginationStateUpdates(listener: paginationListener)
 
             // Observe entries
+            // Read whole at each change: steps applied to a list that was
+            // itself read whole meanwhile would hit the wrong rooms.
             entriesTask = Task { [weak self] in
-                for await updates in entriesStream {
+                for await _ in entriesStream {
+                    let rooms = await roomList.rooms()
                     guard let self, !Task.isCancelled else { break }
-                    self.applyUpdates(updates)
+                    guard !self.isRefreshing else { continue }
+                    self.spaceRooms = rooms
+                    self.rebuildChildren()
                 }
             }
 
@@ -195,6 +203,31 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
         isLoading = false
     }
 
+    func refresh(without removed: String?) async {
+        if let removed {
+            knownChildren.removeAll { $0.roomId == removed }
+            spaceRooms.removeAll { $0.roomId == removed }
+            children.removeAll { $0.roomId == removed }
+        }
+        guard let roomList = spaceRoomList, !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        // The server keeps its answer to the request under way: only one
+        // begun anew tells of the change.
+        await roomList.reset()
+        isAtEnd = false
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            try await roomList.paginate()
+            spaceRooms = await roomList.rooms()
+            rebuildChildren()
+        } catch {
+            // What was listed stays.
+            logger.error("Failed to refresh the space: \(error)")
+        }
+    }
+
     func joinRoom(roomId: String) async throws {
         _ = try await client.joinRoom(id: roomId)
         onJoined(roomId)
@@ -205,41 +238,6 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
     }
 
     // MARK: - Private
-
-    // swiftlint:disable:next cyclomatic_complexity
-    private func applyUpdates(_ updates: [SpaceListUpdate]) {
-        for update in updates {
-            switch update {
-            case .append(let values):
-                spaceRooms.append(contentsOf: values)
-            case .clear:
-                spaceRooms.removeAll()
-            case .pushFront(let value):
-                spaceRooms.insert(value, at: 0)
-            case .pushBack(let value):
-                spaceRooms.append(value)
-            case .popFront:
-                if !spaceRooms.isEmpty { spaceRooms.removeFirst() }
-            case .popBack:
-                if !spaceRooms.isEmpty { spaceRooms.removeLast() }
-            case .insert(let index, let value):
-                let i = Int(index)
-                if i <= spaceRooms.count { spaceRooms.insert(value, at: i) }
-            case .set(let index, let value):
-                let i = Int(index)
-                if i < spaceRooms.count { spaceRooms[i] = value }
-            case .remove(let index):
-                let i = Int(index)
-                if i < spaceRooms.count { spaceRooms.remove(at: i) }
-            case .truncate(let length):
-                let len = Int(length)
-                if len < spaceRooms.count { spaceRooms.removeSubrange(len..<spaceRooms.count) }
-            case .reset(let values):
-                spaceRooms = values
-            }
-        }
-        rebuildChildren()
-    }
 
     private func rebuildChildren() {
         // The /hierarchy endpoint can return duplicate entries for the same room.

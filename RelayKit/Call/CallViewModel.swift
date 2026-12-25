@@ -615,8 +615,8 @@ final class CallViewModel: CallViewModelProtocol {
             await refreshAudioInputs()
             // Prefer the last-used microphone if it's still present.
             if let savedAudio = UserDefaults.standard.string(forKey: selectedAudioInputDefaultsKey),
-               let device = audioInputsByID[savedAudio] {
-                AudioManager.shared.inputDevice = device
+               audioInputsByID[savedAudio] != nil {
+                await Self.useAudioInput(savedAudio)
                 selectedAudioInputID = savedAudio
             }
             try checkStillWanted(attempt)
@@ -938,25 +938,28 @@ final class CallViewModel: CallViewModelProtocol {
     }
 
     func selectAudioInput(_ device: AudioInputDevice) async throws {
-        // Update the UI immediately, then do the actual switch off the main
-        // actor: LiveKit's AudioManager retargets the audio device module
-        // synchronously, which on Bluetooth rebuilds the whole engine and can
-        // block for seconds. Only the deviceId (Sendable) crosses the
-        // boundary — AudioDevice is a non-Sendable class.
+        // Update the UI immediately, then do the actual switch.
         selectedAudioInputID = device.id
         UserDefaults.standard.set(device.id, forKey: selectedAudioInputDefaultsKey)
-        let deviceId = device.id
-        await Task.detached(priority: .userInitiated) {
-            guard let avDevice = AudioManager.shared.inputDevices
-                .first(where: { $0.deviceId == deviceId }) else { return }
-            AudioManager.shared.inputDevice = avDevice
-        }.value
+        await Self.useAudioInput(device.id)
         activityLog?.log(
             category: .call, severity: .info, source: "CallViewModel",
             summary: "Audio input selected",
             detail: "Microphone: \(device.name)",
             roomId: roomID
         )
+    }
+
+    /// Switches the microphone off the main actor: LiveKit's AudioManager
+    /// retargets the audio device module synchronously, which on Bluetooth
+    /// rebuilds the whole engine and can block for seconds. Only the deviceId
+    /// (Sendable) crosses the boundary — AudioDevice is a non-Sendable class.
+    private static func useAudioInput(_ deviceId: String) async {
+        await Task.detached(priority: .userInitiated) {
+            guard let avDevice = AudioManager.shared.inputDevices
+                .first(where: { $0.deviceId == deviceId }) else { return }
+            AudioManager.shared.inputDevice = avDevice
+        }.value
     }
 
     func toggleMicrophone() async throws {
@@ -978,6 +981,8 @@ final class CallViewModel: CallViewModelProtocol {
             for participant in room.remoteParticipants.values {
                 guard let identity = participant.identity?.stringValue else { continue }
                 for publication in participant.audioTracks {
+                    // Turned off again while an earlier one was replaced.
+                    guard isCaptionsEnabled else { return }
                     guard let track = publication.track as? RemoteAudioTrack else { continue }
                     await attachCaptionTranscriber(to: track, identity: identity, trackSid: publication.sid)
                 }
@@ -1064,7 +1069,18 @@ final class CallViewModel: CallViewModelProtocol {
             generation = captionGenerationCounter
             captionGenerations[identity] = generation
         }
-        guard let transcriber = captionTranscribers.removeValue(forKey: identity) else { return }
+        guard let transcriber = unhookCaptionTranscriber(identity: identity) else { return }
+        await transcriber.stop()
+        guard captionGenerations[identity] == generation else { return }
+        captionFadeTasks.removeValue(forKey: identity)?.cancel()
+        captionVolatileDebounceTasks.removeValue(forKey: identity)?.cancel()
+        captionStates.removeValue(forKey: identity)
+        captions.removeValue(forKey: identity)
+    }
+
+    /// Takes the transcriber for `identity` off its tracks, still to be stopped.
+    private func unhookCaptionTranscriber(identity: String) -> CaptionTranscriber? {
+        guard let transcriber = captionTranscribers.removeValue(forKey: identity) else { return nil }
         captionStartupTasks.removeValue(forKey: identity)?.cancel()
         captionTrackSids.removeValue(forKey: identity)
         for participant in room.remoteParticipants.values where participant.identity?.stringValue == identity {
@@ -1074,20 +1090,19 @@ final class CallViewModel: CallViewModelProtocol {
                 }
             }
         }
-        await transcriber.stop()
-        guard captionGenerations[identity] == generation else { return }
-        captionFadeTasks.removeValue(forKey: identity)?.cancel()
-        captionVolatileDebounceTasks.removeValue(forKey: identity)?.cancel()
-        captionStates.removeValue(forKey: identity)
-        captions.removeValue(forKey: identity)
+        return transcriber
     }
 
     /// Tears down every active transcriber. Used by the captions toggle and
     /// by `disconnect()`.
     private func stopAllCaptionTranscribers() async {
-        let identities = Array(captionTranscribers.keys)
-        for identity in identities {
-            await detachCaptionTranscriber(identity: identity)
+        // All taken off before the first wait: captions turned on again
+        // meanwhile attach their own, which this must leave alone.
+        var stopping: [CaptionTranscriber] = []
+        for identity in Array(captionTranscribers.keys) {
+            captionGenerationCounter += 1
+            captionGenerations[identity] = captionGenerationCounter
+            if let transcriber = unhookCaptionTranscriber(identity: identity) { stopping.append(transcriber) }
         }
         captionTrackSids.removeAll()
         captions.removeAll()
@@ -1096,6 +1111,7 @@ final class CallViewModel: CallViewModelProtocol {
         captionFadeTasks.removeAll()
         for task in captionVolatileDebounceTasks.values { task.cancel() }
         captionVolatileDebounceTasks.removeAll()
+        for transcriber in stopping { await transcriber.stop() }
     }
 
     /// Tears down the transcriber for `identity` only if that participant is no
@@ -1320,7 +1336,10 @@ final class CallViewModel: CallViewModelProtocol {
     ///
     /// Guarded against heartbeat refreshes: skips when the set of target
     /// *devices* hasn't changed since the last send.
-    fileprivate func redistributeKeyOnMembershipChange() {
+    ///
+    /// - Parameter failures: Sends that have failed in a row. Without a retry
+    ///   a newcomer could not hear us until someone else joined or left.
+    fileprivate func redistributeKeyOnMembershipChange(failures: Int = 0) {
         guard let key = localEncryptionKey,
               let bridge = widgetBridge else {
             return
@@ -1389,6 +1408,11 @@ final class CallViewModel: CallViewModelProtocol {
                         roomId: self.roomID
                     )
                 }
+                guard failures < 6 else { return }
+                try? await Task.sleep(for: .seconds(min(2 << failures, 30)))
+                // Skipped by itself when another update has sent it since.
+                guard self.hangUps == call else { return }
+                self.redistributeKeyOnMembershipChange(failures: failures + 1)
             }
         }
     }

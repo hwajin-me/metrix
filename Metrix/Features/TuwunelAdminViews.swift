@@ -393,10 +393,10 @@ struct TuwunelRoomSections: View {
 
     private func read() async throws {
         let settings = try await service.adminSettings(roomId: roomId)
-        let hadEdits = saved != nil && saved != edited
+        // What is being typed outlives the change of an address; the rest
+        // follows the room, or saving would undo what others changed.
+        edited = saved.map { edited.rebased(from: $0, onto: settings) } ?? settings
         saved = settings
-        // What is being typed outlives the change of an address.
-        if !hadEdits { edited = settings }
     }
 
     private func choice(_ title: String, _ value: Binding<String>, _ options: [String]) -> some View {

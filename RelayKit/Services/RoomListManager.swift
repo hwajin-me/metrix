@@ -1041,7 +1041,12 @@ private final class RoomEntry: Identifiable {
     }
 
     private func fetchAndApplyRoomInfo(checkNotification: Bool = false, generation: Int? = nil) async {
-        guard let info = try? await room.roomInfo() else { return }
+        guard let info = try? await room.roomInfo() else {
+            // Listened to all the same, or the room would stay as it is until
+            // the SDK hands over a new reference to it.
+            if !Task.isCancelled, generation == nil || generation == roomGeneration { listenToRoomInfo() }
+            return
+        }
         // Answered for a reference since replaced: its counts are older.
         if let generation, generation != roomGeneration { return }
         applyRoomInfo(info, isInitialFetch: true)
@@ -1345,7 +1350,9 @@ private final class RoomEntry: Identifiable {
         if let eventInfo, !eventInfo.isEdit, let sender, let body = eventInfo.body,
            summary.membership == .joined {
             let message = RelayInterface.RoomSummary.ChatMessagePreview(
-                timestamp: eventInfo.timestamp, sender: sender, author: author, body: body
+                timestamp: eventInfo.timestamp, sender: sender,
+                // The name may still be on its way, as for a notification.
+                author: author == sender ? author.map(Self.shortAddress) : author, body: body
             )
             if summary.latestChatMessage != message { summary.latestChatMessage = message }
         }

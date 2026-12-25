@@ -349,10 +349,11 @@ class PreviewMatrixService: MatrixServiceProtocol {
     func setRoomNotificationMode(roomId: String, mode: RelayInterface.RoomNotificationMode) async throws {}
     func restoreDefaultRoomNotificationMode(roomId: String) async throws {}
     func setMemberPowerLevel(roomId: String, userId: String, powerLevel: Int64) async throws {}
-    func updatePowerLevelSettings(roomId: String, settings: RoomPowerLevelSettings) async throws {}
+    func updatePowerLevelSettings(roomId: String, from old: RoomPowerLevelSettings, to new: RoomPowerLevelSettings) async throws {}
     func updateJoinRule(roomId: String, rule: String) async throws {}
     func updateHistoryVisibility(roomId: String, visibility: String) async throws {}
     func updateRoomVisibility(roomId: String, isPublic: Bool) async throws {}
+    func isRoomInDirectory(roomId: String) async throws -> Bool { false }
     func kickMember(roomId: String, userId: String, reason: String?) async throws {}
     func banMember(roomId: String, userId: String, reason: String?) async throws {}
     func unbanMember(roomId: String, userId: String) async throws {}

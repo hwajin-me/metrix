@@ -149,7 +149,8 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
                 category: .auth, severity: .info, source: "SessionVerification",
                 summary: "Verification request sent"
             )
-            state = .waitingForOtherDevice
+            // Answered already, it is further along than waiting.
+            if case .requesting = state { state = .waitingForOtherDevice }
         } catch {
             activityLog?.log(
                 category: .auth, severity: .error, source: "SessionVerification",
@@ -245,7 +246,10 @@ final class SessionVerificationViewModel: SessionVerificationViewModelProtocol {
                 summary: "Recovery key verification failed",
                 detail: error.localizedDescription
             )
-            state = .failed("Invalid recovery key. Check the key and try again.")
+            // Unreachable, the server has not said a word about the key.
+            state = .failed(service.isNetworkConnected
+                ? "Invalid recovery key. Check the key and try again."
+                : "You're offline. Try again once you're connected.")
             errorReporter.report(.verificationFailed(error.localizedDescription))
         }
     }

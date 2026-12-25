@@ -637,145 +637,11 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 return
             }
 
-            // Always load the live timeline first — it is reliable and fast.
-            let initialUserScrollGen = userScrollGeneration
-            isRestoringAnchor = true
-            defer { isRestoringAnchor = false }
-            await viewModel.loadTimeline()
-            guard !Task.isCancelled else { return }
-
-            // Briefly allow the SDK's initial cached live snapshot to arrive
-            // before deciding whether a deep saved anchor needs focusOnEvent.
-            if viewModel.messages.isEmpty, viewModel.isLoading {
-                let waitLimit = ContinuousClock.now + .milliseconds(600)
-                while !Task.isCancelled, viewModel.messages.isEmpty, viewModel.isLoading,
-                      ContinuousClock.now < waitLimit {
-                    try? await Task.sleep(for: .milliseconds(40))
-                }
-                guard !Task.isCancelled else { return }
-            }
-
-            if searchJump?.roomID != roomId, !readOnly, !alwaysLoadNewest,
-               userScrollGeneration == initialUserScrollGen, let owner = archiveOwner {
-                let cached = scrollAnchorStore.anchor(account: owner, roomId: roomId)
-                let archived = await ContentArchive.shared.snapshot(.position, account: owner, room: roomId)
-                guard !Task.isCancelled, owner == matrixService.userId(),
-                      userScrollGeneration == initialUserScrollGen,
-                      searchJump?.roomID != roomId else { return }
-                let archivedAnchor = archived.flatMap { position -> ScrollAnchor? in
-                    guard let event = position.event else { return nil }
-                    return ScrollAnchor(eventId: event, isNearBottom: position.atBottom == true, updated: position.updated)
-                }
-                let saved = ScrollAnchor.resolve(cached: cached, archived: archivedAnchor)
-                let reusedDeepPosition: Bool = {
-                    #if os(iOS)
-                    if !timelineUseLazyVStack, !tableProxy.currentIsNearBottom { return true }
-                    #endif
-                    return false
-                }()
-                if reusedDeepPosition {
-                    isNearBottom = false
-                } else {
-                    let plan = ScrollAnchor.resolveInitialPlan(
-                        saved: saved,
-                        messages: viewModel.messages,
-                        userHasScrolled: userScrollGeneration != initialUserScrollGen
-                    )
-                    switch plan {
-                    case .none:
-                        if timelineUseLazyVStack, isNearBottom, userScrollGeneration == initialUserScrollGen {
-                            pendingScrollToBottom = true
-                        }
-                    case .saved(let primary, let offset, let fallbacks):
-                        if !viewModel.messages.contains(where: { $0.eventID == primary }) {
-                            await viewModel.focusOnEvent(eventId: primary)
-                        }
-                        guard !Task.isCancelled, owner == matrixService.userId(),
-                              userScrollGeneration == initialUserScrollGen,
-                              searchJump?.roomID != roomId else { return }
-                        var restored = await scrollToEventWhenAvailable(
-                            primary,
-                            restoring: true,
-                            offset: offset,
-                            expectedUserScrollGeneration: initialUserScrollGen
-                        )
-                        if !restored, userScrollGeneration == initialUserScrollGen {
-                            for fallback in fallbacks {
-                                guard viewModel.messages.contains(where: { $0.eventID == fallback }) else { continue }
-                                if await scrollToEventWhenAvailable(
-                                    fallback,
-                                    restoring: true,
-                                    offset: nil,
-                                    expectedUserScrollGeneration: initialUserScrollGen
-                                ) {
-                                    restored = true
-                                    break
-                                }
-                                guard userScrollGeneration == initialUserScrollGen else { break }
-                            }
-                        }
-                        if !restored, userScrollGeneration == initialUserScrollGen {
-                            let fullyRead = await matrixService.fullyReadEventId(roomId: roomId)
-                            guard !Task.isCancelled, owner == matrixService.userId(),
-                                  userScrollGeneration == initialUserScrollGen,
-                                  searchJump?.roomID != roomId else { return }
-                            if let fullyRead, fullyRead != primary, !fallbacks.contains(fullyRead) {
-                                if !viewModel.messages.contains(where: { $0.eventID == fullyRead }) {
-                                    await viewModel.focusOnEvent(eventId: fullyRead)
-                                }
-                                guard !Task.isCancelled, owner == matrixService.userId(),
-                                      userScrollGeneration == initialUserScrollGen,
-                                      searchJump?.roomID != roomId else { return }
-                                restored = await scrollToEventWhenAvailable(
-                                    fullyRead,
-                                    restoring: true,
-                                    offset: nil,
-                                    expectedUserScrollGeneration: initialUserScrollGen
-                                )
-                            }
-                        }
-                        if userScrollGeneration == initialUserScrollGen {
-                            if restored {
-                                #if os(iOS)
-                                isNearBottom = timelineUseLazyVStack ? false : tableProxy.currentIsNearBottom
-                                #else
-                                isNearBottom = false
-                                #endif
-                            } else {
-                                isNearBottom = true
-                            }
-                        }
-                    case .fullyReadFallback:
-                        let fullyRead = await matrixService.fullyReadEventId(roomId: roomId)
-                        guard !Task.isCancelled, owner == matrixService.userId(),
-                              userScrollGeneration == initialUserScrollGen,
-                              searchJump?.roomID != roomId else { return }
-                        if let fullyRead {
-                            if !viewModel.messages.contains(where: { $0.eventID == fullyRead }) {
-                                await viewModel.focusOnEvent(eventId: fullyRead)
-                            }
-                            guard !Task.isCancelled, owner == matrixService.userId(),
-                                  userScrollGeneration == initialUserScrollGen,
-                                  searchJump?.roomID != roomId else { return }
-                            if await scrollToEventWhenAvailable(
-                                fullyRead,
-                                restoring: true,
-                                offset: nil,
-                                expectedUserScrollGeneration: initialUserScrollGen
-                            ), userScrollGeneration == initialUserScrollGen {
-                                #if os(iOS)
-                                isNearBottom = timelineUseLazyVStack ? false : tableProxy.currentIsNearBottom
-                                #else
-                                isNearBottom = false
-                                #endif
-                            }
-                        } else if timelineUseLazyVStack, isNearBottom, userScrollGeneration == initialUserScrollGen {
-                            pendingScrollToBottom = true
-                        }
-                    }
-                }
-            }
-
+            await openAtReadingPosition()
+            // Whatever ended that, a scroll by the user or a jump from search,
+            // the conversation is open: read marks, the saved position and the
+            // members for mentions all wait for this.
+            guard archiveOwner == matrixService.userId() else { return }
             guard !Task.isCancelled, !readOnly else { return }
             timelineReady = true
             noteVisibleLiveEdge()
@@ -913,6 +779,149 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 try? await Task.sleep(for: .milliseconds(500))
                 guard !Task.isCancelled else { return }
                 await refreshMembers()
+            }
+        }
+    }
+
+    /// Loads the live timeline, then goes back to where the user had read to.
+    /// Ends early once the user scrolls or a search result is to be shown.
+    private func openAtReadingPosition() async {
+        // Always load the live timeline first — it is reliable and fast.
+        let initialUserScrollGen = userScrollGeneration
+        isRestoringAnchor = true
+        defer { isRestoringAnchor = false }
+        await viewModel.loadTimeline()
+        guard !Task.isCancelled else { return }
+
+        // Briefly allow the SDK's initial cached live snapshot to arrive
+        // before deciding whether a deep saved anchor needs focusOnEvent.
+        if viewModel.messages.isEmpty, viewModel.isLoading {
+            let waitLimit = ContinuousClock.now + .milliseconds(600)
+            while !Task.isCancelled, viewModel.messages.isEmpty, viewModel.isLoading,
+                  ContinuousClock.now < waitLimit {
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            guard !Task.isCancelled else { return }
+        }
+
+        if searchJump?.roomID != roomId, !readOnly, !alwaysLoadNewest,
+           userScrollGeneration == initialUserScrollGen, let owner = archiveOwner {
+            let cached = scrollAnchorStore.anchor(account: owner, roomId: roomId)
+            let archived = await ContentArchive.shared.snapshot(.position, account: owner, room: roomId)
+            guard !Task.isCancelled, owner == matrixService.userId(),
+                  userScrollGeneration == initialUserScrollGen,
+                  searchJump?.roomID != roomId else { return }
+            let archivedAnchor = archived.flatMap { position -> ScrollAnchor? in
+                guard let event = position.event else { return nil }
+                return ScrollAnchor(eventId: event, isNearBottom: position.atBottom == true, updated: position.updated)
+            }
+            let saved = ScrollAnchor.resolve(cached: cached, archived: archivedAnchor)
+            let reusedDeepPosition: Bool = {
+                #if os(iOS)
+                if !timelineUseLazyVStack, !tableProxy.currentIsNearBottom { return true }
+                #endif
+                return false
+            }()
+            if reusedDeepPosition {
+                isNearBottom = false
+            } else {
+                let plan = ScrollAnchor.resolveInitialPlan(
+                    saved: saved,
+                    messages: viewModel.messages,
+                    userHasScrolled: userScrollGeneration != initialUserScrollGen
+                )
+                switch plan {
+                case .none:
+                    if timelineUseLazyVStack, isNearBottom, userScrollGeneration == initialUserScrollGen {
+                        pendingScrollToBottom = true
+                    }
+                case .saved(let primary, let offset, let fallbacks):
+                    if !viewModel.messages.contains(where: { $0.eventID == primary }) {
+                        await viewModel.focusOnEvent(eventId: primary)
+                    }
+                    guard !Task.isCancelled, owner == matrixService.userId(),
+                          userScrollGeneration == initialUserScrollGen,
+                          searchJump?.roomID != roomId else { return }
+                    var restored = await scrollToEventWhenAvailable(
+                        primary,
+                        restoring: true,
+                        offset: offset,
+                        expectedUserScrollGeneration: initialUserScrollGen
+                    )
+                    if !restored, userScrollGeneration == initialUserScrollGen {
+                        for fallback in fallbacks {
+                            guard viewModel.messages.contains(where: { $0.eventID == fallback }) else { continue }
+                            if await scrollToEventWhenAvailable(
+                                fallback,
+                                restoring: true,
+                                offset: nil,
+                                expectedUserScrollGeneration: initialUserScrollGen
+                            ) {
+                                restored = true
+                                break
+                            }
+                            guard userScrollGeneration == initialUserScrollGen else { break }
+                        }
+                    }
+                    if !restored, userScrollGeneration == initialUserScrollGen {
+                        let fullyRead = await matrixService.fullyReadEventId(roomId: roomId)
+                        guard !Task.isCancelled, owner == matrixService.userId(),
+                              userScrollGeneration == initialUserScrollGen,
+                              searchJump?.roomID != roomId else { return }
+                        if let fullyRead, fullyRead != primary, !fallbacks.contains(fullyRead) {
+                            if !viewModel.messages.contains(where: { $0.eventID == fullyRead }) {
+                                await viewModel.focusOnEvent(eventId: fullyRead)
+                            }
+                            guard !Task.isCancelled, owner == matrixService.userId(),
+                                  userScrollGeneration == initialUserScrollGen,
+                                  searchJump?.roomID != roomId else { return }
+                            restored = await scrollToEventWhenAvailable(
+                                fullyRead,
+                                restoring: true,
+                                offset: nil,
+                                expectedUserScrollGeneration: initialUserScrollGen
+                            )
+                        }
+                    }
+                    if userScrollGeneration == initialUserScrollGen {
+                        if restored {
+                            #if os(iOS)
+                            isNearBottom = timelineUseLazyVStack ? false : tableProxy.currentIsNearBottom
+                            #else
+                            isNearBottom = false
+                            #endif
+                        } else {
+                            isNearBottom = true
+                        }
+                    }
+                case .fullyReadFallback:
+                    let fullyRead = await matrixService.fullyReadEventId(roomId: roomId)
+                    guard !Task.isCancelled, owner == matrixService.userId(),
+                          userScrollGeneration == initialUserScrollGen,
+                          searchJump?.roomID != roomId else { return }
+                    if let fullyRead {
+                        if !viewModel.messages.contains(where: { $0.eventID == fullyRead }) {
+                            await viewModel.focusOnEvent(eventId: fullyRead)
+                        }
+                        guard !Task.isCancelled, owner == matrixService.userId(),
+                              userScrollGeneration == initialUserScrollGen,
+                              searchJump?.roomID != roomId else { return }
+                        if await scrollToEventWhenAvailable(
+                            fullyRead,
+                            restoring: true,
+                            offset: nil,
+                            expectedUserScrollGeneration: initialUserScrollGen
+                        ), userScrollGeneration == initialUserScrollGen {
+                            #if os(iOS)
+                            isNearBottom = timelineUseLazyVStack ? false : tableProxy.currentIsNearBottom
+                            #else
+                            isNearBottom = false
+                            #endif
+                        }
+                    } else if timelineUseLazyVStack, isNearBottom, userScrollGeneration == initialUserScrollGen {
+                        pendingScrollToBottom = true
+                    }
+                }
             }
         }
     }

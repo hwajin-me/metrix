@@ -62,6 +62,23 @@ public nonisolated struct RoomSettings: Sendable, Equatable {
     public var isAdminJoined = false
 
     public static let empty = RoomSettings()
+
+    /// These settings with only what differs from `old` kept, over `new`.
+    public func rebased(from old: RoomSettings, onto new: RoomSettings) -> RoomSettings {
+        var result = new
+        func keep<Value: Equatable>(_ field: WritableKeyPath<RoomSettings, Value>) {
+            if self[keyPath: field] != old[keyPath: field] { result[keyPath: field] = self[keyPath: field] }
+        }
+        keep(\.name)
+        keep(\.topic)
+        keep(\.canonicalAlias)
+        keep(\.joinRule)
+        keep(\.historyVisibility)
+        keep(\.guestAccess)
+        keep(\.isPublic)
+        keep(\.isFederationDisabled)
+        return result
+    }
 }
 
 public nonisolated struct AdminEvent: Sendable, Identifiable {

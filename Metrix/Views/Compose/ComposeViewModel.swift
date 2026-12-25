@@ -460,6 +460,9 @@ final class ComposeViewModel {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingAttachments = attachments
         guard !isDiscarded, !trimmedText.isEmpty || !pendingAttachments.isEmpty else { return }
+        // Files staged beside an edit are not part of it, and an edit to
+        // nothing would blank the message.
+        guard editingMessage == nil || !trimmedText.isEmpty else { return }
 
         let (messageText, mentionedUserIds) = outgoingMessage()
 
@@ -698,6 +701,10 @@ final class ComposeViewModel {
                 try fileData.write(to: tempURL)
             } catch {
                 logger.error("Failed to write dropped image to temp file: \(error)")
+                let reason = error.readableDescription
+                Task { @MainActor in
+                    errorReporter.report(.fileCopyFailed(filename: "Dropped Image", reason: reason))
+                }
                 return
             }
 

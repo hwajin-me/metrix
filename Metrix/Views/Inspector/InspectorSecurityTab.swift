@@ -53,6 +53,7 @@ struct InspectorSecurityTab: View {
             }
         }
         .disabled(isSaving)
+        .task(id: viewModel.details == nil) { await viewModel.loadDirectoryVisibility() }
         .alert("Couldn’t Save", isPresented: Binding(get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(saveFailure ?? "") }
@@ -81,12 +82,18 @@ struct InspectorSecurityTab: View {
 
     // MARK: - Directory Visibility
 
-    private func visibilitySection(_ details: RoomDetails) -> some View {
-        Section {
+    private func visibilitySection(_: RoomDetails) -> some View {
+        let listed = viewModel.isInDirectory
+        let detail = switch listed {
+        case true?: "This room appears in the public directory."
+        case false?: "This room is hidden from the public directory."
+        case nil: "Not known right now."
+        }
+        return Section {
             if canEditVisibility {
                 Toggle(
                     isOn: Binding(
-                        get: { details.isPublic },
+                        get: { listed ?? false },
                         set: { newValue in
                             performUpdate { try await viewModel.updateRoomVisibility(isPublic: newValue) }
                         }
@@ -95,24 +102,19 @@ struct InspectorSecurityTab: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Listed in Public Rooms Directory")
 
-                        Text(
-                            details.isPublic
-                                ? "This room appears in the public directory."
-                                : "This room is hidden from the public directory."
-                        )
-                        .foregroundStyle(.secondary)
+                        Text(detail)
+                            .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .disabled(listed == nil)
                 .padding(.vertical, 2)
             } else {
                 SecurityStatusRow(
-                    icon: details.isPublic ? "globe" : "eye.slash",
-                    color: details.isPublic ? .blue : .secondary,
-                    title: details.isPublic ? "Public Rooms Directory" : "Private",
-                    detail: details.isPublic
-                        ? "This room appears in the public directory."
-                        : "This room is hidden from the public directory."
+                    icon: listed == true ? "globe" : "eye.slash",
+                    color: listed == true ? .blue : .secondary,
+                    title: listed == true ? "Public Rooms Directory" : "Not Listed",
+                    detail: detail
                 )
                 .padding(.vertical, 2)
             }

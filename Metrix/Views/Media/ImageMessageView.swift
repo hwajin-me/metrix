@@ -97,6 +97,14 @@ struct ImageMessageView: View {
     }
 
     @State private var loadedSource: String?
+    /// Nothing could be shown: tried again as the network comes back, not
+    /// only once the message has been scrolled away and back.
+    @State private var loadFailed = false
+    private var loadID: String? {
+        guard shouldShow else { return nil }
+        return mediaInfo.mxcURL + (animatedImageFormat == .webP && shouldAnimateWebP ? "#play" : "#still")
+            + (loadFailed && matrixService.isNetworkConnected ? "#retry" : "")
+    }
     private var shouldShow: Bool {
         autoReveal || isRevealed || mediaReveals?.contains(message.id, source: mediaInfo.mxcURL) == true
     }
@@ -203,12 +211,13 @@ struct ImageMessageView: View {
         .onHover { isHovering = $0 }
         .animation(.easeInOut(duration: 0.15), value: isHovering)
         .background { MediaProbe(viewport: viewport).allowsHitTesting(false) }
-        .task(id: shouldShow ? mediaInfo.mxcURL + (animatedImageFormat == .webP && shouldAnimateWebP ? "#play" : "#still") : nil) {
+        .task(id: loadID) {
             guard shouldShow else { return }
             if loadedSource != mediaInfo.mxcURL {
                 loadedSource = mediaInfo.mxcURL
                 image = nil
                 imageData = nil
+                loadFailed = false
             }
             guard image == nil || (animatedImageFormat == .webP && shouldAnimateWebP && imageData == nil) else {
                 isLoading = false
@@ -239,6 +248,7 @@ struct ImageMessageView: View {
                 let preview = await mediaInfo.previewImage(using: matrixService, pixels: maxPixelSize, allowOriginal: true)
                 guard !Task.isCancelled else { return }
                 image = preview
+                if preview == nil { loadFailed = true }
             }
         }
     }

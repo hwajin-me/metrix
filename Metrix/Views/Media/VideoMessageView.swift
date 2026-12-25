@@ -58,6 +58,12 @@ private struct VideoSurface: View {
     @State private var thumbnail: NSImage?
     @State private var viewport = MediaViewport()
     @State private var isLoading = false
+    /// No picture for want of a network: loaded once it is back.
+    @State private var failedOffline = false
+    private var loadID: String? {
+        guard shouldShow else { return nil }
+        return "\(refresh)" + (failedOffline && matrixService.isNetworkConnected ? "#retry" : "")
+    }
     @State private var isHovering = false
     @State private var isLoadingMedia = false
     @State private var isRevealed = false
@@ -201,13 +207,19 @@ private struct VideoSurface: View {
         .onHover { isHovering = $0 }
         .animation(.easeInOut(duration: 0.15), value: isHovering)
         .background { MediaProbe(viewport: viewport).allowsHitTesting(false) }
-        .task(id: shouldShow ? refresh : nil) {
+        .task(id: loadID) {
             guard shouldShow, thumbnail == nil else { return }
             guard !Task.isCancelled else { return }
             guard await viewport.waitForVisibility() else { return }
             isLoading = true
 
-            defer { isLoading = false }
+            let startedOnline = matrixService.isNetworkConnected
+            defer {
+                isLoading = false
+                if thumbnail == nil, !Task.isCancelled, !startedOnline || !matrixService.isNetworkConnected {
+                    failedOffline = true
+                }
+            }
             let service = matrixService as? MatrixService
             let account = matrixService.userId()
             let hasSeparatePoster = mediaInfo.separatePosterURL != nil

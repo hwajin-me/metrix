@@ -22,6 +22,8 @@ import SwiftUI
 /// push rules system through ``MatrixServiceProtocol``.
 struct SpaceNotificationSection: View {
     @Environment(\.matrixService) private var matrixService
+    @Environment(\.errorReporter) private var errorReporter
+    @State private var lastChange: Task<Void, Never>?
 
     let spaceId: String
     @Binding var notificationMode: RoomNotificationMode?
@@ -54,29 +56,26 @@ struct SpaceNotificationSection: View {
     }
 
     private func setMode(_ mode: RoomNotificationMode) {
+        change(to: mode) { try await $0.setRoomNotificationMode(roomId: spaceId, mode: mode) }
+    }
+
+    private func restoreDefault() {
+        change(to: nil) { try await $0.restoreDefaultRoomNotificationMode(roomId: spaceId) }
+    }
+
+    private func change(to mode: RoomNotificationMode?, _ send: @escaping (any MatrixServiceProtocol) async throws -> Void) {
         notificationGeneration += 1
         let generation = notificationGeneration
         let previousMode = notificationMode
         notificationMode = mode
-        Task {
+        // In the order chosen: sent at once, the older could arrive last.
+        let before = lastChange
+        lastChange = Task {
+            await before?.value
             do {
-                try await matrixService.setRoomNotificationMode(roomId: spaceId, mode: mode)
+                try await send(matrixService)
             } catch {
-                guard generation == notificationGeneration else { return }
-                notificationMode = previousMode
-            }
-        }
-    }
-
-    private func restoreDefault() {
-        notificationGeneration += 1
-        let generation = notificationGeneration
-        let previousMode = notificationMode
-        notificationMode = nil
-        Task {
-            do {
-                try await matrixService.restoreDefaultRoomNotificationMode(roomId: spaceId)
-            } catch {
+                errorReporter.report(.notificationSettingsFailed(error.readableDescription))
                 guard generation == notificationGeneration else { return }
                 notificationMode = previousMode
             }

@@ -39,6 +39,8 @@ struct SpaceDetailView: View {
     @State private var navigationGeneration = 0
     @State private var viewModel: (any SpaceHierarchyViewModelProtocol)?
     @State private var hasLoaded = false
+    /// The next page of rooms did not come, and waits to be asked for.
+    @State private var isMoreStuck = false
     @State private var leaveSpaceItem: LeaveSpaceItem?
     @State private var showAddRoomSheet = false
     @State private var showInviteSheet = false
@@ -136,9 +138,12 @@ struct SpaceDetailView: View {
             // Another space's cards never show under this one's name.
             if insights.hasLoaded(for: currentSpaceId) == false { insights = SpaceInsights(spaceId: currentSpaceId) }
             hasLoaded = false
+            isMoreStuck = false
             let vm = matrixService.makeSpaceHierarchyViewModel(spaceId: currentSpaceId)
             viewModel = vm
             await vm?.load()
+            // Another space is loading by now, and is not empty for it.
+            guard !Task.isCancelled else { return }
             hasLoaded = true
         }
         .onChange(of: path) { navigationGeneration += 1 }
@@ -155,14 +160,14 @@ struct SpaceDetailView: View {
         .sheet(isPresented: $showInviteSheet) {
             InviteToSpaceSheet(spaceId: currentSpaceId, spaceName: viewModel?.spaceName ?? currentDisplayName)
         }
-        .sheet(isPresented: $showAddRoomSheet) {
+        .sheet(isPresented: $showAddRoomSheet, onDismiss: refresh) {
             AddRoomToSpaceSheet(
                 spaceId: currentSpaceId,
                 spaceName: viewModel?.spaceName ?? currentDisplayName,
                 existingChildIds: Set(viewModel?.children.map(\.roomId) ?? [])
             )
         }
-        .sheet(isPresented: $showCreateSubSpaceSheet) {
+        .sheet(isPresented: $showCreateSubSpaceSheet, onDismiss: refresh) {
             CreateEntitySheet(
                 kind: .subSpace(
                     parentId: currentSpaceId,
@@ -365,11 +370,27 @@ struct SpaceDetailView: View {
             }
         }
         if let viewModel, !viewModel.isAtEnd {
-            ProgressView()
-                .controlSize(.small)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, UIArea.spaces.gap(8))
-                .task(id: viewModel.children.count) { await viewModel.loadMore() }
+            Group {
+                if isMoreStuck {
+                    Button("Load More Rooms") { isMoreStuck = false }
+                        .buttonStyle(.borderless)
+                } else {
+                    ProgressView()
+                        .controlSize(.small)
+                        .task(id: viewModel.children.count) {
+                            // The first page may still be on its way.
+                            while viewModel.isLoading {
+                                do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+                            }
+                            let count = viewModel.children.count
+                            await viewModel.loadMore()
+                            // Nothing came: offered, not awaited forever.
+                            if !Task.isCancelled, !viewModel.isAtEnd, viewModel.children.count == count { isMoreStuck = true }
+                        }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, UIArea.spaces.gap(8))
         }
     }
 
@@ -463,12 +484,21 @@ struct SpaceDetailView: View {
         }
     }
 
+    /// A room may have been added.
+    private func refresh() {
+        guard let viewModel else { return }
+        Task { await viewModel.refresh(without: nil) }
+    }
+
     private func removeChild(_ child: SpaceChild) {
+        let viewModel = viewModel
+        let spaceId = currentSpaceId
         Task {
             do {
-                try await matrixService.removeChildFromSpace(childId: child.roomId, spaceId: currentSpaceId)
+                try await matrixService.removeChildFromSpace(childId: child.roomId, spaceId: spaceId)
+                await viewModel?.refresh(without: child.roomId)
             } catch {
-                errorReporter.report(.roomLeaveFailed(error.readableDescription))
+                errorReporter.report(.roomSettingsFailed(error.readableDescription))
             }
         }
     }

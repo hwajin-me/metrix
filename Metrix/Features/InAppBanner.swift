@@ -1010,6 +1010,9 @@ private struct InAppBannerHost: ViewModifier {
                             banners.tap()
                         },
                         onDismiss: {
+                            // Marking read or replying ends later: the next
+                            // banner, showing by then, is not theirs to close.
+                            guard banners.current?.id == message.id else { return }
                             detailOpen = false
                             banners.dismiss()
                         },

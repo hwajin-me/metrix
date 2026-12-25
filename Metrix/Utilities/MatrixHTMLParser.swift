@@ -82,6 +82,8 @@ enum MatrixMessageLimits {
     /// build anything. Unbalanced closing tags cannot push it below zero.
     static func containerNesting(of html: String) -> Int {
         let bytes = Array(html.utf8)
+        // Counted by name: a closing tag closes only its own kind.
+        var open: [String: Int] = [:]
         var depth = 0
         var deepest = 0
         var index = 0
@@ -99,8 +101,12 @@ enum MatrixMessageLimits {
                 let name = String(decoding: bytes[nameStart..<cursor], as: UTF8.self).lowercased()
                 if containers.contains(name) {
                     if closing {
-                        depth = max(0, depth - 1)
+                        if let count = open[name], count > 0 {
+                            open[name] = count - 1
+                            depth -= 1
+                        }
                     } else {
+                        open[name, default: 0] += 1
                         depth += 1
                         deepest = max(deepest, depth)
                     }
@@ -109,6 +115,16 @@ enum MatrixMessageLimits {
             index = max(cursor, index + 1)
         }
         return deepest
+    }
+
+    /// Each line, code span and formula is parsed on its own. Past this many
+    /// lines the body is styled as one; past this many of the others they are
+    /// left as typed.
+    static let maximumMarkdownPieces = 1_000
+
+    static func count(_ character: Character, in body: String) -> Int {
+        guard let byte = character.asciiValue else { return 0 }
+        return body.utf8.reduce(0) { $1 == byte ? $0 + 1 : $0 }
     }
 
     static func markdownMarkers(in body: String) -> Int {
@@ -193,7 +209,7 @@ extension NSAttributedString {
     private static func resolveMarkdown(_ raw: String, depth: Int = 0, parseBlocks: Bool = true) -> NSAttributedString {
         guard depth < 20 else { return NSAttributedString(string: raw) }
         // Preserve line structure while applying block Markdown styles locally.
-        if parseBlocks, raw.range(of: #"(?m)^ {0,3}`{3,}"#, options: .regularExpression) == nil, !MathText.matches(in: raw).contains(where: { $0.range(at: 1).location != NSNotFound }), raw.contains("\n") || raw.hasPrefix("#") || raw.hasPrefix("> ") || raw.hasPrefix("- ") || raw.hasPrefix("* ") || raw.hasPrefix("+ ") || raw.range(of: #"^[ \t]*(?:[-*+] |\d+\. )"#, options: .regularExpression) != nil {
+        if parseBlocks, MatrixMessageLimits.count("\n", in: raw) <= MatrixMessageLimits.maximumMarkdownPieces, raw.range(of: #"(?m)^ {0,3}`{3,}"#, options: .regularExpression) == nil, !MathText.matches(in: raw).contains(where: { $0.range(at: 1).location != NSNotFound }), raw.contains("\n") || raw.hasPrefix("#") || raw.hasPrefix("> ") || raw.hasPrefix("- ") || raw.hasPrefix("* ") || raw.hasPrefix("+ ") || raw.range(of: #"^[ \t]*(?:[-*+] |\d+\. )"#, options: .regularExpression) != nil {
             let output = NSMutableAttributedString(string: "")
             for (number, line) in raw.components(separatedBy: "\n").enumerated() {
                 if number > 0 { output.append(NSAttributedString(string: "\n")) }
@@ -241,6 +257,9 @@ extension NSAttributedString {
                 output.append(text)
             }
             return output
+        }
+        guard MatrixMessageLimits.count("`", in: raw) <= MatrixMessageLimits.maximumMarkdownPieces * 2 else {
+            return resolveMarkdownLine(raw, depth: depth)
         }
         // Tokenize complete delimiter runs once; siblings never consume nesting depth.
         let runs = try! NSRegularExpression(pattern: "`+")
@@ -318,7 +337,8 @@ extension NSAttributedString {
 
     private static func resolveMarkdownLine(_ raw: String, depth: Int = 0) -> NSAttributedString {
         // 1. Parse inline Markdown into an AttributedString.
-        let math = MathText.matches(in: raw)
+        let math = MatrixMessageLimits.count("$", in: raw) <= MatrixMessageLimits.maximumMarkdownPieces * 2
+            ? MathText.matches(in: raw) : []
         if !math.isEmpty {
             let output = NSMutableAttributedString(string: "")
             let input = raw as NSString
@@ -503,12 +523,18 @@ private struct MatrixHTMLParser {
         let tokens = tokenize(cleaned)
         var openTags = [String: [Int]]()
         var matchingClose = [Int: Int]()
+        /// Closing tags nothing opened.
+        var strayCloses = Set<Int>()
         for (index, token) in tokens.enumerated() {
             switch token {
             case .openTag(let name, _):
                 openTags[name, default: []].append(index)
             case .closeTag(let name):
-                if let opening = openTags[name]?.popLast() { matchingClose[opening] = index }
+                if let opening = openTags[name]?.popLast() {
+                    matchingClose[opening] = index
+                } else {
+                    strayCloses.insert(index)
+                }
             default: break
             }
         }
@@ -772,6 +798,12 @@ private struct MatrixHTMLParser {
                 guard opaqueDepth == 0 else { continue }
 
                 guard Self.allowedTags.contains(tag), !Self.voidTags.contains(tag) else {
+                    continue
+                }
+                // It ends nothing: taking a style off for it would end
+                // another's, and show what a spoiler hides.
+                guard !strayCloses.contains(tokenIndex) else {
+                    if Self.blockTags.contains(tag) { ensureBlockBreak(in: result) }
                     continue
                 }
 

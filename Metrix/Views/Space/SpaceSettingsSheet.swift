@@ -24,6 +24,7 @@ import UniformTypeIdentifiers
 /// behavior of the existing room security settings.
 struct SpaceSettingsSheet: View {
     @Environment(\.matrixService) private var matrixService
+    @Environment(\.errorReporter) private var errorReporter
     @State private var saveFailure: String?
     @Environment(\.dismiss) private var dismiss
 
@@ -35,9 +36,12 @@ struct SpaceSettingsSheet: View {
     @State private var savedName: String
     @State private var savedTopic: String
     @State private var joinRule: String
-    @State private var isPublic: Bool
+    /// Whether the directory lists it; `nil` until the server has said.
+    @State private var isPublic: Bool?
     @State private var historyVisibility: String
     @State private var isSaving = false
+    /// Closed by the user: a failure is told in the window, not here.
+    @State private var isClosing = false
     @State private var showImagePicker = false
     @State private var showIconPicker = false
     @State private var notificationMode: RoomNotificationMode?
@@ -51,7 +55,6 @@ struct SpaceSettingsSheet: View {
         _savedName = State(initialValue: details.name)
         _savedTopic = State(initialValue: details.topic ?? "")
         _joinRule = State(initialValue: details.joinRule ?? "invite")
-        _isPublic = State(initialValue: details.isPublic)
         _historyVisibility = State(initialValue: details.historyVisibility ?? "shared")
     }
 
@@ -73,6 +76,7 @@ struct SpaceSettingsSheet: View {
         ) { result in
             handleImageSelection(result)
         }
+        .task { isPublic = try? await matrixService.isRoomInDirectory(roomId: spaceId) }
         .task {
             notificationMode = try? await matrixService.getRoomNotificationMode(roomId: spaceId)
             isLoadingNotificationMode = false
@@ -123,55 +127,58 @@ struct SpaceSettingsSheet: View {
     // MARK: - Access (Join Rule)
 
     private var accessSection: some View {
-        Picker("Who Can Join", selection: $joinRule) {
+        Picker("Who Can Join", selection: saving($joinRule) { try await matrixService.updateJoinRule(roomId: spaceId, rule: $0) }) {
             Label("Anyone Can Join", systemImage: "globe").tag("public")
             Label("Invite Only", systemImage: "envelope").tag("invite")
             Label("Request to Join", systemImage: "hand.raised").tag("knock")
-        }
-        .onChange(of: joinRule) {
-            saveJoinRule()
         }
     }
 
     // MARK: - Visibility
 
     private var visibilitySection: some View {
-        Toggle(isOn: $isPublic) {
+        Toggle(isOn: Binding(get: { isPublic ?? false }, set: { listed in
+            saving($isPublic) { _ in try await matrixService.updateRoomVisibility(roomId: spaceId, isPublic: listed) }
+                .wrappedValue = listed
+        })) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Listed in Public Rooms Directory")
-                Text(isPublic
+                Text(isPublic == nil ? "Not known right now." : isPublic == true
                      ? "This space appears in the public directory."
                      : "This space is hidden from the public directory.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
-        .onChange(of: isPublic) {
-            saveVisibility()
-        }
+        .disabled(isPublic == nil)
     }
 
     // MARK: - History Visibility
 
     private var historySection: some View {
-        Picker("Who Can Read History", selection: $historyVisibility) {
+        Picker("Who Can Read History", selection: saving($historyVisibility) {
+            try await matrixService.updateHistoryVisibility(roomId: spaceId, visibility: $0)
+        }) {
             Label("Since Joined", systemImage: "person.badge.key").tag("joined")
             Label("Since Invited", systemImage: "envelope").tag("invited")
             Label("Full History", systemImage: "person.2").tag("shared")
             Label("Anyone", systemImage: "globe").tag("world_readable")
         }
-        .onChange(of: historyVisibility) {
-            saveHistoryVisibility()
-        }
     }
 
     // MARK: - Avatar
+
+    /// As the space has it now: a new picture shows once it is synced.
+    private var avatarURL: String? {
+        guard let space = matrixService.spaces.first(where: { $0.id == spaceId }) else { return initialDetails.avatarURL }
+        return space.avatarURL
+    }
 
     private var avatarSection: some View {
         HStack {
             AvatarView(
                 name: name,
-                mxcURL: initialDetails.avatarURL,
+                mxcURL: avatarURL,
                 size: UIArea.spaces.size(64),
                 shape: AnyShape(.rect(cornerRadius: Radius.large, style: .continuous)), symbol: "square.grid.2x2.fill"
             )
@@ -181,7 +188,7 @@ struct SpaceSettingsSheet: View {
             Menu("Change Picture") {
                 Button("Choose Image\u{2026}", systemImage: "photo") { showImagePicker = true }
                 Button("Choose Icon\u{2026}", systemImage: "square.grid.2x2") { showIconPicker = true }
-                if initialDetails.avatarURL != nil {
+                if avatarURL != nil {
                     Button("Remove Picture", systemImage: "trash", role: .destructive, action: removeAvatar)
                 }
             }
@@ -203,6 +210,7 @@ struct SpaceSettingsSheet: View {
 
     /// Also saves what was typed but not confirmed with Return.
     private func close() {
+        isClosing = true
         saveName()
         saveTopic()
         dismiss()
@@ -226,18 +234,20 @@ struct SpaceSettingsSheet: View {
         }
     }
 
-    private func saveJoinRule() {
-        performUpdate { try await matrixService.updateJoinRule(roomId: spaceId, rule: joinRule) }
-    }
-
-    private func saveVisibility() {
-        performUpdate { try await matrixService.updateRoomVisibility(roomId: spaceId, isPublic: isPublic) }
-    }
-
-    private func saveHistoryVisibility() {
-        performUpdate {
-            try await matrixService.updateHistoryVisibility(roomId: spaceId, visibility: historyVisibility)
-        }
+    /// Saves a choice as it is made, and takes it back if that fails.
+    private func saving<Value>(
+        _ value: Binding<Value>, _ save: @escaping (Value) async throws -> Void
+    ) -> Binding<Value> {
+        Binding(get: { value.wrappedValue }, set: { new in
+            let old = value.wrappedValue
+            value.wrappedValue = new
+            performUpdate {
+                do { try await save(new) } catch {
+                    value.wrappedValue = old
+                    throw error
+                }
+            }
+        })
     }
 
     private func removeAvatar() {
@@ -259,7 +269,11 @@ struct SpaceSettingsSheet: View {
             do {
                 try await action()
             } catch {
-                saveFailure = error.readableDescription
+                if isClosing {
+                    errorReporter.report(.roomSettingsFailed(error.readableDescription))
+                } else {
+                    saveFailure = error.readableDescription
+                }
             }
         }
     }

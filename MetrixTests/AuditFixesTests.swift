@@ -256,6 +256,29 @@ struct AuditFixesTests {
         #expect(inspector.allMembers.map(\.userId) == ids)
     }
 
+    @Test("A saved room setting shows at once, before it returns in a sync")
+    func savedSettingsShowAtOnce() async throws {
+        let service = PreviewMatrixService()
+        let room = try #require(service.rooms.first)
+        let inspector = TimelineInspectorViewModel(roomId: room.id)
+        await inspector.load(service: service)
+        _ = try #require(inspector.details)
+
+        // The preview service keeps nothing, as a room does until it syncs.
+        try await inspector.updateJoinRule("knock")
+        try await inspector.setRoomName("Renamed")
+        #expect(inspector.details?.joinRule == "knock")
+        #expect(inspector.details?.isPublic == false)
+        #expect(inspector.details?.name == "Renamed")
+
+        // Being listed is the directory's to say, not the join rule's.
+        try await inspector.updateJoinRule("public")
+        await inspector.loadDirectoryVisibility()
+        #expect(inspector.isInDirectory == false)
+        try await inspector.updateRoomVisibility(isPublic: true)
+        #expect(inspector.isInDirectory == true)
+    }
+
     @Test("Initial room previews update immediately without promoting each hydrated row")
     func stableRoomOrder() {
         let rooms = (0..<1000).map { RelayInterface.RoomSummary(id: String($0), name: "Room") }
