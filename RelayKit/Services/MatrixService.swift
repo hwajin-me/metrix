@@ -1795,15 +1795,11 @@ public final class MatrixService: MatrixServiceProtocol {
                 category: .sync, severity: .error, source: "MatrixService",
                 summary: "Sync failed", detail: error.localizedDescription
             )
-            #if os(iOS)
             // The connection banner times startup and reconnection failures.
             // Failures in the room pipeline after sync is up still surface here.
             if syncState == .running, !NetworkErrorClassifier.isOfflineShaped(error) {
                 errorReporter.report(.syncFailed(error.localizedDescription))
             }
-            #else
-            errorReporter.report(.syncFailed(error.localizedDescription))
-            #endif
             // A session the server no longer accepts is not tried again: it
             // asks for signing in instead.
             guard !NetworkErrorClassifier.isAuthenticationError(error) else {
