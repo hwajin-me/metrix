@@ -40,6 +40,16 @@
          </BuildableReference>
       </MacroExpansion>
       <Testables>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "7F0000000000000000000101"
+               BuildableName = "MetrixMobileTests.xctest"
+               BlueprintName = "MetrixMobileTests"
+               ReferencedContainer = "container:Metrix.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
    </TestAction>
    <LaunchAction

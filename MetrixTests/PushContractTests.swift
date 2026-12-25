@@ -1,7 +1,11 @@
 import Foundation
 import Testing
 import UserNotifications
+#if os(iOS)
+@testable import MetrixMobile
+#else
 @testable import Metrix
+#endif
 @testable import RelayKit
 
 /// Synthetic responses from the native tuwunel-ext push policy endpoint.

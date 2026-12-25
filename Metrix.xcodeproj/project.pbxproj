@@ -30,6 +30,7 @@
 		3C105A0000390000001F0EA1 /* MetrixNotifications.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 3C105A0000090000001F0EA1 /* MetrixNotifications.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		7F000000000000000000000D /* MetrixWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 7F0000000000000000000003 /* MetrixWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		7F00000000000000000000F1 /* FetchActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F00000000000000000000F0; };
+		7F000000000000000000010D /* RelayInterface in Frameworks */ = {isa = PBXBuildFile; productRef = 7F000000000000000000010C /* RelayInterface */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -81,6 +82,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 7F0000000000000000000001;
 			remoteInfo = MetrixWidgets;
+		};
+		7F0000000000000000000103 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 3B4AFD812F638A35001F0EA1 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 3C105A0000010000001F0EA1;
+			remoteInfo = "Metrix iOS";
 		};
 /* End PBXContainerItemProxy section */
 
@@ -146,6 +154,7 @@
 		3C105A0000090000001F0EA1 /* MetrixNotifications.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MetrixNotifications.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		7F0000000000000000000003 /* MetrixWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MetrixWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		7F00000000000000000000F0 /* FetchActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayKit/Core/FetchActivity.swift; sourceTree = SOURCE_ROOT; };
+		7F0000000000000000000102 /* MetrixMobileTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MetrixMobileTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -262,11 +271,23 @@
 			);
 			target = 7F0000000000000000000001 /* MetrixWidgets */;
 		};
+		7F0000000000000000000105 /* Exceptions for "MetrixTests" folder in "MetrixMobileTests" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				PushContractTests.swift,
+				PushDeliveryTests.swift,
+				UnreadBadgeTests.swift,
+			);
+			target = 7F0000000000000000000101 /* MetrixMobileTests */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		3B11E0892F9A3F600051F7B3 /* MetrixTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				7F0000000000000000000105 /* Exceptions for "MetrixTests" folder in "MetrixMobileTests" target */,
+			);
 			path = MetrixTests;
 			sourceTree = "<group>";
 		};
@@ -404,6 +425,14 @@
 			files = ();
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7F0000000000000000000107 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7F000000000000000000010D /* RelayInterface in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -427,6 +456,7 @@
 				3B4AFD892F638A35001F0EA1 /* Metrix.app */,
 				3BRK00002FC00000001F0EA1 /* RelayKit.framework */,
 				3B11E0882F9A3F600051F7B3 /* MetrixTests.xctest */,
+				7F0000000000000000000102 /* MetrixMobileTests.xctest */,
 				3B3B82B82FC69A9F008DCEDC /* MetrixShareExtension.appex */,
 				3C105A0000070000001F0EA1 /* Metrix.app */,
 				3C105A0000080000001F0EA1 /* MetrixShare.appex */,
@@ -670,6 +700,27 @@
 			productReference = 7F0000000000000000000003 /* MetrixWidgets.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		7F0000000000000000000101 /* MetrixMobileTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7F0000000000000000000109 /* Build configuration list for PBXNativeTarget "MetrixMobileTests" */;
+			buildPhases = (
+				7F0000000000000000000106 /* Sources */,
+				7F0000000000000000000107 /* Frameworks */,
+				7F0000000000000000000108 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				7F0000000000000000000104 /* PBXTargetDependency */,
+			);
+			name = MetrixMobileTests;
+			packageProductDependencies = (
+				7F000000000000000000010C /* RelayInterface */,
+			);
+			productName = MetrixMobileTests;
+			productReference = 7F0000000000000000000102 /* MetrixMobileTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -683,6 +734,10 @@
 					3B11E0872F9A3F600051F7B3 = {
 						CreatedOnToolsVersion = 26.4.1;
 						TestTargetID = 3B4AFD882F638A35001F0EA1;
+					};
+					7F0000000000000000000101 = {
+						CreatedOnToolsVersion = 26.5;
+						TestTargetID = 3C105A0000010000001F0EA1;
 					};
 					3B3B82B72FC69A9F008DCEDC = {
 						CreatedOnToolsVersion = 26.5;
@@ -722,6 +777,7 @@
 				7F0000000000000000000001 /* MetrixWidgets */,
 				3BRK00102FC00010001F0EA1 /* RelayKit */,
 				3B11E0872F9A3F600051F7B3 /* MetrixTests */,
+				7F0000000000000000000101 /* MetrixMobileTests */,
 				3B3B82B72FC69A9F008DCEDC /* MetrixShareExtension */,
 			);
 		};
@@ -778,6 +834,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		7F000000000000000000000A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7F0000000000000000000108 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -870,6 +933,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7F0000000000000000000106 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -907,6 +977,11 @@
 			isa = PBXTargetDependency;
 			target = 7F0000000000000000000001 /* MetrixWidgets */;
 			targetProxy = 7F000000000000000000000B /* PBXContainerItemProxy */;
+		};
+		7F0000000000000000000104 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 3C105A0000010000001F0EA1 /* Metrix iOS */;
+			targetProxy = 7F0000000000000000000103 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -1537,6 +1612,46 @@
 			};
 			name = Release;
 		};
+		7F000000000000000000010A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).MetrixMobileTests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Metrix.app/Metrix";
+			};
+			name = Debug;
+		};
+		7F000000000000000000010B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_ID_PREFIX).MetrixMobileTests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Metrix.app/Metrix";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -1617,6 +1732,15 @@
 			buildConfigurations = (
 				7F0000000000000000000005 /* Debug */,
 				7F0000000000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7F0000000000000000000109 /* Build configuration list for PBXNativeTarget "MetrixMobileTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7F000000000000000000010A /* Debug */,
+				7F000000000000000000010B /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -1707,6 +1831,10 @@
 		3C105A00002A0000001F0EA1 /* OpusCodec */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = OpusCodec;
+		};
+		7F000000000000000000010C /* RelayInterface */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RelayInterface;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

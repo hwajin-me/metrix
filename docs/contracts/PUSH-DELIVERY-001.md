@@ -8,12 +8,15 @@ Code: `iOS/Metrix/NotificationCoordinator.swift`, `BackgroundFetch.swift`, `Push
 
 Status: **tested** = an automated test fails when the rule is broken; **partly** = see the note;
 **untested** = code only. Tests are in `MetrixTests/PushDeliveryTests.swift` unless another file is named.
+They run on macOS in the scheme `Metrix`, and with those of `PushContractTests` that need iOS in the scheme
+`Metrix iOS`: `xcodebuild test -scheme "Metrix iOS" -destination "platform=iOS Simulator,name=…"`. That target
+(`MetrixMobileTests`) has no files of its own: it takes the ones named for it from `MetrixTests`.
 
 - **Precondition:** notifications are allowed and someone is signed in.
 - **Input:** `{"aps":{"alert":…},"room_id":…,"event_id":…}` for a message; `{"aps":{"content-available":1},
   "com.tuwunel.sync":1}` to sync; `{"aps":{"badge":N,"content-available":1},"com.tuwunel.read":1}` when
-  something was read on another device. A `room_id` in the last one is allowed and not needed: the sync
-  says which rooms were read.
+  something was read on another device. The last is sent as push type `alert`, priority 5, without alert
+  or sound, and names no room: the sync says which were read.
 - **Output:** a banner, the number on the icon, the counts the extension goes on from.
 - **Ownership:** the push shows a message once its route has proven itself, sync shows it otherwise.
   `MessageDelivery` decides between the two, across processes.
@@ -50,6 +53,24 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 | A call iOS does not let ring leaves "Missed call" | none | untested |
 | **Privacy manifests** | | |
 | App, notification and share extension declare the APIs they use | `manifestsDeclareWhatTheTargetsUse` | tested |
+
+## Two counts
+
+iOS puts the server's N on the icon by itself. Metrix replaces it with its own count after the sync, and
+the extension goes on from that one, not from N. Both count messages, not conversations, and neither
+counts muted rooms. They differ here:
+
+| | Server's N | Metrix |
+|---|---|---|
+| A room set to all messages | what notifies under the push rules | every unread message, also those a rule silences, such as a bot's notice |
+| Encrypted rooms | cannot tell a reaction, an edit or a keyword from a message | decrypted first: no reactions or edits; mentions and keywords in rooms set to them |
+| Threads | not known here | left out by the SDK |
+| A room replaced by another | while joined | left out |
+| Largest number | 99,999 | none |
+
+So the number can change once when the sync is done, with nothing new or read. If iOS gives Metrix no time
+for the sync, N stays until the next message; the extension then adds one to the count Metrix left
+earlier, and the number is too high until Metrix next syncs.
 
 ## Limits
 

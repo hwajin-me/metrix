@@ -3,7 +3,11 @@ import RelayInterface
 import Security
 import Testing
 import UserNotifications
+#if os(iOS)
+@testable import MetrixMobile
+#else
 @testable import Metrix
+#endif
 @testable import RelayKit
 
 /// The rules of docs/contracts/PUSH-DELIVERY-001.md that need no device.
@@ -40,9 +44,6 @@ struct PushDeliveryTests {
         }
         let sent = payload(["badge": 3, "content-available": 1])
         #expect(PushServer.isReadElsewhere(sent))
-        var named = sent
-        named["room_id"] = room
-        #expect(PushServer.isReadElsewhere(named))
         // As it arrives, out of JSON.
         let data = Data(#"{"aps":{"badge":0,"content-available":1},"com.tuwunel.read":1}"#.utf8)
         #expect((try? JSONSerialization.jsonObject(with: data) as? [String: Any]).map(PushServer.isReadElsewhere) == true)
