@@ -112,6 +112,9 @@ earlier, and the number is too high until Metrix next syncs.
 ## Only a device can show
 
 - That iOS wakes Metrix for `com.tuwunel.read`, and how often.
+- That banners of messages read elsewhere go at the first answer after a start, after coming to the front and after the
+  network was lost, and that iOS leaves time for it in the background.
+- That a sign-out begun just before leaving ends before iOS closes Metrix.
 - That a passive, empty notification from the extension shows nothing without Apple's filtering entitlement.
 - That no push arrives after signing out in Airplane Mode, and that signing in again brings a token.
 - What the extension finds in the Keychain before the first unlock.

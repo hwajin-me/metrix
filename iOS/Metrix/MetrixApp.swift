@@ -341,6 +341,10 @@ struct MetrixApp: App {
                 // No push says so when iOS holds it back or Metrix was force quit.
                 // Asked before the new sync is answered: a start in the front, and
                 // each time the server is lost. The first answer after counts then.
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                    // The sync wakes here, before the scene is active.
+                    notifications.askServer()
+                }
                 .onChange(of: scenePhase, initial: true) { old, phase in
                     if phase == .active || phase == old { notifications.reconcileSoon() }
                 }
