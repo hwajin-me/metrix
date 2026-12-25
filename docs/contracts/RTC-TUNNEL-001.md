@@ -21,14 +21,15 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 | Only the homeserver's own host and port, `wss` media server, protocol version 1 | `onlyTheHomeserverItself` | tested |
 | Without the password nothing is dialled | `proxyRoutes` | tested |
 | Any answer but 200 to the session request: HTTPS | `withoutASessionRequestsGoStraightThere` | tested for 503 |
-| A stream that is refused or not opened within 5 s goes straight there, and so does everything for 30 s, then 60 s, doubling | `aTunnelThatLeadsNowhereIsAvoided`, `aStreamThatIsNeverOpenedGoesAround` | tested |
+| A stream that is refused or not opened within 5 s goes straight there, and so does everything for 30 s | `aTunnelThatLeadsNowhereIsAvoided`, `aStreamThatIsNeverOpenedGoesAround` | tested |
 | Health is judged by the gateway's answers, never by LiveKit's state; a packet that LiveKit keeps holds nothing up | `aStuckPacketHoldsNothingUp`, `aSilentGatewayIsNoticed` | tested |
 | PING until PONG before the first stream; stream numbers start at random | `asksAgainUntilTheGatewayAnswers`, `startsAtAnotherNumberEachTime` | tested |
 | Every PING is answered although nobody reads | `pingsAreAnsweredWhileNobodyReads` | tested; behind the app's own upload it can be late |
 | After RESET 6 new streams in the same session | `newStreamsAfterTheGatewayCameBack` | tested |
 | Credit is kept in both directions; too much data ends the stream with reason 4 | `aReaderThatStopsHoldsTheSender`, `moreThanAllowedEndsTheStream` | tested |
 | Packets leave one at a time, in order; one that fails does not stop the next | `oneAtATimeInOrder` | tested |
-| When a tunnel comes up, direct connections to that host move after 5 s of silence, or 20 s when an answer may be due; others stay | `onlySilentConnectionsMove` | tested; a request that waits 20 s for its answer is cut (the SDK gives up after 30 s) |
+| When a tunnel comes up, direct connections to that host move after 20 s of silence; others stay | `onlySilentConnectionsMove` | tested; a request that waits 20 s for its answer is cut (the SDK gives up after 30 s) |
+| That time doubles with each failure in a row; several at once are one | `aTunnelThatFailsAgainAndAgainIsGivenUp` | partly: the count, not the time |
 | A tunnel that fails to open streams three times in a row is given up | `aTunnelThatFailsAgainAndAgainIsGivenUp` | tested |
 | The port comes back after a stop, once, also with several callers | `startsOnceAndComesBack` | tested on macOS; iOS suspension needs a device |
 | A quick or full LiveKit reconnect ends the session | none | untested |
@@ -40,7 +41,7 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 10 s for an answer (3 s after waking), LiveKit taking nothing 8 s.
 **Retry:** 5 s, doubling to 1 h; back to 5 s after a session of 2 min. A server without the route: 1 h. After 429 at least as
 long as the server asks (`waitsAsLongAsTheServerAsks`). Up to a quarter more at random.
-**Cancellation:** signing out or turning it off cancels the session and closes every stream.
+**Cancellation:** signing out cancels the session and closes every stream. Turning it off takes effect at the next start.
 
 ## Open gaps
 

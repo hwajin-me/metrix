@@ -3219,7 +3219,7 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     private func updateLiveChats() {
-        guard historyFetcher.isForeground, let owner = client else { stopLiveChats(); return }
+        guard historyFetcher.isForeground, logoutInFlight == nil, let owner = client else { stopLiveChats(); return }
         let visible = Set(visibleTimelines.values)
         for id in Set(liveChats.keys).subtracting(visible) { stopLiveChat(id) }
         for id in visible where liveChats[id] == nil {

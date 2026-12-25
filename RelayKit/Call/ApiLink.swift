@@ -114,6 +114,7 @@ public final class ApiLink {
             if self.tunnel === tunnel { self.tunnel = nil }
             feed.finish()
             pump.cancel()
+            lane.close()
             Task {
                 await tunnel.close()
                 await room.disconnect()

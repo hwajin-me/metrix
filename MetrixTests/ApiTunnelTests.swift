@@ -496,9 +496,17 @@ struct ApiTunnelTests {
         for _ in 0..<3 {
             #expect(!proxy.isUseless(bad))
             proxy.forgive()
-            let (connection, answer) = try await dial(proxy, "127.0.0.1:\(port)", password: "p")
-            #expect(answer.contains("200"))
-            connection.cancel()
+            // Several that fail together count once.
+            try await withThrowingTaskGroup { group in
+                for _ in 0..<6 {
+                    group.addTask {
+                        let (connection, answer) = try await dial(proxy, "127.0.0.1:\(port)", password: "p")
+                        #expect(answer.contains("200"))
+                        connection.cancel()
+                    }
+                }
+                try await group.waitForAll()
+            }
         }
         #expect(proxy.isUseless(bad))
         proxy.use(good, host: "127.0.0.1", port: port)
@@ -517,11 +525,10 @@ struct ApiTunnelTests {
         defer { busy.cancel() }
         let opened = ContinuousClock.now
         slow.use(tunnel, host: "127.0.0.1", port: port)
-        // An answer may still be due.
-        #expect(slow.silent(tunnel, "127.0.0.1", port, now: start + .seconds(2399))?.count == 0)
+        #expect(slow.silent(tunnel, "127.0.0.1", port, now: start + .seconds(599))?.count == 0)
         try await busy.write(Data("busy".utf8))
         #expect(try await busy.read() == Data("busy".utf8))
-        // It was used after it opened, and nothing is due.
+        // Bytes that go by count as use.
         #expect(slow.silent(tunnel, "127.0.0.1", port, now: opened + .seconds(600))?.count == 0)
         #expect(slow.silent(tunnel, "127.0.0.1", port, now: .now + .seconds(600))?.count == 1)
         slow.drop(tunnel)

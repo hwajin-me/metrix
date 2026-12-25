@@ -239,6 +239,8 @@ final class RealtimeChat: NSObject, RoomDelegate {
         forgetPeers()
     }
 
+    var isConnected: Bool { socket.connectionState == .connected && !socket.isHollow }
+
     /// Participants whose messages can be read here, and who can read ours.
     var readyPeers: Int {
         guard let encrypted = currentMode() else { return 0 }
@@ -279,18 +281,24 @@ final class RealtimeChat: NSObject, RoomDelegate {
 
     func publish(event: String? = nil, typing: Bool? = nil) {
         let event = access.introduces() ? event : nil
-        // Named, so that someone who left the room and is still connected
-        // learns nothing.
-        let readers = peers.keys.map { Participant.Identity(from: $0) }
-        guard socket.connectionState == .connected, event != nil || typing != nil, !readers.isEmpty else { return }
+        guard socket.connectionState == .connected, event != nil || typing != nil, !peers.isEmpty else { return }
         let packet = ChatPacket(sender: sender, member: member, event: event, typing: typing)
         Task { [weak self, socket, lane] in
-            guard self?.receive != nil, let data = try? JSONEncoder().encode(packet) else { return }
+            // Named, so that someone who left the room and is still connected
+            // learns nothing.
+            guard let readers = await self?.presentPeers(), !readers.isEmpty,
+                  self?.receive != nil, let data = try? JSONEncoder().encode(packet) else { return }
             try? await lane.run {
                 try await socket.localParticipant.publish(
                     data: data, options: DataPublishOptions(destinationIdentities: readers, topic: ChatPacket.topic, reliable: true))
             }
         }
+    }
+
+    private func presentPeers() async -> [Participant.Identity] {
+        var present: Set<String> = []
+        for user in Set(peers.values.map(\.sender)) where await access.isMember(user) == true { present.insert(user) }
+        return peers.filter { present.contains($0.value.sender) }.map { Participant.Identity(from: $0.key) }
     }
 
     // MARK: - Introductions
@@ -502,7 +510,9 @@ final class RealtimeChat: NSObject, RoomDelegate {
         // Someone removed from the room can still be connected here.
         var members: [String: Bool] = [:]
         for user in Set(peers.values.map(\.sender)) { members[user] = await access.isMember(user) }
-        let removed = peers.filter { members[$0.value.sender] == false }.keys
+        // Nor does LiveKit say who left while the connection was gone.
+        let present = Set(socket.remoteParticipants.keys.map(\.stringValue))
+        let removed = peers.filter { members[$0.value.sender] == false || !present.contains($0.key) }.keys
         if !removed.isEmpty {
             for identity in removed { peers[identity] = nil }
             await rotate()
