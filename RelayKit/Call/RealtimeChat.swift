@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import LiveKit
+import Synchronization
 
 /// Tuwunel MSC4195 uses a distinct SFU room per (room_id, slot_id).
 /// Never reuse call credentials or send a Matrix access token to the SFU.
@@ -48,7 +49,8 @@ extension LiveKitCredentialService {
         throw LiveKitCredentialError.sfuURLNotFound
     }
 
-    func chatCredentials(roomID: String, member: String) async throws -> (String, String) {
+    /// From a homeserver that signs LiveKit tokens itself.
+    func nativeCredentials(roomID: String, member: String, slot: String = ChatPacket.slot) async throws -> (String, String) {
         guard let base = URL(string: homeserver), base.scheme == "https" else {
             throw LiveKitCredentialError.invalidURL
         }
@@ -72,7 +74,7 @@ extension LiveKitCredentialService {
         let discovery = try await request(["v1/rtc/transports", "unstable/org.matrix.msc4143/rtc/transports"])
         let url = try Self.chatTransport(discovery)
         let data = try await request(["v1/rtc/livekit/get_token", "unstable/io.element.msc4195/rtc/livekit/get_token"],
-                                     body: ["url": url, "room_id": roomID, "member_id": member, "slot_id": ChatPacket.slot])
+                                     body: ["url": url, "room_id": roomID, "member_id": member, "slot_id": slot])
         guard let jwt = try JSONDecoder().decode([String: String].self, from: data)["jwt"], !jwt.isEmpty else {
             throw LiveKitCredentialError.serverError
         }
@@ -124,6 +126,8 @@ final class RealtimeChat: NSObject, RoomDelegate {
     private static let streamTimeout = Duration.seconds(60)
 
     private let socket = makeLiveKitRoom()
+    /// Everything sent in the room goes through it.
+    private let lane = PacketLane()
     private let member = UUID().uuidString
     private let sender: String
     private let device: String
@@ -263,10 +267,12 @@ final class RealtimeChat: NSObject, RoomDelegate {
         let event = access.introduces() ? event : nil
         guard socket.connectionState == .connected, event != nil || typing != nil else { return }
         let packet = ChatPacket(sender: sender, member: member, event: event, typing: typing)
-        Task { [weak self, socket] in
-            guard self?.receive != nil else { return }
-            let options = DataPublishOptions(topic: ChatPacket.topic, reliable: true)
-            try? await socket.localParticipant.publish(data: JSONEncoder().encode(packet), options: options)
+        Task { [weak self, socket, lane] in
+            guard self?.receive != nil, let data = try? JSONEncoder().encode(packet) else { return }
+            try? await lane.run {
+                try await socket.localParticipant.publish(
+                    data: data, options: DataPublishOptions(topic: ChatPacket.topic, reliable: true))
+            }
         }
     }
 
@@ -283,8 +289,10 @@ final class RealtimeChat: NSObject, RoomDelegate {
 
     private func publish(_ frame: LiveFrame, to identities: [String]) async {
         guard !identities.isEmpty, let data = try? frame.encoded() else { return }
-        try? await socket.localParticipant.publish(data: data, options: DataPublishOptions(
-            destinationIdentities: identities.map { Participant.Identity(from: $0) }, topic: LiveFrame.topic, reliable: true))
+        try? await lane.run { [socket] in
+            try await socket.localParticipant.publish(data: data, options: DataPublishOptions(
+                destinationIdentities: identities.map { Participant.Identity(from: $0) }, topic: LiveFrame.topic, reliable: true))
+        }
     }
 
     /// Everyone has to be paired again after this device's key changes, and
@@ -496,17 +504,31 @@ final class RealtimeChat: NSObject, RoomDelegate {
                 : LiveFrame(header: .init(kind: .message, sender: sender, member: member), payload: payload)
             let data = try frame.encoded()
             if data.count <= LiveFrame.maximumPacket {
-                try await socket.localParticipant.publish(data: data, options: DataPublishOptions(
-                    destinationIdentities: targets, topic: LiveFrame.topic, reliable: true))
+                try await lane.run { [socket] in
+                    try await socket.localParticipant.publish(data: data, options: DataPublishOptions(
+                        destinationIdentities: targets, topic: LiveFrame.topic, reliable: true))
+                }
             } else {
-                let writer = try await socket.localParticipant.streamBytes(options: StreamByteOptions(
+                let options = StreamByteOptions(
                     topic: LiveFrame.topic, attributes: [Self.digestKey: Self.digest(data)],
-                    destinationIdentities: targets, totalSize: data.count))
-                do { try await writer.write(data) } catch {
-                    try? await writer.close(reason: "failed")
+                    destinationIdentities: targets, totalSize: data.count)
+                let opened = Mutex<ByteStreamWriter?>(nil)
+                try await lane.run { [socket] in
+                    let writer = try await socket.localParticipant.streamBytes(options: options)
+                    opened.withLock { $0 = writer }
+                }
+                guard let writer = opened.withLock({ $0 }) else { return }
+                do {
+                    // In pieces of one packet, so that others can go between them.
+                    for start in stride(from: 0, to: data.count, by: LiveFrame.maximumPacket) {
+                        let piece = Data(data[start..<min(start + LiveFrame.maximumPacket, data.count)])
+                        try await lane.run { try await writer.write(piece) }
+                    }
+                } catch {
+                    try? await lane.run { try await writer.close(reason: "failed") }
                     throw error
                 }
-                try await writer.close()
+                try await lane.run { try await writer.close() }
             }
         } catch { }  // Matrix delivers it.
     }

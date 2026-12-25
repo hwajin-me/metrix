@@ -1647,10 +1647,18 @@ final class CallViewModel: CallViewModelProtocol {
     fileprivate func syncParticipants(trackChanged: Bool = false) {
         if trackChanged { videoTrackRevision += 1 }
 
+        // A homeserver's own tokens carry no name, only a hash as identity.
+        var users: [String: String] = [:]
+        if room.remoteParticipants.values.contains(where: { $0.name?.isEmpty != false }) {
+            for (user, devices) in widgetBridge?.callTargets() ?? [:] {
+                for device in devices { LiveKitCredentialService.nativeIdentity(user, device).map { users[$0] = user } }
+            }
+        }
         let newParticipants = room.remoteParticipants.values.map { participant in
             CallParticipant(
                 id: participant.identity?.stringValue ?? participant.sid?.stringValue ?? UUID().uuidString,
-                displayName: participant.name,
+                displayName: participant.name.flatMap { $0.isEmpty ? nil : $0 }
+                    ?? participant.identity.flatMap { users[$0.stringValue] },
                 isCameraEnabled: participant.isCameraEnabled(),
                 isMicrophoneEnabled: participant.isMicrophoneEnabled(),
                 isSpeaking: participant.isSpeaking

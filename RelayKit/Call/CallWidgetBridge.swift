@@ -730,6 +730,7 @@ final class CallWidgetBridge: @unchecked Sendable {
         var participantIdentities: [String] = []
         if !deviceId.isEmpty {
             participantIdentities.append("\(sender):\(deviceId)")
+            if let native = LiveKitCredentialService.nativeIdentity(sender, deviceId) { participantIdentities.append(native) }
         }
         if !claimedDeviceId.isEmpty && !memberId.isEmpty {
             let v2Identity = CallEncryptionService.liveKitIdentity(

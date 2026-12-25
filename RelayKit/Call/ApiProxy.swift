@@ -1,0 +1,277 @@
+import Foundation
+import Network
+import Synchronization
+
+/// An HTTP proxy inside the app, on the loopback interface, that both the
+/// Matrix SDK and `URLSession` can use. It answers `CONNECT` only and sends
+/// each connection through the tunnel when one is up and leads to that host,
+/// or straight to the host otherwise.
+///
+/// Other programs on this computer cannot use it without its password.
+nonisolated final class ApiProxy: Sendable {
+    private struct State {
+        var listener: NWListener?
+        var port: UInt16 = 0
+        /// To the tunnel's host, not through it. Moved over when it comes up.
+        var direct: [UUID: NWConnection] = [:]
+        var tunnel: (host: String, port: UInt16, tunnel: ApiTunnel)?
+        /// The tunnel could not reach the homeserver.
+        var avoidUntil = ContinuousClock.now
+    }
+
+    private static let maximumHead = 8192
+    private let password: String
+    private let state = Mutex(State())
+    private let queue = DispatchQueue(label: "us.myong.metrix.api-proxy")
+
+    init(password: String = UUID().uuidString) { self.password = password }
+
+    var port: UInt16 { state.withLock { $0.port } }
+
+    /// For the SDK. Holds the password: it must never be logged.
+    var url: String { "http://metrix:\(password)@127.0.0.1:\(port)" }
+
+    /// For `URLSession`.
+    var configuration: ProxyConfiguration? {
+        guard let port = NWEndpoint.Port(rawValue: port), port != 0 else { return nil }
+        var proxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: port))
+        proxy.applyCredential(username: "metrix", password: password)
+        return proxy
+    }
+
+    /// Listens, on the same port as before if there was one: the SDK keeps the
+    /// address for as long as its client lives, and iOS closes the listener
+    /// while the app is suspended.
+    func start() async throws {
+        let before = port
+        do { try await listen(on: before) } catch {
+            guard before != 0 else { throw error }
+            try await Task.sleep(for: .milliseconds(300))
+            try await listen(on: before)
+        }
+    }
+
+    func listen(on port: UInt16) async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .init(rawValue: port) ?? .any)
+        parameters.allowLocalEndpointReuse = true
+        let listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { return connection.cancel() }
+            connection.start(queue: queue)
+            Task { await self.serve(connection) }
+        }
+        state.withLock { old in
+            old.listener?.cancel()
+            old.listener = listener
+        }
+        let once = Mutex(false)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            @Sendable func finish(_ result: Result<Void, any Error>) {
+                guard once.withLock({ let first = !$0; $0 = true; return first }) else { return }
+                continuation.resume(with: result)
+            }
+            listener.stateUpdateHandler = { [weak self, weak listener] status in
+                switch status {
+                case .ready:
+                    if let port = listener?.port?.rawValue { self?.state.withLock { $0.port = port } }
+                    finish(.success(()))
+                case .failed(let error), .waiting(let error):
+                    // It would wait for as long as the port is taken.
+                    finish(.failure(error))
+                    if case .waiting = status { listener?.cancel() }
+                case .cancelled: finish(.failure(CancellationError()))
+                default: break
+                }
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    var isListening: Bool { state.withLock { $0.listener?.state == .ready } }
+
+    func stop() {
+        state.withLock {
+            $0.listener?.cancel()
+            $0.listener = nil
+            $0.tunnel = nil
+        }
+    }
+
+    /// Nil when there is none. Connections made straight to the host before are
+    /// closed once: HTTP clients open them again, now through the tunnel.
+    func use(_ tunnel: ApiTunnel?, host: String = "", port: UInt16 = 443) {
+        let old = state.withLock { state -> [NWConnection] in
+            state.tunnel = tunnel.map { (host.lowercased(), port, $0) }
+            guard tunnel != nil else { return [] }
+            defer { state.direct = [:] }
+            return Array(state.direct.values)
+        }
+        for connection in old { connection.cancel() }
+    }
+
+    // MARK: - Connections
+
+    private func serve(_ client: NWConnection) async {
+        defer { client.linger() }
+        let deadline = Task { try await Task.sleep(for: .seconds(10)); client.cancel() }
+        guard let (host, port, rest) = await head(client) else { return deadline.cancel() }
+        deadline.cancel()
+        let route = state.withLock { state -> ApiTunnel? in
+            guard let tunnel = state.tunnel, tunnel.host == host, tunnel.port == port, state.avoidUntil <= .now else { return nil }
+            return tunnel.tunnel
+        }
+        if let route, let stream = try? await route.open() {
+            await relay(client, route, stream, first: rest)
+        } else {
+            await relay(client, to: host, port, first: rest)
+        }
+    }
+
+    /// Reads the request. Nil after refusing it.
+    private func head(_ client: NWConnection) async -> (String, UInt16, Data)? {
+        var buffer = Data()
+        let mark = Data("\r\n\r\n".utf8)
+        while buffer.range(of: mark) == nil {
+            guard buffer.count < Self.maximumHead, let more = try? await client.read() else { return nil }
+            buffer.append(more)
+        }
+        guard let end = buffer.range(of: mark) else { return nil }
+        let lines = String(decoding: buffer[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
+        let expected = "Basic " + Data("metrix:\(password)".utf8).base64EncodedString()
+        let isAllowed = lines.dropFirst().contains { line in
+            let parts = line.split(separator: ":", maxSplits: 1)
+            return parts.count == 2 && parts[0].lowercased() == "proxy-authorization"
+                && parts[1].trimmingCharacters(in: .whitespaces) == expected
+        }
+        guard isAllowed else {
+            try? await client.write(Data("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Metrix\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+            return nil
+        }
+        guard let target = Self.target(lines[0]) else {
+            try? await client.write(Data("HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+            return nil
+        }
+        return (target.host, target.port, Data(buffer[end.upperBound...]))
+    }
+
+    static func target(_ line: String) -> (host: String, port: UInt16)? {
+        let words = line.split(separator: " ")
+        guard words.count == 3, words[0] == "CONNECT", let colon = words[1].lastIndex(of: ":"),
+              let port = UInt16(words[1][words[1].index(after: colon)...]), port != 0 else { return nil }
+        let host = words[1][..<colon].trimmingCharacters(in: ["[", "]"]).lowercased()
+        return host.isEmpty ? nil : (host, port)
+    }
+
+    private static let accepted = Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8)
+
+    private func relay(_ client: NWConnection, _ tunnel: ApiTunnel, _ stream: UInt32, first: Data) async {
+        let up = Task {
+            do {
+                try await client.write(Self.accepted)
+                if !first.isEmpty { try await tunnel.write(first, to: stream) }
+                while let data = try await client.read() { try await tunnel.write(data, to: stream) }
+                await tunnel.end(stream)
+            } catch { await tunnel.finish(stream) }
+        }
+        do {
+            while let data = try await tunnel.read(from: stream) { try await client.write(data) }
+            try? await client.finishWriting()
+            await up.value
+            return await tunnel.finish(stream)
+        } catch TunnelError.reset(let reason) where reason <= TunnelFrame.Reason.limit.rawValue {
+            // The caller tries again, and gets there without the tunnel.
+            state.withLock { $0.avoidUntil = .now + .seconds(30) }
+        } catch { }
+        client.cancel()
+        await tunnel.finish(stream)
+        await up.value
+    }
+
+    private func relay(_ client: NWConnection, to host: String, _ port: UInt16, first: Data) async {
+        guard let number = NWEndpoint.Port(rawValue: port) else { return }
+        let server = NWConnection(host: .init(host), port: number, using: .tcp), id = UUID()
+        defer { server.cancel() }
+        guard await server.open(on: queue) else {
+            try? await client.write(Data("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+            return
+        }
+        state.withLock { $0.direct[id] = server }
+        defer { state.withLock { $0.direct[id] = nil } }
+        do {
+            try await client.write(Self.accepted)
+            if !first.isEmpty { try await server.write(first) }
+        } catch { return }
+        let up = Task {
+            do {
+                while let data = try await client.read() { try await server.write(data) }
+                try await server.finishWriting()
+            } catch { server.cancel() }
+        }
+        do {
+            while let data = try await server.read() { try await client.write(data) }
+            try? await client.finishWriting()
+        } catch { client.cancel() }
+        await up.value
+    }
+}
+
+nonisolated extension NWConnection {
+    /// False if it fails or takes longer than 15 seconds.
+    func open(on queue: DispatchQueue) async -> Bool {
+        let once = Mutex(false)
+        let deadline = Task { try await Task.sleep(for: .seconds(15)); self.cancel() }
+        defer { deadline.cancel() }
+        return await withCheckedContinuation { continuation in
+            @Sendable func finish(_ value: Bool) {
+                guard once.withLock({ let first = !$0; $0 = true; return first }) else { return }
+                continuation.resume(returning: value)
+            }
+            stateUpdateHandler = { state in
+                switch state {
+                case .ready: finish(true)
+                case .failed, .cancelled: finish(false)
+                default: break
+                }
+            }
+            start(queue: queue)
+        }
+    }
+
+    /// Closes it once what was written had time to leave: a write counts as
+    /// done when it is queued, and closing drops the queue.
+    func linger() {
+        Task {
+            try? await Task.sleep(for: .seconds(10))
+            self.cancel()
+        }
+    }
+
+    /// Nil at the end of the other side's data.
+    func read() async throws -> Data? {
+        while true {
+            let (data, isDone): (Data?, Bool) = try await withCheckedThrowingContinuation { continuation in
+                receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isDone, error in
+                    // Asked again after its last data, it answers with this.
+                    if error == .posix(.ENODATA) { continuation.resume(returning: (data, true)) }
+                    else if let error, data?.isEmpty != false { continuation.resume(throwing: error) }
+                    else { continuation.resume(returning: (data, isDone)) }
+                }
+            }
+            if let data, !data.isEmpty { return data }
+            if isDone { return nil }
+        }
+    }
+
+    func write(_ data: Data) async throws { try await write(data, isLast: false) }
+    func finishWriting() async throws { try await write(nil, isLast: true) }
+
+    private func write(_ data: Data?, isLast: Bool) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            send(content: data, contentContext: isLast ? .finalMessage : .defaultMessage, isComplete: isLast,
+                 completion: .contentProcessed { error in
+                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            })
+        }
+    }
+}

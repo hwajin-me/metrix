@@ -28,6 +28,7 @@ struct SettingsBehaviorTab: View {
     @Environment(\.matrixService) private var readService
     @AppStorage("safety.manualRead") private var manualRead = false
     @AppStorage("safety.sendReadReceipts") private var sendReadReceipts = true
+    @AppStorage(ApiLink.key) private var apiOverRTC = false
     @AppStorage("safety.sendTypingNotifications") private var sendTypingNotifications = true
     @AppStorage(MediaPreviewMode.key) private var mediaPreviewMode = MediaPreviewMode.standard
     @AppStorage(TimeHeaderSpacing.key) private var timeHeaders = TimeHeaderSpacing.standard
@@ -109,6 +110,15 @@ struct SettingsBehaviorTab: View {
             } footer: {
                 // swiftlint:disable:next line_length
                 Text("Control which system events appear in the timeline, such as users joining or leaving, and room setting changes.")
+            }
+
+            Section {
+                Toggle("Send Matrix Requests over MatrixRTC", isOn: $apiOverRTC)
+            } header: {
+                Text("Connection")
+            } footer: {
+                // swiftlint:disable:next line_length
+                Text("Uses a lasting real-time connection to your homeserver, if it offers one, and connects directly otherwise. Requests stay encrypted between this \(PlatformActions.deviceName) and the homeserver. Takes effect the next time Metrix opens.")
             }
 
             Section {

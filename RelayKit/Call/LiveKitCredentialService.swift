@@ -58,7 +58,20 @@ struct LiveKitCredentialService {
             roomId: roomID
         )
         do {
-            let sfuURL = try await discoverSFUURL(roomID: roomID)
+            let sfuURL: String
+            do { sfuURL = try await discoverSFUURL(roomID: roomID) } catch LiveKitCredentialError.sfuURLNotFound {
+                // No token service: the homeserver may sign tokens itself.
+                // Peers know this device's identity from the same two IDs,
+                // which its member event carries.
+                let (url, jwt) = try await nativeCredentials(
+                    roomID: roomID, member: Self.nativeMember(userID, deviceID), slot: Self.callSlot)
+                activityLog?.log(
+                    category: .call, severity: .info, source: "LiveKitCredentialService",
+                    summary: "Call credentials obtained from the homeserver",
+                    roomId: roomID
+                )
+                return (url, jwt, url)
+            }
             activityLog?.log(
                 category: .call, severity: .debug, source: "LiveKitCredentialService",
                 summary: "SFU URL discovered",
@@ -87,6 +100,15 @@ struct LiveKitCredentialService {
             )
             throw error
         }
+    }
+
+    /// The slot of the room's one call, spelled as Element Call does.
+    static let callSlot = "m.call#ROOM"
+    static func nativeMember(_ user: String, _ device: String) -> String { "\(user):\(device)" }
+
+    /// The LiveKit identity a homeserver that signs tokens itself gives a device in a call.
+    static func nativeIdentity(_ user: String, _ device: String) -> String? {
+        ChatPacket.identity(user, nativeMember(user, device))
     }
 
     // MARK: - Step 1: Discover SFU URL
@@ -129,11 +151,11 @@ struct LiveKitCredentialService {
     /// The same rule for the media server address a call server hands back,
     /// which carries the LiveKit token: `wss` only, or `https` for servers
     /// that spell it that way.
-    static func isAcceptableMediaURL(_ raw: String) -> Bool {
+    nonisolated static func isAcceptableMediaURL(_ raw: String) -> Bool {
         isAcceptable(raw, schemes: ["wss", "https"])
     }
 
-    private static func isAcceptable(_ raw: String, schemes: Set<String>) -> Bool {
+    private nonisolated static func isAcceptable(_ raw: String, schemes: Set<String>) -> Bool {
         guard let url = URL(string: raw),
               let scheme = url.scheme?.lowercased(), schemes.contains(scheme),
               let host = url.host, !host.isEmpty,

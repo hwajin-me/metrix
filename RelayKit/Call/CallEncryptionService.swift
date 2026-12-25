@@ -74,6 +74,8 @@ struct CallEncryptionService {
     ///     `member.id` field in outbound encryption_keys to-device payloads
     ///     so peers can correlate our key with our membership event. When
     ///     `nil`, falls back to `userID:deviceID`.
+    /// - Note: A `wss` address is the media server itself, for which the
+    ///   homeserver signs tokens. Each member then asks its own homeserver.
     func sendCallMemberEvent(sfuServiceURL: String, membershipId: String? = nil, video: Bool) async throws {
         guard let sdkRoom else {
             throw CallEncryptionError.callMemberEventFailed
@@ -100,11 +102,7 @@ struct CallEncryptionService {
                 "focus_selection": "oldest_membership"
             ] as [String: Any],
             "foci_preferred": [
-                [
-                    "type": "livekit",
-                    "livekit_service_url": serviceURL,
-                    "livekit_alias": roomID
-                ] as [String: Any]
+                Self.focus(serviceURL, roomID: roomID)
             ],
             "m.call.intent": video ? "video" : "audio",
             "membershipID": membership,
@@ -229,6 +227,10 @@ struct CallEncryptionService {
     }
 
     // MARK: - LiveKit Identity (MSC4195)
+
+    nonisolated static func focus(_ url: String, roomID: String) -> [String: Any] {
+        ["type": "livekit", url.hasPrefix("wss://") ? "url" : "livekit_service_url": url, "livekit_alias": roomID]
+    }
 
     /// Reproduces lk-jwt-service's `LiveKitIdentityFor` in Swift so we can
     /// route frame-cryptor keys to the same participant identity that the

@@ -170,6 +170,11 @@ public final class MatrixService: MatrixServiceProtocol {
                 stopLiveChats()
                 observeClientSending()
                 if client != nil { updateLiveChats() }
+                if let client {
+                    ApiLink.shared.connect { [weak client] in client.flatMap(Self.chatCredentials) }
+                } else {
+                    ApiLink.shared.disconnect()
+                }
             }
             indexRebuildRequested = false
             if client !== oldValue {
@@ -502,6 +507,7 @@ public final class MatrixService: MatrixServiceProtocol {
                     self?.historyFetcher.isForeground = name == activeName
                     self?.updateLiveChats()
                     if name == activeName {
+                        ApiLink.shared.wake()
                         self?.resumeOnActivation()
                     } else if let account = self?.currentClient?.userID {
                         self?.archiveMaintenance?.cancel()
@@ -3232,7 +3238,7 @@ public final class MatrixService: MatrixServiceProtocol {
             )
             liveChats[id] = RealtimeChat(roomID: id, sender: owner.userID, device: owner.deviceID, access: access) { [weak owner] member in
                 guard let owner, let credentials = Self.chatCredentials(owner) else { throw LiveKitCredentialError.serverError }
-                return try await credentials.chatCredentials(roomID: id, member: member)
+                return try await credentials.nativeCredentials(roomID: id, member: member)
             } receive: { [weak self, weak owner] packet in
                 guard let self, let owner, self.client === owner, let chat = self.liveChats[id] else { return }
                 Task { [weak self, weak chat] in
