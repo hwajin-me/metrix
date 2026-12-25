@@ -47,6 +47,7 @@ final class StoreSuspension {
         var urgentQueueWait: Duration = .milliseconds(350)
         var sendGrace: Duration = .seconds(20)
         var observeNotifications: Bool = true
+        var now: @MainActor () -> ContinuousClock.Instant = { .now }
 
         static var live: Environment {
             #if os(iOS)
@@ -202,7 +203,7 @@ final class StoreSuspension {
         guard holds == 0, isBackground else { return }
         if keepsRunning() {
             enterBackground(fromNotification: false)
-        } else if let liveUntil, ContinuousClock.now < liveUntil, backgroundTask != Self.invalidTask {
+        } else if let liveUntil, env.now() < liveUntil, backgroundTask != Self.invalidTask {
             enterBackground(fromNotification: false)
         } else {
             let task = backgroundTask
@@ -267,7 +268,7 @@ final class StoreSuspension {
         resuming?.cancel()
         resuming = nil
         if fromNotification {
-            liveUntil = ContinuousClock.now + .seconds(max(0, env.syncAfterLeaving()))
+            liveUntil = env.now() + .seconds(max(0, env.syncAfterLeaving()))
             onEnterBackground()
         }
         guard holds == 0 else {
@@ -293,7 +294,7 @@ final class StoreSuspension {
                 }
                 if lowTime() { break }
                 if let liveDeadline = self.liveUntil {
-                    if ContinuousClock.now < liveDeadline {
+                    if self.env.now() < liveDeadline {
                         try? await Task.sleep(for: tick)
                         continue
                     }

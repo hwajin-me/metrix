@@ -33,6 +33,7 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
     private var syncs: [SyncRequest] = []
     private var answered = 0
     private var probed = 0
+    private var mediaAsked = 0
     private var slowness: TimeInterval = 0
     private var listed = 1
     /// How many rooms it says the list has. There is only ever one.
@@ -41,6 +42,8 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
         set { lock.withLock { listed = newValue } }
     }
     var probes: Int { lock.withLock { probed } }
+    /// Requests for files and thumbnails.
+    var mediaRequests: Int { lock.withLock { mediaAsked } }
     /// How much longer each answer to a sync takes.
     var syncDelay: TimeInterval {
         get { lock.withLock { slowness } }
@@ -138,6 +141,11 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
         if path.hasSuffix("/versions") { lock.withLock { probed += 1 } }
         if path.hasSuffix("/versions"), let versionsStatus {
             reply(connection, status: versionsStatus, html: true, then: then)
+            return
+        }
+        if path.contains("/media/") {
+            lock.withLock { mediaAsked += 1 }
+            reply(connection, json: ["a": "file"], then: then)
             return
         }
         if method == "PUT", path.contains("/rooms/" + Self.room + "/account_data/"),

@@ -282,6 +282,7 @@ final class SyncManager {
     }
 
     private func launchRebuild(wake: Bool) {
+        if rebuildTask == nil { activityLog.begin() }
         runRebuildTask { [weak self] in
             guard let self else { return }
             if wake { await self.rebuildAfterWake() }
@@ -540,7 +541,7 @@ final class SyncManager {
     // MARK: - Private Properties
 
     private let networkMonitor: NetworkMonitor
-    private let activityLog: ActivityLog
+    private let activityLog: AttemptLog
 
     private var client: (any ClientProxyProtocol)?
     private var syncStateHandle: TaskHandle?
@@ -631,7 +632,7 @@ final class SyncManager {
 
     init(networkMonitor: NetworkMonitor, activityLog: ActivityLog) {
         self.networkMonitor = networkMonitor
-        self.activityLog = activityLog
+        self.activityLog = AttemptLog(activityLog)
     }
 
     // MARK: - Public API
@@ -672,6 +673,7 @@ final class SyncManager {
 
         let session = stops
         syncState = .syncing
+        activityLog.begin()
         activityLog.log(
             category: .sync, severity: .info, source: "SyncManager",
             summary: "Starting sync"

@@ -1576,6 +1576,7 @@ private struct ConversationPreparation: View {
         let account: String?
         let isActiveScene: Bool
         let ids: [String]
+        let mayPrepare: Bool
     }
 
     let rooms: VisibleConversations
@@ -1604,7 +1605,8 @@ private struct ConversationPreparation: View {
             )
         }()
         Color.clear.allowsHitTesting(false)
-            .task(id: PreparationKey(account: account, isActiveScene: isActiveScene, ids: ids)) {
+            .task(id: PreparationKey(account: account, isActiveScene: isActiveScene, ids: ids,
+                                     mayPrepare: SystemConditions.shared.now.mayPrefetch)) {
                 guard isActiveScene, account != nil, !ids.isEmpty else {
                     service.cancelPrewarming(preserving: preserving)
                     return

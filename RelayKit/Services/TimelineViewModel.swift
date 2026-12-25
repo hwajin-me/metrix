@@ -2573,7 +2573,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
 
         let hadRepeats = hasRepeats
-        hasRepeats = RepeatedEvents.drop(from: &projected)
+        hasRepeats = RepeatedEvents.drop(from: &projected) { SessionFigures.shared.noteRepeat($0) }
         if hasRepeats, !hadRepeats {
             activityLog?.log(
                 category: .timeline, severity: .debug, source: "TimelineViewModel",

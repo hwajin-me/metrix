@@ -8,6 +8,7 @@ import Foundation
 import Network
 import Synchronization
 import MatrixRustSDK
+import RelayInterface
 
 /// An error a homeserver answered with.
 public nonisolated struct MatrixHTTPError: LocalizedError, Sendable {
@@ -320,7 +321,8 @@ extension MatrixService {
 
 extension MatrixService {
     public func videoPrefix(mxcURL: String, mediaSourceJSON: String?) async -> Data? {
-        guard !Task.isCancelled, mxcURL.hasPrefix("mxc://"), !mxcURL.hasPrefix(TimelineViewModel.livePicturePrefix),
+        guard !Task.isCancelled, !MediaTransfer.localOnly,
+              mxcURL.hasPrefix("mxc://"), !mxcURL.hasPrefix(TimelineViewModel.livePicturePrefix),
               let session = try? currentClient?.session(),
               let http = try? MatrixHTTP(homeserver: session.homeserverUrl, token: session.accessToken)
         else { return nil }

@@ -62,6 +62,7 @@ struct SyncStatusSection: View {
                     }
                 }
             }
+            if let service = matrixService as? MatrixService { SessionRows(service: service) }
             if let note = ScheduledMessages.shared.problem {
                 Text(note).font(.caption).foregroundStyle(.secondary)
                 if ScheduledMessages.shared.canDismissProblem {
@@ -181,6 +182,81 @@ private struct StatusLine: View {
     }
 }
 
+/// This session in numbers, for finding out why something is slow. None of
+/// it leaves the device.
+private struct SessionRows: View {
+    let service: MatrixService
+    @Environment(\.callManager) private var callManager
+    private let figures = SessionFigures.shared
+    /// Read when the row comes into view, not followed.
+    @State private var usage: ProcessUsage?
+
+    var body: some View {
+        let outages = service.syncDiagnostics.outages()
+        LabeledContent("Interruptions") {
+            if outages.times == 0 {
+                Text("None")
+            } else {
+                Text("\(outages.times), \(Duration.seconds(outages.seconds), format: .units(allowed: [.hours, .minutes, .seconds], width: .abbreviated)) in all")
+            }
+        }
+        let route = ApiLink.shared.route
+        LabeledContent("Requests Go By", value: route.way == .tunnel ? String(localized: "MatrixRTC tunnel") : "HTTPS")
+        // Without the tunnel there is only one way, and nothing to explain.
+        if route.reason != .turnedOff {
+            LabeledContent("Reason") {
+                if let date = route.changedAt {
+                    Text("\(Self.text(of: route.reason)), \(date, format: .dateTime.hour().minute().second())")
+                } else {
+                    Text(Self.text(of: route.reason))
+                }
+            }
+        }
+        let deliveries = figures.deliveries
+        LabeledContent("Messages Waiting to Be Sent", value: service.messagesWaiting, format: .number)
+        if let median = deliveries.median, let slowest = deliveries.slowest {
+            LabeledContent("Delivery") {
+                Text("\(Self.text(of: median)), slowest \(Self.text(of: slowest))")
+            }
+            .accessibilityHint("Median of the last \(deliveries.count) messages")
+        }
+        LabeledContent("Repeated Events Left Out", value: figures.repeatsLeftOut, format: .number)
+        LabeledContent("Live Chats Connected", value: service.liveChatsConnected, format: .number)
+        LabeledContent("Calls Connected", value: callManager.activeCallViewModel?.state == .connected ? 1 : 0, format: .number)
+        LabeledContent("Memory") {
+            Text(usage.map { $0.memory.formatted(.byteCount(style: .memory)) } ?? "\u{2013}")
+        }
+        .onAppear { usage = .now() }
+        if let usage {
+            LabeledContent("Processor Time") {
+                Text(usage.processor, format: .units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
+            }
+        }
+        if let report = SystemReport.last() {
+            LabeledContent("Crashes and Hangs") {
+                Text("\(report.crashes) and \(report.hangs), until \(report.until, format: .dateTime.month().day())")
+            }
+        }
+    }
+
+    private static func text(of duration: Duration) -> String {
+        duration.formatted(.units(allowed: [.minutes, .seconds, .milliseconds], width: .abbreviated, maximumUnitCount: 2))
+    }
+
+    private static func text(of reason: ApiRoute.Reason) -> String {
+        switch reason {
+        case .turnedOff: String(localized: "Tunnel turned off")
+        case .notYet: String(localized: "Tunnel not connected yet")
+        case .notOffered: String(localized: "Server offers no tunnel")
+        case .unreachable: String(localized: "Tunnel not reached")
+        case .held: String(localized: "No tunnel in Low Data Mode")
+        case .connected: String(localized: "Tunnel connected")
+        case .lost: String(localized: "Tunnel lost")
+        case .avoided: String(localized: "Tunnel did not reach the server")
+        }
+    }
+}
+
 private struct HistoryRows: View {
     @Bindable var fetcher: HistoryFetcher
     let service: MatrixService
@@ -215,6 +291,8 @@ private struct HistoryRows: View {
                 Text("Signed Out")
             } else if fetcher.isPaused {
                 Text("Paused")
+            } else if fetcher.isHeld, !fetcher.isBoosted {
+                Text(SystemConditions.shared.now.isDataLow ? "Waiting: Low Data Mode" : "Waiting for the device to cool down")
             } else if let current = progress.current {
                 Text(current).lineLimit(1)
             } else if progress.serverInventoryUnavailable {

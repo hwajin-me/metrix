@@ -148,6 +148,11 @@ struct InAppMessage: Identifiable, Equatable {
     var eventId: String?
     var receivedAt: Date = .now
     var isContentRedacted = false
+    /// The room's count leaves a thread's messages out.
+    var isInThread = false
+    /// Not decrypted yet, it is in no count either: what the system's
+    /// notification is called, so that the message can take its place.
+    var placeholderID: String?
 
     static func destination(room: String, event: String?) -> MatrixURI? {
         guard room.hasPrefix("!"), let event, event.hasPrefix("$"), event.count > 1,
@@ -186,6 +191,7 @@ struct InAppMessage: Identifiable, Equatable {
         var result = isMention && !incoming.isMention ? self : incoming
         result.id = id
         result.count = count + incoming.count
+        result.isInThread = isInThread || incoming.isInThread
         return result
     }
 }
@@ -199,7 +205,7 @@ final class InAppBanners {
     private(set) var current: InAppMessage?
     /// The window whose host shows the banners: the last one in front.
     private(set) var activeHost: UUID?
-    /// Behind the app lock: nothing shows or is read aloud.
+    /// Behind the app lock, or a Mac's locked screen: nothing shows or is read aloud.
     var isCovered = false {
         didSet { if isCovered, !oldValue { handToSystem() } }
     }
@@ -207,12 +213,35 @@ final class InAppBanners {
         let open: (InAppMessage) -> Void
         let spaces: (String) -> [String]
         var eligible: (InAppMessage) -> Bool
+        /// Read meanwhile, here or on another device.
+        let isRead: (InAppMessage) -> Bool
         var isActive: Bool
     }
+    @ObservationIgnored private let post: (UNNotificationRequest) -> Void
+
+    #if os(macOS)
+    init(attendance: ScreenAttendance = .shared,
+         post: @escaping (UNNotificationRequest) -> Void = { UNUserNotificationCenter.current().add($0) }) {
+        self.post = post
+        isCovered = !attendance.isAttended
+        NotificationCenter.default.addObserver(
+            forName: ScreenAttendance.didChange, object: attendance, queue: nil
+        ) { [weak self, weak attendance] _ in
+            MainActor.assumeIsolated { self?.isCovered = attendance?.isAttended == false }
+        }
+    }
+    #else
+    init(post: @escaping (UNNotificationRequest) -> Void = { UNUserNotificationCenter.current().add($0) }) {
+        self.post = post
+    }
+    #endif
+
     @ObservationIgnored private var hosts: [UUID: Host] = [:]
     @ObservationIgnored private var queue: [InAppMessage] = []
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var isHeld = false
+    /// The pointer or a finger was on the one that shows: somebody saw it.
+    @ObservationIgnored private var isSeen = false
     @ObservationIgnored private var lastAnnouncement = Date.distantPast
     func eligible(_ message: InAppMessage) -> Bool {
         guard let activeHost, let host = hosts[activeHost] else { return false }
@@ -267,13 +296,14 @@ final class InAppBanners {
             senderId: event.senderId, focusRevision: NotificationIcon.defaults?.string(forKey: FocusAudience.revisionKey),
             eventId: event.messageEventId,
             receivedAt: .now,
-            isContentRedacted: preview != .nameAndMessage))
+            isContentRedacted: preview != .nameAndMessage,
+            isInThread: event.isInThread, placeholderID: event.replacementID))
         return true
     }
 
     /// The extension already applied privacy, sounds, grouping and Focus.
     func presentRemote(_ content: UNNotificationContent, owner: String, room: String,
-                       kind: MessageAlert, playsSound: Bool) -> Bool {
+                       kind: MessageAlert, playsSound: Bool, identifier: String) -> Bool {
         guard canShowInApp else { return false }
         switch InAppNotificationStyle.current {
         case .off: return true
@@ -294,7 +324,9 @@ final class InAppBanners {
                              focusRevision: content.userInfo[FocusAudience.matchedKey] as? String,
                              eventId: content.userInfo["event_id"] as? String,
                              receivedAt: .now,
-                             isContentRedacted: isRedacted))
+                             isContentRedacted: isRedacted,
+                             isInThread: content.userInfo["metrixThread"] as? Bool == true,
+                             placeholderID: DeliveredNotifications.placeholder(identifier)))
         return true
     }
 
@@ -365,13 +397,14 @@ final class InAppBanners {
         if current != nil && !isHeld { restartTimer() }
     }
 
-    private func enqueue(_ incoming: InAppMessage) {
+    func enqueue(_ incoming: InAppMessage) {
         guard let message = permitted(incoming, preview: .current) else { return }
         guard message.isSample || allowsFocus(message) else { return }
         // A conversation already showing, or waiting: its newest message, counted.
         if let current, current.belongsToSameConversation(as: message) {
             let next = current.merging(message)
             self.current = next
+            isSeen = false
             if message.isMention || MessageBursts.window == 0 { playSound(message) }
             announce(next)
             // A stream in one room must not starve another waiting room.
@@ -397,6 +430,7 @@ final class InAppBanners {
     private func showNext() {
         updatePresentation(style: .current, preview: .current)
         isHeld = false
+        isSeen = false
         queue.removeAll { !$0.isSample && (!eligible($0) || !allowsFocus($0)) }
         guard !queue.isEmpty else {
             withAnimation(.smooth) { current = nil }
@@ -431,6 +465,7 @@ final class InAppBanners {
     /// Kept while the pointer rests on it, or a finger holds it.
     func hold(_ held: Bool) {
         isHeld = held
+        if held { isSeen = true }
         if !held { restartTimer() }
     }
 
@@ -451,6 +486,7 @@ final class InAppBanners {
 
     func register(_ id: UUID, open: @escaping (String) -> Void, spaces: @escaping (String) -> [String] = { _ in [] },
                   eventOpen: ((MatrixURI) -> Void)? = nil,
+                  isRead: @escaping (InAppMessage) -> Bool = { _ in false },
                   eligible: @escaping (InAppMessage) -> Bool) {
         hosts[id] = Host(open: { message in
             if let eventOpen, let uri = InAppMessage.destination(room: message.roomId, event: message.eventId) {
@@ -458,7 +494,7 @@ final class InAppBanners {
             } else {
                 open(message.roomId)
             }
-        }, spaces: spaces, eligible: eligible, isActive: hosts[id]?.isActive ?? false)
+        }, spaces: spaces, eligible: eligible, isRead: isRead, isActive: hosts[id]?.isActive ?? false)
         if activeHost == id { purgeIneligible() }
     }
 
@@ -502,11 +538,15 @@ final class InAppBanners {
         return true
     }
 
-    /// Nowhere left to show them: the ones not shown yet become the
-    /// system's notifications, so none is lost.
+    /// Nowhere left to show them: they become the system's notifications, so
+    /// none is lost. The one that shows too, unless somebody was on it: it may
+    /// have shown to an empty room. Heard once, it only waits in the list.
     private func handToSystem() {
+        let shown = isSeen ? nil : current
+        let isRead = activeHost.flatMap { hosts[$0]?.isRead } ?? { _ in false }
         let waiting = InAppNotificationStyle.current == .off ? [] :
-            queue.filter { !$0.isSample && eligible($0) && allowsFocus($0) }
+            ([shown].compactMap(\.self) + queue).filter { !$0.isSample && eligible($0) && allowsFocus($0)
+                && ($0.isInThread || $0.placeholderID != nil || !isRead($0)) }
         queue.removeAll()
         timer?.cancel()
         current = nil
@@ -515,18 +555,24 @@ final class InAppBanners {
             let content = UNMutableNotificationContent()
             content.title = message.title
             content.body = message.body
-            content.sound = message.playsSound && InAppNotificationStyle.playsSound
+            content.sound = message.playsSound && InAppNotificationStyle.playsSound && pending.id != shown?.id
                 ? AlertStore.shared.choices.sound(room: message.roomId, sender: message.senderId) : nil
             content.threadIdentifier = message.roomId
             content.userInfo = ["roomId": message.roomId, "userId": message.owner ?? "",
                                 NotificationPreview.limitKey: NotificationPreview.current.rawValue]
             content.userInfo["event_id"] = message.eventId
             content.userInfo["metrixSender"] = message.senderId
+            content.userInfo[NotificationPreview.handedOverKey] = true
+            if message.isInThread { content.userInfo["metrixThread"] = true }
+            // Checked against the text, which nobody after this sees whole.
+            content.userInfo[FocusAudience.matchedKey] = message.focusRevision
             MessageAlert(direct: message.isDirect, mention: message.isMention)
                 .apply(to: content, filter: .current(in: NotificationIcon.defaults))
             content.categoryIdentifier = "ROOM_MESSAGE"
-            UNUserNotificationCenter.current().add(UNNotificationRequest(
-                identifier: "room-\(message.roomId)-\(Date.now.timeIntervalSince1970)", content: content, trigger: nil))
+            if pending.id == shown?.id { content.interruptionLevel = .passive }
+            post(UNNotificationRequest(
+                identifier: message.placeholderID ?? "room-\(message.roomId)-\(Date.now.timeIntervalSince1970)",
+                content: content, trigger: nil))
         }
     }
 
@@ -980,7 +1026,10 @@ private struct InAppBannerHost: ViewModifier {
         let openRoom = openRoom
         banners.register(id, open: open, spaces: { room in
             Array(service.rooms.first { $0.id == room }?.parentSpaceIds ?? [])
-        }, eventOpen: { service.pendingDeepLink = $0 }) { message in
+        }, eventOpen: { service.pendingDeepLink = $0 }, isRead: { message in
+            service.rooms.first { $0.id == message.roomId }
+                .map { DeliveredNotifications.isRead($0, sent: message.receivedAt) } ?? false
+        }) { message in
             guard message.owner == nil || message.owner == service.userId(), message.roomId != openRoom,
                   let room = service.rooms.first(where: { $0.id == message.roomId }) else { return false }
             return !room.isMuted && (room.notificationMode != .mentionsAndKeywordsOnly || message.isMention)

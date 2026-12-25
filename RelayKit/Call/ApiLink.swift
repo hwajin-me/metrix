@@ -1,10 +1,12 @@
 import Foundation
 import LiveKit
+import RelayInterface
 import Synchronization
 
 /// Keeps a tunnel to the homeserver up while the app runs, so that Matrix
 /// requests travel over MatrixRTC. Off by default. Without a tunnel, or on a
 /// server that offers none, every request goes straight to the homeserver.
+@Observable
 @MainActor
 public final class ApiLink {
     public static let shared = ApiLink()
@@ -27,19 +29,26 @@ public final class ApiLink {
         }
     }
 
-    enum Failure: Error { case notOffered, refused }
+    enum Failure: Error { case notOffered, refused, held }
 
-    let proxy = ApiProxy()
-    private var isPrepared = false
-    private var task: Task<Void, Never>?
+    /// Which way requests go now.
+    public private(set) var route = ApiRoute()
+
+    @ObservationIgnored let proxy = ApiProxy()
+    @ObservationIgnored private var isPrepared = false
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var log = AttemptLog(nil)
+    /// Starts again what Low Data Mode held back.
+    @ObservationIgnored private var held: (() -> Void)?
+    @ObservationIgnored var mayStart: () -> Bool = { SystemConditions.shared.now.mayStartTunnel }
     /// For tests, which use plain connections on this computer.
-    var requiresTLS = true
+    @ObservationIgnored var requiresTLS = true
     /// For tests: `URLSession` uses no proxy for this computer's own address.
-    var sessionHome: String?
+    @ObservationIgnored var sessionHome: String?
     var isUp: Bool { tunnel != nil }
-    private var tunnel: ApiTunnel?
+    @ObservationIgnored private var tunnel: ApiTunnel?
     /// The app was away: the tunnel may have died unnoticed.
-    private var isDoubtful = false
+    @ObservationIgnored private var isDoubtful = false
     var carried: Int { get async { await tunnel?.opened ?? 0 } }
 
     /// Starts the proxy if this is turned on. Nil means that clients connect
@@ -65,17 +74,24 @@ public final class ApiLink {
     func wake() { if isPrepared { Task { await ready() } } }
 
     /// `credentials` are read each time: the access token can be refreshed.
-    func connect(_ credentials: @escaping () -> LiveKitCredentialService?) {
+    func connect(log activityLog: ActivityLog? = nil, _ credentials: @escaping () -> LiveKitCredentialService?) {
         task?.cancel()
+        held = nil
         guard isPrepared else { return }
+        log = AttemptLog(activityLog)
+        route.remains(for: .notYet)
         task = Task { [weak self] in
             var delay = 5
             while !Task.isCancelled {
                 guard let self else { return }
                 let started = ContinuousClock.now
+                let again = { [weak self] () -> Void in self?.connect(log: activityLog, credentials) }
+                guard mayStart() else { return hold(until: again) }
                 do { if let service = credentials() { try await run(service) } }
-                catch Failure.notOffered { delay = 3600 }
-                catch let later as RetryLater { delay = max(delay, Int(later.seconds.rounded(.up))) } catch { }
+                catch Failure.held { return hold(until: again) }
+                catch Failure.notOffered { delay = 3600; fail(.notOffered) }
+                catch let later as RetryLater { delay = max(delay, Int(later.seconds.rounded(.up))); fail(.unreachable) }
+                catch { fail(.unreachable) }
                 if started.duration(to: .now) > .seconds(120) { delay = 5 }
                 try? await Task.sleep(for: .seconds(Double(delay) * .random(in: 1...1.25)))
                 delay = min(delay * 2, 3600)
@@ -83,17 +99,51 @@ public final class ApiLink {
         }
     }
 
+    /// The network has changed its mind about Low Data Mode, perhaps.
+    func resume() { if mayStart() { held?() } }
+
     func disconnect() {
         task?.cancel()
+        held = nil
         task = nil
         tunnel = nil
         proxy.use(nil)
+        route = ApiRoute()
+        log = AttemptLog(nil)
+    }
+
+    /// No address, and no error that could hold one.
+    private func note(_ severity: ActivityEvent.Severity, _ summary: String) {
+        log.log(category: .network, severity: severity, source: "ApiLink", summary: summary)
+    }
+
+    private func fail(_ reason: ApiRoute.Reason) {
+        guard !Task.isCancelled else { return }
+        route.remains(for: reason)
+        note(.info, "No tunnel: \(reason.rawValue)")
+    }
+
+    /// No timer asks again, ``resume()`` does.
+    private func hold(until again: @escaping () -> Void) {
+        guard !Task.isCancelled else { return }
+        held = again
+        fail(.held)
+    }
+
+    private func follow(_ tunnel: ApiTunnel) {
+        guard self.tunnel === tunnel else { return }
+        let isAvoiding = proxy.isAvoiding
+        route.change(to: isAvoiding ? .https : .tunnel, for: isAvoiding ? .avoided : .connected)
     }
 
     /// Returns or throws when the tunnel is gone.
     private func run(_ service: LiveKitCredentialService) async throws {
+        log.begin()
+        note(.debug, "Asking for a tunnel")
         let session = try await self.session(service, home: sessionHome ?? service.homeserver)
         guard session.isAcceptable(for: service.homeserver, secure: requiresTLS) else { throw Failure.refused }
+        // The network says so a moment after the app starts.
+        guard mayStart() else { throw Failure.held }
         let room = makeLiveKitRoom(), gateway = Participant.Identity(from: session.gateway)
         let lane = PacketLane()
         let tunnel = ApiTunnel { data in
@@ -111,7 +161,11 @@ public final class ApiLink {
         // session is ended: another may have taken its place.
         defer {
             proxy.drop(tunnel)
-            if self.tunnel === tunnel { self.tunnel = nil }
+            if self.tunnel === tunnel {
+                self.tunnel = nil
+                route.change(to: .https, for: .lost)
+                note(.warning, "Tunnel lost: requests go straight to the homeserver")
+            }
             feed.finish()
             pump.cancel()
             lane.close()
@@ -131,7 +185,12 @@ public final class ApiLink {
         self.tunnel = tunnel
         isDoubtful = false
         proxy.use(tunnel, host: session.host, port: session.port)
-        await Self.watch(tunnel, isLost: { receiver.isLost || self.proxy.isUseless(tunnel) }, isDoubtful: {
+        follow(tunnel)
+        note(.info, "Tunnel connected")
+        await Self.watch(tunnel, isLost: {
+            self.follow(tunnel)
+            return receiver.isLost || self.proxy.isUseless(tunnel)
+        }, isDoubtful: {
             defer { self.isDoubtful = false }
             return self.isDoubtful
         })

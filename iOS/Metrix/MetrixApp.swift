@@ -59,6 +59,7 @@ struct MetrixApp: App {
         let callManager = CallManager()
         let conversationFocus = ConversationFocus()
         CallCenter.shared.start(manager: callManager, service: matrixService)
+        SystemReport.watch()
         let notifications = NotificationCoordinator()
         notifications.start(
             matrixService: matrixService,

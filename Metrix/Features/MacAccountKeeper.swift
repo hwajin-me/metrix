@@ -216,7 +216,7 @@ final class MacAccountKeeper {
     }
 
     private func foregroundRoom(_ matrixService: MatrixService) -> String? {
-        guard NSApp.isActive else { return nil }
+        guard PlatformActions.isAppActive else { return nil }
         if let room = RoomWindows.shared.focusedRoom(in: matrixService) { return room }
         return MainWindow.window?.isKeyWindow == true ? UserDefaults.standard.string(forKey: "selectedRoomId") : nil
     }
@@ -282,7 +282,7 @@ final class MacAccountKeeper {
             return
         }
 
-        if event.callEventId == nil, NSApp.isActive, InAppNotificationStyle.current == .off { return }
+        if event.callEventId == nil, PlatformActions.isAppActive, InAppNotificationStyle.current == .off { return }
         if event.callEventId == nil, !FocusAudience.allows(in: NotificationIcon.defaults,
             owner: matrixService.userId(), sender: event.senderId, room: event.roomId, body: event.focusText) { return }
         // Only what came before this session is gathered into one.
@@ -296,7 +296,7 @@ final class MacAccountKeeper {
         let filter = MessageAlert.Filter.current(in: NotificationIcon.defaults)
         let watching = foregroundRoom(matrixService) == event.roomId && InAppBanners.shared.canShowInApp
         if !watching, filter.allows(kind),
-           InAppBanners.shared.present(event, preview: preview, isAppActive: NSApp.isActive, owner: matrixService.userId()) { return }
+           InAppBanners.shared.present(event, preview: preview, isAppActive: PlatformActions.isAppActive, owner: matrixService.userId()) { return }
         let content = UNMutableNotificationContent()
         let banner = preview.banner(
             roomName: event.roomName, author: event.messageAuthor,

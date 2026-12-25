@@ -351,11 +351,11 @@ final class BackgroundFetch {
                 if synced, !Task.isCancelled { await self.onSynced?(min(workDeadline, .now + .seconds(10))) }
                 guard history else { return synced }
                 guard !Task.isCancelled, ContinuousClock.now < workDeadline else { return false }
-                guard !service.historyFetcher.isPaused else { return true }
+                guard !service.historyFetcher.isPaused, !service.historyFetcher.isHeld else { return true }
                 if service.historyFetcher.needsFullFetch {
                     return await service.runScheduledHistory(until: workDeadline)
                 }
-                return await service.fetchInBackground(until: workDeadline, history: true, holdStores: false)
+                return await service.fetchInBackground(until: workDeadline, history: true, holdStores: false, unasked: true)
             }
         }
         backgroundWork[id] = work

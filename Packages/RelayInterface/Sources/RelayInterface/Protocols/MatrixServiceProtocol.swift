@@ -19,6 +19,8 @@ import SwiftUI
 /// Only the visible page of an open viewer opts into interactive transfers.
 public nonisolated enum MediaTransfer {
     @TaskLocal public static var viewingPreview = false
+    /// Only what this device has already: nobody asked, and data is low.
+    @TaskLocal public static var localOnly = false
     public static var priority: TaskPriority { viewingPreview ? .userInitiated : .background }
 
     // Awaiting Task.value would promote a background transfer to the priority

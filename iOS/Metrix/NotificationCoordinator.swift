@@ -193,7 +193,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
 
     private func post(_ event: RoomNotificationEvent, ticket: UUID) async {
         if let placeholder = event.removesID {
-            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [placeholder])
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: DeliveredNotifications.names(of: placeholder))
         }
         if let eventId = event.callEventId, let expiry = event.callExpiresAt,
            let room = matrixService?.publishedRoom(event.roomId) {
@@ -592,7 +592,8 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             let passive = content.interruptionLevel == .passive
             let audible = !passive && local?.alert != .silent && content.sound != nil
             if !passive, summary != nil, InAppBanners.shared.presentRemote(safe, owner: owner, room: room,
-                                                 kind: kind, playsSound: audible) { return [] }
+                                                 kind: kind, playsSound: audible,
+                                                 identifier: notification.request.identifier) { return [] }
             // willPresent can only choose presentation options for the original.
             // Suppress it and submit the redacted local copy instead.
             if safe !== content {
@@ -629,7 +630,8 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
                InAppBanners.shared.canShowInApp {
                 guard !isWatching(room) else { return [] }
                 if InAppBanners.shared.presentRemote(preview.limitedContent(content), owner: owner, room: room,
-                    kind: kind, playsSound: content.sound != nil && policy?.alert != .silent) { return [] }
+                    kind: kind, playsSound: content.sound != nil && policy?.alert != .silent,
+                    identifier: notification.request.identifier) { return [] }
             }
             let original = (content.userInfo[NotificationPreview.limitKey] as? String)
                 .flatMap(NotificationPreview.init(rawValue:)) ?? .nameAndMessage
@@ -644,14 +646,11 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             }
             if content.userInfo["metrixRedacted"] as? Bool == true {
                 guard !isWatching(room) else { return [] }
-                if content.interruptionLevel == .passive { return [.list] }
-                return content.sound == nil || policy?.alert == .silent ? [.banner, .list] : [.banner, .list, .sound]
+                return ForegroundPresentation.onPhone(content, isRedacted: true, isSilenced: policy?.alert == .silent)
             }
-            if call == nil, policy?.alert == .silent {
-                return content.interruptionLevel == .passive ? [] : [.banner, .list]
-            }
+            return ForegroundPresentation.onPhone(content, isSilenced: call == nil && policy?.alert == .silent)
         }
-        return notification.request.content.interruptionLevel == .passive ? [.sound] : [.banner, .list, .sound]
+        return ForegroundPresentation.onPhone(content)
     }
 
     func userNotificationCenter(

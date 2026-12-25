@@ -56,7 +56,7 @@ Open on the branch `rtc-api`, taken from the contracts, the reviews and a readin
 |---|---|---|
 | Nearby Devices, iCloud activity, device priority, room directory and first history fetch need a main window | They wait until one is open | [MACOS-LIFECYCLE-001](contracts/MACOS-LIFECYCLE-001.md) |
 | With "Close windows when quitting" off and no earlier window, launch opens none | The app looks not started | same |
-| Behind a locked screen the app may count as in front | Messages may count as seen | same |
+| A screen that is off or shows a screen saver, without a lock, counts as seen; Apple does not document how a lock is told | Messages may count as read there | same |
 | Closing and opening windows, login and lock were not tried in the app | Behaviour unknown | same |
 
 ## Data, privacy and resources
@@ -68,3 +68,9 @@ Open on the branch `rtc-api`, taken from the contracts, the reviews and a readin
 | The exported activity log can still hold a name in free text; a copy to the clipboard holds everything | Read it before sharing | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) |
 | No Low Data Mode or thermal handling; attachments are not resumed | More mobile data and heat; a broken download starts again | traceability `IOS-LIF-14`, `IOS-LIF-16`, `IOS-DATA-17` |
 | No crash or performance metrics, no soak test | Faults over long runs are not seen | traceability `OBS-*`, `TEST-17` |
+| Uploads and downloads do not go on by themselves once iOS suspends the app, and a broken one starts again from the beginning. A background `URLSession` needs a request made of a URL and a file; the Matrix SDK makes its own HTTP requests, encrypts and decrypts on the way, and gives neither the request nor a place to resume from | A large file needs the app in front, or the short time iOS leaves it | [UploadActivity.swift](../iOS/Metrix/Uploads/UploadActivity.swift) |
+| No soak test: days of running are not simulated. A test that runs for hours on a shared computer says little about a phone or a Mac that sleeps and changes networks | A slow leak shows only in use; the Sync Status has memory, processor time, and the crashes and hangs the system reported | [test matrix](test-matrix.md) |
+| In Low Data Mode avatars still load, and a tunnel that is up stays | Some data is used without a tap | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) |
+| The SDK does not say whether it has a thumbnail in its store | In Low Data Mode a picture seen only small, before the app was last opened, asks for a tap again | [MediaService.swift](../RelayKit/Services/MediaService.swift) |
+| The send queue tells of messages left from an earlier launch as if they were new, and does not mark them. What it tells within 2 s of being followed is not timed | A message sent in that moment is missing in Delivery Time; an old one told of later would count from then | [SessionFigures.swift](../RelayKit/Services/SessionFigures.swift) |
+| `scripts/mutate-contracts.sh` breaks eight rules only, and is run by hand | A test of another rule may prove nothing | [quality gates](quality-gates.md) |

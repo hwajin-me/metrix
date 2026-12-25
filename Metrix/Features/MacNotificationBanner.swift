@@ -130,12 +130,16 @@ enum MacNotificationBanner {
 
     /// One the server can make small is fetched small, whatever the sender
     /// says of its size; an encrypted one only when the sender says it is small.
-    private static func photo(_ photo: NotificationPhoto, service: MatrixService) async -> Data? {
-        if BannerSupport.isEncrypted(sourceJSON: photo.sourceJSON) {
-            guard let size = photo.size, size <= largestPhoto else { return nil }
-            return await service.mediaContent(mxcURL: photo.url, mediaSourceJSON: photo.sourceJSON)
+    /// In Low Data Mode only one that is here already.
+    static func photo(_ photo: NotificationPhoto, service: any MatrixServiceProtocol,
+                      conditions: SystemConditions = .shared) async -> Data? {
+        await conditions.load {
+            if BannerSupport.isEncrypted(sourceJSON: photo.sourceJSON) {
+                guard let size = photo.size, size <= largestPhoto else { return nil }
+                return await service.mediaContent(mxcURL: photo.url, mediaSourceJSON: photo.sourceJSON)
+            }
+            return await service.mediaThumbnail(mxcURL: photo.url, mediaSourceJSON: photo.sourceJSON, width: 1024, height: 1024)
         }
-        return await service.mediaThumbnail(mxcURL: photo.url, mediaSourceJSON: photo.sourceJSON, width: 1024, height: 1024)
     }
 
     /// The first of a room's Spaces that has a picture, in the Spaces' order.

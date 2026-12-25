@@ -74,6 +74,19 @@ public final class HistoryFetcher {
         }
     }
 
+    /// Set by the service: Low Data Mode, or a hot device. Nothing is fetched
+    /// by itself then, and nothing wakes to look; a fetch asked for goes on.
+    public internal(set) var isHeld = false {
+        didSet {
+            guard isHeld != oldValue, !isBoosted else { return }
+            if isHeld { return pause() }
+            #if os(iOS)
+            guard isForeground else { return }
+            #endif
+            resume()
+        }
+    }
+
     /// Set while iOS gives the app time in the background to fetch: it then
     /// fetches as when open, and faster.
     public private(set) var isBoosted = false
@@ -233,9 +246,12 @@ public final class HistoryFetcher {
 
     /// Fetches until `deadline`, every room left is done, or the caller is
     /// cancelled, as in time iOS gave the app in the background. `report`
-    /// hears of the progress about once a second.
-    public func fetchBoosted(until deadline: ContinuousClock.Instant, report: (Progress) -> Void = { _ in }) async {
-        guard !isPaused, let boostedAccount = account else { return }
+    /// hears of the progress about once a second. One nobody asked for ends
+    /// while fetching is held.
+    public func fetchBoosted(
+        until deadline: ContinuousClock.Instant, unasked: Bool = false, report: (Progress) -> Void = { _ in }
+    ) async {
+        guard !isPaused, !(unasked && isHeld), let boostedAccount = account else { return }
         let boostedGeneration = accountGeneration
         boosts += 1
         isBoosted = true
@@ -247,12 +263,13 @@ public final class HistoryFetcher {
                 #if os(iOS)
                 if accountGeneration == boostedGeneration, !isForeground { pause() }
                 #endif
+                if accountGeneration == boostedGeneration, isHeld { pause() }
             }
         }
         resume()
         retryDeferredRooms()
         let started = ContinuousClock.now
-        while !Task.isCancelled, !isPaused, account == boostedAccount, accountGeneration == boostedGeneration, ContinuousClock.now < deadline {
+        while !Task.isCancelled, !isPaused, !(unasked && isHeld), account == boostedAccount, accountGeneration == boostedGeneration, ContinuousClock.now < deadline {
             report(progress)
             if progress.isComplete { break }
             if (!recheckCompletedRooms
@@ -281,7 +298,7 @@ public final class HistoryFetcher {
     }
 
     private func resume() {
-        guard !isPaused, account != nil, loop == nil else { return }
+        guard !isPaused, !isHeld || isBoosted, account != nil, loop == nil else { return }
         generation &+= 1
         let current = generation
         loop = Task { [weak self] in await self?.run(generation: current) }

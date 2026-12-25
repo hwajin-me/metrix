@@ -15,6 +15,7 @@
 
 #if os(macOS)
 import AppKit
+import class RelayKit.ScreenAttendance
 #else
 import UIKit
 #endif
@@ -89,10 +90,10 @@ enum PlatformActions {
         #endif
     }
 
-    /// Whether the app is frontmost and receiving events.
+    /// Whether the app is frontmost, receiving events and in sight.
     @MainActor static var isAppActive: Bool {
         #if os(macOS)
-        NSApp.isActive
+        NSApp.isActive && ScreenAttendance.shared.isAttended
         #else
         UIApplication.shared.applicationState == .active
         #endif

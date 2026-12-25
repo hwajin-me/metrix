@@ -13,7 +13,7 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 - **States:** no session → connecting → up → lost → connecting. Only one session at a time.
 - **Ownership:** `ApiLink` owns the session and the proxy, the proxy its connections, the tunnel its streams.
 - **Persistence:** none. Nothing is resumed or replayed: HTTP clients ask again.
-- **Privacy:** no URL, token or address is logged. The proxy's password lives in memory.
+- **Privacy:** no URL, token or address is logged, only that a try began, came up or failed, with a random ID. The proxy's password lives in memory.
 
 | Rule | Test | Status |
 |---|---|---|
@@ -22,6 +22,8 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 | Without the password nothing is dialled | `proxyRoutes` | tested |
 | Any answer but 200 to the session request: HTTPS | `withoutASessionRequestsGoStraightThere` | tested for 503 |
 | A stream that is refused or not opened within 5 s goes straight there, and so does everything for 30 s | `aTunnelThatLeadsNowhereIsAvoided`, `aStreamThatIsNeverOpenedGoesAround` | tested |
+| The Sync Status names the way requests go and why it last changed: while a tunnel is up and avoided that is HTTPS; tries that fail later do not hide why it went | `theRouteSaysWhyItLastChanged`, `withoutASessionRequestsGoStraightThere` | partly: not with a real tunnel |
+| In Low Data Mode no tunnel is started, the server is not asked, and no timer tries again; it starts when that ends. One that is up stays | `withoutASessionRequestsGoStraightThere` | partly: not that one stays |
 | Health is judged by the gateway's answers, never by LiveKit's state; a packet that LiveKit keeps holds nothing up | `aStuckPacketHoldsNothingUp`, `aSilentGatewayIsNoticed` | tested |
 | PING until PONG before the first stream; stream numbers start at random | `asksAgainUntilTheGatewayAnswers`, `startsAtAnotherNumberEachTime` | tested |
 | Every PING is answered although nobody reads | `pingsAreAnsweredWhileNobodyReads` | tested; behind the app's own upload it can be late |

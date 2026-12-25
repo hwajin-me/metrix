@@ -81,10 +81,11 @@ final class NetworkMonitor {
         monitor = pathMonitor
 
         pathMonitor.pathUpdateHandler = { [weak self, weak pathMonitor] path in
-            let satisfied = path.status == .satisfied
+            let satisfied = path.status == .satisfied, constrained = path.isConstrained
             Task { @MainActor [weak self, weak pathMonitor] in
                 guard let self, let pathMonitor, self.monitor === pathMonitor else { return }
                 self.settlePathStatus(satisfied)
+                SystemConditions.shared.network(isSatisfied: satisfied, isConstrained: constrained)
             }
         }
 

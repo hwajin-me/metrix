@@ -30,6 +30,7 @@ CI runs for `main` only: a branch such as `rtc-api` is not checked by CI until a
 | API compatibility | no public SDK | not applicable |
 | Protocol compatibility | shared vectors (`ApiTunnelTests.framesAreTheServers`), live chat round trips | partly |
 | Documentation consistency | `python3 scripts/check-traceability.py`, by hand | partly |
+| Tests that notice a broken contract rule | `scripts/mutate-contracts.sh`, eight rules, by hand | partly |
 | Signing and entitlements | `scripts/test-ios-push-export.py` in CI; `scripts/verify-ios-push.py` at release | partly |
 
 ## Definition of done (section 44)

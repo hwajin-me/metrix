@@ -14,6 +14,7 @@
 
 import LinkPresentation
 import RelayInterface
+import class RelayKit.SystemConditions
 import SwiftUI
 
 // LPLinkMetadata is not marked Sendable by Apple, but it is effectively
@@ -36,10 +37,21 @@ actor LinkMetadataCache {
     private var inFlight: [URL: Task<LPLinkMetadata?, Never>] = [:]
     private var failedUntil: [URL: ContinuousClock.Instant] = [:]
     private let failureBackoff: Duration = .seconds(60)
+    private let fetch: @Sendable (URL) async throws -> LPLinkMetadata
+
+    init(fetch: @escaping @Sendable (URL) async throws -> LPLinkMetadata = LinkMetadataCache.download) {
+        self.fetch = fetch
+    }
+
+    static let download: @Sendable (URL) async throws -> LPLinkMetadata = { url in
+        guard await URLPreviewExtractor.isSafeToFetch(url) else { throw URLError(.unsupportedURL) }
+        // LPMetadataProvider hides redirects and resolves again; those hops cannot be vetted here.
+        return try await LPMetadataProvider().startFetchingMetadata(for: url)
+    }
 
     /// Returns cached metadata immediately, or fetches it asynchronously.
-    /// - Parameter online: Offline, a failure says nothing of the link, and
-    ///   is not remembered.
+    /// - Parameter online: Offline and in Low Data Mode only what is already
+    ///   here is returned; nothing is fetched.
     func metadata(for url: URL, online: Bool = true) async -> LPLinkMetadata? {
         if let cached = cache[url] { return cached }
         if let until = failedUntil[url], until > .now { return nil }
@@ -49,20 +61,15 @@ actor LinkMetadataCache {
         if let existing = inFlight[url] {
             return await existing.value
         }
+        guard online else { return nil }
 
         let task = Task<LPLinkMetadata?, Never> {
-            guard await URLPreviewExtractor.isSafeToFetch(url) else {
-                if online { failedUntil[url] = .now + failureBackoff }
-                return nil
-            }
-            // LPMetadataProvider hides redirects and resolves again; those hops cannot be vetted here.
-            let provider = LPMetadataProvider()
             do {
-                let metadata = try await provider.startFetchingMetadata(for: url)
+                let metadata = try await fetch(url)
                 cache[url] = metadata
                 return metadata
             } catch {
-                if online { failedUntil[url] = .now + failureBackoff }
+                failedUntil[url] = .now + failureBackoff
                 return nil
             }
         }
@@ -196,7 +203,7 @@ struct LinkPreviewView: View {
                 cardBody
             }
         }
-        .task(id: url.absoluteString + (failedOffline && matrixService.isNetworkConnected ? "#retry" : "")) {
+        .task(id: url.absoluteString + (failedOffline && mayLoad ? "#retry" : "")) {
             // Seed from the cache so recycled/measurement instances size
             // correctly immediately, then (re)load for display.
             card = Self.cardCache.peek(url)
@@ -280,12 +287,14 @@ struct LinkPreviewView: View {
         .padding(.vertical, UIArea.media.gap(8))
     }
 
+    private var mayLoad: Bool { matrixService.isNetworkConnected && SystemConditions.shared.now.mayDownloadMedia }
+
     private func loadMetadata() async {
-        let online = matrixService.isNetworkConnected
+        let online = mayLoad
         guard let metadata = await LinkMetadataCache.shared.metadata(for: url, online: online) else {
             guard !Task.isCancelled else { return }
             // Hidden, the card could not load again: offline it stays, small.
-            if !online || !matrixService.isNetworkConnected {
+            if !online || !mayLoad {
                 failedOffline = true
                 resolve(.compact)
             } else {

@@ -230,10 +230,12 @@ private struct SpacePhotoTile: View {
             .contentShape(.rect)
             .accessibilityLabel("\(message.kind == .video ? "Video" : "Photo") from \(message.displayName)")
             .accessibilityHint("Opens the conversation")
-            .task(id: isVisible) {
+            .task(id: [isVisible, SystemConditions.shared.now.mayDownloadMedia]) {
                 guard isVisible, image == nil, let info = message.mediaInfo else { return }
-                let data = await matrixService.mediaThumbnail(
-                    mxcURL: info.mxcURL, mediaSourceJSON: info.mediaSourceJSON, width: 240, height: 240)
+                let data = await SystemConditions.shared.load {
+                    await matrixService.mediaThumbnail(
+                        mxcURL: info.mxcURL, mediaSourceJSON: info.mediaSourceJSON, width: 240, height: 240)
+                }
                 guard !Task.isCancelled, let data else { return }
                 image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: 240)
             }

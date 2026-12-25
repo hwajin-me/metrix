@@ -132,7 +132,7 @@ struct PriorityPublisher: ViewModifier {
         #if os(iOS)
         let registered = online && service.isNetworkConnected && PushRegistration.shared.acceptsVisiblePush(for: account)
         #else
-        let registered = online && service.isNetworkConnected && !asleep
+        let registered = online && service.isNetworkConnected && !asleep && ScreenAttendance.shared.isAttended
         #endif
         let policy = NotificationRouting(mode: mode, idle: idle, grace: grace)
         // A device filtering messages must not cause its peer to drop an alert.

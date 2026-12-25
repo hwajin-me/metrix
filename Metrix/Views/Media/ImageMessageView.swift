@@ -103,10 +103,19 @@ struct ImageMessageView: View {
     private var loadID: String? {
         guard shouldShow else { return nil }
         return mediaInfo.mxcURL + (animatedImageFormat == .webP && shouldAnimateWebP ? "#play" : "#still")
-            + (loadFailed && matrixService.isNetworkConnected ? "#retry" : "")
+            + (loadFailed && matrixService.isNetworkConnected ? "#retry" : "") + (isHeld ? "#held" : "")
     }
-    private var shouldShow: Bool {
-        autoReveal || isRevealed || mediaReveals?.contains(message.id, source: mediaInfo.mxcURL) == true
+    private var isAsked: Bool { isRevealed || mediaReveals?.contains(message.id, source: mediaInfo.mxcURL) == true }
+    private var shouldShow: Bool { autoReveal || isAsked }
+    /// Low Data Mode: only what is on this device shows, until tapped on.
+    private var isHeld: Bool { !isAsked && !SystemConditions.shared.now.mayDownloadMedia }
+
+    private func reveal() {
+        if let mediaReveals {
+            mediaReveals.reveal(message.id, source: mediaInfo.mxcURL)
+        } else {
+            isRevealed = true
+        }
     }
 
     /// What VoiceOver says for the image: its caption when the sender wrote
@@ -134,6 +143,15 @@ struct ImageMessageView: View {
                         .frame(width: displaySize.width, height: displaySize.height)
                         .clipped()
                         .accessibilityLabel(accessibilityDescription)
+                } else if isHeld, !isLoading {
+                    Button(action: reveal) {
+                        Rectangle()
+                            .fill(Color(.systemGray).opacity(0.15))
+                            .frame(width: displaySize.width, height: displaySize.height)
+                            .overlay { HeldMediaLabel() }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Load Picture")
                 } else {
                     Rectangle()
                         .fill(Color(.systemGray).opacity(0.15))
@@ -152,13 +170,7 @@ struct ImageMessageView: View {
                 // A button rather than a tap gesture: hidden media is a safety
                 // setting, and revealing it has to work from the keyboard and
                 // with VoiceOver too.
-                Button {
-                    if let mediaReveals {
-                        mediaReveals.reveal(message.id, source: mediaInfo.mxcURL)
-                    } else {
-                        isRevealed = true
-                    }
-                } label: {
+                Button(action: reveal) {
                     Rectangle()
                         .fill(Color(.systemGray).opacity(0.15))
                         .frame(width: displaySize.width, height: displaySize.height)
@@ -229,10 +241,12 @@ struct ImageMessageView: View {
             let format = animatedImageFormat
             let shouldLoadAnimation = format == .gif || (format == .webP && shouldAnimateWebP)
             if shouldLoadAnimation, mediaInfo.size.map({ $0 <= 8_000_000 }) ?? true,
-               let data = await matrixService.mediaContent(
-                    mxcURL: mediaInfo.mxcURL,
-                    mediaSourceJSON: mediaInfo.mediaSourceJSON
-               ) {
+               let data = await SystemConditions.shared.load(asked: isAsked, {
+                   await matrixService.mediaContent(
+                       mxcURL: mediaInfo.mxcURL,
+                       mediaSourceJSON: mediaInfo.mediaSourceJSON
+                   )
+               }) {
                 guard !Task.isCancelled else { return }
                 // ImageIO only builds frame animations within this bounded budget.
                 let decoded = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: maxPixelSize)
@@ -245,10 +259,10 @@ struct ImageMessageView: View {
                 image = decoded
             }
             if image == nil {
-                let preview = await mediaInfo.previewImage(using: matrixService, pixels: maxPixelSize, allowOriginal: true)
+                let preview = await mediaInfo.previewImage(using: matrixService, pixels: maxPixelSize, allowOriginal: true, asked: isAsked)
                 guard !Task.isCancelled else { return }
                 image = preview
-                if preview == nil { loadFailed = true }
+                if preview == nil, !isHeld { loadFailed = true }
             }
         }
     }
@@ -302,6 +316,13 @@ struct MediaNeighbours {
         var size: UInt64?
         var eventID: String?
         var thumbnail: (@MainActor () async -> NSImage?)?
+
+        /// A neighbour is loaded ahead; in Low Data Mode only one that is here.
+        func load(isSelected: Bool, conditions: SystemConditions = .shared) async -> Data? {
+            await MediaTransfer.$viewingPreview.withValue(isSelected) {
+                await conditions.load(asked: isSelected) { await load() }
+            }
+        }
 
         var title: String {
             "\(filename) — \(sender), \(date.formatted(date: .abbreviated, time: .shortened))"
@@ -630,9 +651,7 @@ struct MediaPagingViewer: View {
                 // Open large originals directly from disk. A truncated in-memory
                 // copy must also pass through the size-checked file path.
                 let fromDisk = (item.size ?? 0) > 8_000_000 && item.loadFile != nil
-                let data = fromDisk ? nil : await MediaTransfer.$viewingPreview.withValue(target == selected) {
-                    await item.load()
-                }
+                let data = fromDisk ? nil : await item.load(isSelected: target == selected)
                 guard !Task.isCancelled else { return }
                 if let data, item.size == nil || item.size == 0 || item.size == UInt64(data.count),
                    let image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: Self.maximumPixels) {

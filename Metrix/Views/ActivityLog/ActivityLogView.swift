@@ -50,7 +50,7 @@ struct ActivityLogView: View {
             }
             if !searchText.isEmpty {
                 let roomDisplay = event.roomId.flatMap { names[$0] } ?? event.roomId ?? ""
-                let haystack = "\(event.summary) \(event.detail ?? "") \(event.source) \(roomDisplay)"
+                let haystack = "\(event.summary) \(event.detail ?? "") \(event.source) \(event.metadata["attempt"] ?? "") \(roomDisplay)"
                 if !haystack.localizedStandardContains(searchText) {
                     return false
                 }

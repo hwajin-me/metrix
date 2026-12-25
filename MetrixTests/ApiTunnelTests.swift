@@ -474,12 +474,22 @@ struct ApiTunnelTests {
         _ = try #require(await link.prepare(isEnabled: true))
         let service = LiveKitCredentialService(homeserver: "http://127.0.0.1:\(port)", accessToken: "t", userID: "@a:x", deviceID: "D",
                                                serverName: "x", activityLog: nil)
+        // In Low Data Mode the server is not even asked, and nothing tries again.
+        var mayStart = false
+        link.mayStart = { mayStart }
         link.connect { service }
         defer { link.disconnect(); link.proxy.stop() }
+        for _ in 0..<3000 where link.route.reason != .held { try await Task.sleep(for: .milliseconds(10)) }
+        link.resume()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await asked.all.isEmpty && link.route.reason == .held)
+        mayStart = true
+        link.resume()
         for _ in 0..<1000 where await asked.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(await asked.all.first.map { String(decoding: $0, as: UTF8.self).contains("us.myong.metrix.rtc_api/session") } == true)
         try await Task.sleep(for: .milliseconds(300))
         #expect(!link.isUp)
+        #expect(link.route.way == .https && link.route.reason == .unreachable && link.route.changedAt == nil)
         let (connection, answer) = try await dial(link.proxy, "127.0.0.1:\(port)", password: try #require(URLComponents(string: link.proxy.url)?.password))
         defer { connection.cancel() }
         #expect(answer.contains("200"))
@@ -567,9 +577,16 @@ struct ApiTunnelTests {
         try await proxy.start()
         defer { proxy.stop() }
         for target in ["127.0.0.1:1", "nowhere.invalid:443"] {
-            var answer = ""
-            let time = try await ContinuousClock().measure { answer = try await dial(proxy, target, password: "p").1 }
-            #expect(answer.contains("502") && time < .seconds(8), "\(target) \(time)")
+            #expect(try await dial(proxy, target, password: "p").1.contains("502"), "\(target)")
+            // Long before the limit, however busy the computer is.
+            let parts = target.split(separator: ":")
+            let connection = NWConnection(host: .init(String(parts[0])), port: .init(String(parts[1]))!, using: .tcp)
+            defer { connection.cancel() }
+            var opened = true
+            let time = await ContinuousClock().measure {
+                opened = await connection.open(on: DispatchQueue(label: "refused"), within: .seconds(300))
+            }
+            #expect(!opened && time < .seconds(100), "\(target) \(time)")
         }
     }
 

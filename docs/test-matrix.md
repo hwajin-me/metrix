@@ -88,7 +88,7 @@ Without their variables the server tests skip: a green run does not mean they ra
 | MAC-TEST-01 | Window Close / Reopen | `MacAccountKeeperTests.badgeAndVerificationFollowTheServiceWithoutAWindow` | partly |
 | MAC-TEST-02 | Multiple Windows | `RoomWindowTests.windowsReuseOneSessionPerRoomAndRejectAnotherAccount` | met and tested |
 | MAC-TEST-03 | App Hide / Show | - | partly |
-| MAC-TEST-04 | Screen Lock / Unlock | - | needs a device |
+| MAC-TEST-04 | Screen Lock / Unlock | `ScreenAttendanceTests.nobodySeesALockedScreen` | needs a device |
 | MAC-TEST-05 | System Sleep / Wake | `SyncManagerTests.sleeping`, `SyncRecoveryTests.sleepDuringFirstStart` | partly |
 | MAC-TEST-06 | Extended Idle | - | needs a device |
 | MAC-TEST-07 | App Nap | - | needs a device |
@@ -172,7 +172,7 @@ Mark the box with date, device, OS version and app commit; write what differed. 
 |---|---|---|---|
 | [ ] | MAC-TEST-01 | Close all windows, receive a message, reopen | Notification and Dock badge while closed; windows show current state |
 | [ ] | MAC-TEST-03 | Hide the app, receive, show | As above |
-| [ ] | MAC-TEST-04 | Lock the screen, receive, unlock | Notification shown; note whether it counted as seen |
+| [ ] | MAC-TEST-04 | Lock the screen with a conversation in front, receive there, unlock; the same after switching to another user | A system notification; unread on another device until unlocked, read after |
 | [ ] | MAC-TEST-05 | Sleep 10 minutes, wake | Synced again by itself |
 | [ ] | MAC-TEST-06 | Leave running for some hours, then send to it | Message arrives without a click |
 | [ ] | MAC-TEST-07 | On battery with the window hidden for 30 minutes | Notifications arrive promptly |

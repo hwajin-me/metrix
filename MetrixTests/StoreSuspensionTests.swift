@@ -64,6 +64,8 @@ private final class FakeSuspendEnv {
     var nextTaskID = 1
     var activeTasks: Set<Int> = []
     var onExpire: (@MainActor () -> Void)?
+    /// Stands still when set, however long the test takes.
+    var time: ContinuousClock.Instant?
 
     func makeEnvironment(
         closeMargin: TimeInterval = 6.0,
@@ -91,7 +93,8 @@ private final class FakeSuspendEnv {
             retryDelay: retryDelay,
             urgentQueueWait: urgentQueueWait,
             sendGrace: sendGrace,
-            observeNotifications: false
+            observeNotifications: false,
+            now: { [self] in self.time ?? .now }
         )
     }
 }
@@ -317,8 +320,10 @@ struct StoreSuspensionTests {
     @Test(.timeLimit(.minutes(1)))
     func withStoresDefersInsideActiveLiveWindowAndPausesAfterExpiry() async {
         let env = FakeSuspendEnv()
-        env.syncAfterLeaving = 1
+        env.syncAfterLeaving = 20
         env.remaining = 30
+        let start = ContinuousClock.now
+        env.time = start
         let client = FakeStoreClient()
         let suspension = StoreSuspension(environment: env.makeEnvironment(sendGrace: .zero))
         suspension.client = { client }
@@ -330,8 +335,9 @@ struct StoreSuspensionTests {
         #expect(!suspension.isPaused)
         #expect(client.pauseCount == 0)
 
-        // Wait until liveUntil passes and countdown pauses naturally.
-        #expect(await waitUntil(timeout: .seconds(3)) { suspension.isPaused })
+        // liveUntil passes, and the countdown pauses by itself.
+        env.time = start + .seconds(21)
+        #expect(await waitUntil(timeout: .seconds(30)) { suspension.isPaused })
         #expect(client.pauseCount == 1)
 
         // After liveUntil has expired, a background hold pauses immediately on exit.
@@ -887,6 +893,88 @@ struct StoreSuspensionTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func aFetchStoppedByTheSystemIsNoFailure() async {
+        let slot = MatrixService.ManagedFetchSlot()
+        var retry = MatrixService.HistoryRetry()
+        func run(unasked: Bool) async {
+            slot.begin(status: "", background: false, unasked: unasked, operation: { _ in
+                while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)) }
+                return false
+            }, onComplete: { success in
+                retry.ended(success: success, interrupted: slot.takeInterruption(), took: .seconds(5), changed: false)
+                return success
+            })
+        }
+        // Low Data Mode, or heat: it goes on as soon as it may.
+        await run(unasked: true)
+        let held = slot.task
+        slot.interrupt(onlyUnasked: true)
+        _ = await held?.value
+        #expect(retry.after == nil && retry.failures == 0)
+        // Stopped otherwise, it counts.
+        await run(unasked: true)
+        let stopped = slot.task
+        slot.cancel()
+        _ = await stopped?.value
+        #expect(retry.after != nil && retry.failures == 1)
+    }
+
+    @Test
+    func aFetchSomebodyJoinsIsTheirs() async {
+        let slot = MatrixService.ManagedFetchSlot()
+        slot.begin(status: "", background: false, unasked: true, operation: { _ in !Task.isCancelled }, onComplete: { $0 })
+        slot.ask(orStart: {})
+        // Low Data Mode begins.
+        slot.interrupt(onlyUnasked: true)
+        #expect(await slot.task?.value == true)
+    }
+
+    /// Low Data Mode began, or Stop was pressed, and then "Fetch All".
+    @Test
+    func aFetchAskedForWhileAStoppedOneEndsBeginsAfterIt() async {
+        let slot = MatrixService.ManagedFetchSlot()
+        var started = 0
+        func run(unasked: Bool) {
+            slot.begin(status: "", background: false, unasked: unasked, operation: { _ in
+                started += 1
+                while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)) }
+                return false
+            }, onComplete: { $0 })
+        }
+        run(unasked: true)
+        let first = slot.task
+        slot.interrupt(onlyUnasked: true)
+        slot.ask { run(unasked: false) }
+        _ = await first?.value
+        let second = slot.task
+        #expect(second != nil && second != first)
+        // Stopped by hand, it does not come back.
+        slot.ask { run(unasked: false) }
+        slot.cancel()
+        slot.ask { run(unasked: false) }
+        slot.cancel()
+        _ = await second?.value
+        #expect(slot.task == nil && started <= 2)
+    }
+
+    /// Nothing asked for in the app begins while its stores are paused.
+    @Test(arguments: [true, false], [true, false])
+    func whatWasAskedForIsForgottenInTheBackground(isBackground: Bool, isSuspending: Bool) async {
+        let slot = MatrixService.ManagedFetchSlot()
+        var started = 0
+        slot.begin(status: "", background: isBackground, operation: { _ in
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)) }
+            return false
+        }, onComplete: { $0 })
+        let work = slot.task
+        slot.cancel()
+        slot.ask { started += 1 }
+        if isSuspending { slot.stopForSuspension() } else { slot.enterBackground() }
+        _ = await work?.value
+        #expect(started == 0 && slot.task == nil)
+    }
+
+    @Test
     func managedFetchSlotIgnoresStaleCompletionAndStatusUpdates() async {
         let slot = MatrixService.ManagedFetchSlot()
         let firstGate = AsyncStream<Void>.makeStream()

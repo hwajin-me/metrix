@@ -2,7 +2,8 @@
 
 Requirement: section 23 (connection). Platforms: macOS, iOS; on iOS the databases also close in the background,
 which `StoreSuspension` decides and this contract does not cover.
-Code: `RelayKit/Services/SyncManager.swift`, `SyncAnswers.swift`, `SyncDiagnostics.swift`; `Metrix/Utilities/ActivityLogRedactor.swift`.
+Code: `RelayKit/Services/SyncManager.swift`, `SyncAnswers.swift`, `SyncDiagnostics.swift`, `AttemptLog.swift`,
+`SystemConditions.swift`; `Metrix/Utilities/ActivityLogRedactor.swift`.
 
 Status: **tested** = an automated test fails when the rule is broken; **partly** = see the note;
 **untested** = code only.
@@ -40,6 +41,14 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 | The Mac sleeping during the first start begins it again on waking | `sleepDuringFirstStart` | tested with the notification, not a sleeping Mac |
 | Signing out forgets failures, reason and times | `stopForgetsFailures` | tested |
 | The first reason of an outage counts, and time asleep does not | `onlyTheFirstReasonOfAnOutageCounts`, `earlyAnswerRecovers` | tested |
+| Outages of a session add up, without the time asleep; waking counts only when the first try fails, or takes over 10 s | `outagesOfASessionAddUp`, `wakingIsAnOutageOnlyWhenTheFirstTryFails`, `anOutageThatBeginsWithWakingShowsWhileItLasts` | tested |
+| Each line of the log carries the ID of its try: random, new for each, made of nothing about the account | `eachTryHasItsOwnID`, `eachAttemptHasItsOwnID` | tested for the sync; the tunnel and live chats use the same type |
+| In Low Data Mode, or on a hot device (serious, critical), history nobody asked for is not fetched, and nothing wakes to look; a fetch asked for goes on | `lowDataModeLoadsNothingByItself`, `aHotDeviceWorksLess`, `onlySeriousHeatCounts`, `theNetworkSaysWhetherDataIsLow`, `heldBackHistoryIsNotFetchedUnlessAskedFor`, `historyFetchedInTheBackgroundIsHeldBackToo` | tested, without a real network or heat |
+| A fetch of the history stopped for that, or for the background, is no failure: the next does not wait longer. One a person joins goes on; asked for while a stopped one ends, another begins after it, but not in the background | `aFetchStoppedByTheSystemIsNoFailure`, `aFetchSomebodyJoinsIsTheirs`, `aFetchAskedForWhileAStoppedOneEndsBeginsAfterIt`, `whatWasAskedForIsForgottenInTheBackground` | tested |
+| In Low Data Mode no picture, poster, link preview or banner's photo is downloaded without a tap, nor the viewer's next picture before it is moved to; what is on the device shows as ever, and what is held back says why | `aPictureNobodyTappedOnIsHeldBack`, `theViewerLoadsNoNeighbourAhead`, `whatIsHereShowsAndNothingIsFetched`, `theLittlePictureOfAReplyIsHeldBack`, `thePhotoOfABannerIsHeldBack`, `aLinkIsNotFetchedWhileDataIsLow` | tested up to the views |
+| Afterwards the conversation's older messages and the rooms made ready go on by themselves (iOS) | none | untested: only in views |
+| Files that come in meanwhile are fetched later, and nothing wakes for them until then | `filesThatComeInWaitAndAreFetchedLater`, `nothingWakesForFilesWhileTheyAreHeld` | tested |
+| Messages, calls and notifications wait for neither | none | untested: no code of theirs asks |
 | An exported log has stand-ins for the names, IDs and addresses the app knows or recognizes | `whatTheAppLogs`, `namesAndAddressesStayBehind`, `aRoomsNameInItsTextsIsKeptBesideThem`, `aFormerNameIsKnownToo` | tested for the texts listed there |
 | A long text without a break does not hold up the export, and the cut through it leaves no part of a name or ID | `aLongTextTakesNoTime`, `theCutLeavesNoPart` | tested with 40,000 characters of 15 kinds, under 1 s each |
 | Exporting does not hold up the app | `aFullLogIsExportedBesideTheMainActor` | tested with 10,000 events |

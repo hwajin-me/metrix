@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import LiveKit
+import RelayInterface
 import Synchronization
 
 /// Tuwunel MSC4195 uses a distinct SFU room per (room_id, slot_id).
@@ -174,7 +175,7 @@ final class RealtimeChat: NSObject, RoomDelegate {
     /// Devices refused lately, so that repeated hellos cost no more lookups.
     private var refused: [String: ContinuousClock.Instant] = [:]
 
-    init(roomID: String, sender: String, device: String, access: Access,
+    init(roomID: String, sender: String, device: String, access: Access, log activityLog: ActivityLog? = nil,
          credentials: @escaping (_ member: String) async throws -> (String, String),
          receive: @escaping (ChatPacket) -> Void,
          receiveMessage: @escaping (_ sender: String, LiveMessage, _ picture: Data) async -> Void) {
@@ -185,23 +186,30 @@ final class RealtimeChat: NSObject, RoomDelegate {
         self.receive = receive
         self.receiveMessage = receiveMessage
         super.init()
+        let log = AttemptLog(activityLog)
+        func note(_ severity: ActivityEvent.Severity, _ summary: String) {
+            log.log(category: .network, severity: severity, source: "RealtimeChat", summary: summary, roomId: roomID)
+        }
         connection = Task { [weak self, member] in
             var delay = 3
             while !Task.isCancelled {
                 guard let (socket, lane) = await self?.renew() else { return }
+                log.begin()
                 do {
                     try await Task.sleep(for: .milliseconds(300))
                     let (url, jwt) = try await credentials(member)
                     try Task.checkCancellation()
                     try await socket.connect(url: url, token: jwt, connectOptions: ConnectOptions(autoSubscribe: false))
                     delay = 3
+                    note(.info, "Live chat connected")
                     self?.greet()
                     while socket.connectionState != .disconnected, !socket.isHollow, !lane.isStuck() {
                         try await Task.sleep(for: .seconds(2))
                     }
-                } catch LiveKitCredentialError.sfuURLNotFound { return }
+                    note(.info, "Live chat lost its connection")
+                } catch LiveKitCredentialError.sfuURLNotFound { return note(.debug, "The server offers no live chat") }
                 catch let later as RetryLater { delay = max(delay, Int(later.seconds.rounded(.up))) }
-                catch { }
+                catch { if !Task.isCancelled { note(.info, "Live chat did not connect") } }
                 lane.close()
                 // Not waited for: it can hang when the connection is broken.
                 Task { await socket.disconnect() }
