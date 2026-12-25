@@ -30,7 +30,7 @@ import CoreGraphics
 ///     Higher values produce more detailed placeholders but longer strings.
 ///     Defaults to `(4, 3)`.
 /// - Returns: The BlurHash string, or `nil` if the image has zero dimensions or cannot be rasterized.
-func blurHash(from cgImage: CGImage, numberOfComponents components: (Int, Int) = (4, 3)) -> String? {
+nonisolated func blurHash(from cgImage: CGImage, numberOfComponents components: (Int, Int) = (4, 3)) -> String? {
 // swiftlint:enable function_body_length
     let width = cgImage.width
     let height = cgImage.height
@@ -110,7 +110,7 @@ func blurHash(from cgImage: CGImage, numberOfComponents components: (Int, Int) =
 /// Iterates every pixel, converting from sRGB to linear color space and multiplying
 /// by the cosine basis function. The result is a linear-space (R, G, B) tuple
 /// normalized by pixel count.
-private func multiplyBasisFunction(
+nonisolated private func multiplyBasisFunction(
     pixels: UnsafePointer<UInt8>,
     width: Int, height: Int, bytesPerRow: Int,
     basisFunction: (Float, Float) -> Float
@@ -141,13 +141,13 @@ private func multiplyBasisFunction(
 }
 
 /// Encodes the DC (average color) component as a single packed integer.
-private func encodeDC(_ value: (Float, Float, Float)) -> Int { // swiftlint:disable:this large_tuple
+nonisolated private func encodeDC(_ value: (Float, Float, Float)) -> Int { // swiftlint:disable:this large_tuple
     (linearToSRGB(value.0) << 16) + (linearToSRGB(value.1) << 8) + linearToSRGB(value.2)
 }
 
 // swiftlint:disable large_tuple
 /// Encodes an AC (detail) component, quantizing each channel relative to the maximum AC value.
-private func encodeAC(_ value: (Float, Float, Float), maximumValue: Float) -> Int {
+nonisolated private func encodeAC(_ value: (Float, Float, Float), maximumValue: Float) -> Int {
 // swiftlint:enable large_tuple
     let quantR = Int(max(0, min(18, floor(signPow(value.0 / maximumValue, 0.5) * 9 + 9.5))))
     let quantG = Int(max(0, min(18, floor(signPow(value.1 / maximumValue, 0.5) * 9 + 9.5))))
@@ -156,12 +156,12 @@ private func encodeAC(_ value: (Float, Float, Float), maximumValue: Float) -> In
 }
 
 /// Raises `value` to `exp`, preserving the original sign (used for AC quantization).
-private func signPow(_ value: Float, _ exp: Float) -> Float {
+nonisolated private func signPow(_ value: Float, _ exp: Float) -> Float {
     copysign(pow(abs(value), exp), value)
 }
 
 /// Converts a linear-space color component (0...1) to an sRGB byte value (0...255).
-private func linearToSRGB(_ value: Float) -> Int {
+nonisolated private func linearToSRGB(_ value: Float) -> Int {
     // swiftlint:disable:next identifier_name
     let v = max(0, min(1, value))
     if v <= 0.0031308 { return Int(v * 12.92 * 255 + 0.5) }
@@ -169,7 +169,7 @@ private func linearToSRGB(_ value: Float) -> Int {
 }
 
 /// Converts an sRGB byte value (0...255) to a linear-space color component (0...1).
-private func sRGBToLinear(_ value: UInt8) -> Float {
+nonisolated private func sRGBToLinear(_ value: UInt8) -> Float {
     // swiftlint:disable:next identifier_name
     let v = Float(value) / 255
     if v <= 0.04045 { return v / 12.92 }
@@ -177,12 +177,12 @@ private func sRGBToLinear(_ value: UInt8) -> Float {
 }
 
 /// The 83-character alphabet used by the BlurHash base-83 encoding scheme.
-private let base83Characters: [String] = {
+nonisolated private let base83Characters: [String] = {
     "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~"
         .map { String($0) }
 }()
 
-private extension Int {
+nonisolated private extension Int {
     /// Encodes this integer as a base-83 string of the given fixed length.
     func encode83(length: Int) -> String {
         var result = ""
@@ -197,6 +197,6 @@ private extension Int {
 }
 
 /// Integer exponentiation (base^exponent) without floating-point conversion.
-private func intPow(_ base: Int, _ exponent: Int) -> Int {
+nonisolated private func intPow(_ base: Int, _ exponent: Int) -> Int {
     (0 ..< exponent).reduce(1) { val, _ in val * base }
 }

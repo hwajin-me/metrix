@@ -32,3 +32,15 @@ extension FocusedValues {
         set { self[EditLastMessageKey.self] = newValue }
     }
 }
+
+/// Moves the message being replied to: -1 for older, 1 for newer.
+struct StepReplyKey: FocusedValueKey {
+    typealias Value = (Int) -> Void
+}
+
+extension FocusedValues {
+    var stepReply: ((Int) -> Void)? {
+        get { self[StepReplyKey.self] }
+        set { self[StepReplyKey.self] = newValue }
+    }
+}

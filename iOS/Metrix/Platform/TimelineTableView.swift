@@ -1031,6 +1031,9 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         latestJumpPending = true
         tableView.setContentOffset(tableView.contentOffset, animated: false)
         tableView.stopScrollingAndZooming()
+        // An earlier jump's completion no longer applies, so it will not clear
+        // this; left set, updates stay deferred and scrolling goes unnoticed.
+        jumpingToLatest = false
         if !tableView.isTracking, !menuPresented,
            !rows.isEmpty, !tableView.bounds.isEmpty {
             performFastAnimatedJumpToLatest()
@@ -1471,6 +1474,8 @@ struct TimelineTableViewRepresentable: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> TimelineTableViewController {
         let vc = TimelineTableViewController()
+        // Without an owner the gate drops every callback put off until after an update.
+        vc.attach(owner: context.coordinator.ownerToken)
         vc.heightCacheKey = heightCacheKey
         context.coordinator.heightCacheKey = heightCacheKey
         if let initialRestoreAnchor {
@@ -1493,7 +1498,7 @@ struct TimelineTableViewRepresentable: UIViewControllerRepresentable {
 
     static func dismantleUIViewController(_ vc: TimelineTableViewController, coordinator: Coordinator) {
         vc.saveMeasuredHeights()
-        vc.setActive(false)
+        vc.detach(owner: coordinator.ownerToken)
     }
 
     @Environment(\.matrixService) private var service
@@ -1679,6 +1684,8 @@ private enum TimelineMessageMenu {
         case .forward: return item("Forward\u{2026}", "arrowshape.turn.up.right") { actions.contextAction(.forward(message)) }
         case .selectText: return item(String(localized: "Select"), "text.cursor") { actions.contextAction(.selectText(message.body)) }
         case .copyMessage: return item("Copy Message", "doc.on.doc") { actions.contextAction(.copy(message.body)) }
+        case .viewSource: return item("View Source", "curlybraces") { actions.contextAction(.viewSource(message.eventID)) }
+        case .copyLink: return item("Copy Message Link", "link") { actions.contextAction(.copyLink(message.eventID)) }
         case .saveMedia: return item("Save as\u{2026}", "square.and.arrow.down") { actions.contextAction(.saveMedia(message)) }
         case .addReaction:
             return item("Add Reaction\u{2026}", "face.smiling") {

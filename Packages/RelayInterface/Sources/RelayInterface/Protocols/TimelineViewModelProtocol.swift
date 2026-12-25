@@ -214,6 +214,9 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
     /// - Parameter eventId: The Matrix event ID of the message to unpin.
     func unpin(eventId: String) async
 
+    /// The event as the server sent it (decrypted), and its latest edit.
+    func eventSource(eventId: String) async -> (original: String, latestEdit: String?)?
+
     /// Members whose encryption identity changed and whom the user has not
     /// yet acknowledged. Shown until each is.
     var identityChanges: [IdentityChange] { get }
@@ -247,4 +250,8 @@ public extension TimelineViewModelProtocol {
 
 public extension TimelineViewModelProtocol {
     var acknowledgedFullyReadEventID: String? { nil }
+}
+
+public extension TimelineViewModelProtocol {
+    func eventSource(eventId: String) async -> (original: String, latestEdit: String?)? { nil }
 }

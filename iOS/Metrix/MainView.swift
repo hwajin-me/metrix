@@ -537,6 +537,8 @@ struct MainView: View {
                         Task {
                             // One sheet has to go before the next comes.
                             try? await Task.sleep(for: .milliseconds(600))
+                            // Another conversation may have opened meanwhile.
+                            guard self.selectedRoomId == info.roomId else { return }
                             openThread = ThreadSelection(roomId: info.roomId, rootEventId: rootEventId)
                         }
                     },

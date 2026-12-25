@@ -43,6 +43,20 @@ public enum UnreadBadge: Sendable {
             return max(0, counts.values.reduce(0, &+))
         }
 
+        /// Takes the app's own counts. A room read keeps its latest events:
+        /// a push for one of them may still be on its way, and would count a
+        /// message already read.
+        mutating func replace(counts: [String: UInt], countedEventIDs: [String: [String]]) {
+            for (room, ids) in countedEventIDs {
+                var known = events[room, default: []]
+                for id in ids where !known.contains(id) { known.append(id) }
+                events[room] = known
+            }
+            for (room, known) in events {
+                events[room] = Array(known.suffix((counts[room] ?? 0) > 0 ? 256 : 16))
+            }
+            self.counts = counts.filter { $0.value > 0 }.mapValues { Int(clamping: $0) }
+        }
     }
 
     /// Serializes readers and writers across the app and extension.
@@ -74,15 +88,12 @@ public enum UnreadBadge: Sendable {
 
     /// Records the unread messages the app counts, by room ID.
     nonisolated public static func store(_ counts: [String: UInt], countedEventIDs: [String: [String]] = [:]) {
-        _ = access(write: true) { stored in
-            for (room, ids) in countedEventIDs {
-                var known = stored.events[room, default: []]
-                for id in ids where !known.contains(id) { known.append(id) }
-                stored.events[room] = Array(known.suffix(256))
-            }
-            stored.events = stored.events.filter { (counts[$0.key] ?? 0) > 0 }
-            stored.counts = counts.filter { $0.value > 0 }.mapValues { Int(clamping: $0) }
-        }
+        _ = access(write: true) { $0.replace(counts: counts, countedEventIDs: countedEventIDs) }
+    }
+
+    /// Forgets everything, on sign-out.
+    nonisolated public static func clear() {
+        _ = access(write: true) { $0 = State(counts: [:]) }
     }
 
     nonisolated public static var current: Int? {

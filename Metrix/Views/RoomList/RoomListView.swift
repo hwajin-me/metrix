@@ -223,6 +223,12 @@ struct RoomListView: View {
                                                          expanded: expandedPeople, selection: selectedRoomId)
             stepSelection(by: newValue - oldValue, in: order)
         }
+        .onChange(of: appActions.nextUnreadRequest) {
+            // Folded and not yet loaded rows too: unread ones must be reachable.
+            let order = RoomListSections.navigationOrder(pinned: pinned, shown: unpinned, folded: folded,
+                                                         expanded: Set(folded.keys), selection: selectedRoomId)
+            if let next = RoomListSections.nextUnread(after: selectedRoomId, in: order) { selectedRoomId = next }
+        }
         #if os(macOS)
         .safeAreaInset(edge: .bottom, spacing: 0) { statusBanners }
         #endif
@@ -734,6 +740,11 @@ extension RoomListView {
 
     @ViewBuilder
     private func conversationManagementItems(_ room: RoomSummary) -> some View {
+        Button("Copy Link", systemImage: "link") {
+            PlatformActions.copy(RoomSummary.matrixToURL(
+                alias: room.canonicalAlias, id: room.id, via: RoomSummary.server(ofUser: matrixService.userId())
+            ).absoluteString)
+        }
         let isHidden = HiddenRooms.shared.isHidden(room.id, account: matrixService.userId())
         Button(isHidden ? "Unhide Conversation" : "Hide Conversation", systemImage: isHidden ? "eye" : "eye.slash") {
             withAnimation(reduceMotion ? nil : .default) {
@@ -1320,6 +1331,15 @@ struct RoomListSections {
     static func navigationOrder(pinned: [RoomSummary], shown: [RoomSummary], folded: [String: [RoomSummary]],
                                 expanded: Set<String>, selection: String?) -> [RoomSummary] {
         pinned + rows(shown, folded: folded, expanded: expanded, selection: selection).map(\.room)
+    }
+
+    /// The first conversation below the open one with something unread,
+    /// carrying on from the top.
+    static func nextUnread(after selection: String?, in ordered: [RoomSummary]) -> String? {
+        let start = selection.flatMap { id in ordered.firstIndex { $0.id == id } }.map { $0 + 1 } ?? 0
+        return (ordered[start...] + ordered[..<start]).first {
+            $0.id != selection && ($0.isMarkedUnread || $0.notificationCount > 0 || $0.highlightCount > 0)
+        }?.id
     }
 }
 

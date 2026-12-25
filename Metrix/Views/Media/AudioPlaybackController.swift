@@ -167,6 +167,10 @@ final class AudioPlaybackController {
         ticker = nil
         node.stop()
         if engine.isRunning { engine.stop() }
+        #if os(iOS)
+        // Once the engine is quiet, so what another app was playing comes back.
+        if isPlaying { AudioSession.end() }
+        #endif
         buffer = nil
         audioFile = nil
         retainedFile = nil
@@ -233,6 +237,10 @@ final class AudioPlaybackController {
         } catch {
             failed = true
             isPlaying = false
+            ticker?.cancel()
+            #if os(iOS)
+            AudioSession.end()
+            #endif
             return
         }
 

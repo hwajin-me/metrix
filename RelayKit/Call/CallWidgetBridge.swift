@@ -267,6 +267,13 @@ final class CallWidgetBridge: @unchecked Sendable {
         guard let tasks else { return }
         tasks.0?.cancel()
         tasks.1?.cancel()
+        // Cancelling does not reach the SDK: `recv()` would wait for the next
+        // message for ever, holding on to this bridge and the room. A question
+        // it always answers ends that wait, as in `WidgetConnection.stop()`.
+        // The ID is a UUID, safe to put in as it is.
+        let handle = handle
+        let wake = #"{"api":"fromWidget","action":"supported_api_versions","requestId":"metrix-close","widgetId":"\#(widgetId)","data":{}}"#
+        Task { _ = await handle.send(msg: wake) }
 
         // Fail any pending outbound continuations so callers don't hang.
         let pending = state.withLock { s -> [CheckedContinuation<Void, Error>] in
@@ -474,6 +481,8 @@ final class CallWidgetBridge: @unchecked Sendable {
                 }
                 break
             }
+            // Woken only to end, by `shutdown()`.
+            guard !Task.isCancelled else { break }
 
             // SECURITY: never surface raw widget JSON. Outbound and inbound
             // `send_to_device` payloads of type `io.element.call.encryption_keys`

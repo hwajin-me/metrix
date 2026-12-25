@@ -224,6 +224,7 @@ public final class MatrixService: MatrixServiceProtocol {
                 typingRequests.removeAll()
                 for operation in unreadWrites.values { operation.task.cancel() }
                 unreadWrites.removeAll()
+                confirmedUnread.removeAll()
                 pendingReadReceipts.removeAll()
                 receiptMarks.removeAll()
                 receiptTokens.removeAll()
@@ -1733,6 +1734,14 @@ public final class MatrixService: MatrixServiceProtocol {
                     if !self.preparedRooms.contains(roomId) { activeRoomIds.append(roomId) }
                 }
 
+                // An open thread as well.
+                for thread in self.threadTimelines.compactMap(\.model) {
+                    await thread.reopenThread()
+                    guard self.client === current, !Task.isCancelled, !self.syncManager.suspended else {
+                        throw CancellationError()
+                    }
+                }
+
                 // Re-subscribe active rooms to the new RoomListService so
                 // the sliding sync proxy delivers full timeline events for
                 // them. The previous subscriptions were tied to the old
@@ -1754,8 +1763,10 @@ public final class MatrixService: MatrixServiceProtocol {
             }
 
             // Before the sync, or its first messages would be missed.
-            await client.observeNotifications { [weak self] item, roomId in
-                guard self?.syncGeneration == generation else { return }
+            // Registered once for each client, so it outlives this start: a
+            // start tried again has another generation, the same client.
+            await client.observeNotifications { [weak self, weak client] item, roomId in
+                guard let client, self?.client === client else { return }
                 if case .timeline = item.event {
                     self?.historyMedia?.noteChange(roomId)
                     if let room = self?.room(id: roomId) { self?.incomingMedia?.scan(room) }
@@ -4036,6 +4047,8 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     @ObservationIgnored var unreadWrites: [String: (token: UUID, task: Task<Void, Error>)] = [:]
+    /// The unread mark the server holds, for rooms with a write under way.
+    @ObservationIgnored var confirmedUnread: [String: Bool] = [:]
     @ObservationIgnored private var pendingReadReceipts: [String: Bool] = [:]
     @ObservationIgnored private var receiptEvents: [String: String] = [:]
     @ObservationIgnored private var receiptAttempts: [String: Int] = [:]
@@ -4340,22 +4353,30 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     public func saveDraft(roomId: String, text: String) async {
-        await saveDraft(roomId: roomId, text: text, html: nil)
+        // Text from elsewhere, as a share, leaves the reply being written.
+        let session = client
+        let replyTo = await loadFormattedDraft(roomId: roomId)?.replyTo
+        // Another account may be in the same room.
+        guard client === session else { return }
+        await saveDraft(roomId: roomId, text: text, html: nil, replyTo: replyTo)
     }
 
-    public func saveDraft(roomId: String, text: String, html: String?) async {
+    public func saveDraft(roomId: String, text: String, html: String?, replyTo: String?) async {
         guard let room = room(id: roomId) else { return }
-        if text.isEmpty {
+        if text.isEmpty && replyTo == nil {
             try? await room.clearComposerDraft(threadRoot: nil)
         } else {
-            let draft = ComposerDraft(plainText: text, htmlText: html, draftType: .newMessage, attachments: [])
+            let type: ComposerDraftType = replyTo.map { .reply(eventId: $0) } ?? .newMessage
+            let draft = ComposerDraft(plainText: text, htmlText: html, draftType: type, attachments: [])
             try? await room.saveComposerDraft(draft: draft, threadRoot: nil)
         }
     }
 
-    public func loadFormattedDraft(roomId: String) async -> (text: String, html: String?)? {
+    public func loadFormattedDraft(roomId: String) async -> (text: String, html: String?, replyTo: String?)? {
         guard let room = room(id: roomId), let draft = try? await room.loadComposerDraft(threadRoot: nil) else { return nil }
-        return (draft.plainText, draft.htmlText)
+        var replyTo: String?
+        if case .reply(let eventId) = draft.draftType { replyTo = eventId }
+        return (draft.plainText, draft.htmlText, replyTo)
     }
 
     public func loadDraft(roomId: String) async -> String? {
@@ -4970,6 +4991,8 @@ public final class MatrixService: MatrixServiceProtocol {
             throw RelayError.notificationSettingsFailed("Failed to add keyword rule: \(serverMessage)")
         }
 
+        // Another account's keywords, if it signed in meanwhile.
+        guard self.client === client else { return }
         if !cachedNotificationKeywords.contains(keyword) {
             cachedNotificationKeywords.append(keyword)
         }
@@ -4993,6 +5016,7 @@ public final class MatrixService: MatrixServiceProtocol {
             throw RelayError.notificationSettingsFailed("Failed to remove keyword rule: \(serverMessage)")
         }
 
+        guard self.client === client else { return }
         cachedNotificationKeywords.removeAll { $0 == keyword }
         roomListManager.notificationKeywords = cachedNotificationKeywords
     }

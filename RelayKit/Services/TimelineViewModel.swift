@@ -217,6 +217,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     private var isSendingFullyReadReceipt = false
     private var pendingFullyReadEventID: String?
     private var fetchedReplyEventIds: Set<String> = []
+    private var replyFetchFailures: [String: Int] = [:]
     /// Set to `true` when backward pagination hits a permanent error (e.g.
     /// corrupted event cache). Prevents the auto-pagination loop from
     /// retrying indefinitely.
@@ -377,10 +378,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         if generation == setupGeneration { openingTimeline = nil }
     }
 
-    private func openThreadTimeline(rootEventId: String) async {
-        isLoading = true
+    private func openThreadTimeline(rootEventId: String, prepared: Timeline? = nil) async {
+        isLoading = messages.isEmpty
         do {
-            try await setupTimeline(focus: .thread(rootEventId: rootEventId))
+            try await setupTimeline(focus: .thread(rootEventId: rootEventId), prepared: prepared)
             let generation = setupGeneration
             timelineFocus = .live
             hasReachedEnd = true
@@ -1063,9 +1064,11 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         mimeType: String,
         inReplyTo: String? = nil
     ) async -> Bool {
-        guard let sdkTimeline = await timelineForSubmission() else { return false }
-
         let filename = url.lastPathComponent
+        guard let sdkTimeline = await timelineForSubmission() else {
+            errorReporter.report(.attachmentSendFailed(filename: filename, reason: Self.notLoadedReason))
+            return false
+        }
         do {
             let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
             let fileSize = UInt64((attributes?[.size] as? UInt64) ?? 0)
@@ -1115,6 +1118,34 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         return (5 ... 8).contains(orientation) ? (height, width) : (width, height)
     }
 
+    private enum PreparedImage: Sendable {
+        case ready(data: Data, width: UInt64, height: UInt64, hash: String)
+        case notAnImage, locationKept
+        case unreadable(String)
+    }
+
+    /// Reads a picture and takes its location out, off the main actor: a large
+    /// photo holds the app up for as long as that takes.
+    @concurrent
+    private nonisolated static func prepareImage(at url: URL, encoded: Data?) async -> PreparedImage {
+        let source = encoded.map { CGImageSourceCreateWithData($0 as CFData, nil) } ?? CGImageSourceCreateWithURL(url as CFURL, nil)
+        guard let source, let bitmap = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return .notAnImage }
+        let read: Data
+        do { read = try encoded ?? Data(contentsOf: url) } catch { return .unreadable(error.localizedDescription) }
+        guard let data = imageDataRemovingLocation(read) else { return .locationKept }
+        let size = displayedSize(of: source) ?? (bitmap.width, bitmap.height)
+        // The placeholder is drawn upright too, and from a small decode rather
+        // than the full image.
+        let preview = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 64,
+        ] as CFDictionary) ?? bitmap
+        // A file can claim any size; a negative one is no size.
+        return .ready(data: data, width: UInt64(max(0, size.width)), height: UInt64(max(0, size.height)),
+                      hash: blurHash(from: preview) ?? "000000")
+    }
+
     @discardableResult
     // swiftlint:disable:next function_body_length
     func sendAttachment(url: URL, caption: String? = nil, inReplyTo: String? = nil) async -> Bool {
@@ -1152,52 +1183,32 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             let convert = utType == .webP || utType == .svg
             let encoded = convert ? try await UploadPNG.encode(url, maxSide: 2048) : nil
             try Task.checkCancellation()
-            let source = if let encoded {
-                CGImageSourceCreateWithData(encoded as CFData, nil)
-            } else if utType.conforms(to: .image) {
-                CGImageSourceCreateWithURL(url as CFURL, nil)
-            } else {
-                nil as CGImageSource?
+            let image = utType.conforms(to: .image) || encoded != nil
+                ? await Self.prepareImage(at: url, encoded: encoded) : .notAnImage
+            try Task.checkCancellation()
+            if convert, case .notAnImage = image { throw CocoaError(.fileReadCorruptFile) }
+            if case .unreadable(let reason) = image {
+                activityLog?.log(
+                    category: .timeline, severity: .error, source: "TimelineViewModel",
+                    summary: "Failed to read attachment \(filename) in \(roomLabel)",
+                    detail: reason, roomId: roomId
+                )
+                errorReporter.report(.fileCopyFailed(filename: filename, reason: reason))
+                return false
             }
-            let bitmap = source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
-            if convert && bitmap == nil { throw CocoaError(.fileReadCorruptFile) }
-            if let imageSource = source, let cgImage = bitmap {
+            if case .locationKept = image {
+                let reason = "Its location could not be removed, so it was not sent."
+                activityLog?.log(
+                    category: .timeline, severity: .error, source: "TimelineViewModel",
+                    summary: "Refused to send \(filename) with its location in \(roomLabel)",
+                    detail: reason, roomId: roomId
+                )
+                errorReporter.report(.attachmentSendFailed(filename: filename, reason: reason))
+                return false
+            }
+            if case .ready(let data, let width, let height, let hash) = image {
                 let imageName = convert ? (filename as NSString).deletingPathExtension + ".png" : filename
-                let data: Data
-                do {
-                    data = try encoded ?? Data(contentsOf: url)
-                } catch {
-                    activityLog?.log(
-                        category: .timeline, severity: .error, source: "TimelineViewModel",
-                        summary: "Failed to read attachment \(filename) in \(roomLabel)",
-                        detail: error.localizedDescription, roomId: roomId
-                    )
-                    errorReporter.report(.fileCopyFailed(filename: filename, reason: error.localizedDescription))
-                    return false
-                }
-                guard let data = imageDataRemovingLocation(data) else {
-                    let reason = "Its location could not be removed, so it was not sent."
-                    activityLog?.log(
-                        category: .timeline, severity: .error, source: "TimelineViewModel",
-                        summary: "Refused to send \(filename) with its location in \(roomLabel)",
-                        detail: reason, roomId: roomId
-                    )
-                    errorReporter.report(.attachmentSendFailed(filename: filename, reason: reason))
-                    return false
-                }
                 let fileSize = UInt64(data.count)
-                let size = Self.displayedSize(of: imageSource) ?? (cgImage.width, cgImage.height)
-                // A file can claim any size; a negative one is no size.
-                let width = UInt64(max(0, size.width))
-                let height = UInt64(max(0, size.height))
-                // The placeholder is drawn upright too, and from a small
-                // decode rather than the full image.
-                let preview = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 64,
-                ] as CFDictionary) ?? cgImage
-                let hash = blurHash(from: preview) ?? "000000"
 
                 let params = UploadParameters(
                     source: .data(bytes: data, filename: imageName),
@@ -1439,6 +1450,32 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         initialDiffsContinuation = nil
         initialDiffsStream = nil
         syncedTypingUsers = []
+        // The next SDK timeline knows none of the quoted events, and the fetch
+        // cancelled above may have left some it never asked for.
+        fetchedReplyEventIds = []
+        replyFetchFailures = [:]
+        // Whoever was loading a page finds the generation changed and leaves these.
+        isLoadingMore = false
+        isLoadingFuture = false
+    }
+
+    /// Opens a thread again after the sync service was rebuilt, as ``resume()``
+    /// does for a room. What it shows stays until the new one is there, and
+    /// for good when that cannot be had.
+    func reopenThread() async {
+        guard let threadRootEventId, !isSuspended, sdkTimeline != nil, openingTimeline == nil else { return }
+        let generation = setupGeneration
+        guard let prepared = try? await prepareTimeline(focus: .thread(rootEventId: threadRootEventId)),
+              generation == setupGeneration, !isSuspended, !Task.isCancelled else { return }
+        teardownTimeline(preserveMessages: true)
+        let current = setupGeneration
+        let opening = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await self.openThreadTimeline(rootEventId: threadRootEventId, prepared: prepared)
+        }
+        openingTimeline = opening
+        await opening.value
+        if current == setupGeneration { openingTimeline = nil }
     }
 
     /// Resumes live timeline observation after a ``suspend()``.
@@ -1572,6 +1609,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         isLoadingMore = false
         paginationPermanentlyFailed = false
         fetchedReplyEventIds = []
+        replyFetchFailures = [:]
         pendingChangedIndices = IndexSet()
         rebuildGeneration &+= 1
         initialDiffsContinuation?.finish()
@@ -2621,6 +2659,14 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         firstUnreadMessageId = id
     }
 
+    /// The event as the server sent it (decrypted), and its latest edit.
+    func eventSource(eventId: String) async -> (original: String, latestEdit: String?)? {
+        guard let item = try? await sdkTimeline?.getEventTimelineItemByEventId(eventId: eventId) else { return nil }
+        let info = item.lazyProvider.debugInfo()
+        guard let original = info.originalJson else { return nil }
+        return (original, info.latestEditJson)
+    }
+
     private func resolveUnfetchedReplies(_ pendingIds: Set<String>) {
         let newFetchIds = pendingIds.subtracting(fetchedReplyEventIds)
         // swiftlint:disable:next identifier_name
@@ -2635,12 +2681,28 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 previous?.cancel()
             }
             for eventId in newFetchIds {
-                guard !Task.isCancelled else { return }
-                do {
-                    try await tl.fetchDetailsForEvent(eventId: eventId)
-                } catch {
-                    // Asked for again the next time it is needed.
-                    self?.fetchedReplyEventIds.remove(eventId)
+                var wait = 5
+                while true {
+                    guard !Task.isCancelled else { return }
+                    do {
+                        try await tl.fetchDetailsForEvent(eventId: eventId)
+                        break
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        // Offline says nothing about the event, and the SDK marks
+                        // it failed, so no later update would ask for it again.
+                        if NetworkErrorClassifier.isOfflineShaped(error) {
+                            do { try await Task.sleep(for: .seconds(wait)) } catch { return }
+                            wait = min(wait * 2, 60)
+                            continue
+                        }
+                        // Asked for again the next time it is needed, but not
+                        // forever: the server may never give the event.
+                        guard let self else { return }
+                        replyFetchFailures[eventId, default: 0] += 1
+                        if replyFetchFailures[eventId, default: 0] < 3 { fetchedReplyEventIds.remove(eventId) }
+                        break
+                    }
                 }
             }
         }

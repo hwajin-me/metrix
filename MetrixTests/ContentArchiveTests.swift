@@ -11,6 +11,11 @@ private nonisolated func archiveDefaults(_ suite: String) throws -> sending User
 }
 
 struct ContentArchiveTests {
+    /// The names of files already on disk come from it.
+    @Test func hashIsLowercaseSHA256() {
+        #expect(ContentArchive.hash("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    }
+
     @Test func fullFetchRetainsRelationsAndSurfacesWriteFailure() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         let suite = UUID().uuidString

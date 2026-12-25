@@ -50,6 +50,8 @@ struct ComposeTextView: NSViewRepresentable {
     private(set) var inputReadyHandler: ((NSTextView?) -> Void)?
     var onSubmit: () -> Void
     var onCancel: (() -> Void)?
+    /// ↑ in an empty field.
+    var onEditLast: (() -> Bool)?
     var onHeightChange: ((CGFloat) -> Void)?
     var onMentionNavigateUp: (() -> Void)?
     var onMentionNavigateDown: (() -> Void)?
@@ -57,6 +59,15 @@ struct ComposeTextView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
+    }
+
+    /// Receives files pasted from the Edit menu or the field's own menu.
+    private(set) var receivePaste: (([URL]) -> Void)?
+
+    func onMediaPaste(_ receive: @escaping ([URL]) -> Void) -> Self {
+        var copy = self
+        copy.receivePaste = receive
+        return copy
     }
 
     /// Hands over the text view, for a paste to tell whether it has focus.
@@ -100,6 +111,7 @@ struct ComposeTextView: NSViewRepresentable {
         textView.toolTip = sendKey.help
         textView.delegate = context.coordinator
         textView.keyDelegate = context.coordinator
+        textView.receivePaste = receivePaste
         textView.onWidthHeightChange = { [weak coordinator = context.coordinator] height in
             Task { @MainActor in coordinator?.parent.onHeightChange?(height) }
         }
@@ -158,6 +170,7 @@ struct ComposeTextView: NSViewRepresentable {
         context.coordinator.parent = self
 
         context.coordinator.textView?.toolTip = sendKey.help
+        context.coordinator.textView?.receivePaste = receivePaste
 
         // Always re-establish the mention insertion handler so it
         // points at the current coordinator. The handler can become
@@ -189,6 +202,9 @@ struct ComposeTextView: NSViewRepresentable {
             coordinator.displayedText = text
             coordinator.displayedMentions = mentions
             let font = Coordinator.composeFontForText(text)
+            coordinator.isReplacingText = true
+            coordinator.dismissedTrigger = nil
+            defer { coordinator.isReplacingText = false }
             storage.beginEditing()
             storage.setAttributedString(Mention.attributed(text, mentions: mentions,
                 attributes: [.font: font, .foregroundColor: NSColor.textColor]))
@@ -215,6 +231,10 @@ struct ComposeTextView: NSViewRepresentable {
         weak var textView: ComposeInputTextView?
 
         var displayedText = ""
+        /// Where the `@` last found is, and the one Escape closed the list for.
+        private var mentionTrigger: Int?
+        fileprivate var dismissedTrigger: Int?
+        fileprivate var isReplacingText = false
         var displayedMentions: [Mention] = []
 
         init(parent: ComposeTextView) {
@@ -301,12 +321,27 @@ struct ComposeTextView: NSViewRepresentable {
             ]
             applyFont(font, to: storage)
 
+            forgetDismissedTrigger(in: storage)
+
             // Detect mention query based on cursor position.
             let cursorPosition = textView.selectedRange().location
             detectMentionQuery(in: storage, cursorPosition: cursorPosition)
 
             textView.recalculateHeight()
             parent.onHeightChange?(textView.cachedHeight)
+        }
+
+        // A caret moved elsewhere leaves the query behind: the list must not
+        // stay up and take Return. It never opens one by a click.
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard !isReplacingText, parent.mentionQuery != nil,
+                  let textView, !textView.hasMarkedText(), let storage = textView.textStorage else { return }
+            let selection = textView.selectedRange()
+            guard selection.length == 0 else {
+                parent.mentionQuery = nil
+                return
+            }
+            detectMentionQuery(in: storage, cursorPosition: selection.location)
         }
 
         /// Returns the appropriate compose font: large for emoji-only text, normal otherwise.
@@ -407,6 +442,7 @@ struct ComposeTextView: NSViewRepresentable {
             // Escape → dismiss mention popup, or cancel reply/edit
             if event.keyCode == 53 {
                 if parent.mentionQuery != nil {
+                    dismissedTrigger = mentionTrigger
                     parent.mentionQuery = nil
                     return true
                 }
@@ -417,8 +453,8 @@ struct ComposeTextView: NSViewRepresentable {
                 return false
             }
 
-            // Arrow keys for mention navigation
-            if parent.mentionQuery != nil {
+            // Arrow keys for mention navigation; with a modifier they move the caret.
+            if parent.mentionQuery != nil, flags.isDisjoint(with: [.shift, .command, .option, .control]) {
                 if event.keyCode == 126 { // Up arrow
                     parent.onMentionNavigateUp?()
                     return true
@@ -427,6 +463,11 @@ struct ComposeTextView: NSViewRepresentable {
                     parent.onMentionNavigateDown?()
                     return true
                 }
+            }
+
+            if event.keyCode == 126, parent.mentionQuery == nil, textView.string.isEmpty,
+               flags.isDisjoint(with: [.shift, .command, .option, .control]) {
+                return parent.onEditLast?() ?? false
             }
 
             return false
@@ -484,6 +525,12 @@ struct ComposeTextView: NSViewRepresentable {
                             return
                         }
 
+                        mentionTrigger = i
+                        guard i != dismissedTrigger else {
+                            parent.mentionQuery = nil
+                            return
+                        }
+
                         let queryStart = i + 1
                         let query = string.substring(
                             with: NSRange(location: queryStart, length: cursorPosition - queryStart)
@@ -500,6 +547,14 @@ struct ComposeTextView: NSViewRepresentable {
             }
 
             parent.mentionQuery = nil
+        }
+
+        /// Once the dismissed `@` is gone, one typed there again opens the list.
+        private func forgetDismissedTrigger(in storage: NSTextStorage) {
+            guard let location = dismissedTrigger else { return }
+            if location >= storage.length || (storage.string as NSString).character(at: location) != 0x40 {
+                dismissedTrigger = nil
+            }
         }
 
         // MARK: - Mention Insertion
@@ -624,6 +679,24 @@ final class ComposeScrollView: NSScrollView {
 final class ComposeInputTextView: NSTextView {
     weak var keyDelegate: ComposeInputKeyDelegate?
     var placeholderString: String?
+    var receivePaste: (([URL]) -> Void)?
+
+    // ⌘V is taken by `PasteHandler` first; this is the Edit and context menus.
+    override func paste(_ sender: Any?) {
+        if let receivePaste, let urls = PasteHandler.attachmentURLs(from: .general) {
+            receivePaste(urls)
+        } else {
+            super.paste(sender)
+        }
+    }
+
+    // Only text is readable below, which would leave Paste greyed out for a picture.
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), receivePaste != nil, PasteHandler.hasAttachment(on: .general) {
+            return true
+        }
+        return super.validateUserInterfaceItem(item)
+    }
 
     /// How many lines the field grows to before it starts scrolling instead.
     ///

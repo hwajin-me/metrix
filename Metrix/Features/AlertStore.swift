@@ -345,7 +345,7 @@ struct AlertTargetPicker: View {
 
     var body: some View {
         let term = query.trimmingCharacters(in: .whitespaces)
-        let rooms = matrixService.rooms.filter { !$0.isSpace && (term.isEmpty || $0.name.localizedStandardContains(term)) }
+        let rooms = RoomSearch.rank(matrixService.rooms.filter { !$0.isSpace }, for: term)
         // One person may have several conversations.
         var seen: Set<String> = []
         let people = rooms.filter { room in room.directUserId.map { seen.insert($0).inserted } ?? false }

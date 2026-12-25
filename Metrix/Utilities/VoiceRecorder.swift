@@ -289,7 +289,10 @@ final class VoiceRecorder {
 
                     recorder.updateMeters()
                     self.ticks += 1
-                    self.duration = Double(self.ticks) * 0.1
+                    // The recorder's own clock while it runs: each tick is a
+                    // little late, and a long message would be sent as shorter
+                    // than it is. Never back to zero, as when it has stopped.
+                    self.duration = max(self.duration, Double(self.ticks) * 0.1, recorder.currentTime)
                     // Peak, not average: speech alternates between attacks and gaps
                     // many times within 100 ms, and averaging over that window flattens
                     // exactly the shape the waveform exists to show. This matches what

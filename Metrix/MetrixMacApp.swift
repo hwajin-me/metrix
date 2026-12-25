@@ -645,6 +645,7 @@ struct FileMenuCommands: Commands {
 /// outgoing text message, pressing ⌘E starts editing that message.
 struct EditLastMessageCommand: Commands {
     @FocusedValue(\.editLastMessage) private var editLastMessage
+    @FocusedValue(\.stepReply) private var stepReply
 
     var body: some Commands {
         CommandGroup(after: .pasteboard) {
@@ -654,6 +655,12 @@ struct EditLastMessageCommand: Commands {
             // Not ⌘E, which macOS gives to "Use Selection for Find".
             .keyboardShortcut("e", modifiers: [.command, .option])
             .disabled(editLastMessage == nil)
+            Button("Reply to Previous Message") { stepReply?(-1) }
+                .keyboardShortcut(.upArrow, modifiers: [.command, .control])
+                .disabled(stepReply == nil)
+            Button("Reply to Next Message") { stepReply?(1) }
+                .keyboardShortcut(.downArrow, modifiers: [.command, .control])
+                .disabled(stepReply == nil)
         }
     }
 }
@@ -705,6 +712,12 @@ struct ConversationCommands: Commands {
                 appActions.roomStep -= 1
             }
             .keyboardShortcut(.tab, modifiers: [.control, .shift])
+            .disabled(!isLoggedIn)
+
+            Button("Next Unread Conversation") {
+                appActions.nextUnreadRequest += 1
+            }
+            .keyboardShortcut(.downArrow, modifiers: [.command, .option])
             .disabled(!isLoggedIn)
 
             Divider()

@@ -349,9 +349,13 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
                 body = "Live location"
                 kind = .liveLocation
             }
-        case .roomMembership(let userId, let userDisplayName, let change, _):
+        case .roomMembership(let userId, let userDisplayName, let change, let reason):
             let name = userDisplayName ?? userId
-            let attributed = membershipDescription(name: name, userId: userId, change: change)
+            var attributed = membershipDescription(name: name, userId: userId, change: change)
+            attributed += removalDetail(
+                change: change, target: userId, sender: event.sender,
+                senderName: extractSenderInfo(event).displayName, reason: reason
+            )
             body = String(attributed.characters)
             attributedBody = attributed
             kind = .membership
@@ -854,6 +858,24 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
     }
 
     // MARK: - System Event Descriptions
+
+    /// Who removed the member, and why, to follow the description of it.
+    nonisolated static func removalDetail(
+        change: MembershipChange?, target: String, sender: String, senderName: String?, reason: String?
+    ) -> AttributedString {
+        switch change {
+        case .kicked, .banned, .kickedAndBanned: break
+        default: return AttributedString()
+        }
+        var detail = AttributedString()
+        if sender != target {
+            detail += plain(" by ") + linkedName(senderName ?? sender, userId: sender)
+        }
+        // Written by another user: one line, and not without end.
+        let reason = (reason ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if !reason.isEmpty { detail += plain(": " + reason.prefix(200)) }
+        return detail
+    }
 
     // swiftlint:disable cyclomatic_complexity
     /// Returns a human-readable description for a membership change event.

@@ -54,6 +54,8 @@ final class AppActions {
     /// Requests to move the selection in the sidebar: incremented for the
     /// next conversation, decremented for the previous one.
     var roomStep = 0
+    /// Asks the sidebar to open the next unread conversation.
+    var nextUnreadRequest = 0
     /// Asks the open room's compose bar to present the poll composer.
     var showCreatePoll = false
     /// What the inspector column of the open room shows, asked for from its

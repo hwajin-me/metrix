@@ -170,7 +170,12 @@ struct MainView: View { // swiftlint:disable:this type_body_length
                 QuickRoomSwitchView(
                     selectedRoomId: $selectedRoomId,
                     isPresented: $showQuickSwitch,
-                    showsRecent: quickSwitchShowsRecent
+                    showsRecent: quickSwitchShowsRecent,
+                    onSelectSpace: { space in
+                        searchModel.dismiss()
+                        selectedSpaceId = space
+                        selectedRoomId = nil
+                    }
                 )
                 .padding(.top, 80)
                 Spacer()

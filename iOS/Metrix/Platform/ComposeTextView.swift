@@ -39,6 +39,8 @@ struct ComposeTextView: UIViewRepresentable {
     @Binding var focusHandler: (() -> Void)?
     var onSubmit: () -> Void
     var onCancel: (() -> Void)?
+    /// ↑ on a hardware keyboard in an empty field.
+    var onEditLast: (() -> Bool)?
     var onHeightChange: ((CGFloat) -> Void)?
     var onMentionNavigateUp: (() -> Void)?
     var onMentionNavigateDown: (() -> Void)?
@@ -115,6 +117,10 @@ struct ComposeTextView: UIViewRepresentable {
         if coordinator.displayedText != text || coordinator.displayedMentions != mentions, textView.markedTextRange == nil || text.isEmpty {
             coordinator.displayedText = text
             coordinator.displayedMentions = mentions
+            coordinator.dismissedTrigger = nil
+            // The caret lands after the last word, which no one is typing.
+            coordinator.isReplacingText = true
+            defer { coordinator.isReplacingText = false }
             let font = Coordinator.composeFontForText(text)
             textView.attributedText = Mention.attributed(text, mentions: mentions, attributes: [.font: font, .foregroundColor: UIColor.label])
             textView.typingAttributes = [.font: font, .foregroundColor: UIColor.label]
@@ -129,6 +135,10 @@ struct ComposeTextView: UIViewRepresentable {
         var parent: ComposeTextView
         weak var textView: ComposeInputTextView?
         var displayedText = ""
+        /// Where the `@` last found is, and the one Escape closed the list for.
+        private var mentionTrigger: Int?
+        fileprivate var dismissedTrigger: Int?
+        fileprivate var isReplacingText = false
         var displayedMentions: [Mention] = []
         private var lastReportedHeight: CGFloat = 0
         /// The font and size the text is set in, by name: the text's own font
@@ -187,13 +197,17 @@ struct ComposeTextView: UIViewRepresentable {
                 textView.typingAttributes = [.font: font, .foregroundColor: UIColor.label]
                 applyFont(font, to: storage)
             }
+            if let location = dismissedTrigger,
+               location >= storage.length || (storage.string as NSString).character(at: location) != 0x40 {
+                dismissedTrigger = nil
+            }
             detectMentionQuery(in: storage, cursorPosition: textView.selectedRange.location)
             textView.updatePlaceholder()
             reportHeight()
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
-            guard textView.markedTextRange == nil else { return }
+            guard !isReplacingText, textView.markedTextRange == nil else { return }
             detectMentionQuery(in: textView.textStorage, cursorPosition: textView.selectedRange.location)
         }
 
@@ -249,6 +263,7 @@ struct ComposeTextView: UIViewRepresentable {
 
         func composeTextViewDidPressEscape(_ textView: ComposeInputTextView) {
             if parent.mentionQuery != nil {
+                dismissedTrigger = mentionTrigger
                 parent.mentionQuery = nil
             } else {
                 parent.onCancel?()
@@ -262,6 +277,10 @@ struct ComposeTextView: UIViewRepresentable {
         }
 
         var isShowingMentions: Bool { parent.mentionQuery != nil }
+
+        func composeTextViewEditLast(_ textView: ComposeInputTextView) {
+            _ = parent.onEditLast?()
+        }
 
         // MARK: Mentions
 
@@ -284,6 +303,8 @@ struct ComposeTextView: UIViewRepresentable {
                     }()
                     let isPill = storage.attribute(.attachment, at: index, effectiveRange: nil) is PillTextAttachment
                     if startsWord && !isPill {
+                        mentionTrigger = index
+                        if index == dismissedTrigger { break }
                         let query = string.substring(with: NSRange(location: index + 1, length: cursorPosition - index - 1))
                         if parent.mentionQuery != query { parent.mentionQuery = query }
                         return
@@ -359,6 +380,7 @@ protocol ComposeInputKeyDelegate: AnyObject {
     func composeTextViewDidPressEscape(_ textView: ComposeInputTextView)
     func composeTextView(_ textView: ComposeInputTextView, didPressArrow up: Bool) -> Bool
     var isShowingMentions: Bool { get }
+    func composeTextViewEditLast(_ textView: ComposeInputTextView)
 }
 
 // MARK: - ComposeInputTextView
@@ -454,6 +476,8 @@ final class ComposeInputTextView: UITextView {
             commands.append(UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(upPressed)))
             commands.append(UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(downPressed)))
             commands.append(UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(returnPressed)))
+        } else if text.isEmpty {
+            commands.append(UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(editLastPressed)))
         }
         for command in commands { command.wantsPriorityOverSystemBehavior = true }
         return commands
@@ -474,6 +498,7 @@ final class ComposeInputTextView: UITextView {
     }
 
     @objc private func escapePressed() { keyDelegate?.composeTextViewDidPressEscape(self) }
+    @objc private func editLastPressed() { keyDelegate?.composeTextViewEditLast(self) }
     @objc private func upPressed() { _ = keyDelegate?.composeTextView(self, didPressArrow: true) }
     @objc private func downPressed() { _ = keyDelegate?.composeTextView(self, didPressArrow: false) }
 
@@ -484,7 +509,14 @@ final class ComposeInputTextView: UITextView {
     override func paste(_ sender: Any?) {
         if receivePaste != nil, PasteHandler.stage(
             UIPasteboard.general.itemProviders,
-            receive: { [weak self] urls in self?.receivePaste?(urls) },
+            receive: { [weak self] urls in
+                guard let receivePaste = self?.receivePaste else {
+                    // The conversation closed first: nobody else has the copies.
+                    for url in urls { try? FileManager.default.removeItem(at: url) }
+                    return
+                }
+                receivePaste(urls)
+            },
             failed: { [weak self] in self?.pasteFailed() }
         ) { return }
         super.paste(sender)

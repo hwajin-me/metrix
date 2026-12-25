@@ -388,7 +388,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         let center = UNUserNotificationCenter.current()
         center.removeAllDeliveredNotifications()
         center.setBadgeCount(0)
-        UnreadBadge.store([:])
+        UnreadBadge.clear()
         CallRinger.shared.stop()
         InAppBanners.shared.clear()
     }

@@ -22,9 +22,11 @@ enum TimelineMessageContextMenuEntry: Equatable {
     case forward
     case selectText
     case copyMessage
+    case copyLink
     case saveMedia
     case addReaction
     case togglePin
+    case viewSource
     case edit
     case separatorBeforeReport
     case report
@@ -53,6 +55,10 @@ enum TimelineMessageContextMenu {
         if message.kind != .redacted, !message.isSystemEvent, !message.body.isEmpty {
             result.insert(.selectText, at: 0)
         }
+        // A local echo has no address yet.
+        if message.kind != .redacted, message.eventID.hasPrefix("$") {
+            result.append(.copyLink)
+        }
         if message.mediaInfo != nil {
             result.append(.saveMedia)
         }
@@ -77,6 +83,11 @@ enum TimelineMessageContextMenu {
         if message.isOutgoing && message.kind == .text && canSend {
             result.append(.edit)
         }
+        #if os(macOS)
+        if message.eventID.hasPrefix("$") {
+            result.append(.viewSource)
+        }
+        #endif
         // Reporting your own message is meaningless, and a redacted one has
         // nothing left to report. Everything else is reportable — App Store
         // guideline 1.2 requires a reporting path for user-generated content,
@@ -103,6 +114,8 @@ enum TimelineRowContextAction {
     case forward(TimelineMessage)
     case selectText(String)
     case copy(String)
+    case copyLink(String)
+    case viewSource(String)
     case saveMedia(TimelineMessage)
     case togglePin(String)
     case edit(TimelineMessage)

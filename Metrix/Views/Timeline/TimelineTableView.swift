@@ -37,8 +37,10 @@ final class TimelineTableProxy {
         controller?.scrollToBottom(animated: animated)
     }
 
-    func scrollToRow(id: String, animated: Bool = true) {
-        controller?.scrollToRow(id: id, animated: animated)
+    /// - Returns: Whether the row was there to scroll to.
+    @discardableResult
+    func scrollToRow(id: String, animated: Bool = true) -> Bool {
+        controller?.scrollToRow(id: id, animated: animated) ?? false
     }
 
     /// Update the scroll view's content insets so content scrolls
@@ -958,11 +960,16 @@ final class TimelineTableViewController: NSViewController {
 
     /// Scrolls to the row with the given message ID, centering it vertically
     /// in the visible area.
-    func scrollToRow(id: String, animated: Bool = true) {
-        guard let index = rows.index(for: id) else { return }
-        let tableRow = index
-        let rowRect = tableView.rect(ofRow: tableRow)
+    ///
+    /// - Returns: Whether the row was there, in a table with a size.
+    @discardableResult
+    func scrollToRow(id: String, animated: Bool = true) -> Bool {
         let visibleHeight = scrollView.contentView.bounds.height
+        guard let tableRow = rows.index(for: id), tableRow < tableView.numberOfRows, visibleHeight > 0 else { return false }
+        // The first rows' own scroll to the bottom may still be queued: it
+        // must not undo this one.
+        hasScrolledToBottom = true
+        let rowRect = tableView.rect(ofRow: tableRow)
         // Center the row vertically within the visible area.
         // In the unflipped coordinate system, increasing Y is upward,
         // so we offset downward by half the visible height minus half
@@ -982,6 +989,7 @@ final class TimelineTableViewController: NSViewController {
             scrollView.contentView.scroll(to: scrollPoint)
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
+        return true
     }
 
     /// Converts a table-view row index to a `rows` array index.

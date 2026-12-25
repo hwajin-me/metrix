@@ -175,6 +175,10 @@ final class ComposeViewModel {
     @ObservationIgnored
     var focusHandler: (() -> Void)?
 
+    /// Set by the timeline: edits the user's last message, or says there is none.
+    @ObservationIgnored
+    var editLastHandler: (() -> Bool)?
+
     #if os(macOS)
     /// The compose field itself, so that a paste meant for another field is
     /// left alone.
@@ -200,11 +204,28 @@ final class ComposeViewModel {
         if query.isEmpty {
             return Array(members.prefix(12))
         }
-        return members.filter { member in
+        return Self.mentionMatches(members, query: query)
+    }
+
+    /// Members matching what follows an `@`: those whose name or ID starts
+    /// with it first, each group in the room's order, no more than `limit`.
+    static func mentionMatches(_ members: [RoomMemberDetails], query: String, limit: Int = 50) -> [RoomMemberDetails] {
+        let options: String.CompareOptions = [.anchored, .caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+        var leading: [RoomMemberDetails] = []
+        var others: [RoomMemberDetails] = []
+        for member in members {
             let name = member.displayName ?? member.userId
-            return name.localizedStandardContains(query)
-                || member.userId.localizedStandardContains(query)
+            let localpart = member.userId.drop { $0 == "@" }
+            if name.range(of: query, options: options, locale: .current) != nil
+                || localpart.range(of: query, options: options, locale: .current) != nil {
+                leading.append(member)
+                if leading.count == limit { break }
+            } else if others.count < limit,
+                      name.localizedStandardContains(query) || member.userId.localizedStandardContains(query) {
+                others.append(member)
+            }
         }
+        return Array((leading + others).prefix(limit))
     }
 
     // MARK: - Mention Actions
@@ -241,16 +262,56 @@ final class ComposeViewModel {
 
     /// Cancels the current reply.
     func cancelReply() {
+        pendingReplyEventId = nil
         replyingTo = nil
         restoreHeld()
     }
 
-    /// Cancels the current edit, restoring the draft to empty.
+    /// Starts editing a message, setting aside what was being written. One
+    /// edit replacing another keeps the draft from before the first.
+    func beginEdit(_ message: TimelineMessage) {
+        // Asked for again: what was changed so far stays.
+        guard editingMessage?.eventID != message.eventID else {
+            focusHandler?()
+            return
+        }
+        closeMentionList()
+        if editingMessage == nil {
+            draftBeforeEdit = UnsentText(text: text, mentions: mentions, replyingTo: replyingTo)
+        }
+        replyingTo = nil
+        editingMessage = message
+        text = message.body
+    }
+
+    /// Ends the current edit, bringing back the draft set aside for it.
     func cancelEdit() {
+        closeMentionList()
         editingMessage = nil
+        let draft = draftBeforeEdit
+        draftBeforeEdit = nil
+        text = draft?.text ?? ""
+        mentions = draft?.mentions ?? []
+        if let reply = draft?.replyingTo { replyingTo = reply }
+        restoreHeld()
+    }
+
+    @ObservationIgnored private var draftBeforeEdit: UnsentText?
+
+    /// The text the list was opened for is being replaced: left up, it would
+    /// take the next Return.
+    private func closeMentionList() {
+        mentionQuery = nil
+        mentionSelectedIndex = 0
+    }
+
+    /// Empties the field once its message was handed over.
+    func clearDraft() {
+        closeMentionList()
+        pendingReplyEventId = nil
         text = ""
         mentions = []
-        restoreHeld()
+        replyingTo = nil
     }
 
     // MARK: - Failed sends
@@ -293,14 +354,16 @@ final class ComposeViewModel {
         }
     }
 
-    private func save(_ value: String, roomId: String, service: any MatrixServiceProtocol) {
+    private func save(_ value: String, mentions: [Mention]? = nil, replyTo: String? = nil,
+                      roomId: String, service: any MatrixServiceProtocol) {
+        let mentions = mentions ?? self.mentions
         let html = Mention.draftHTML(text: value, mentions: mentions)
         let previous = lastSave
         lastSave = Task {
             await previous?.value
             guard !isDiscarded else { return }
             if let live = service as? MatrixService {
-                await live.saveDraft(roomId: roomId, text: value, html: html)
+                await live.saveDraft(roomId: roomId, text: value, html: html, replyTo: replyTo)
             } else {
                 await service.saveDraft(roomId: roomId, text: value)
             }
@@ -421,9 +484,7 @@ final class ComposeViewModel {
         }
 
         let replyEventId = replyingTo?.eventID
-        text = ""
-        mentions = []
-        replyingTo = nil
+        clearDraft()
         attachments = []
         restoredFileIDs.removeAll()
         onScrollToBottom?()
@@ -716,7 +777,7 @@ final class ComposeViewModel {
 
     /// Fills an empty compose field from the draft the SDK keeps for the room.
     ///
-    /// Text only: a reply's context and staged files live for the session.
+    /// Text and the message it answers: staged files live for the session.
     /// The SDK's store is encrypted like the messages, so an unsent sentence
     /// is kept no less carefully than a sent one.
     func restoreDraftIfNeeded(roomId: String, matrixService: any MatrixServiceProtocol) async {
@@ -734,10 +795,12 @@ final class ComposeViewModel {
         }
         let draft: String?
         var html: String?
+        var replyTo: String?
         if let live = matrixService as? MatrixService {
             let saved = await live.loadFormattedDraft(roomId: roomId)
             draft = saved?.text
             html = saved?.html
+            replyTo = saved?.replyTo
         } else {
             draft = await matrixService.loadDraft(roomId: roomId)
         }
@@ -748,13 +811,37 @@ final class ComposeViewModel {
             return
         }
         draftSettled = true
-        guard let draft, !draft.isEmpty else { return }
+        guard let draft, !draft.isEmpty || replyTo != nil else { return }
+        // An edit begun meanwhile: the draft is what it goes back to, or
+        // leaving the room would save an empty one over it.
+        if editingMessage != nil, !isDiscarded, let before = draftBeforeEdit, before.text.isEmpty, before.replyingTo == nil {
+            draftBeforeEdit?.text = draft
+            draftBeforeEdit?.mentions = Mention.restored(text: draft, html: html)
+            pendingReplyEventId = replyTo
+            return
+        }
         // Typed meanwhile: that is the newer draft.
         guard revision == draftRevision || (!sharedBeforeRestore.isEmpty && text == sharedBeforeRestore), !isDiscarded,
               onlyShared(), editingMessage == nil else { return }
+        if replyingTo == nil { pendingReplyEventId = replyTo }
+        guard !draft.isEmpty else { return }
         mentions = Mention.restored(text: draft, html: html)
         text = text.isEmpty ? draft : draft + "\n" + text
         sharedBeforeRestore = ""
+    }
+
+    /// The reply a restored draft was answering, until its message is loaded.
+    private(set) var pendingReplyEventId: String?
+
+    /// Puts the restored reply back once the conversation has its message.
+    func resolvePendingReply(in messages: [TimelineMessage]) {
+        guard let id = pendingReplyEventId, editingMessage == nil else { return }
+        if replyingTo != nil {
+            pendingReplyEventId = nil
+        } else if let message = messages.last(where: { $0.eventID == id }) {
+            pendingReplyEventId = nil
+            replyingTo = message
+        }
     }
 
     /// Whether the saved draft has been read, or given way to what was typed:
@@ -763,11 +850,19 @@ final class ComposeViewModel {
 
     /// Writes the current text to the SDK's draft for the room, or clears it.
     func persistDraft(roomId: String, matrixService: any MatrixServiceProtocol) {
+        // An edit's text is the message's, not a draft: the one set aside
+        // for it is saved instead.
+        let draft: (text: String, mentions: [Mention], reply: String?)
+        if editingMessage == nil {
+            draft = (text, mentions, replyingTo?.eventID ?? pendingReplyEventId)
+        } else if let before = draftBeforeEdit {
+            draft = (before.text, before.mentions, before.replyingTo?.eventID ?? pendingReplyEventId)
+        } else {
+            return
+        }
         // Not over a draft not yet read, unless something was typed.
-        guard draftSettled || !(text.isEmpty || text == sharedBeforeRestore) else { return }
-        // An edit's text is the message's, not a draft: the saved one stays.
-        guard editingMessage == nil else { return }
-        save(text, roomId: roomId, service: matrixService)
+        guard draftSettled || !(draft.text.isEmpty || draft.text == sharedBeforeRestore) else { return }
+        save(draft.text, mentions: draft.mentions, replyTo: draft.reply, roomId: roomId, service: matrixService)
     }
 
     /// Drops a staged attachment, and the temporary copy made for it.

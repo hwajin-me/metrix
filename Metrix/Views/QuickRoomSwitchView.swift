@@ -28,6 +28,8 @@ struct QuickRoomSwitchView: View {
     /// is typed. The one before the open one is chosen to begin with, so
     /// that ⌘E and Return go back to it.
     var showsRecent = false
+    /// Opens a Space found by name. Without it, Spaces are not offered.
+    var onSelectSpace: ((String) -> Void)?
     @Environment(AppActions.self) private var appActions
 
     @State private var filterText = ""
@@ -43,17 +45,20 @@ struct QuickRoomSwitchView: View {
             let byId = Dictionary(rooms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             return RecentRooms.ids(account: matrixService.userId()).compactMap { byId[$0] }
         }
-        return rooms.filter { $0.name.localizedStandardContains(filterText) }
+        let spaces = onSelectSpace == nil ? [] : matrixService.spaces.filter { !$0.isInvited }
+        return RoomSearch.rank(rooms + spaces, for: filterText)
     }
 
     var body: some View {
+        // Ranked once for each update, not once for each use.
+        let rooms = filteredRooms
         VStack(spacing: 0) {
             filterField
-            if filteredRooms.isEmpty {
+            if rooms.isEmpty {
                 ContentUnavailableView.search(text: filterText)
                     .frame(height: 200)
             } else {
-                roomList
+                roomList(rooms)
             }
         }
         .frame(maxWidth: 560)
@@ -107,11 +112,11 @@ struct QuickRoomSwitchView: View {
 
     // MARK: - Room List
 
-    private var roomList: some View {
+    private func roomList(_ rooms: [RoomSummary]) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(filteredRooms.enumerated(), id: \.element.id) { index, room in
+                    ForEach(rooms.enumerated(), id: \.element.id) { index, room in
                         let active = highlightedRoomId.map { $0 == room.id } ?? (index == highlightedIndex)
                         Button { selectRoom(room) } label: {
                             QuickSwitchRow(room: room, isHighlighted: active).contentShape(.rect)
@@ -126,17 +131,16 @@ struct QuickRoomSwitchView: View {
             }
             .scrollIndicators(.hidden)
             // As tall as what it lists, up to seven and a half rows.
-            .frame(height: min(CGFloat(filteredRooms.count) * QuickSwitchRow.height + 10, QuickSwitchRow.height * 7.5))
+            .frame(height: min(CGFloat(rooms.count) * QuickSwitchRow.height + 10, QuickSwitchRow.height * 7.5))
             .onChange(of: highlightedRoomId) { _, id in
                 if let id { proxy.scrollTo(id, anchor: .center) }
             }
             .onChange(of: highlightedIndex, initial: true) { _, newIndex in
-                guard newIndex >= 0, newIndex < filteredRooms.count else {
+                guard newIndex >= 0, newIndex < rooms.count else {
                     highlightedRoomId = nil
                     return
                 }
-                highlightedRoomId = filteredRooms[newIndex].id
-
+                highlightedRoomId = rooms[newIndex].id
             }
         }
     }
@@ -163,7 +167,11 @@ struct QuickRoomSwitchView: View {
     }
 
     private func selectRoom(_ room: RoomSummary) {
-        selectedRoomId = room.id
+        if room.isSpace {
+            onSelectSpace?(room.id)
+        } else {
+            selectedRoomId = room.id
+        }
         dismiss()
     }
 

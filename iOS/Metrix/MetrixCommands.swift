@@ -21,6 +21,7 @@ struct MetrixCommands: Commands {
     /// Nothing reaches the app beneath the lock's cover.
     var isLocked = false
     @FocusedValue(\.editLastMessage) private var editLastMessage
+    @FocusedValue(\.stepReply) private var stepReply
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -34,6 +35,12 @@ struct MetrixCommands: Commands {
                 Button("Edit Last Message") { editLastMessage?() }
                     .keyboardShortcut("e", modifiers: [.command, .option])
                     .disabled(editLastMessage == nil)
+                Button("Reply to Previous Message") { stepReply?(-1) }
+                    .keyboardShortcut(.upArrow, modifiers: [.command, .control])
+                    .disabled(stepReply == nil)
+                Button("Reply to Next Message") { stepReply?(1) }
+                    .keyboardShortcut(.downArrow, modifiers: [.command, .control])
+                    .disabled(stepReply == nil)
                 Button("Search\u{2026}") { appActions.focusSearch = true }
                     .keyboardShortcut("f", modifiers: .command)
             }
@@ -46,6 +53,8 @@ struct MetrixCommands: Commands {
                     .keyboardShortcut(.tab, modifiers: .control)
                 Button("Previous Conversation") { appActions.roomStep -= 1 }
                     .keyboardShortcut(.tab, modifiers: [.control, .shift])
+                Button("Next Unread Conversation") { appActions.nextUnreadRequest += 1 }
+                    .keyboardShortcut(.downArrow, modifiers: [.command, .option])
                 Divider()
                 Button("New Poll\u{2026}") { appActions.showCreatePoll = true }
             }

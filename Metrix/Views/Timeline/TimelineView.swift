@@ -118,6 +118,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var readerTarget: TimelineMessage?
     @State private var readerProfileToOpen: UserProfile?
     @State private var messageToForward: TimelineMessage?
+    @State private var messageSource: MessageSource?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppActions.self) private var appActions
 
@@ -295,6 +296,18 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     }
 
     var body: some View {
+        timelineContent
+            .modifier(messageExtras)
+    }
+
+    private var messageExtras: MessageExtras {
+        var step: ((Int) -> Void)?
+        if !readOnly { step = { stepReply($0) } }
+        return MessageExtras(compose: compose, messages: viewModel.messages,
+                             stepReply: step, source: $messageSource)
+    }
+
+    private var timelineContent: some View {
         timelineHandlers
             .onChange(of: canAnnounceTyping) { configureTyping() }
             // Back online with the conversation in view: what was read
@@ -603,6 +616,11 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             // @State / @Environment references which remain valid for the
             // lifetime of this view.
             configureTimelineActions()
+            compose.editLastHandler = {
+                guard let edit = editLastMessageAction else { return false }
+                edit()
+                return true
+            }
             // Cache room summary properties — avoids O(n) room scan on every body evaluation.
             let roomSummary = roomLookup.summary(roomId, in: matrixService.rooms)
             isDirectRoom = roomSummary?.isDirect ?? false
@@ -848,7 +866,10 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             timelineArrival = nil
             fullyReadDebounceTask?.cancel()
             replyJump?.cancel()
-            if !readOnly { compose.setTypingSink(nil) }
+            if !readOnly {
+                compose.setTypingSink(nil)
+                compose.editLastHandler = nil
+            }
             if !readOnly, threadRootEventId == nil {
                 compose.persistDraft(roomId: roomId, matrixService: matrixService)
             }
@@ -1656,7 +1677,12 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                         scrollToRow(id: message.id)
                     }
                     #else
-                    scrollToRow(id: message.id, animated: !restoring)
+                    if timelineUseLazyVStack {
+                        scrollToRow(id: message.id, animated: !restoring)
+                    } else if !tableProxy.scrollToRow(id: message.id, animated: !restoring) {
+                        do { try await Task.sleep(for: .milliseconds(40)) } catch { return false }
+                        continue
+                    }
                     #endif
                     if restoring { return true }
                     // Once the scroll has brought it in, so the lift is seen.
@@ -1749,6 +1775,30 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         }
     }
 
+    // MARK: - Reply From the Keyboard
+
+    /// Moves the reply to an older (-1) or newer (+1) message; past the
+    /// newest there is no reply.
+    private func stepReply(_ step: Int) {
+        guard compose.editingMessage == nil else { return }
+        let current = compose.replyingTo?.eventID
+        if let target = Self.replyTarget(from: current, step: step, in: viewModel.messages) {
+            handleContextAction(.reply(target))
+            scrollToRow(id: target.id)
+        } else if current != nil, step > 0 {
+            compose.cancelReply()
+        }
+    }
+
+    static func replyTarget(from current: String?, step: Int, in messages: [TimelineMessage]) -> TimelineMessage? {
+        let candidates = messages.filter { !$0.isSystemEvent && $0.kind != .redacted && $0.eventID.hasPrefix("$") }
+        guard let index = candidates.firstIndex(where: { $0.eventID == current }) else {
+            return step < 0 ? candidates.last : nil
+        }
+        let next = max(0, index + step)
+        return next < candidates.count ? candidates[next] : nil
+    }
+
     // MARK: - Context Action Handler
 
     private func handleContextAction(_ action: TimelineRowContextAction) {
@@ -1772,6 +1822,15 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             selectionTarget = MessageSelection(text: text)
         case .copy(let text):
             PlatformActions.copy(text)
+        case .copyLink(let eventId):
+            let server = RoomSummary.server(ofUser: matrixService.userId())
+            PlatformActions.copy(RoomSummary.matrixToURL(roomId: roomId, eventId: eventId, via: server).absoluteString)
+        case .viewSource(let eventId):
+            Task {
+                if let source = await viewModel.eventSource(eventId: eventId) {
+                    messageSource = MessageSource(original: source.original, latestEdit: source.latestEdit)
+                }
+            }
         case .togglePin(let eventId):
             let isPinned = roomLookup.summary(roomId, in: matrixService.rooms)?
                 .pinnedEventIds.contains(eventId) ?? false
@@ -1783,9 +1842,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 }
             }
         case .edit(let message):
-            compose.replyingTo = nil
-            compose.editingMessage = message
-            compose.text = message.body
+            compose.beginEdit(message)
         case .saveMedia(let message):
             guard let mediaInfo = message.mediaInfo else { break }
             Task {
@@ -1890,5 +1947,23 @@ private final class TimelineViewRowCache {
         let snapshot = cache.snapshot(key, changedIDs: consecutive ? changedIDs : nil, messages: messages())
         version = key.version
         return snapshot
+    }
+}
+
+/// Keyboard replies, a restored draft's reply and the source sheet, apart from
+/// a body the compiler already struggles with.
+private struct MessageExtras: ViewModifier {
+    let compose: ComposeViewModel
+    let messages: [TimelineMessage]
+    let stepReply: ((Int) -> Void)?
+    @Binding var source: MessageSource?
+
+    func body(content: Content) -> some View {
+        content
+            .focusedValue(\.stepReply, stepReply)
+            .onChange(of: compose.pendingReplyEventId) { compose.resolvePendingReply(in: messages) }
+            .onChange(of: compose.editingMessage == nil) { compose.resolvePendingReply(in: messages) }
+            .onChange(of: messages.count) { compose.resolvePendingReply(in: messages) }
+            .sheet(item: $source) { MessageSourceSheet(source: $0) }
     }
 }

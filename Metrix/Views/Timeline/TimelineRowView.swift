@@ -198,6 +198,7 @@ struct TimelineRowView: View, Equatable {
             .contextMenu {
                 contextMenu
             }
+            .modifier(MessageHoverBar(message: message, actions: actions, bubble: { lastBubble.frame }))
             #endif
 
             if showURLPreviews, message.kind == .text,
@@ -292,6 +293,16 @@ struct TimelineRowView: View, Equatable {
                 actions.contextAction(.copy(message.body))
             } label: {
                 Label("Copy Message", systemImage: "doc.on.doc")
+            }
+        case .copyLink:
+            Button {
+                actions.contextAction(.copyLink(message.eventID))
+            } label: {
+                Label("Copy Message Link", systemImage: "link")
+            }
+        case .viewSource:
+            Button("View Source", systemImage: "curlybraces") {
+                actions.contextAction(.viewSource(message.eventID))
             }
         case .saveMedia:
             Button {

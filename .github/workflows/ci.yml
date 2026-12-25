@@ -53,7 +53,8 @@ jobs:
           # Keep deadline-sensitive tests off the main actor used by bulk fixtures.
           suites=(FailedSendTests ContentArchiveTests PushContractTests SyncManagerTests
                   IncomingMediaTests DemoScaleTests
-                  TimelineTableRefreshTests NotificationPreviewTests HistoryFetcherTests PendingRoomLeavesTests)
+                  TimelineTableRefreshTests NotificationPreviewTests HistoryFetcherTests PendingRoomLeavesTests
+                  StoreSuspensionTests CallKitTests)
           focused=()
           remaining=()
           for suite in "${suites[@]}"; do
