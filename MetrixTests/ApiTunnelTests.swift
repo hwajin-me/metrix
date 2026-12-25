@@ -399,7 +399,8 @@ struct ApiTunnelTests {
         let echo = try Echo(), port = try await echo.port(), proxy = ApiProxy(password: "p"), asked = Mailbox()
         try await proxy.start()
         defer { proxy.stop() }
-        proxy.use(ApiTunnel { await asked.add($0) }, host: "127.0.0.1", port: port)
+        let tunnel = ApiTunnel { await asked.add($0) }
+        proxy.use(tunnel, host: "127.0.0.1", port: port)
         for _ in 0..<2 {
             let (connection, answer) = try await dial(proxy, "127.0.0.1:\(port)", password: "p")
             #expect(answer.contains("200"))
@@ -408,6 +409,7 @@ struct ApiTunnelTests {
             connection.cancel()
         }
         #expect(await asked.all.filter { TunnelFrame($0)?.kind == .open }.count == 1)
+        #expect(!proxy.isUseless(tunnel))
     }
 
     /// The gateway sends no more than its credit, and needs the answer to know
@@ -485,6 +487,24 @@ struct ApiTunnelTests {
         #expect(try await connection.read() == Data("x".utf8))
     }
 
+    @Test func aTunnelThatFailsAgainAndAgainIsGivenUp() async throws {
+        let echo = try Echo(), port = try await echo.port(), proxy = ApiProxy(password: "p"), (good, _) = await pair(port: port)
+        try await proxy.start()
+        defer { proxy.stop() }
+        let bad = ApiTunnel { _ in throw TunnelError.closed }
+        proxy.use(bad, host: "127.0.0.1", port: port)
+        for _ in 0..<3 {
+            #expect(!proxy.isUseless(bad))
+            proxy.forgive()
+            let (connection, answer) = try await dial(proxy, "127.0.0.1:\(port)", password: "p")
+            #expect(answer.contains("200"))
+            connection.cancel()
+        }
+        #expect(proxy.isUseless(bad))
+        proxy.use(good, host: "127.0.0.1", port: port)
+        #expect(!proxy.isUseless(good) && !proxy.isUseless(bad))
+    }
+
     /// When a tunnel comes up, only silent connections to its own host move.
     @Test func onlySilentConnectionsMove() async throws {
         let echo = try Echo(), port = try await echo.port(), (tunnel, _) = await pair(port: port)
@@ -497,12 +517,13 @@ struct ApiTunnelTests {
         defer { busy.cancel() }
         let opened = ContinuousClock.now
         slow.use(tunnel, host: "127.0.0.1", port: port)
-        #expect(slow.silent(tunnel, "127.0.0.1", port, now: start + .seconds(599))?.count == 0)
-        #expect(slow.silent(tunnel, "127.0.0.1", port, now: opened + .seconds(600))?.count == 1)
-        // Bytes that go by count as use, both ways.
+        // An answer may still be due.
+        #expect(slow.silent(tunnel, "127.0.0.1", port, now: start + .seconds(2399))?.count == 0)
         try await busy.write(Data("busy".utf8))
         #expect(try await busy.read() == Data("busy".utf8))
+        // It was used after it opened, and nothing is due.
         #expect(slow.silent(tunnel, "127.0.0.1", port, now: opened + .seconds(600))?.count == 0)
+        #expect(slow.silent(tunnel, "127.0.0.1", port, now: .now + .seconds(600))?.count == 1)
         slow.drop(tunnel)
         #expect(slow.silent(tunnel, "127.0.0.1", port) == nil)
 
@@ -568,6 +589,20 @@ struct ApiTunnelTests {
         #expect(await sent.all.map { Int($0[0]) } == Array(0..<50).filter { $0 != 7 })
     }
 
+    @Test func aStuckLaneCanBeClosed() async throws {
+        let lane = PacketLane(), sent = Mailbox()
+        let first = Task { try await lane.run { while true { try await Task.sleep(for: .seconds(60)) } } }
+        while !lane.isStuck(for: .milliseconds(20)) { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!lane.isStuck())
+        let second = Task { try await lane.run { await sent.add(Data([1])) } }
+        try await Task.sleep(for: .milliseconds(50))
+        lane.close()
+        await #expect(throws: CancellationError.self) { try await first.value }
+        await #expect(throws: CancellationError.self) { try await second.value }
+        await #expect(throws: CancellationError.self) { try await lane.run { await sent.add(Data([2])) } }
+        #expect(await sent.all.isEmpty && !lane.isStuck(for: .zero))
+    }
+
     @MainActor @Test func oneCallOneMediaServer() {
         #expect(LiveKitCredentialService.server(of: ["url": "wss://sfu.example.org"]) == "wss://sfu.example.org")
         #expect(LiveKitCredentialService.server(of: ["url": "ws://sfu.example.org"]) == nil)
@@ -580,7 +615,8 @@ struct ApiTunnelTests {
 
     @MainActor @Test func callsOnTheHomeserversOwnTokens() {
         // What Tuwunel gives: the hash of user and member, in one canonical array.
-        #expect(LiveKitCredentialService.nativeIdentity("@a:x", "DEV") == ChatPacket.identity("@a:x", "@a:x:DEV"))
+        // Computed apart from this code: SHA-256 of ["@a:x","@a:x:DEV"].
+        #expect(LiveKitCredentialService.nativeIdentity("@a:x", "DEV") == "J3KKNN0tik4WCiHzEfmLC5AQVDE67GaOfZX4wvM//oU")
         #expect(CallEncryptionService.focus("wss://sfu.x", roomID: "!r")["url"] as? String == "wss://sfu.x")
         #expect(CallEncryptionService.focus("wss://sfu.x", roomID: "!r")["livekit_service_url"] == nil)
         #expect(CallEncryptionService.focus("https://jwt.x", roomID: "!r")["livekit_service_url"] as? String == "https://jwt.x")

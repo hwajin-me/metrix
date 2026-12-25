@@ -157,9 +157,6 @@ struct LiveKitCredentialService {
         isAcceptable(raw, schemes: ["https"])
     }
 
-    /// The same rule for the media server address a call server hands back,
-    /// which carries the LiveKit token: `wss` only, or `https` for servers
-    /// that spell it that way.
     /// A token service, or a media server whose tokens homeservers sign.
     static func server(of focus: [String: Any]) -> String? {
         if let service = focus["livekit_service_url"] as? String { return isAcceptableServiceURL(service) ? service : nil }
@@ -172,6 +169,9 @@ struct LiveKitCredentialService {
         return host.lowercased() == other.host()?.lowercased() && one.port ?? 443 == other.port ?? 443
     }
 
+    /// The same rule for the media server address a call server hands back,
+    /// which carries the LiveKit token: `wss` only, or `https` for servers
+    /// that spell it that way.
     nonisolated static func isAcceptableMediaURL(_ raw: String) -> Bool {
         isAcceptable(raw, schemes: ["wss", "https"])
     }

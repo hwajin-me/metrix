@@ -621,7 +621,10 @@ public final class MatrixService: MatrixServiceProtocol {
     /// Runs `body` with the databases open, in the background too.
     public func withStores<Value>(hold: Bool = true, _ body: () async throws -> Value) async rethrows -> Value {
         guard hold else { return try await body() }
-        return try await storeSuspension.withStores(body)
+        return try await storeSuspension.withStores {
+            await ApiLink.shared.ready()
+            return try await body()
+        }
     }
 
     /// Forces store pause when iOS expires a background task.
@@ -1076,6 +1079,10 @@ public final class MatrixService: MatrixServiceProtocol {
         UploadTracker.shared.reset()
         sessionGeneration = UUID()
         cancelTokenCheck()
+        stopLiveChats()
+        // The server ends the tunnel when it signs the device out, and with it
+        // its answer.
+        ApiLink.shared.disconnect()
         // Queued, not dropped: a reset asked for during a sign-out still resets.
         let previous = logoutInFlight
         let task = Task {

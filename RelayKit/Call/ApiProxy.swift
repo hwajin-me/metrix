@@ -19,6 +19,8 @@ nonisolated final class ApiProxy: Sendable {
         var tunnel: (host: String, port: UInt16, tunnel: ApiTunnel)?
         /// The tunnel could not reach the homeserver.
         var avoidUntil = ContinuousClock.now
+        /// Failures without a stream that opened between them.
+        var failures = 0
     }
 
     private struct Direct {
@@ -26,6 +28,8 @@ nonisolated final class ApiProxy: Sendable {
         let port: UInt16
         let connection: NWConnection
         var used = ContinuousClock.now
+        /// Who sent the last bytes. Our side: an answer may be on its way.
+        var isAsked = true
     }
 
     private static let maximumHead = 8192
@@ -33,7 +37,9 @@ nonisolated final class ApiProxy: Sendable {
     private let state = Mutex(State())
     private let queue = DispatchQueue(label: "us.myong.metrix.api-proxy")
 
-    /// How long a direct connection must have been silent to be moved.
+    /// How long a direct connection must have been silent to be moved. Four
+    /// times that when an answer may be due: so a long poll moves, and no
+    /// request is cut off that had a good chance left (the SDK waits 30 s).
     private let quiet: Duration
 
     init(password: String = UUID().uuidString, quiet: Duration = .seconds(5)) {
@@ -69,8 +75,10 @@ nonisolated final class ApiProxy: Sendable {
                 if self.isListening { return }
                 let before = self.port
                 for wait in [100, 200, 400, 800] where before != 0 {
+                    guard self.state.withLock({ !$0.isStopped }) else { throw CancellationError() }
                     do { return try await self.listen(on: before) } catch { try await Task.sleep(for: .milliseconds(wait)) }
                 }
+                guard self.state.withLock({ !$0.isStopped }) else { throw CancellationError() }
                 try await self.listen(on: before)
             }
             state.starting = task
@@ -165,7 +173,11 @@ nonisolated final class ApiProxy: Sendable {
     /// open them again, now through the tunnel.
     func use(_ tunnel: ApiTunnel?, host: String = "", port: UInt16 = 443) {
         let name = host.lowercased()
-        state.withLock { $0.tunnel = tunnel.map { (name, port, $0) } }
+        state.withLock {
+            $0.tunnel = tunnel.map { (name, port, $0) }
+            $0.failures = 0
+            $0.avoidUntil = .now
+        }
         guard let tunnel else { return }
         Task { [weak self, quiet] in
             while let old = self?.silent(tunnel, name, port) {
@@ -185,13 +197,26 @@ nonisolated final class ApiProxy: Sendable {
         state.withLock { state in
             guard state.tunnel?.tunnel === tunnel else { return nil }
             guard state.avoidUntil <= now else { return [] }
-            return state.direct.values.filter { $0.host == host && $0.port == port && $0.used.duration(to: now) >= quiet }
-                .map(\.connection)
+            return state.direct.values.filter {
+                $0.host == host && $0.port == port && $0.used.duration(to: now) >= ($0.isAsked ? quiet * 4 : quiet)
+            }.map(\.connection)
         }
     }
 
     private func avoid(_ tunnel: ApiTunnel) {
-        state.withLock { if $0.tunnel?.tunnel === tunnel { $0.avoidUntil = .now + .seconds(30) } }
+        state.withLock {
+            guard $0.tunnel?.tunnel === tunnel else { return }
+            $0.avoidUntil = .now + .seconds(30 << min($0.failures, 5))
+            $0.failures += 1
+        }
+    }
+
+    /// For tests: as when the time to avoid it is over.
+    func forgive() { state.withLock { $0.avoidUntil = .now } }
+
+    /// It answers pings and is of no use.
+    func isUseless(_ tunnel: ApiTunnel) -> Bool {
+        state.withLock { $0.tunnel?.tunnel === tunnel && $0.failures >= 3 }
     }
 
     // MARK: - Connections
@@ -208,6 +233,7 @@ nonisolated final class ApiProxy: Sendable {
         if let route {
             do {
                 let stream = try await route.open()
+                state.withLock { if $0.tunnel?.tunnel === route { $0.failures = 0 } }
                 return await relay(client, route, stream, first: rest)
             } catch TunnelError.tooManyStreams { } catch { avoid(route) }
         }
@@ -285,7 +311,12 @@ nonisolated final class ApiProxy: Sendable {
             return
         }
         state.withLock { $0.direct[id] = Direct(host: host, port: port, connection: server) }
-        @Sendable func touch() { state.withLock { $0.direct[id]?.used = .now } }
+        @Sendable func touch(isAsked: Bool) {
+            state.withLock {
+                $0.direct[id]?.used = .now
+                $0.direct[id]?.isAsked = isAsked
+            }
+        }
         defer { state.withLock { $0.direct[id] = nil } }
         do {
             try await client.write(Self.accepted)
@@ -294,15 +325,16 @@ nonisolated final class ApiProxy: Sendable {
         let up = Task {
             do {
                 while let data = try await client.read() {
-                    touch()
+                    touch(isAsked: true)
                     try await server.write(data)
+                    touch(isAsked: true)
                 }
                 try await server.finishWriting()
             } catch { server.cancel() }
         }
         do {
             while let data = try await server.read() {
-                touch()
+                touch(isAsked: false)
                 try await client.write(data)
             }
             try? await client.finishWriting()

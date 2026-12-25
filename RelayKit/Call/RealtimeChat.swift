@@ -125,9 +125,10 @@ final class RealtimeChat: NSObject, RoomDelegate {
     private static let maximumDevices = 8
     private static let streamTimeout = Duration.seconds(60)
 
-    private let socket = makeLiveKitRoom()
+    /// New for each connection, so that nothing of a broken one is left.
+    private var socket = makeLiveKitRoom()
     /// Everything sent in the room goes through it.
-    private let lane = PacketLane()
+    private var lane = PacketLane()
     private let member = UUID().uuidString
     private let sender: String
     private let device: String
@@ -183,13 +184,10 @@ final class RealtimeChat: NSObject, RoomDelegate {
         self.receive = receive
         self.receiveMessage = receiveMessage
         super.init()
-        socket.add(delegate: self)
-        connection = Task { [weak self, socket, member] in
-            try? await socket.registerByteStreamHandler(for: LiveFrame.topic) { [weak self] reader, identity in
-                await Self.receive(reader, from: identity.stringValue, for: { [weak self] in self })
-            }
+        connection = Task { [weak self, member] in
             var delay = 3
             while !Task.isCancelled {
+                guard let (socket, lane) = await self?.renew() else { return }
                 do {
                     try await Task.sleep(for: .milliseconds(300))
                     let (url, jwt) = try await credentials(member)
@@ -197,18 +195,31 @@ final class RealtimeChat: NSObject, RoomDelegate {
                     try await socket.connect(url: url, token: jwt, connectOptions: ConnectOptions(autoSubscribe: false))
                     delay = 3
                     self?.greet()
-                    while socket.connectionState != .disconnected {
+                    while socket.connectionState != .disconnected, !socket.isHollow, !lane.isStuck() {
                         try await Task.sleep(for: .seconds(2))
                     }
                 } catch LiveKitCredentialError.sfuURLNotFound { return }
                 catch { }
-                await socket.disconnect()
+                lane.close()
+                // Not waited for: it can hang when the connection is broken.
+                Task { await socket.disconnect() }
                 if Task.isCancelled { return }
                 self?.forgetPeers()
-                try? await Task.sleep(for: .seconds(delay))
+                // Not all at once when a media server comes back.
+                try? await Task.sleep(for: .seconds(Double(delay) * .random(in: 0.75...1.25)))
                 delay = min(delay * 2, 120)
             }
         }
+    }
+
+    private func renew() async -> (LiveKit.Room, PacketLane) {
+        let socket = makeLiveKitRoom(), lane = PacketLane()
+        socket.add(delegate: self)
+        try? await socket.registerByteStreamHandler(for: LiveFrame.topic) { [weak self, weak socket] reader, identity in
+            await Self.receive(reader, from: identity.stringValue, for: { [weak self] in self?.socket === socket ? self : nil })
+        }
+        (self.socket, self.lane) = (socket, lane)
+        return (socket, lane)
     }
 
     isolated deinit { stop() }
@@ -218,6 +229,7 @@ final class RealtimeChat: NSObject, RoomDelegate {
         receiveMessage = nil
         connection?.cancel()
         connection = nil
+        lane.close()
         greeting?.cancel()
         outgoing?.cancel()
         for stream in incoming.values { stream.read.cancel() }
@@ -265,13 +277,16 @@ final class RealtimeChat: NSObject, RoomDelegate {
 
     func publish(event: String? = nil, typing: Bool? = nil) {
         let event = access.introduces() ? event : nil
-        guard socket.connectionState == .connected, event != nil || typing != nil else { return }
+        // Named, so that someone who left the room and is still connected
+        // learns nothing.
+        let readers = peers.keys.map { Participant.Identity(from: $0) }
+        guard socket.connectionState == .connected, event != nil || typing != nil, !readers.isEmpty else { return }
         let packet = ChatPacket(sender: sender, member: member, event: event, typing: typing)
         Task { [weak self, socket, lane] in
             guard self?.receive != nil, let data = try? JSONEncoder().encode(packet) else { return }
             try? await lane.run {
                 try await socket.localParticipant.publish(
-                    data: data, options: DataPublishOptions(topic: ChatPacket.topic, reliable: true))
+                    data: data, options: DataPublishOptions(destinationIdentities: readers, topic: ChatPacket.topic, reliable: true))
             }
         }
     }
@@ -498,6 +513,8 @@ final class RealtimeChat: NSObject, RoomDelegate {
         let targets = peers.filter { members[$0.value.sender] == true && (!encrypted || $0.value.answer != nil) }.keys
             .map { Participant.Identity(from: $0) }
         guard !targets.isEmpty else { return }
+        // All of it in one connection.
+        let (socket, lane) = (socket, lane)
         do {
             let frame = encrypted
                 ? try sealer.seal(payload, room: roomID, sender: sender, member: member)
@@ -623,7 +640,7 @@ final class RealtimeChat: NSObject, RoomDelegate {
 
     /// Never holds the chat while waiting: LiveKit leaves a stream open when
     /// its sender goes away.
-    private static func receive(_ reader: ByteStreamReader, from identity: String, for chat: () -> RealtimeChat?) async {
+    private static func receive(_ reader: ByteStreamReader, from identity: String, for chat: @MainActor () -> RealtimeChat?) async {
         guard let total = reader.info.totalLength, total <= LiveFrame.maximumSize,
               let digest = reader.info.attributes[digestKey] else { return }
         let read = Task.detached { () -> Data? in
@@ -666,17 +683,17 @@ final class RealtimeChat: NSObject, RoomDelegate {
     nonisolated func room(_ room: LiveKit.Room, didUpdateConnectionState state: ConnectionState, from old: ConnectionState) {
         guard state == .connected else { return }
         // Those present when a lost connection returns are not announced.
-        Task { @MainActor [weak self] in self?.greet() }
+        Task { @MainActor [weak self] in if self?.socket === room { self?.greet() } }
     }
 
     nonisolated func room(_ room: LiveKit.Room, participantDidConnect participant: RemoteParticipant) {
-        Task { @MainActor [weak self] in self?.greet() }
+        Task { @MainActor [weak self] in if self?.socket === room { self?.greet() } }
     }
 
     nonisolated func room(_ room: LiveKit.Room, participantDidDisconnect participant: RemoteParticipant) {
         guard let identity = participant.identity?.stringValue else { return }
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, socket === room else { return }
             lanes[identity] = nil
             vague[identity] = nil
             asked[identity] = nil
@@ -695,7 +712,7 @@ final class RealtimeChat: NSObject, RoomDelegate {
         if topic == LiveFrame.topic {
             guard data.count <= LiveFrame.maximumPacket + 1024 else { return }
             Task { @MainActor [weak self] in
-                guard let self, allowPacket(from: identity) else { return }
+                guard let self, socket === room, allowPacket(from: identity) else { return }
                 guard backlog[identity, default: 0] + data.count <= Self.maximumBacklog else { return }
                 backlog[identity, default: 0] += data.count
                 let previous = lanes[identity]
@@ -711,7 +728,7 @@ final class RealtimeChat: NSObject, RoomDelegate {
         guard topic == ChatPacket.topic, data.count <= 8192,
               let packet = try? JSONDecoder().decode(ChatPacket.self, from: data), packet.matches(identity) else { return }
         Task { @MainActor [weak self] in
-            guard let self, packet.sender != sender, allowPacket(from: identity) else { return }
+            guard let self, socket === room, packet.sender != sender, allowPacket(from: identity) else { return }
             receive?(packet)
         }
     }

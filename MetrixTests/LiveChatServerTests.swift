@@ -138,6 +138,51 @@ struct LiveChatServerTests {
 
     /// Someone already connected gets nothing once their identity changes, and
     /// is let back in after the change is accepted.
+    /// The media server goes away for longer than LiveKit's own quick
+    /// reconnects take, and returns having forgotten everything.
+    /// `METRIX_LIVEKIT_CONTROL` is a program that takes `stop` or `start`.
+    @Test(.timeLimit(.minutes(3)), .enabled(if: ProcessInfo.processInfo.environment["METRIX_LIVEKIT_CONTROL"] != nil),
+          arguments: [false, true])
+    func theMediaServerRestarts(encrypted: Bool) async throws {
+        let control = try #require(ProcessInfo.processInfo.environment["METRIX_LIVEKIT_CONTROL"])
+        func server(_ word: String) async throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: control)
+            process.arguments = [word]
+            try process.run()
+            while process.isRunning { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(process.terminationStatus == 0)
+        }
+        try await server("start")
+        let a = Client(), b = Client(), room = "r" + UUID().uuidString, board = Board()
+        try connect(a, user: "@a:x", room: room, encrypted: encrypted, board: board)
+        try connect(b, user: "@b:x", room: room, encrypted: encrypted, board: board)
+        defer { a.chat?.stop(); b.chat?.stop() }
+        try #require(await wait { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
+        a.chat?.publish(LiveMessage(body: "before"))
+        #expect(try await wait { b.got.contains { $0.1.body == "before" } })
+        // Much under way when it goes: LiveKit keeps what it could not send.
+        a.chat?.publish(LiveMessage(kind: .image, body: "p", media: .init(name: "p", mimetype: "image/png")), picture: Data(count: 6_000_000))
+        try await Task.sleep(for: .milliseconds(50))
+        try await server("stop")
+        try await Task.sleep(for: .seconds(12))
+        try await server("start")
+        let clock = ContinuousClock.now
+        // Whoever is not yet back drops what it is given: Matrix has it.
+        var count = 0
+        func arrives() -> Bool {
+            b.got.contains { $0.1.body.hasPrefix("after") } && a.got.contains { $0.1.body.hasPrefix("back") }
+        }
+        while !arrives(), clock.duration(to: .now) < .seconds(100) {
+            count += 1
+            a.chat?.publish(LiveMessage(body: "after \(count)"))
+            b.chat?.publish(LiveMessage(body: "back \(count)"))
+            _ = try await wait(1) { arrives() }
+        }
+        #expect(arrives())
+        print("LIVE back after \(clock.duration(to: .now)) encrypted=\(encrypted)")
+    }
+
     @Test(.timeLimit(.minutes(1))) func identityChangesWhileConnected() async throws {
         let people = ["@a:x": Client(), "@b:x": Client()], room = "!" + UUID().uuidString
         let board = Board()

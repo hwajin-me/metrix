@@ -129,7 +129,7 @@ public final class ApiLink {
         self.tunnel = tunnel
         isDoubtful = false
         proxy.use(tunnel, host: session.host, port: session.port)
-        await Self.watch(tunnel, isLost: { receiver.isLost }, isDoubtful: {
+        await Self.watch(tunnel, isLost: { receiver.isLost || self.proxy.isUseless(tunnel) }, isDoubtful: {
             defer { self.isDoubtful = false }
             return self.isDoubtful
         })
@@ -142,13 +142,15 @@ public final class ApiLink {
         var checked = ContinuousClock.now
         var check: Task<Void, Never>?
         let answer = Answer()
+        var isUrgent = false
         defer { check?.cancel() }
         while !isLost(), !Task.isCancelled, !answer.isMissing {
             if await tunnel.isStuck() { return }
-            let doubt = isDoubtful()
+            let doubt = !isUrgent && isDoubtful()
             if doubt || (check == nil && checked.duration(to: .now) > period) {
                 check?.cancel()
                 checked = .now
+                isUrgent = doubt
                 answer.isAwaited = true
                 check = Task {
                     let isAlive = await tunnel.isAlive(within: doubt ? .seconds(3) : limit, orSends: true)
@@ -157,7 +159,10 @@ public final class ApiLink {
                     answer.isMissing = !isAlive
                 }
             }
-            if !answer.isAwaited { check = nil }
+            if !answer.isAwaited {
+                check = nil
+                isUrgent = false
+            }
             try? await Task.sleep(for: .milliseconds(250))
         }
     }
