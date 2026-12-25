@@ -32,7 +32,7 @@ nonisolated struct PushPresentation: Sendable {
     /// Preserve APNs grouping and the gateway's explicit sound and badge limits.
     func prepare(_ content: UNMutableNotificationContent) {
         content.categoryIdentifier = ""
-        for key in ["metrixSender", "metrixDuplicate", "burstSummary", FocusAudience.matchedKey] { content.userInfo.removeValue(forKey: key) }
+        for key in ["metrixSender", "metrixDuplicate", "metrixCall", "metrixThread", "metrixSent", "burstSummary", FocusAudience.matchedKey] { content.userInfo.removeValue(forKey: key) }
         content.userInfo.removeValue(forKey: "roomId")
         content.userInfo.removeValue(forKey: "userId")
         // Count-only gateway alerts can arrive without either Matrix identifier.

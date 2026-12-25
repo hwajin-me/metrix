@@ -52,6 +52,8 @@ public struct RoomNotificationEvent: Sendable {
     /// A placeholder that this message takes the place of.
     public var removesID: String? = nil
     public var playsSound: Bool = true
+    /// A reply in a thread, which the room's unread count leaves out.
+    public var isInThread = false
 }
 
 /// Where to fetch a photo a message carries: its thumbnail where it has one.
@@ -340,6 +342,7 @@ final class RoomListManager {
     func reset() {
         finishRestart()
         syncedEventIDs = [:]
+        settledEvents = SettledEvents()
         publicationTask?.cancel()
         publicationTask = nil
         for entry in roomEntries { entry.stop() }
@@ -382,6 +385,10 @@ final class RoomListManager {
     /// extension does not count a late push for a message already counted.
     @ObservationIgnored private(set) var syncedEventIDs: [String: [String]] = [:]
 
+    /// Those of them that their room's count has had time to take in.
+    var settledEventIDs: [String: [String]] { settledEvents.ids(at: .now) }
+    @ObservationIgnored private var settledEvents = SettledEvents()
+
     private func noteSynced(eventID: String, roomId: String) {
         var ids = syncedEventIDs[roomId, default: []]
         guard !ids.contains(eventID) else { return }
@@ -401,6 +408,10 @@ final class RoomListManager {
         let now = Date.now
         if case .timeline(let event) = item.event {
             noteSynced(eventID: event.eventId(), roomId: roomId)
+            // Not decrypted, it is in no count yet.
+            if case .messageLike(.roomEncrypted) = try? event.content() {} else {
+                settledEvents.note(event.eventId(), room: roomId, at: now)
+            }
             // Capture the readable original even when its room has no mounted
             // timeline. Replacements and deletions require the SDK projection.
             if let account = currentUserId, UserDefaults.standard.bool(forKey: MessageRevisions.key(account)),
@@ -1448,7 +1459,8 @@ private final class RoomEntry: Identifiable {
             senderAvatarURL: eventInfo.avatarURL,
             roomAvatarURL: summary.avatarURL,
             photo: eventInfo.photo,
-            removesID: decrypted && !announced.hasUndecrypted ? "utd-\(id)" : nil, playsSound: !decrypted || takesPlaceholderSound()
+            removesID: decrypted && !announced.hasUndecrypted ? "utd-\(id)" : nil, playsSound: !decrypted || takesPlaceholderSound(),
+            isInThread: eventInfo.isInThread
         ))
     }
 
@@ -1464,6 +1476,7 @@ private final class RoomEntry: Identifiable {
         var photo: NotificationPhoto?
         /// An edit: the message it changes was already announced.
         var isEdit = false
+        var isInThread = false
     }
 
     /// Preview information extracted from the latest event.
@@ -1512,7 +1525,9 @@ private final class RoomEntry: Identifiable {
         var mentions: Mentions?
         var photo: NotificationPhoto?
         var isEdit = false
+        var isInThread = false
         if case .msgLike(let msgLike) = content {
+            isInThread = msgLike.threadRoot != nil
             switch msgLike.kind {
             case .message(let mc):
                 isEdit = mc.isEdited
@@ -1529,7 +1544,7 @@ private final class RoomEntry: Identifiable {
         return LatestEventInfo(
             timestamp: timestamp, senderId: senderId,
             author: author, body: body, mentions: mentions, focusText: focusText,
-            avatarURL: avatarURL, photo: photo, isEdit: isEdit
+            avatarURL: avatarURL, photo: photo, isEdit: isEdit, isInThread: isInThread
         )
     }
 
@@ -1650,7 +1665,8 @@ private final class RoomEntry: Identifiable {
             roomAvatarURL: item.roomInfo.avatarUrl ?? summary.avatarURL,
             photo: photo,
             removesID: decrypted && !announced.hasUndecrypted ? "utd-\(id)" : nil,
-            playsSound: (item.isNoisy ?? true) && (!decrypted || takesPlaceholderSound())
+            playsSound: (item.isNoisy ?? true) && (!decrypted || takesPlaceholderSound()),
+            isInThread: ((raw?["content"] as? [String: Any])?["m.relates_to"] as? [String: Any])?["rel_type"] as? String == "m.thread"
         ))
     }
 

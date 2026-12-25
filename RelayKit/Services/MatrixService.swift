@@ -113,6 +113,14 @@ public final class MatrixService: MatrixServiceProtocol {
 
     /// Event IDs the sync has brought, by room, for the icon badge.
     public var syncedEventIDs: [String: [String]] { roomListManager.syncedEventIDs }
+    public var settledEventIDs: [String: [String]] { roomListManager.settledEventIDs }
+    /// When the server last answered the sync of this session, nil while that
+    /// is not known. `.running` is no answer: on a slow network the rooms are
+    /// still those of the last visit then.
+    public var lastSyncAnswer: Date? { nil }
+    /// Whether the rooms hold what the server had at `began`.
+    public func hasSynced(since began: Date) -> Bool { Self.hasAnswered(lastSyncAnswer, since: began) }
+    nonisolated static func hasAnswered(_ answer: Date?, since began: Date) -> Bool { answer.map { $0 > began } ?? false }
     public var spaces: [RelayInterface.RoomSummary] { spaceListManager.spaces }
 
     public var isSyncing: Bool { syncState == .syncing || syncState == .running }
@@ -1068,16 +1076,35 @@ public final class MatrixService: MatrixServiceProtocol {
 
     // MARK: - Logout
 
+    /// The account whose data is on this device, readable or not.
+    private var signedInAccount: String? {
+        switch authState {
+        case .loggedIn(let id), .localDataUnreadable(let id): id
+        default: nil
+        }
+    }
+
     public func logout() async {
         // Set authState first so SwiftUI immediately switches to LoginView.
         // This prevents ContentView from seeing syncState == .idle (after
         // syncManager.stop()) and re-triggering startSyncIfNeeded() on the
         // old client while logout is still tearing down.
+        // Not from the client: started offline, there is none yet.
+        let account = signedInAccount
         await signingOut {
-            await self.removePusher()
-            try? await self.client?.logout()
+            // Offline neither gets through, and iOS may close Metrix before
+            // they give up, with the session still there.
+            let leaving = self.client
+            _ = await BackgroundFetchPolicy.syncBefore(.now + Self.signOutLimit) {
+                await self.removePusher()
+                guard !Task.isCancelled else { return false }
+                try? await leaving?.logout()
+                return true
+            }
             self.auth.clearSession()
             await self.teardown()
+            // After the sync has stopped, which writes to it.
+            if let account { await MessageRevisions.shared.forget(account: account) }
             await self.forgetShareTargets()
             // Room and user names from this session have no place in the next.
             self._activityLog.clear()
@@ -1085,6 +1112,8 @@ public final class MatrixService: MatrixServiceProtocol {
         }
     }
 
+    /// Well inside the time iOS gives an app that was left.
+    static let signOutLimit: Duration = .seconds(15)
     @ObservationIgnored private var logoutInFlight: Task<Void, Never>?
 
     /// Shows the login screen while `work` still runs on the old client. A
@@ -1118,11 +1147,16 @@ public final class MatrixService: MatrixServiceProtocol {
         }
         logoutInFlight = task
         authState = .loggedOut
+        #if os(iOS)
+        // Leaving Metrix does not stop it half way.
+        await withStores { await finishSignOut() }
+        #else
         await finishSignOut()
+        #endif
     }
 
     /// Returns once no sign-out is running.
-    func finishSignOut() async {
+    public func finishSignOut() async {
         while let task = logoutInFlight {
             await task.value
             if logoutInFlight == task { logoutInFlight = nil }
@@ -1206,8 +1240,10 @@ public final class MatrixService: MatrixServiceProtocol {
     /// search index goes too: it holds decrypted message text under the same
     /// missing key.
     public func signOutAndResetLocalData() async {
+        let account = signedInAccount
         await signingOut {
             await self.teardown()
+            if let account { await MessageRevisions.shared.forget(account: account) }
             AuthenticationService.resetAllLocalData()
             self.auth.clearSession()
             await self.forgetShareTargets()

@@ -108,6 +108,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                     PushPresentation.bind(content, room: roomId, owner: message.ownUserId)
                     message.apply(to: content)
                     if owner != nil { content.userInfo["metrixSender"] = message.senderId }
+                    if message.isInThread { content.userInfo["metrixThread"] = true }
+                    content.userInfo["metrixSent"] = message.sentAt?.timeIntervalSince1970
                     pending?.burstEligible = owner != nil && !message.isMention && message.isNoisy
                         && !presentation.silent && content.interruptionLevel != .passive
                     let skip = message.call == nil && (content.interruptionLevel == .passive || presentation.silent)
@@ -212,16 +214,30 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let result = verified && (!candidate.title.isEmpty || !candidate.body.isEmpty)
             ? NotificationMessage.preview.limitedContent(candidate, call: callState)
             : candidate
+        // "New encrypted message", from Metrix itself.
+        let hasPlaceholder = ready.call == nil && !MessageDelivery.claim(
+            owner: ready.routingOwner ?? NotificationMessage.signedInUser, room: ready.roomId,
+            event: MessageDelivery.placeholder(ready.eventId), directory: AppGroup.containerURL, record: false)
         let duplicate: Bool
         if let claimed = ready.claimed {
             duplicate = !claimed
         } else if let owner = ready.routingOwner {
             duplicate = !MessageDelivery.claim(owner: owner, room: ready.roomId, event: ready.eventId,
                                                directory: AppGroup.containerURL)
+        } else if ready.call == nil, replacement == nil {
+            // Not read. Metrix may have shown the message itself meanwhile;
+            // if not, it still can, so nothing is claimed here.
+            duplicate = hasPlaceholder || !MessageDelivery.claim(
+                owner: NotificationMessage.signedInUser, room: ready.roomId, event: ready.eventId,
+                directory: AppGroup.containerURL, record: false)
         } else {
             duplicate = false
         }
-        if duplicate {
+        // Late, for a message read meanwhile: known by the app's own count,
+        // which leaves out calls and threads.
+        let isRead = ready.routingOwner != nil && ready.content.userInfo["metrixThread"] == nil
+            && UnreadBadge.isRead(ready.roomId, eventId: ready.eventId)
+        if duplicate || isRead {
             // Production lacks the filtering entitlement, so keep the prepared
             // generic fallback quiet rather than delivering blank content.
             let quietCopy = (ready.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
@@ -258,10 +274,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             quiet = RemoteMessageBurst.followUp(owner: owner, thread: result.threadIdentifier, store: store)
         }
         let removeMedia = !result.attachments.isEmpty && !NotificationMessage.allowsMedia(ready.presentation)
-        if removeMedia || quiet || ready.presentation.silent || ready.presentation.hideBadge || (ready.routingOwner != nil && matched != revision),
+        if hasPlaceholder || removeMedia || quiet || ready.presentation.silent || ready.presentation.hideBadge || (ready.routingOwner != nil && matched != revision),
            let copy = result.mutableCopy() as? UNMutableNotificationContent {
             if ready.routingOwner != nil { copy.userInfo[FocusAudience.matchedKey] = restricted ? nil : revision }
             if removeMedia { copy.attachments = [] }
+            // The words now, but the person was told of it already.
+            if hasPlaceholder { copy.sound = nil }
             if restricted { copy.filterCriteria = FocusAudience.suppressed }
             if duplicate { copy.userInfo["metrixDuplicate"] = true }
             ready.presentation.restrict(copy, quiet: quiet)

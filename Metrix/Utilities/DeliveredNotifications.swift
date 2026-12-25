@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import Foundation
+import RelayInterface
 import UserNotifications
 
 /// Removes delivered notifications once their room has been read.
@@ -24,6 +26,68 @@ enum DeliveredNotifications {
             ?? content.userInfo["room_id"] as? String
             ?? content.threadIdentifier
         return room == roomId
+    }
+
+    /// A banner in Notification Center.
+    nonisolated struct Delivered {
+        let id: String
+        let date: Date
+        let content: UNNotificationContent
+    }
+
+    /// The banners of messages read since, here or on another device, going by
+    /// a sync that began at `before`: what came later may not be in it.
+    nonisolated static func read(_ delivered: [Delivered], before: Date, owner: String,
+                                 isRead: (_ room: String, _ sent: Date?) -> Bool) -> [String] {
+        delivered.filter { banner in
+            guard banner.date < before, isMessage(banner), let room = roomId(of: banner.content) else { return false }
+            let user = banner.content.userInfo["userId"] as? String
+            let sent = (banner.content.userInfo["metrixSent"] as? Double).map(Date.init(timeIntervalSince1970:))
+            return (user == nil || user == owner) && isRead(room, sent)
+        }.map(\.id)
+    }
+
+    /// Calls, missed calls and replies that were not sent are not read with
+    /// their room. Nor is a thread's message: the room's count leaves it out.
+    nonisolated private static func isMessage(_ banner: Delivered) -> Bool {
+        let info = banner.content.userInfo
+        guard info["metrixCall"] == nil, info["metrixThread"] as? Bool != true else { return false }
+        let id = banner.id.hasPrefix("private-") ? String(banner.id.dropFirst("private-".count)) : banner.id
+        // Not decrypted yet: not in the room's count either.
+        return !id.hasPrefix("reply-failed-") && !id.hasPrefix("utd-")
+    }
+
+    nonisolated private static func roomId(of content: UNNotificationContent) -> String? {
+        content.userInfo["roomId"] as? String ?? content.userInfo["room_id"] as? String
+    }
+
+    /// Whether the room has nothing unread, up to a message `sent` then where
+    /// that is known: a long room list comes in several answers. An invite
+    /// counts nothing, and is not read. Nor is a count trusted that Metrix set
+    /// to zero itself: a newer message can hide behind it.
+    static func isRead(_ room: RelayInterface.RoomSummary, sent: Date? = nil) -> Bool {
+        guard !room.isInvited, room.notificationCount == 0, room.highlightCount == 0,
+              !room.isMarkedUnread, !room.isOptimisticallyCleared else { return false }
+        guard let sent else { return true }
+        return room.lastMessageTimestamp.map { $0 > sent - 1 } ?? false
+    }
+
+    /// Says that a reply, or a mark as read, from a banner went nowhere: no
+    /// account to act for, another one, or no answer. The text is not
+    /// repeated, as the person may be signed out.
+    nonisolated static func notDone(reply: String?, marksRead: Bool,
+                                    banner: UNNotificationContent) -> UNMutableNotificationContent? {
+        let isReply = reply?.isEmpty == false
+        guard isReply || marksRead else { return nil }
+        let content = UNMutableNotificationContent()
+        content.title = isReply ? "Reply Not Sent" : "Not Marked as Read"
+        content.body = isReply ? "Open the conversation to send it again." : "Open the conversation to read it."
+        if isReply { content.sound = .default } else { content.interruptionLevel = .passive }
+        content.threadIdentifier = roomId(of: banner) ?? ""
+        content.userInfo["roomId"] = banner.userInfo["roomId"]
+        content.userInfo["userId"] = banner.userInfo["userId"]
+        content.categoryIdentifier = "ROOM_MESSAGE"
+        return content
     }
 
     static func remove(forRoom roomId: String) {

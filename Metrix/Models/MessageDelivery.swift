@@ -11,6 +11,10 @@ nonisolated enum MessageDelivery {
     static let slots = 2048
     static let stride = 32
 
+    /// The receipt for "New encrypted message", which leaves the message's own
+    /// to whoever can show it decrypted.
+    static func placeholder(_ event: String) -> String { "undecrypted:" + event }
+
     private static let writer = DispatchQueue(label: "Metrix.NotificationReceipts", qos: .userInitiated)
 
     static func claimFromSync(owner: String, room: String, event: String,

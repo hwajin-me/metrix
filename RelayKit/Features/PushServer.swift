@@ -28,6 +28,16 @@ public enum PushServer {
         return aps["alert"] == nil && aps["sound"] == nil && aps["badge"] == nil
     }
 
+    /// Something was read on another device. It brings the server's count,
+    /// which iOS puts on the icon, and nothing to show. Which rooms were read
+    /// it does not say: only a sync does.
+    public static func isReadElsewhere(_ payload: [AnyHashable: Any]) -> Bool {
+        guard payload["com.tuwunel.read"] as? Int == 1,
+              let aps = payload["aps"] as? [String: Any],
+              aps["content-available"] as? Int == 1 else { return false }
+        return aps["alert"] == nil && aps["sound"] == nil
+    }
+
     /// Two missing reports avoid reacting to registration propagation delays.
     /// A gateway that keeps returning an empty list must not cause a retry loop.
     public struct RegistrationRepair {

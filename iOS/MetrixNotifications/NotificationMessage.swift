@@ -28,6 +28,9 @@ struct NotificationMessage: Sendable {
     let isEncryptedRoom: Bool
     let isNoisy: Bool
     var isMention = false
+    /// The room's unread count leaves threads out.
+    private(set) var isInThread = false
+    private(set) var sentAt: Date?
     /// Set when the event is a call's notification rather than a message.
     var call: Call?
     /// The user the notification is for.
@@ -96,6 +99,9 @@ struct NotificationMessage: Sendable {
     private func applyCall(_ call: Call, to content: UNMutableNotificationContent) {
         let caller = isDirect ? roomName : (author ?? "Someone")
         let kind = call.isVideo ? "video call" : "call"
+        // Reading the room does not take a call's banner away.
+        content.userInfo["metrixCall"] = (call.hasExpired ? NotificationPreview.CallState.missed
+            : call.rings ? .incoming : .started).rawValue
         let reveals = Self.preview != .nothing
         if call.hasExpired || !call.rings {
             content.title = reveals ? (call.hasExpired ? "Missed \(kind)" : "Call in \(roomName)") : "Metrix"
@@ -119,7 +125,7 @@ struct NotificationMessage: Sendable {
         case message(NotificationMessage)
         /// The user's push rules, applied to the decrypted event, keep it
         /// quiet: a reaction, an edit, what the homeserver could not read.
-        /// Or the event was deleted before it arrived.
+        /// Or the event was deleted before it arrived, or nobody is signed in.
         case filteredOut
         /// Out of reach: the device locked, the network gone, the event
         /// not found.
@@ -136,8 +142,11 @@ struct NotificationMessage: Sendable {
     static func fetch(
         roomId: String, eventId: String, presentation: PushPresentation, textReady: @Sendable (NotificationMessage) -> Bool
     ) async -> Fetched {
+        let session = KeychainService.lookUpSession()
+        // Signed out while the server could not be told: it goes on pushing.
+        if session.isSignedOut { return .filteredOut }
         // Both are out of reach while the device is locked.
-        guard case .found(let sessionData) = KeychainService.lookUpSession(),
+        guard case .found(let sessionData) = session,
               let stored = try? JSONDecoder().decode(StoredSession.self, from: sessionData),
               case .found(let key) = KeychainService.lookUpStoreKey() else {
             Logger(subsystem: "us.myong.metrix", category: "NotificationService").info("Session or store key out of reach")
@@ -227,6 +236,12 @@ struct NotificationMessage: Sendable {
         }
     }
 
+    /// Whose push this is, where the event itself could not be read.
+    static var signedInUser: String? {
+        guard case .found(let data) = KeychainService.lookUpSession() else { return nil }
+        return try? JSONDecoder().decode(StoredSession.self, from: data).userId
+    }
+
     static func allowsMedia(_ presentation: PushPresentation) -> Bool {
         guard let store = UserDefaults(suiteName: AppGroup.identifier) else { return false }
         return preview.permitsMedia(enabled: store.object(forKey: NotificationIcon.mediaKey) as? Bool != false,
@@ -304,7 +319,9 @@ struct NotificationMessage: Sendable {
         let raw = item.rawEvent.data(using: .utf8).flatMap {
             try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
         }
-        let mentions = (raw?["content"] as? [String: Any])?["m.mentions"] as? [String: Any]
+        let written = raw?["content"] as? [String: Any]
+        isInThread = (written?["m.relates_to"] as? [String: Any])?["rel_type"] as? String == "m.thread"
+        let mentions = written?["m.mentions"] as? [String: Any]
         let intentional = (mentions?["user_ids"] as? [String] ?? []).contains(currentUserID)
         isMention = highlight ?? item.hasMention ?? intentional
         switch item.event {
@@ -314,6 +331,7 @@ struct NotificationMessage: Sendable {
             body = "Invited you"
         case .timeline(let event):
             senderId = event.senderId()
+            sentAt = Date(timeIntervalSince1970: TimeInterval(event.timestamp()) / 1000)
             author = item.senderInfo.displayName ?? senderId
             let content = try? event.content()
             body = content.flatMap(Self.body(of:))

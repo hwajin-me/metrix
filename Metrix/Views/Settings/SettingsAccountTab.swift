@@ -313,7 +313,7 @@ struct SettingsAccountTab: View {
                 Task { await matrixService.logout() }
             }
         } message: {
-            Text("Logging out removes session data and encryption keys. Unencrypted local and iCloud archives are kept. Make sure you have your recovery key or another verified device before continuing.")
+            Text("Logging out removes session data, encryption keys, and the edit and deletion history saved on this device. Unencrypted local and iCloud archives are kept. Make sure you have your recovery key or another verified device before continuing.")
         }
         .alert("Clear Cache", isPresented: $showClearCacheConfirmation) {
             Button("Cancel", role: .cancel) {}
@@ -517,7 +517,7 @@ struct SignInAgainButton: View {
                     }
                 }
             } message: {
-                Text("This removes session data and encryption keys before opening sign-in. Unencrypted local and iCloud archives are kept. Have your recovery key or another verified device ready to restore encrypted history.")
+                Text("This removes session data, encryption keys, and the edit and deletion history saved on this device before opening sign-in. Unencrypted local and iCloud archives are kept. Have your recovery key or another verified device ready to restore encrypted history.")
             }
     }
 }

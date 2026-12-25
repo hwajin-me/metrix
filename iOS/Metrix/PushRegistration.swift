@@ -35,6 +35,23 @@ final class PushRegistration {
         retry += 1
     }
 
+    /// Set until the next sign-in: a launch in between asks for no token.
+    private static let signedOutKey = "push.signedOut"
+    var isSignedOut: Bool { store.bool(forKey: Self.signedOutKey) }
+
+    func signedIn() {
+        store.removeObject(forKey: Self.signedOutKey)
+        UIApplication.shared.registerForRemoteNotifications()
+    }
+
+    /// Offline, the server never learns of it and goes on pushing: Apple is
+    /// told to deliver none of it.
+    func signedOut() {
+        store.set(true, forKey: Self.signedOutKey)
+        deviceToken = nil
+        UIApplication.shared.unregisterForRemoteNotifications()
+    }
+
     static let appId = APNsDestination.configured?.appID
 
     /// The device token, in hexadecimal, once Apple has given one.
@@ -284,7 +301,7 @@ final class MetrixAppDelegate: NSObject, UIApplicationDelegate {
 
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
-        application.registerForRemoteNotifications()
+        if !push.isSignedOut { application.registerForRemoteNotifications() }
         guard CallPush.ringsClosedApp else { return true }
         let registry = PKPushRegistry(queue: .main)
         registry.delegate = self

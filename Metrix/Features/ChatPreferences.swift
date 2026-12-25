@@ -199,7 +199,7 @@ struct RevisionControls: View {
                 if failed { Text("History could not be saved or updated. Check available storage.").foregroundStyle(.red) }
             }
         } header: { Text("Local Message History") } footer: {
-            Text("Saves readable text from your messages and other people’s messages on this device, including encrypted conversations. Only versions received while recording are available. Turning this off stops new recording. Hold a message to view its history.")
+            Text("Saves readable text from your messages and other people’s messages on this device, including encrypted conversations. Only versions received while recording are available. Turning this off stops new recording. Logging out erases it. Hold a message to view its history.")
         }
         .onChange(of: days) { _, _ in
             Task {

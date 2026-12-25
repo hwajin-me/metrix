@@ -13,12 +13,17 @@ public actor MessageRevisions {
         public let body: String
         public let state: Int
     }
+    /// What was seen before a sign-out can still be on its way here.
+    private var forgotten: [String: Date] = [:]
+    private func isForgotten(_ account: String, seen: Date) -> Bool { forgotten[account].map { seen <= $0 } ?? false }
     private let root: URL
     private let defaults: UserDefaults
     init(root: URL = URL.applicationSupportDirectory.appending(path: "LocalRevisions"), defaults: UserDefaults = .standard) {
         self.root = root
         self.defaults = defaults
     }
+
+    private func file(_ account: String) -> URL { root.appending(path: ContentArchive.hash(account) + ".sqlite") }
 
     private func database(_ account: String, _ run: (OpaquePointer) throws -> Void) throws {
         guard !account.isEmpty else { return }
@@ -27,7 +32,7 @@ public actor MessageRevisions {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try folder.setResourceValues(values)
-        let path = folder.appending(path: ContentArchive.hash(account) + ".sqlite").path
+        let path = file(account).path
         var handle: OpaquePointer?
         defer { sqlite3_close(handle) }
         guard sqlite3_open(path, &handle) == SQLITE_OK, let db = handle else { throw CocoaError(.fileWriteUnknown) }
@@ -70,8 +75,17 @@ public actor MessageRevisions {
         }
     }
 
+    /// At sign-out. Nobody is there to be told of a failure then: the
+    /// settings say so after the next sign-in.
+    func forget(account: String, now: Date = .now) {
+        forgotten[account] = now
+        guard FileManager.default.fileExists(atPath: file(account).path) else { return }
+        do { try maintain(account: account, erase: true) }
+        catch { defaults.set(true, forKey: Self.key(account) + ".failed") }
+    }
+
     func record(_ rows: [TimelineMessage], room: String, account: String, now: Date = .now) throws {
-        guard defaults.bool(forKey: Self.key(account)), !rows.isEmpty else { return }
+        guard defaults.bool(forKey: Self.key(account)), !rows.isEmpty, !isForgotten(account, seen: now) else { return }
         try database(account) { db in
             try exec(db, "BEGIN IMMEDIATE")
             try prune(db, account: account, now: now)
@@ -103,7 +117,7 @@ public actor MessageRevisions {
     /// become the last observed state used by the live deduplication query.
     func importEdits(_ edits: [(id: String, date: Date, body: String)], account: String,
                      room: String, event: String, now: Date = .now) throws {
-        guard !edits.isEmpty, defaults.bool(forKey: Self.key(account)) else { return }
+        guard !edits.isEmpty, defaults.bool(forKey: Self.key(account)), !isForgotten(account, seen: now) else { return }
         try database(account) { db in
             try exec(db, "BEGIN IMMEDIATE")
             var statement: OpaquePointer?

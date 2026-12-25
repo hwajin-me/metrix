@@ -683,7 +683,7 @@ extension RoomListView {
         if room.notificationCount > 0 || room.highlightCount > 0 || room.isMarkedUnread {
             Button("Read", systemImage: "envelope.open") {
                 let sendReceipt = ConversationPreferences.publicReceipts(account: matrixService.userId(), room: room.id)
-                Task { await matrixService.markAsRead(roomId: room.id, sendPublicReceipt: sendReceipt) }
+                markRead(room, sendReceipt)
             }
             .tint(.blue)
             .disabled(!matrixService.canSendReadMarkers)
@@ -729,7 +729,7 @@ extension RoomListView {
         if room.isMarkedUnread || room.notificationCount > 0 || room.highlightCount > 0 {
             Button("Mark as Read", systemImage: "envelope.open") {
                 let sendReceipt = ConversationPreferences.publicReceipts(account: matrixService.userId(), room: room.id)
-                Task { await matrixService.markAsRead(roomId: room.id, sendPublicReceipt: sendReceipt) }
+                markRead(room, sendReceipt)
             }
             // Offline nothing can be marked read.
             .disabled(!matrixService.canSendReadMarkers)
@@ -763,6 +763,13 @@ extension RoomListView {
                     errorReporter.report(.priorityUpdateFailed(error.localizedDescription))
                 }
             }
+        }
+    }
+
+    private func markRead(_ room: RoomSummary, _ sendReceipt: Bool) {
+        Task {
+            guard await matrixService.markAsReadSuccessfully(roomId: room.id, sendPublicReceipt: sendReceipt) else { return }
+            DeliveredNotifications.remove(forRoom: room.id)
         }
     }
 
