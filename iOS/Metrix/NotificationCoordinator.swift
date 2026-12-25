@@ -612,14 +612,22 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             if matrixService.authState == .unknown || matrixService.authState == .keychainUnavailable {
                 await matrixService.restoreSession()
             }
-            guard case .loggedIn = matrixService.authState else { return }
+            let replyText = (response as? UNTextInputNotificationResponse)
+                .flatMap { response.actionIdentifier == Self.replyAction ? $0.userText : nil }?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard case .loggedIn = matrixService.authState else {
+                // "Keep Me Signed In" is off, or the Keychain cannot be read.
+                if let notice = DeliveredNotifications.notDone(
+                    reply: replyText, marksRead: response.actionIdentifier == Self.markReadAction, banner: content) {
+                    try? await center.add(UNNotificationRequest(
+                        identifier: "reply-failed-\(UUID().uuidString)", content: notice, trigger: nil))
+                }
+                return
+            }
             // A banner left from an account signed out since opens nothing here.
             let owner = content.userInfo["userId"] as? String ?? ""
             let isOwnAccount = NotificationOwnerPolicy.matches(owner, currentUser: matrixService.userId())
             let roomId = isOwnAccount ? content.userInfo["roomId"] as? String : nil
-            let replyText = (response as? UNTextInputNotificationResponse)
-                .flatMap { response.actionIdentifier == Self.replyAction ? $0.userText : nil }?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
 
             if response.actionIdentifier == Self.markReadAction {
                 if let roomId { await markRead(roomId, expectedOwner: owner) }
@@ -680,9 +688,9 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         case Self.roomMessageCategory:
             guard let roomId else { return }
             if let replyText {
-                // Typed into the banner: sent without opening the app. Not
-                // while Metrix is locked, whatever an older category offered.
-                guard !replyText.isEmpty, !UserDefaults.standard.bool(forKey: AppLock.key) else { return }
+                // Typed into the banner: sent without opening the app, or said
+                // not to be: with the app lock on, an older banner still offers it.
+                guard !replyText.isEmpty else { return }
                 await sendReply(replyText, to: roomId, expectedOwner: expectedOwner)
             } else {
                 appActions?.pendingRoomId = roomId

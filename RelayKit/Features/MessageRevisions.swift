@@ -20,6 +20,8 @@ public actor MessageRevisions {
         self.defaults = defaults
     }
 
+    private func file(_ account: String) -> URL { root.appending(path: ContentArchive.hash(account) + ".sqlite") }
+
     private func database(_ account: String, _ run: (OpaquePointer) throws -> Void) throws {
         guard !account.isEmpty else { return }
         var folder = root
@@ -27,7 +29,7 @@ public actor MessageRevisions {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try folder.setResourceValues(values)
-        let path = folder.appending(path: ContentArchive.hash(account) + ".sqlite").path
+        let path = file(account).path
         var handle: OpaquePointer?
         defer { sqlite3_close(handle) }
         guard sqlite3_open(path, &handle) == SQLITE_OK, let db = handle else { throw CocoaError(.fileWriteUnknown) }
@@ -68,6 +70,14 @@ public actor MessageRevisions {
             if erase { try exec(db, "DELETE FROM versions; DELETE FROM replacements") }
             else { try prune(db, account: account, now: .now) }
         }
+    }
+
+    /// At sign-out. Nobody is there to be told of a failure then: the
+    /// settings say so after the next sign-in.
+    func forget(account: String) {
+        guard FileManager.default.fileExists(atPath: file(account).path) else { return }
+        do { try maintain(account: account, erase: true) }
+        catch { defaults.set(true, forKey: Self.key(account) + ".failed") }
     }
 
     func record(_ rows: [TimelineMessage], room: String, account: String, now: Date = .now) throws {

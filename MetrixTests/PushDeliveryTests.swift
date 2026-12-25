@@ -173,4 +173,59 @@ struct PushDeliveryTests {
         _ = fresh.add(room, eventId: "$c", serverUnread: nil)
         #expect(!fresh.isRead(room, eventId: "$c"))
     }
+
+    // MARK: - Actions in a banner
+
+    @MainActor @Test func aReplyThatWentNowhereSaysSo() throws {
+        let source = content(["roomId": room, "userId": me])
+        let reply = try #require(DeliveredNotifications.notDone(reply: "On my way", marksRead: false, banner: source))
+        #expect(reply.title == "Reply Not Sent")
+        #expect(!reply.body.contains("On my way"))
+        #expect(reply.sound != nil)
+        #expect(reply.userInfo["roomId"] as? String == room && reply.userInfo["userId"] as? String == me)
+        #expect(reply.categoryIdentifier == "ROOM_MESSAGE" && reply.threadIdentifier == room)
+        let mark = try #require(DeliveredNotifications.notDone(reply: nil, marksRead: true, banner: source))
+        #expect(mark.title == "Not Marked as Read")
+        #expect(mark.sound == nil && mark.interruptionLevel == .passive)
+        // A tap opens Metrix, which says itself what is wrong.
+        #expect(DeliveredNotifications.notDone(reply: nil, marksRead: false, banner: source) == nil)
+        #expect(DeliveredNotifications.notDone(reply: "", marksRead: false, banner: source) == nil)
+    }
+
+    // MARK: - Signing out
+
+    /// A Keychain that cannot be read, as before the first unlock, says
+    /// nothing of whether anyone is signed in.
+    @Test func onlyAMissingSessionIsSignedOut() {
+        #expect(KeychainService.Lookup.notFound.isSignedOut)
+        #expect(!KeychainService.Lookup.failed(errSecInteractionNotAllowed).isSignedOut)
+        #expect(!KeychainService.Lookup.found(Data()).isSignedOut)
+    }
+
+    @Test func signingOutForgetsEarlierVersions() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let versions = MessageRevisions(root: root, defaults: UserDefaults(suiteName: suite)!)
+        // Never turned on: nothing is made only to be emptied.
+        await versions.forget(account: "me")
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+        let row = TimelineMessage(id: "$a", eventID: "$a", senderID: me, body: "deleted since",
+                                  timestamp: .now, isOutgoing: false)
+        for account in ["me", "you"] {
+            defaults.set(true, forKey: MessageRevisions.key(account))
+            try await versions.record([row], room: room, account: account)
+        }
+        await versions.forget(account: "me")
+        #expect(try await versions.load(account: "me", room: room, event: "$a").isEmpty)
+        #expect(try await versions.load(account: "you", room: room, event: "$a").count == 1)
+        for file in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        where file.lastPathComponent.hasPrefix(ContentArchive.hash("me")) {
+            #expect(try Data(contentsOf: file).range(of: Data("deleted since".utf8)) == nil)
+        }
+    }
 }

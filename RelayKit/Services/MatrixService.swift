@@ -1053,11 +1053,15 @@ public final class MatrixService: MatrixServiceProtocol {
         // This prevents ContentView from seeing syncState == .idle (after
         // syncManager.stop()) and re-triggering startSyncIfNeeded() on the
         // old client while logout is still tearing down.
+        // Not from the client: started offline, there is none yet.
+        let account: String? = if case .loggedIn(let id) = authState { id } else { nil }
         await signingOut {
             await self.removePusher()
             try? await self.client?.logout()
             self.auth.clearSession()
             await self.teardown()
+            // After the sync has stopped, which writes to it.
+            if let account { await MessageRevisions.shared.forget(account: account) }
             await self.forgetShareTargets()
             // Room and user names from this session have no place in the next.
             self._activityLog.clear()
@@ -1098,7 +1102,7 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     /// Returns once no sign-out is running.
-    func finishSignOut() async {
+    public func finishSignOut() async {
         while let task = logoutInFlight {
             await task.value
             if logoutInFlight == task { logoutInFlight = nil }

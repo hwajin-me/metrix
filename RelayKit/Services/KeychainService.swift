@@ -160,6 +160,11 @@ nonisolated enum KeychainService: Sendable {
         case found(Data)
         case notFound
         case failed(OSStatus)
+
+        /// Of a session: certainly gone, not merely out of reach.
+        var isSignedOut: Bool {
+            if case .notFound = self { true } else { false }
+        }
     }
 
     static func lookUp(account: String) -> Lookup {

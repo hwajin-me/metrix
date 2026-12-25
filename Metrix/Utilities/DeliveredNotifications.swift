@@ -65,6 +65,23 @@ enum DeliveredNotifications {
         !room.isInvited && room.notificationCount == 0 && room.highlightCount == 0 && !room.isMarkedUnread
     }
 
+    /// Says that a reply, or a mark as read, from a banner went nowhere: the
+    /// text is not repeated, as the person may be signed out.
+    nonisolated static func notDone(reply: String?, marksRead: Bool,
+                                    banner: UNNotificationContent) -> UNMutableNotificationContent? {
+        let isReply = reply?.isEmpty == false
+        guard isReply || marksRead else { return nil }
+        let content = UNMutableNotificationContent()
+        content.title = isReply ? "Reply Not Sent" : "Not Marked as Read"
+        content.body = isReply ? "Open the conversation to send it again." : "Open Metrix to sign in."
+        if isReply { content.sound = .default } else { content.interruptionLevel = .passive }
+        content.threadIdentifier = roomId(of: banner) ?? ""
+        content.userInfo["roomId"] = banner.userInfo["roomId"]
+        content.userInfo["userId"] = banner.userInfo["userId"]
+        content.categoryIdentifier = "ROOM_MESSAGE"
+        return content
+    }
+
     static func remove(forRoom roomId: String) {
         MessageBursts.shared.remove(room: roomId)
         UNUserNotificationCenter.current().getDeliveredNotifications { delivered in

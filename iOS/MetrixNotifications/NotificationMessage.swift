@@ -124,7 +124,7 @@ struct NotificationMessage: Sendable {
         case message(NotificationMessage)
         /// The user's push rules, applied to the decrypted event, keep it
         /// quiet: a reaction, an edit, what the homeserver could not read.
-        /// Or the event was deleted before it arrived.
+        /// Or the event was deleted before it arrived, or nobody is signed in.
         case filteredOut
         /// Out of reach: the device locked, the network gone, the event
         /// not found.
@@ -141,8 +141,11 @@ struct NotificationMessage: Sendable {
     static func fetch(
         roomId: String, eventId: String, presentation: PushPresentation, textReady: @Sendable (NotificationMessage) -> Bool
     ) async -> Fetched {
+        let session = KeychainService.lookUpSession()
+        // Signed out while the server could not be told: it goes on pushing.
+        if session.isSignedOut { return .filteredOut }
         // Both are out of reach while the device is locked.
-        guard case .found(let sessionData) = KeychainService.lookUpSession(),
+        guard case .found(let sessionData) = session,
               let stored = try? JSONDecoder().decode(StoredSession.self, from: sessionData),
               case .found(let key) = KeychainService.lookUpStoreKey() else {
             Logger(subsystem: "us.myong.metrix", category: "NotificationService").info("Session or store key out of reach")

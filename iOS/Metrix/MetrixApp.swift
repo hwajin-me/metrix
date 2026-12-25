@@ -221,6 +221,7 @@ struct MetrixApp: App {
                 .onChange(of: matrixService.authState, initial: true) { _, state in
                     if case .loggedIn = state {
                         if isPrimary { BackgroundFetch.shared.schedule() }
+                        push.signedIn()
                         Task { await notifications.requestAuthorization() }
                     } else {
                         audioPlayback.stop()
@@ -231,6 +232,14 @@ struct MetrixApp: App {
                         AlertStore.shared.forgetAccount()
                         RecentSearches.shared.removeAll()
                         notifications.clearForSignOut()
+                        Task {
+                            // Until the pusher and the session are gone, a push
+                            // still brings a banner.
+                            await matrixService.finishSignOut()
+                            if case .loggedIn = matrixService.authState { return }
+                            push.signedOut()
+                            notifications.clearForSignOut()
+                        }
                     }
                 }
                 // Over everything while locked, and in the app switcher's
@@ -272,7 +281,7 @@ struct MetrixApp: App {
                     // and locks: taking a share empties it, and locking twice
                     // changes nothing.
                     if phase == .active {
-                        if isPrimary, push.deviceToken == nil { UIApplication.shared.registerForRemoteNotifications() }
+                        if isPrimary, push.deviceToken == nil, case .loggedIn = matrixService.authState { UIApplication.shared.registerForRemoteNotifications() }
                         takePendingShare()
                         Task { await appLock.returnedToForeground() }
                     }
