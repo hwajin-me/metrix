@@ -318,12 +318,13 @@ final class BackgroundFetch {
                     }
                     if outcome.succeeded { synced = began }
                 } while self.pushPending && ContinuousClock.now < syncDeadline
+                // Before the stores close, which ends the sync.
+                if let synced, current() { await self.onSynced?(synced) }
             }
             if needsForcedPause || !self.lingeringPushWorkers.isEmpty {
                 await service.pauseStoresForExpiration(timeout: .seconds(3.5))
             }
-            guard let synced, current() else { return .noData }
-            await self.onSynced?(synced)
+            guard synced != nil, current() else { return .noData }
             self.noteRun()
             return BackgroundFetchPolicy.receivedEvents(before: before, after: service.syncedEventIDs) ? .newData : .noData
         }

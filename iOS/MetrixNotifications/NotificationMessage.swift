@@ -30,6 +30,7 @@ struct NotificationMessage: Sendable {
     var isMention = false
     /// The room's unread count leaves threads out.
     private(set) var isInThread = false
+    private(set) var sentAt: Date?
     /// Set when the event is a call's notification rather than a message.
     var call: Call?
     /// The user the notification is for.
@@ -330,6 +331,7 @@ struct NotificationMessage: Sendable {
             body = "Invited you"
         case .timeline(let event):
             senderId = event.senderId()
+            sentAt = Date(timeIntervalSince1970: TimeInterval(event.timestamp()) / 1000)
             author = item.senderInfo.displayName ?? senderId
             let content = try? event.content()
             body = content.flatMap(Self.body(of:))

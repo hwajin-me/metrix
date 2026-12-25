@@ -340,6 +340,7 @@ final class RoomListManager {
     func reset() {
         finishRestart()
         syncedEventIDs = [:]
+        settledEvents = SettledEvents()
         publicationTask?.cancel()
         publicationTask = nil
         for entry in roomEntries { entry.stop() }
@@ -382,6 +383,10 @@ final class RoomListManager {
     /// extension does not count a late push for a message already counted.
     @ObservationIgnored private(set) var syncedEventIDs: [String: [String]] = [:]
 
+    /// Those of them that their room's count has had time to take in.
+    var settledEventIDs: [String: [String]] { settledEvents.ids(at: .now) }
+    @ObservationIgnored private var settledEvents = SettledEvents()
+
     private func noteSynced(eventID: String, roomId: String) {
         var ids = syncedEventIDs[roomId, default: []]
         guard !ids.contains(eventID) else { return }
@@ -401,6 +406,10 @@ final class RoomListManager {
         let now = Date.now
         if case .timeline(let event) = item.event {
             noteSynced(eventID: event.eventId(), roomId: roomId)
+            // Not decrypted, it is in no count yet.
+            if case .messageLike(.roomEncrypted) = try? event.content() {} else {
+                settledEvents.note(event.eventId(), room: roomId, at: now)
+            }
             // Capture the readable original even when its room has no mounted
             // timeline. Replacements and deletions require the SDK projection.
             if let account = currentUserId, UserDefaults.standard.bool(forKey: MessageRevisions.key(account)),

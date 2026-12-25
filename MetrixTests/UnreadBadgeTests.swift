@@ -25,7 +25,7 @@ struct UnreadBadgeTests {
     @Test func latePushForAReadMessageIsNotCounted() {
         var state = UnreadBadge.State()
         _ = state.add("room", eventId: "pushed", serverUnread: nil)
-        state.replace(counts: [:], countedEventIDs: ["room": (0..<40).map { "s\($0)" }])
+        state.replace(counts: [:], countedEventIDs: ["room": (0..<40).map { "s\($0)" }], answered: .distantFuture)
         #expect(state.counts == [:])
         #expect(state.events["room"]?.count == 16)
         #expect(state.add("room", eventId: "s39", serverUnread: nil) == 0)

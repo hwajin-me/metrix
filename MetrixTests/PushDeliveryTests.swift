@@ -31,7 +31,7 @@ struct PushDeliveryTests {
 
     private func read(_ banners: [DeliveredNotifications.Delivered], rooms: Set<String>? = nil) -> [String] {
         let rooms = rooms ?? [room]
-        return DeliveredNotifications.read(banners, before: synced, owner: me) { rooms.contains($0) }
+        return DeliveredNotifications.read(banners, before: synced, owner: me) { room, _ in rooms.contains(room) }
     }
 
     // MARK: - Read elsewhere
@@ -110,6 +110,33 @@ struct PushDeliveryTests {
         #expect(!summary { $0.isMarkedUnread = true })
         // An invite counts nothing, and is not read.
         #expect(!summary { $0.membership = .invited })
+        // Read here, not confirmed: a message since can hide behind the zero.
+        #expect(!summary { $0.isOptimisticallyCleared = true })
+    }
+
+    /// `.running` with the rooms of the last visit called everything read.
+    @MainActor @Test func nothingIsReadBeforeTheServerAnswers() {
+        #expect(!MatrixService.hasAnswered(nil, since: synced))
+        #expect(!MatrixService.hasAnswered(synced - 1, since: synced))
+        #expect(!MatrixService.hasAnswered(synced, since: synced))
+        #expect(MatrixService.hasAnswered(synced + 1, since: synced))
+        #expect(!MatrixService().hasSynced(since: .distantPast))
+    }
+
+    /// A long list of rooms comes in several answers.
+    @MainActor @Test func aRoomOlderThanTheBannerIsNotReadYet() {
+        let summary = RelayInterface.RoomSummary(id: room, name: "Room")
+        let sent = Date(timeIntervalSince1970: 500)
+        #expect(!DeliveredNotifications.isRead(summary, sent: sent))
+        summary.lastMessageTimestamp = sent - 60
+        #expect(!DeliveredNotifications.isRead(summary, sent: sent))
+        #expect(DeliveredNotifications.isRead(summary))
+        summary.lastMessageTimestamp = sent
+        #expect(DeliveredNotifications.isRead(summary, sent: sent))
+        let banner = banner("b", ["metrixSent": sent.timeIntervalSince1970])
+        var asked: Date?
+        _ = DeliveredNotifications.read([banner], before: synced, owner: me) { asked = $1; return true }
+        #expect(asked == sent)
     }
 
     /// What marks a banner as a call or a thread survives a stricter preview.
@@ -126,16 +153,37 @@ struct PushDeliveryTests {
     // MARK: - In front
 
     @Test func aMessageWhosePushDoesNotComeIsToldOf() {
-        func tells(waited: Duration = MessageDelivery.pushWait, active: Bool = true,
-                   watching: Bool = false, delivered: Bool = false) -> Bool {
-            MessageDelivery.tellsItself(waited: waited, isActive: active, isWatching: watching, isDelivered: delivered)
+        func tells(waited: Duration = PushWait.longest, watching: Bool = false, delivered: Bool = false, read: Bool = false,
+                   mode: DefaultNotificationMode = .allMessages, mention: Bool = false) -> Bool {
+            PushWait.tells(waited: waited, isWatching: watching, isDelivered: delivered, isRead: read,
+                           mode: mode, isMention: mention)
         }
         #expect(tells())
-        #expect(!tells(active: false))
+        // Metrix was left before the push came.
+        #expect(tells(waited: .milliseconds(300)))
         #expect(!tells(watching: true))
         #expect(!tells(delivered: true))
+        #expect(!tells(read: true))
         // Suspended meanwhile: news from another visit.
         #expect(!tells(waited: .seconds(60)))
+        // The room was silenced during the wait.
+        #expect(!tells(mode: .mute, mention: true))
+        #expect(!tells(mode: .mentionsAndKeywordsOnly))
+        #expect(tells(mode: .mentionsAndKeywordsOnly, mention: true))
+    }
+
+    @Test func aMessageReadDuringTheWaitIsNotToldOf() {
+        func read(_ unread: UInt, cleared: TimeInterval? = nil, waited: Duration = PushWait.longest, counted: Bool = true) -> Bool {
+            PushWait.isRead(unread: unread, clearedAt: cleared.map { synced + $0 }, arrived: synced, waited: waited, isCounted: counted)
+        }
+        #expect(read(0))
+        #expect(read(0, cleared: 2, waited: .seconds(3)))
+        #expect(!read(1))
+        // Its count may still be on the way, or never come.
+        #expect(!read(0, waited: .seconds(1)))
+        #expect(!read(0, counted: false))
+        // Cleared before it came: hidden, not read.
+        #expect(!read(0, cleared: -1))
     }
 
     /// Whichever claims the message first is the one that shows it.
@@ -143,7 +191,7 @@ struct PushDeliveryTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let wait = Double(MessageDelivery.pushWait.components.seconds)
+        let wait = Double(PushWait.longest.components.seconds)
         #expect(wait < MessageDelivery.lifetime)
         // The push was read: the app, after its wait, says nothing.
         #expect(MessageDelivery.claim(owner: me, room: room, event: "$1", directory: directory, now: 1_000))
@@ -155,24 +203,77 @@ struct PushDeliveryTests {
         // One that could not be read claims nothing, and the app still tells.
         #expect(MessageDelivery.claim(owner: me, room: room, event: "$3", directory: directory, record: false, now: 1_000))
         #expect(await MessageDelivery.claimFromSync(owner: me, room: room, event: "$3", directory: directory, now: 1_005))
+        // "New encrypted message" leaves the message itself to be shown, and a
+        // push that cannot be read either knows of it.
+        let placeholder = MessageDelivery.placeholder("$4")
+        #expect(await MessageDelivery.claimFromSync(owner: me, room: room, event: placeholder, directory: directory, now: 1_000))
+        #expect(!MessageDelivery.claim(owner: me, room: room, event: placeholder, directory: directory, record: false, now: 1_010))
+        #expect(MessageDelivery.claim(owner: me, room: room, event: "$4", directory: directory, now: 1_010))
     }
 
     // MARK: - Late pushes
 
-    @Test func aPushForAReadMessageIsKnown() {
+    @Test func aPushForAReadMessageIsKnown() throws {
         var state = UnreadBadge.State()
         #expect(!state.isRead(room, eventId: "$a"))
-        state.replace(counts: [:], countedEventIDs: [room: ["$a"]])
+        // Had, and nothing counted: the count may still be on its way.
+        state.replace(counts: [:], countedEventIDs: [room: ["$a"]], readEventIDs: [room: []])
+        #expect(!state.isRead(room, eventId: "$a"))
+        state.replace(counts: [:], countedEventIDs: [room: ["$a"]], readEventIDs: [room: ["$a"]])
         #expect(state.isRead(room, eventId: "$a"))
         #expect(!state.isRead(room, eventId: "$unknown"))
         #expect(!state.isRead("!other:example.test", eventId: "$a"))
-        // Unread again: every message there may be the unread one.
-        state.replace(counts: [room: 1], countedEventIDs: [room: ["$a", "$b"]])
-        #expect(!state.isRead(room, eventId: "$b"))
-        // One the extension has just counted is not read.
-        var fresh = UnreadBadge.State(counts: [:])
-        _ = fresh.add(room, eventId: "$c", serverUnread: nil)
-        #expect(!fresh.isRead(room, eventId: "$c"))
+        // Kept for the next launch, which has not seen it.
+        state = try PropertyListDecoder().decode(UnreadBadge.State.self, from: PropertyListEncoder().encode(state))
+        state.replace(counts: [:], countedEventIDs: [:], readEventIDs: [room: []])
+        #expect(state.isRead(room, eventId: "$a"))
+        // The extension has counted a newer one there.
+        var newer = state
+        _ = newer.add(room, eventId: "$b", serverUnread: nil)
+        #expect(!newer.isRead(room, eventId: "$a"))
+        // Unread again, or no longer certain, though nothing is counted.
+        state.replace(counts: [:], countedEventIDs: [room: ["$a", "$b"]])
+        #expect(!state.isRead(room, eventId: "$a"))
+    }
+
+    /// Left on a slow network, Metrix has the rooms of the visit before.
+    @Test func oldRoomsDoNotLowerTheNumber() {
+        var pushed = UnreadBadge.State()
+        for id in ["$a", "$b"] { _ = pushed.add(room, eventId: id, serverUnread: nil, now: synced) }
+        func count(_ counts: [String: UInt] = [:], seen: [String] = [], answered: Date? = nil) -> Int? {
+            var state = pushed
+            state.replace(counts: counts, countedEventIDs: [room: seen], answered: answered)
+            return state.counts?[room]
+        }
+        #expect(count() == 2)
+        #expect(count(answered: synced - 1) == 2)
+        #expect(count([room: 1], seen: ["$a"]) == 2)
+        #expect(count([room: 5]) == 5)
+        // The answer came after the push, or brought its message.
+        #expect(count(answered: synced + 1) == nil)
+        #expect(count([room: 1], seen: ["$b"]) == 1)
+        // Read here: nothing to wait for.
+        pushed.markRead(room)
+        #expect(count() == nil)
+    }
+
+    /// Counts that an earlier version left are read as before.
+    @Test func olderBadgeFilesAreRead() throws {
+        struct Old: Codable { var counts = ["a": 2], events = ["a": ["$1"]] }
+        let state = try PropertyListDecoder().decode(UnreadBadge.State.self, from: PropertyListEncoder().encode(Old()))
+        #expect(state.counts == ["a": 2] && state.events == ["a": ["$1"]] && !state.isRead("a", eventId: "$1"))
+    }
+
+    @Test func aMessageIsCertainOnlyAfterItsCount() {
+        var events = SettledEvents()
+        events.note("$a", room: room, at: synced)
+        events.note("$b", room: room, at: synced + 4)
+        events.note("$a", room: room, at: synced + 4)
+        #expect(events.ids(at: synced + 1) == [:])
+        #expect(events.ids(at: synced + SettledEvents.settle) == [room: ["$a"]])
+        #expect(events.ids(at: synced + 60) == [room: ["$a", "$b"]])
+        for number in 0..<40 { events.note("$\(number)", room: room, at: synced) }
+        #expect(events.ids(at: synced + 60)[room]?.count == 16)
     }
 
     // MARK: - Actions in a banner
@@ -192,6 +293,42 @@ struct PushDeliveryTests {
         #expect(DeliveredNotifications.notDone(reply: nil, marksRead: false, banner: source) == nil)
         #expect(DeliveredNotifications.notDone(reply: "", marksRead: false, banner: source) == nil)
     }
+
+    #if os(iOS)
+    /// Signed in, but the banner is another account's, or nothing answers.
+    @MainActor @Test func anActionThatCannotBeDoneIsReported() async {
+        let service = MatrixService()
+        service.authState = .loggedIn(userId: me)
+        let actions = AppActions(), focus = ConversationFocus(), calls = CallManager()
+        let coordinator = NotificationCoordinator()
+        coordinator.start(matrixService: service, appActions: actions, focus: focus, callManager: calls, push: PushRegistration())
+        for owner in [me, "@you:example.test"] {
+            let banner = content(["roomId": room, "userId": owner])
+            let reply = await coordinator.act(NotificationCoordinator.replyAction, reply: " On my way ", banner: banner)
+            #expect(reply?.title == "Reply Not Sent", "\(owner)")
+            let mark = await coordinator.act(NotificationCoordinator.markReadAction, reply: nil, banner: banner)
+            #expect(mark?.title == "Not Marked as Read", "\(owner)")
+            let empty = await coordinator.act(NotificationCoordinator.replyAction, reply: "  ", banner: banner)
+            #expect(empty == nil)
+            let tap = await coordinator.act(UNNotificationDefaultActionIdentifier, reply: nil, banner: banner)
+            #expect(tap == nil)
+        }
+    }
+
+    /// Before the network has its say: Metrix may be closed first.
+    @MainActor @Test func signedOutOfPushAtOnce() throws {
+        let name = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let push = PushRegistration(store: defaults)
+        push.deviceToken = "00"
+        push.signedOut()
+        #expect(push.isSignedOut && push.deviceToken == nil)
+        #expect(PushRegistration(store: defaults).isSignedOut)
+        push.signedIn()
+        #expect(!push.isSignedOut)
+    }
+    #endif
 
     // MARK: - Signing out
 

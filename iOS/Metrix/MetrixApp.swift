@@ -296,7 +296,8 @@ struct MetrixApp: App {
                     }
                     // A push may have set the badge meanwhile: the app's
                     // count is the one that holds.
-                    Task { await notifications.showBadge() }
+                    // Not on coming back: the rooms are still those of the last visit.
+                    if phase != .active { Task { await notifications.showBadge() } }
                 }
                 // Once both the account and Apple's device token are known,
                 // the homeserver learns where to send notifications.

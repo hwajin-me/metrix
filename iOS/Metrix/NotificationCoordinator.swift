@@ -199,10 +199,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         }
         var event = event
         guard let service = matrixService, let account = service.userId() else { return }
-        let mode = matrixService?.effectiveNotificationMode(event.notificationMode, isDirect: event.isDirect)
-            ?? .mentionsAndKeywordsOnly
-        guard mode != .mute else { return }
-        if mode == .mentionsAndKeywordsOnly, !event.isMention { return }
+        guard PushWait.lets(mode(for: event), isMention: event.isMention) else { return }
         let kind = MessageAlert(direct: event.isDirect, mention: event.isMention)
         if event.callEventId == nil, !MessageAlert.Filter.current(in: NotificationIcon.defaults).allows(kind) { return }
         let bridgeIDs = await push?.bridges(service: service, owner: account, event: event.messageEventId ?? event.bridgeEventID,
@@ -250,11 +247,16 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         if event.callEventId == nil, let id = deliveryEventId {
             // Provisional UTD placeholders check for an existing APNs claim
             // without consuming the receipt needed by their decrypted replacement.
-            guard let owner = matrixService?.userId(),
-                  await MessageDelivery.claimFromSync(owner: owner, room: event.roomId,
-                                                      event: id, directory: AppGroup.containerURL,
-                                                      record: event.replacementID == nil),
-                  !Task.isCancelled, owner == matrixService?.userId() else { return }
+            // They leave one of their own, so that a late push knows of them.
+            guard let owner = matrixService?.userId() else { return }
+            let isPlaceholder = event.replacementID != nil
+            guard await MessageDelivery.claimFromSync(owner: owner, room: event.roomId, event: id,
+                                                      directory: AppGroup.containerURL, record: !isPlaceholder) else { return }
+            if isPlaceholder {
+                guard await MessageDelivery.claimFromSync(owner: owner, room: event.roomId, event: MessageDelivery.placeholder(id),
+                                                          directory: AppGroup.containerURL) else { return }
+            }
+            guard !Task.isCancelled, owner == matrixService?.userId() else { return }
         }
         if push?.policyRevision != policyRevision {
             // Account rules can change during the cross-process receipt claim.
@@ -319,17 +321,36 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         ))
     }
 
+    /// The room's mode as it is now, not as it was when the message came.
+    private func mode(for event: RoomNotificationEvent) -> DefaultNotificationMode {
+        guard let matrixService else { return .mentionsAndKeywordsOnly }
+        let room = matrixService.publishedRoom(event.roomId)
+        return matrixService.effectiveNotificationMode(room.map { $0.notificationMode } ?? event.notificationMode,
+                                                       isDirect: event.isDirect)
+    }
+
     private func pushFailed(_ event: RoomNotificationEvent) async -> Bool {
         guard !isWatching(event.roomId),
               let id = Self.canonicalEventID(messageEventId: event.messageEventId, bridgeEventID: event.bridgeEventID)
         else { return false }
+        let arrived = Date.now
         let start = ContinuousClock.now
-        try? await Task.sleep(for: MessageDelivery.pushWait)
+        // Leaving ends the wait: a push that failed in front does not come
+        // again, and one still on its way finds the message claimed.
+        while ContinuousClock.now - start < PushWait.longest, UIApplication.shared.applicationState != .background {
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return false }
+        }
+        let waited = ContinuousClock.now - start
         let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
-        return MessageDelivery.tellsItself(
-            waited: ContinuousClock.now - start,
-            isActive: UIApplication.shared.applicationState == .active, isWatching: isWatching(event.roomId),
-            isDelivered: delivered.contains { $0.request.content.userInfo["event_id"] as? String == id })
+        let room = matrixService?.publishedRoom(event.roomId)
+        return PushWait.tells(
+            waited: waited, isWatching: isWatching(event.roomId),
+            isDelivered: delivered.contains { $0.request.content.userInfo["event_id"] as? String == id },
+            isRead: room.map {
+                PushWait.isRead(unread: $0.notificationCount + $0.highlightCount, clearedAt: $0.optimisticClearedAt, arrived: arrived,
+                                waited: waited, isCounted: !event.isInThread && event.replacementID == nil)
+            } ?? false,
+            mode: mode(for: event), isMention: event.isMention)
     }
 
     // MARK: - What Was Read
@@ -355,17 +376,27 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     /// Shows the number of unread messages on the icon, and leaves them
     /// where the notification service extension counts from.
     func showBadge(without roomId: String? = nil) async {
-        guard let matrixService, var counts = unreadCounts else { return }
-        if let roomId { counts[roomId] = nil }
-        UnreadBadge.store(counts, countedEventIDs: matrixService.syncedEventIDs)
-        try? await UNUserNotificationCenter.current().setBadgeCount(Int(counts.values.reduce(0, +)))
+        if let roomId { UnreadBadge.markRead(roomId) }
+        // Rooms from the disk alone are older than what the extension counted.
+        if let matrixService, matrixService.syncState == .running, var counts = unreadCounts {
+            if let roomId { counts[roomId] = nil }
+            let settled = matrixService.settledEventIDs
+            let read = matrixService.rooms.filter { DeliveredNotifications.isRead($0) }.map { ($0.id, settled[$0.id] ?? []) }
+            UnreadBadge.store(counts, countedEventIDs: matrixService.syncedEventIDs,
+                              readEventIDs: Dictionary(read, uniquingKeysWith: { first, _ in first }),
+                              answered: matrixService.lastSyncAnswer)
+        } else if roomId == nil { return }
+        guard let count = UnreadBadge.current else { return }
+        try? await UNUserNotificationCenter.current().setBadgeCount(count)
     }
 
     /// Brings the icon and Notification Center in line with the rooms, once a
     /// sync that began at `before` has settled: what was read on another
-    /// device is no longer news here.
+    /// device is no longer news here. Without an answer since, nothing is
+    /// taken away: old rooms would call new messages read.
     func reconcile(before: Date) async {
-        guard let matrixService, matrixService.hasLoadedRooms, case .loggedIn(let owner) = matrixService.authState else { return }
+        guard let matrixService, matrixService.hasLoadedRooms, matrixService.hasSynced(since: before),
+              case .loggedIn(let owner) = matrixService.authState else { return }
         await showBadge()
         let center = UNUserNotificationCenter.current()
         let delivered = await center.deliveredNotifications()
@@ -374,7 +405,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         let ids = DeliveredNotifications.read(
             delivered.map { .init(id: $0.request.identifier, date: $0.date, content: $0.request.content) },
             before: before, owner: owner
-        ) { matrixService.publishedRoom($0).map(DeliveredNotifications.isRead) ?? false }
+        ) { id, sent in matrixService.publishedRoom(id).map { DeliveredNotifications.isRead($0, sent: sent) } ?? false }
         if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
     }
 
@@ -382,7 +413,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     @ObservationIgnored private var reconciling = false
 
     /// The same with the app in front, where the sync goes on by itself: once
-    /// it has had the time to settle that a background fetch gives it.
+    /// the server has answered and the rooms have had time to take it in.
     func reconcileSoon() {
         reconcileFrom = .now
         guard !reconciling else { return }
@@ -391,15 +422,22 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             defer { reconciling = false }
             while let began = reconcileFrom {
                 reconcileFrom = nil
-                let start = ContinuousClock.now
-                try? await Task.sleep(for: .seconds(5))
-                // Suspended meanwhile, the sync has not settled; coming to the
-                // front asks again.
-                guard UIApplication.shared.applicationState == .active, matrixService?.syncState == .running,
-                      ContinuousClock.now - start < .seconds(10) else { continue }
-                await reconcile(before: began)
+                if await isSettled(since: began) { await reconcile(before: began) }
             }
         }
+    }
+
+    private func isSettled(since began: Date) async -> Bool {
+        // With nothing new the server answers after half a minute.
+        let limit = ContinuousClock.now + .seconds(45)
+        while matrixService?.hasSynced(since: began) != true {
+            guard UIApplication.shared.applicationState == .active, ContinuousClock.now < limit else { return false }
+            try? await Task.sleep(for: .seconds(1))
+        }
+        let answered = ContinuousClock.now
+        try? await Task.sleep(for: .seconds(5))
+        // Suspended meanwhile: coming to the front asks again.
+        return UIApplication.shared.applicationState == .active && ContinuousClock.now - answered < .seconds(10)
     }
 
     // MARK: - Calls
@@ -605,48 +643,58 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let content = response.notification.request.content
-        let category = content.categoryIdentifier
-        guard let matrixService else { return }
-        await matrixService.withStores {
+        let reply = (response as? UNTextInputNotificationResponse)?.userText
+        if let notice = await act(response.actionIdentifier, reply: reply, banner: response.notification.request.content) {
+            try? await center.add(UNNotificationRequest(
+                identifier: "reply-failed-\(UUID().uuidString)", content: notice, trigger: nil))
+        }
+    }
+
+    /// Does what the person chose in a banner.
+    /// - Returns: What to tell them if it could not be done.
+    func act(_ action: String, reply: String?, banner: UNNotificationContent) async -> UNMutableNotificationContent? {
+        guard let matrixService else { return nil }
+        let marksRead = action == Self.markReadAction
+        let text = action == Self.replyAction ? reply?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        let notDone = DeliveredNotifications.notDone(reply: text, marksRead: marksRead, banner: banner)
+        return await matrixService.withStores {
             if matrixService.authState == .unknown || matrixService.authState == .keychainUnavailable {
                 await matrixService.restoreSession()
             }
-            let replyText = (response as? UNTextInputNotificationResponse)
-                .flatMap { response.actionIdentifier == Self.replyAction ? $0.userText : nil }?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard case .loggedIn = matrixService.authState else {
-                // "Keep Me Signed In" is off, or the Keychain cannot be read.
-                if let notice = DeliveredNotifications.notDone(
-                    reply: replyText, marksRead: response.actionIdentifier == Self.markReadAction, banner: content) {
-                    try? await center.add(UNNotificationRequest(
-                        identifier: "reply-failed-\(UUID().uuidString)", content: notice, trigger: nil))
-                }
-                return
-            }
+            // "Keep Me Signed In" is off, or the Keychain cannot be read.
+            guard case .loggedIn = matrixService.authState else { return notDone }
             // A banner left from an account signed out since opens nothing here.
-            let owner = content.userInfo["userId"] as? String ?? ""
+            let owner = banner.userInfo["userId"] as? String ?? ""
             let isOwnAccount = NotificationOwnerPolicy.matches(owner, currentUser: matrixService.userId())
-            let roomId = isOwnAccount ? content.userInfo["roomId"] as? String : nil
+            let roomId = isOwnAccount ? banner.userInfo["roomId"] as? String : nil
 
-            if response.actionIdentifier == Self.markReadAction {
-                if let roomId { await markRead(roomId, expectedOwner: owner) }
-                return
+            if marksRead {
+                guard let roomId, await markRead(roomId, expectedOwner: owner) else { return notDone }
+                return nil
             }
-            if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-               category == Self.roomMessageCategory, let roomId,
-               let uri = InAppMessage.destination(room: roomId, event: content.userInfo["event_id"] as? String) {
-                matrixService.pendingDeepLink = uri
-                return
+            if let text {
+                guard !text.isEmpty else { return nil }
+                guard let roomId, let notDone else { return notDone }
+                return await sendReply(text, to: roomId, expectedOwner: owner, notDone: notDone)
             }
-            await respond(category: category, roomId: roomId, replyText: replyText, expectedOwner: owner)
+            if banner.categoryIdentifier == Self.verificationCategory {
+                matrixService.shouldPresentVerificationSheet = true
+            } else if banner.categoryIdentifier == Self.roomMessageCategory, let roomId {
+                if action == UNNotificationDefaultActionIdentifier,
+                   let uri = InAppMessage.destination(room: roomId, event: banner.userInfo["event_id"] as? String) {
+                    matrixService.pendingDeepLink = uri
+                } else {
+                    appActions?.pendingRoomId = roomId
+                }
+            }
+            return nil
         }
     }
 
     /// Marks the conversation read from its banner, without opening the app,
     /// and takes its other banners away.
-    private func markRead(_ roomId: String, expectedOwner: String) async {
-        guard let matrixService else { return }
+    private func markRead(_ roomId: String, expectedOwner: String) async -> Bool {
+        guard let matrixService else { return false }
         let didRecord = await matrixService.withStores {
             if matrixService.authState == .unknown || matrixService.authState == .keychainUnavailable {
                 await matrixService.restoreSession()
@@ -671,7 +719,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             guard await matrixService.markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: sendReceipt) else { return false }
             return matrixService.canSendReadMarkers && matrixService.userId() == owner && !Task.isCancelled
         }
-        guard didRecord else { return }
+        guard didRecord else { return false }
         let center = UNUserNotificationCenter.current()
         MessageBursts.shared.remove(room: roomId)
         await showBadge(without: roomId)
@@ -679,70 +727,27 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         center.removeDeliveredNotifications(withIdentifiers: delivered
             .filter { DeliveredNotifications.belongs($0.request.content, to: roomId) }
             .map(\.request.identifier))
-    }
-
-    private func respond(category: String, roomId: String?, replyText: String?, expectedOwner: String) async {
-        switch category {
-        case Self.verificationCategory:
-            matrixService?.shouldPresentVerificationSheet = true
-        case Self.roomMessageCategory:
-            guard let roomId else { return }
-            if let replyText {
-                // Typed into the banner: sent without opening the app, or said
-                // not to be: with the app lock on, an older banner still offers it.
-                guard !replyText.isEmpty else { return }
-                await sendReply(replyText, to: roomId, expectedOwner: expectedOwner)
-            } else {
-                appActions?.pendingRoomId = roomId
-            }
-        default:
-            break
-        }
+        return true
     }
 
     /// Sends a reply typed into a banner, and returns only once it has
-    /// reached the server: iOS keeps the app running until then and no
-    /// longer. With the app closed, iOS starts it without a window, so the
-    /// session is restored here. A reply that cannot go out says so.
-    private func sendReply(_ text: String, to roomId: String, expectedOwner: String) async {
-        guard let matrixService else { return }
-        await matrixService.withStores { await sendReply(text, to: roomId, with: matrixService, expectedOwner: expectedOwner) }
-    }
-
-    private func sendReply(_ text: String, to roomId: String, with matrixService: MatrixService, expectedOwner: String) async {
-        if matrixService.authState == .unknown {
-            await matrixService.restoreSession()
+    /// reached the server: iOS keeps the app running until then and no longer.
+    private func sendReply(_ text: String, to roomId: String, expectedOwner: String,
+                           notDone: UNMutableNotificationContent) async -> UNMutableNotificationContent? {
+        // An older banner still offers it after the app lock was turned on.
+        guard let matrixService, !UserDefaults.standard.bool(forKey: AppLock.key) else { return notDone }
+        // Started for this alone, nothing else would turn a queue that an
+        // earlier failure stopped on again.
+        matrixService.startSyncIfNeeded()
+        switch await matrixService.sendTextNow(roomId: roomId, text: text, expectedOwner: expectedOwner) {
+        case .sent: return nil
+        case .queued:
+            notDone.title = "Reply will send when online"
+            notDone.body = "Your reply is in the send queue."
+        case .failed(let reason):
+            // Signed out meanwhile, the reason is not the next person's to read.
+            if matrixService.userId() == expectedOwner { notDone.body = reason.prefix(120) + "\n" + notDone.body }
         }
-        guard let owner = matrixService.userId(), owner == expectedOwner, !owner.isEmpty else { return }
-        var queued = false
-        var reason: String?
-        do {
-            // From a banner that was there before the lock was turned on.
-            guard !UserDefaults.standard.bool(forKey: AppLock.key) else { throw RelayError.notLoggedIn }
-            guard case .loggedIn = matrixService.authState else { throw RelayError.notLoggedIn }
-            // Started for this alone, nothing else would turn a queue that an
-            // earlier failure stopped on again.
-            matrixService.startSyncIfNeeded()
-            switch await matrixService.sendTextNow(roomId: roomId, text: text, expectedOwner: expectedOwner) {
-            case .sent: return
-            case .queued: queued = true
-            case .failed(let why): reason = why; throw RelayError.messageSendFailed(why)
-            }
-            throw RelayError.messageSendFailed("Queued")
-        } catch {
-            let content = UNMutableNotificationContent()
-            guard matrixService.userId() == owner, !Task.isCancelled else { return }
-            content.title = queued ? "Reply will send when online" : "Reply Not Sent"
-            content.body = queued ? "Your reply is in the send queue."
-                : [reason.map { String($0.prefix(120)) }, "Open the conversation to send it again."].compactMap(\.self).joined(separator: "\n")
-            content.sound = .default
-            content.threadIdentifier = roomId
-            content.userInfo = ["roomId": roomId, "userId": owner]
-            content.categoryIdentifier = Self.roomMessageCategory
-            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(
-                identifier: "reply-failed-\(roomId)-\(Date.now.timeIntervalSince1970)",
-                content: content, trigger: nil
-            ))
-        }
+        return notDone
     }
 }
