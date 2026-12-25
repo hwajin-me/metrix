@@ -58,7 +58,12 @@ struct OfflineBanner: View {
         #endif
     }
 
+    /// The last sync has not ended, and trying again cannot help. Without a
+    /// network it ends by itself.
+    private var isStuck: Bool { matrixService.isSyncStopOverdue && !isNetworkOffline }
+
     private var titleText: String {
+        if isStuck { return String(localized: "The last connection has not ended. Quit Metrix and open it again.") }
         if isReconnecting { return "Reconnecting\u{2026}" }
         if isNetworkOffline { return "Network Offline" }
         if stopped { return String(localized: "Sync Stopped") }
@@ -73,7 +78,7 @@ struct OfflineBanner: View {
     /// ``foo.badge.exclamationmark`` symbols Apple uses elsewhere.
     @ViewBuilder
     private func statusIcon(size: CGFloat) -> some View {
-        if isReconnecting {
+        if isReconnecting && !isStuck {
             ProgressView()
                 .controlSize(.small)
                 .frame(width: size, height: size)
@@ -101,7 +106,7 @@ struct OfflineBanner: View {
         let checking = scenePhase == .active &&
             (matrixService.syncState != .running || matrixService.isReconnecting || isNetworkOffline)
         ZStack {
-            if checking, connectionNotice != .hidden { notice }
+            if isStuck || (checking && connectionNotice != .hidden) { notice }
         }
         .task(id: checking) {
             connectionNotice = .hidden
@@ -121,7 +126,7 @@ struct OfflineBanner: View {
         let offline = matrixService.syncState == .offline
         let checking = offline && !isNetworkOffline && scenePhase == .active
         ZStack {
-            if stopped || (offline && (isNetworkOffline || (checking && sustainedFailure))) {
+            if stopped || isStuck || (offline && (isNetworkOffline || (checking && sustainedFailure))) {
                 notice
             }
         }
@@ -163,7 +168,7 @@ struct OfflineBanner: View {
 
     @ViewBuilder
     private var retryButton: some View {
-        if !isNetworkOffline && remaining == 0 {
+        if !isNetworkOffline && !isStuck && remaining == 0 {
             Button(retrying || isReconnecting ? "Retrying…" : "Retry", systemImage: "arrow.clockwise") {
                 retrying = true
                 let restart = stopped
@@ -234,6 +239,20 @@ struct OfflineBanner: View {
         let service = PreviewMatrixService()
         service.syncState = .offline
         service.isNetworkConnected = true
+        return service
+    }())
+    .frame(width: 280, height: 200)
+}
+
+#Preview("Last Connection Not Ended") {
+    VStack {
+        Spacer()
+        OfflineBanner()
+    }
+    .environment(\.matrixService, {
+        let service = PreviewMatrixService()
+        service.syncState = .offline
+        service.isSyncStopOverdue = true
         return service
     }())
     .frame(width: 280, height: 200)

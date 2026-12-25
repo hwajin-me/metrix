@@ -21,6 +21,10 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 | Queues turned off late, after the recovery, are turned on again | none | untested |
 | A probe of `/versions` that is refused does not keep the sync away | `blockedProbe` | tested |
 | Never two services at once: the next is built once the last has really stopped, also one that hung while starting | `hungStop`, `hungRebuild`, `hungStopAtSignOut`, `randomEvents` | tested; the hanging is put before the SDK's calls |
+| The databases are not deleted, nor opened by another client, while a service lives: clearing local data stops first and waits, at most 10 s | `storesInUse`, `clearWithHungStop` | tested, without real files |
+| The same for newer tokens from the Keychain, which are tried again once the service has ended | `recoverWithHungStop` | partly: not the retry |
+| Every sign-in, and every client on disk, waits for it as well | `clearWithHungStop`, `builderWaitsForStores` | partly: the wait, not each way to sign in |
+| The banner says so, in any state, and offers no retry | `aStuckSyncIsToldInAnyState` | partly: that it shows, on the Mac |
 | A stop never follows a start within 250 ms, which the SDK can lose | `sleepDuringFirstStart` | tested with the SDK |
 | Signing out ends after 10 s at most, stopped or not | `hungStopAtSignOut` | tested with 0.5 s |
 | A route that changes during a rebuild or the first start restarts the sync once; a rebuild still without an answer ends at once | `routeChangeRestartsOnce`, `routeChangeDuringRebuild`, `routeChangeDuringFirstStart`, `active` | partly: from the reported route on, not the system's report |
@@ -33,6 +37,7 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 | Signing out forgets failures, reason and times | `stopForgetsFailures` | tested |
 | The first reason of an outage counts, and time asleep does not | `onlyTheFirstReasonOfAnOutageCounts`, `earlyAnswerRecovers` | tested |
 | An exported log has stand-ins for the names, IDs and addresses the app knows or recognizes | `whatTheAppLogs`, `namesAndAddressesStayBehind`, `aRoomsNameInItsTextsIsKeptBesideThem`, `aFormerNameIsKnownToo` | tested for the texts listed there |
+| A long text without a break does not hold up the export, and the cut through it leaves no part of a name or ID | `aLongTextTakesNoTime`, `theCutLeavesNoPart` | tested with 40,000 characters of 15 kinds, under 1 s each |
 | Exporting does not hold up the app | `aFullLogIsExportedBesideTheMainActor` | tested with 10,000 events |
 
 **Timeouts:** probe 2 s, running 15 s, rebuild 60 s in all (then 120 s, 240 s), stopping 10 s, waiting for a stop before a build 10 s.
@@ -43,9 +48,15 @@ Back to the start after 30 s of running.
 ## When the SDK's stop never returns
 
 The app goes on, but starts no other service: two on one client share a position and the databases, so messages could be
-lost or keys used twice. The state is offline (after signing out and in again: stopped), each try ends after 10 s, and the
-Sync Status says that the last connection has not ended. It clears by itself when the old service ends, which one request
-of it failing is enough for. Otherwise only quitting the app helps; nothing can end the SDK's call from outside.
+lost or keys used twice. Nor does it delete those databases or open them with another client, so clearing local data and
+signing in are refused. Each try ends after 10 s. The banner and the Sync Status say that the last connection has not
+ended and that quitting helps.
+
+It clears by itself when the old service ends, which one request of it failing is enough for, as when the network goes.
+On a healthy network that can last until the app is quit. Tried with the SDK on services that had lost their stop, none
+of these ended one within a few seconds: a second `stop()` (10 services), `start()` and `stop()` (10), `expireSessions()`, pausing
+and resuming the client, cancelling the call, turning off the send queues (4 each). Dropping the connections of the
+optional API link would, but only for who uses it, and is not done.
 
 ## Limits
 
@@ -55,6 +66,8 @@ of it failing is enough for. Otherwise only quitting the app helps; nothing can 
 4. Another Wi-Fi with the same router address is not seen as another route.
 5. The exported log is not free of personal details for certain: a name in free text that nothing says is one stays, such
    as a display name of someone without a direct chat, or a file named only in another program's words. The menu says so.
-   A log copied to the clipboard has everything.
+   A log copied to the clipboard has everything. Of a text over 4,000 characters only the start is exported. A host is
+   also left if it is written like a class ("Example.org"), if its last part has capitals, or if it begins with `m.` and
+   ends in more than two letters that are no common ending. A bundle ID of an unknown maker is replaced as if it were a host.
 6. Recovery on one Mac with the server beside it (`recoveryTimes`): 0.06 to 0.3 s after waking, 1.1 s after the server's
    return, nearly all of it the wait before the first retry. A real network adds its own.

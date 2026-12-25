@@ -49,7 +49,7 @@ struct SyncStatusSection: View {
                     Text("Not yet")
                 }
             }
-            if (matrixService as? MatrixService)?.isSyncStopOverdue == true {
+            if matrixService.isSyncStopOverdue {
                 Text("The last connection has not ended, so no new one can start. If this stays, quit Metrix and open it again.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -134,6 +134,7 @@ struct SyncStatusSection: View {
         if errorReporter.needsSignIn { return ("Session Expired", "person.crop.circle.badge.exclamationmark", .orange) }
         if !isSignedIn { return ("Signed Out", "person.crop.circle.badge.exclamationmark", .orange) }
         if !matrixService.isNetworkConnected { return ("Network Offline", "wifi.slash", .secondary) }
+        if matrixService.isSyncStopOverdue { return ("Quit and Reopen Metrix", "exclamationmark.triangle.fill", .orange) }
         if matrixService.isReconnecting { return ("Reconnecting…", "arrow.triangle.2.circlepath", .orange) }
         if matrixService.syncState == .offline && matrixService.isSyncFailing {
             return ("Messages Not Updating", "exclamationmark.triangle.fill", .orange)

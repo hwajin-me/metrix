@@ -32,7 +32,7 @@ struct SyncRecoveryTests {
         let services = Services()
         let log = ActivityLog()
 
-        @MainActor init() async throws {
+        @MainActor init(manager given: SyncManager? = nil) async throws {
             server = try FakeHomeserver()
             while server.address == nil {
                 if let failure = server.failure { throw RelayError.messageSendFailed(failure) }
@@ -42,7 +42,7 @@ struct SyncRecoveryTests {
                 .slidingSyncVersionBuilder(versionBuilder: .native).build()
             try await sdk.login(username: "tester", password: "test", initialDeviceName: nil, deviceId: "TESTDEVICE")
             client = try ClientProxy(client: sdk)
-            manager = SyncManager(networkMonitor: monitor, activityLog: log)
+            manager = given ?? SyncManager(networkMonitor: monitor, activityLog: log)
             // Real sleep notifications are none of this one's business.
             manager.workspaceCenter = NotificationCenter()
             hang()
@@ -330,6 +330,95 @@ struct SyncRecoveryTests {
         _ = try await bench.manager.startSync(client: bench.client)
         #expect(await Self.reaches { bench.manager.syncState == .running } != nil)
         #expect(bench.services.most == 1)
+        await bench.end()
+    }
+
+    @Test("The databases are not given free while a service lives, however often it is stopped", .timeLimit(.minutes(1)))
+    func storesInUse() async throws {
+        let bench = try await Bench()
+        try await bench.start()
+        bench.manager.stopLimit = .milliseconds(500)
+        let gate = Gate()
+        bench.hang(stop: { _ in await gate.pass() })
+        // The second finds no service to stop, and must not take it for none.
+        for _ in 0..<2 {
+            let began = ContinuousClock.now
+            await #expect(throws: SyncManager.StillStopping.self) { try await bench.manager.stopAndWait() }
+            #expect(ContinuousClock.now - began < .seconds(2))
+        }
+        gate.open()
+        #expect(await Self.reaches { bench.services.alive == 0 } != nil)
+        try await bench.manager.stopAndWait()
+        #expect(!bench.manager.isStopOverdue)
+        await bench.end()
+    }
+
+    /// With a service whose stop does not return. Asked to sign in again, so
+    /// that nothing here starts the whole pipeline, which has the Mac's archive.
+    private func signedIn() async throws -> (MatrixService, Bench, Gate) {
+        let service = MatrixService()
+        // Never the session, nor the files, of whoever runs this.
+        service.auth.sessionDelegate = KeychainSessionDelegate(write: { _ in true }, read: { .notFound }, order: SessionSaveOrder())
+        service.deleteCaches = {}
+        let bench = try await Bench(manager: service.syncManager)
+        service.client = bench.client
+        service.authState = .loggedIn(userId: bench.client.userID)
+        service.errorReporter.report(.sessionExpired)
+        try await bench.start()
+        bench.manager.stopLimit = .milliseconds(500)
+        let gate = Gate()
+        bench.hang(stop: { _ in await gate.pass() })
+        return (service, bench, gate)
+    }
+
+    @Test("Clearing local data deletes nothing while the last sync lives", .timeLimit(.minutes(1)))
+    func clearWithHungStop() async throws {
+        let (service, bench, gate) = try await signedIn()
+        var deleted = 0
+        service.deleteCaches = { deleted += 1 }
+        // Also once the sync manager no longer has the service.
+        for _ in 0..<2 {
+            service.errorReporter.report(.syncFailed(""))
+            await service.clearLocalData()
+            #expect(deleted == 0 && service.client === bench.client)
+            #expect(service.authState == .loggedIn(userId: bench.client.userID))
+            guard case .localDataInUse = service.errorReporter.currentError else { Issue.record("not told"); break }
+        }
+        // What a sign-in waits for as well. Not the sign-in itself: that would
+        // clear the stores of whoever runs this, if it did not wait.
+        await #expect(throws: SyncManager.StillStopping.self) { try await service.auth.waitForStores() }
+        gate.open()
+        #expect(await Self.reaches { bench.services.alive == 0 } != nil)
+        await service.clearLocalData()
+        #expect(deleted == 1 && service.client == nil)
+        await bench.end()
+    }
+
+    @Test("No client is built before the stores are free")
+    func builderWaitsForStores() async {
+        struct InUse: Error {}
+        // No key either, so that nothing is opened if it does not wait.
+        let auth = AuthenticationService(networkMonitor: NetworkMonitor(monitorsPath: false), storeKey: { nil })
+        auth.waitForStores = { throw InUse() }
+        await #expect(throws: InUse.self) { _ = try await auth.makeBuilder() }
+    }
+
+    @Test("Newer tokens in the Keychain do not make a second client while the last sync lives", .timeLimit(.minutes(1)))
+    func recoverWithHungStop() async throws {
+        let (service, bench, gate) = try await signedIn()
+        let session = try bench.client.session()
+        let newer = try JSONEncoder().encode(StoredSession(
+            accessToken: "newer", refreshToken: nil, userId: session.userId, deviceId: session.deviceId,
+            homeserverUrl: session.homeserverUrl))
+        service.auth.sessionDelegate = KeychainSessionDelegate(write: { _ in true }, read: { .found(newer) }, order: SessionSaveOrder())
+        // More than once: it can work as soon as the service has ended.
+        for _ in 0..<2 {
+            #expect(await service.recoverWithKeychainTokens() == .blocked)
+            #expect(service.client === bench.client && service.authState == .loggedIn(userId: session.userId))
+        }
+        #expect(service.isSyncStopOverdue)
+        gate.open()
+        #expect(await Self.reaches { bench.services.alive == 0 } != nil)
         await bench.end()
     }
 

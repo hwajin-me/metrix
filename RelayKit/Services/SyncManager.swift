@@ -107,7 +107,9 @@ final class SyncManager {
     @ObservationIgnored private var aliveSince = ContinuousClock.now
     /// The SDK loses a stop that comes right after the start: the service then
     /// syncs on, and `stop()` returns only once a request of it fails. Seen in
-    /// 3 of 12 tries without a wait, in none of 84 after 2 ms or more.
+    /// 3 of 12 tries without a wait, in none of 84 after 2 ms or more. Nothing
+    /// else ends it: not a second stop, a new start, `expireSessions()`, a
+    /// paused client or a cancelled call (tried 4 to 10 times each).
     private static let leastAlive: Duration = .milliseconds(250)
     /// A service did not stop in time, and none can follow until it does.
     private(set) var isStopOverdue = false
@@ -143,8 +145,8 @@ final class SyncManager {
 
     /// Waits for every service to have stopped, or throws after a while: the
     /// caller tries again later, and still never has two.
-    private func waitUntilNoneAlive() async throws {
-        let deadline = ContinuousClock.now + stopLimit
+    func waitUntilNoneAlive(by deadline: ContinuousClock.Instant? = nil) async throws {
+        let deadline = deadline ?? .now + stopLimit
         while servicesAlive > 0 {
             guard ContinuousClock.now < deadline else {
                 noteOverdueStop()
@@ -152,6 +154,14 @@ final class SyncManager {
             }
             try await Task.sleep(for: .milliseconds(20))
         }
+    }
+
+    /// Stops, and throws if a service still uses the databases after that:
+    /// then they are not to be deleted, nor opened by another client.
+    func stopAndWait() async throws {
+        let deadline = ContinuousClock.now + stopLimit
+        await stop()
+        try await waitUntilNoneAlive(by: deadline)
     }
 
     struct StillStopping: LocalizedError {

@@ -155,7 +155,7 @@ extension AuthenticationService {
     func signInWithQr(
         server: String, run: (LoginWithQrCodeHandler) async throws -> Void
     ) async throws -> (ClientProxy, String) {
-        Self.resetLocalSessionData()
+        try await clearStores()
         let client = try await makeBuilder().serverNameOrHomeserverUrl(server).buildClient()
         try Self.requireSecureHomeserver(client.homeserver())
         guard try await client.isLoginWithQrCodeSupported() else { throw QrLinkError.notSupported }

@@ -446,7 +446,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     private let networkMonitor = NetworkMonitor()
     let auth: AuthenticationService
-    private let syncManager: SyncManager
+    let syncManager: SyncManager
     private let roomListManager = RoomListManager()
     private let spaceListManager = SpaceListManager()
     private let media = MediaService()
@@ -463,6 +463,7 @@ public final class MatrixService: MatrixServiceProtocol {
         auth = AuthenticationService(networkMonitor: networkMonitor)
         auth.activityLog = _activityLog
         syncManager = SyncManager(networkMonitor: networkMonitor, activityLog: _activityLog)
+        auth.waitForStores = { [syncManager] in try await syncManager.waitUntilNoneAlive() }
         networkMonitor.activityLog = _activityLog
         roomListManager.activityLog = _activityLog
         media.errorReporter = errorReporter
@@ -1212,8 +1213,44 @@ public final class MatrixService: MatrixServiceProtocol {
 
     // MARK: - Clear Local Data
 
+    /// The files themselves; tests must not delete them.
+    @ObservationIgnored var deleteCaches = {
+        PendingShareStore.removeRoomCache()
+        AuthenticationService.resetCacheData()
+    }
+
+    /// Stops sync, and says whether no service of this client is left. If one
+    /// is, the client stays, and nothing on disk may be deleted or opened anew.
+    private func stopUsingStores() async -> Bool {
+        tearDowns += 1
+        defer { tearDowns -= 1 }
+        cancelSyncStart()
+        do {
+            try await syncManager.stopAndWait()
+            return true
+        } catch {
+            _activityLog.log(
+                category: .sync, severity: .error, source: "MatrixService",
+                summary: "Local data left as it is — still in use", detail: error.localizedDescription
+            )
+            return false
+        }
+    }
+
+    /// Also one that waits right now: it would start a service after the stop.
+    private func cancelSyncStart() {
+        syncGeneration &+= 1
+        syncTask?.cancel()
+        syncTask = nil
+    }
+
     public func clearLocalData() async {
         await finishSignOut()
+        guard await stopUsingStores() else {
+            errorReporter.report(.localDataInUse)
+            startSyncIfNeeded()
+            return
+        }
         historyFetcher.resetProgress()
         await teardown()
 
@@ -1224,8 +1261,7 @@ public final class MatrixService: MatrixServiceProtocol {
         roomCacheWriteTask = nil
         shareAvatarData.removeAll()
         lastWrittenShareableRooms = nil
-        PendingShareStore.removeRoomCache()
-        AuthenticationService.resetCacheData()
+        deleteCaches()
 
         // Restore the session from the keychain, rebuilding the client
         // with the existing crypto store, then restart sync.
@@ -1384,7 +1420,10 @@ public final class MatrixService: MatrixServiceProtocol {
 
     /// Whether the Keychain was already tried for this refusal: once only.
     @ObservationIgnored private var triedKeychainTokens = false
-    @ObservationIgnored private var recovery: Task<Bool, Never>?
+    @ObservationIgnored private var recovery: Task<Recovery, Never>?
+    /// `blocked`: the old client's sync has not ended. Tried again at the next
+    /// refusal; the connection banner says what helps.
+    enum Recovery { case done, impossible, blocked }
 
     /// The server turned the session's tokens away. Another process, such as
     /// the notification extension, may have refreshed them meanwhile and
@@ -1395,11 +1434,11 @@ public final class MatrixService: MatrixServiceProtocol {
         guard let refused, refused === client, case .loggedIn = authState,
               logoutInFlight == nil, !isTearingDown else { return }
         // One recovery at a time; another refusal meanwhile waits for it.
-        let attempt = recovery ?? Task { [weak self] in await self?.recoverWithKeychainTokens() ?? false }
+        let attempt = recovery ?? Task { [weak self] in await self?.recoverWithKeychainTokens() ?? .impossible }
         recovery = attempt
-        let recovered = await attempt.value
+        let result = await attempt.value
         if recovery == attempt { recovery = nil }
-        guard !recovered, refused === client, case .loggedIn = authState,
+        guard result == .impossible, refused === client, case .loggedIn = authState,
               logoutInFlight == nil, !isTearingDown, !errorReporter.needsSignIn else { return }
         _activityLog.log(
             category: .auth, severity: .error, source: "MatrixService",
@@ -1409,24 +1448,28 @@ public final class MatrixService: MatrixServiceProtocol {
         errorReporter.report(.sessionExpired)
     }
 
-    private func recoverWithKeychainTokens() async -> Bool {
+    func recoverWithKeychainTokens() async -> Recovery {
         guard case .loggedIn = authState, logoutInFlight == nil, !triedKeychainTokens,
               !isTearingDown, let client, let current = try? client.session(),
               case .found(let data) = auth.sessionForRestore(),
               let stored = try? JSONDecoder().decode(StoredSession.self, from: data),
               stored.userId == current.userId, stored.deviceId == current.deviceId,
               stored.homeserverUrl == current.homeserverUrl,
-              stored.accessToken != current.accessToken || stored.refreshToken != current.refreshToken else { return false }
-        triedKeychainTokens = true
+              stored.accessToken != current.accessToken || stored.refreshToken != current.refreshToken else { return .impossible }
         _activityLog.log(
             category: .auth, severity: .warning, source: "MatrixService",
             summary: "Session refused — trying newer tokens from the Keychain"
         )
+        guard await stopUsingStores() else {
+            startSyncIfNeeded()
+            return .blocked
+        }
+        triedKeychainTokens = true
         await teardown()
         await restoreSession()
-        guard case .loggedIn = authState, self.client != nil else { return false }
+        guard case .loggedIn = authState, self.client != nil else { return .impossible }
         startSyncIfNeeded()
-        return true
+        return .done
     }
 
     /// Cancels all background tasks, stops sync, and resets all in-memory state.
@@ -1448,8 +1491,7 @@ public final class MatrixService: MatrixServiceProtocol {
         triedKeychainTokens = false
         tearDowns += 1
         defer { tearDowns -= 1 }
-        syncTask?.cancel()
-        syncTask = nil
+        cancelSyncStart()
         syncFailures = 0
         needsInitialSyncSetup = false
         verificationObservationTask?.cancel()

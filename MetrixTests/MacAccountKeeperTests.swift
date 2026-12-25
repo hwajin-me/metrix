@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import RelayInterface
+import SwiftUI
 import Testing
 import UserNotifications
 @testable import Metrix
@@ -295,5 +296,28 @@ struct IdleLoopTests {
         try await Task.sleep(for: .milliseconds(50))
         cancelled.cancel()
         await cancelled.value
+    }
+}
+
+@MainActor struct OfflineBannerTests {
+    @Test func aStuckSyncIsToldInAnyState() async throws {
+        for (state, stuck, network, shown) in [
+            (SyncState.offline, true, true, true), (.idle, true, true, true), (.syncing, true, true, true),
+            (.running, false, true, false), (.offline, false, true, false),
+        ] {
+            let service = PreviewMatrixService()
+            service.syncState = state
+            service.isSyncStopOverdue = stuck
+            service.isNetworkConnected = network
+            let view = NSHostingView(rootView: OfflineBanner().environment(\.matrixService, service).frame(width: 260))
+            view.layoutSubtreeIfNeeded()
+            #expect((view.fittingSize.height > 20) == shown, "\(state) \(stuck)")
+            guard shown, state == .offline else { continue }
+            view.frame.size = view.fittingSize
+            view.layoutSubtreeIfNeeded()
+            let image = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: image)
+            Attachment.record(try #require(image.representation(using: .png, properties: [:])), named: "stuck.png")
+        }
     }
 }

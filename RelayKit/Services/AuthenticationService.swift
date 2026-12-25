@@ -308,7 +308,7 @@ final class AuthenticationService {
     /// A new delegate is created for each login/restore so that stale
     /// callbacks from a previous SDK client cannot overwrite the new
     /// session's tokens in the keychain.
-    private var sessionDelegate = KeychainSessionDelegate()
+    var sessionDelegate = KeychainSessionDelegate()
 
     func sessionForRestore() -> KeychainService.Lookup {
         sessionDelegate.sessionForRestore()
@@ -317,6 +317,16 @@ final class AuthenticationService {
     /// Writes refreshed tokens the Keychain refused before.
     func saveUnsavedSession() {
         sessionDelegate.saveUnsaved()
+    }
+
+    /// Throws while an earlier client still syncs. Every account's client uses
+    /// the same directories, so none may be opened or deleted until then.
+    var waitForStores: () async throws -> Void = {}
+
+    /// For signing in, which starts with nothing on disk.
+    func clearStores() async throws {
+        try await waitForStores()
+        Self.resetLocalSessionData()
     }
 
     // MARK: - Builder Helpers
@@ -335,6 +345,7 @@ final class AuthenticationService {
     /// - Parameter carryingUnsaved: false for a new sign-in, which must not
     ///   take another session's tokens along.
     func makeBuilder(carryingUnsaved: Bool = true) async throws -> ClientBuilderProxy {
+        try await waitForStores()
         guard let key = storeKey() else {
             activityLog?.log(
                 category: .auth, severity: .error, source: "AuthenticationService",
@@ -591,7 +602,7 @@ final class AuthenticationService {
     }
 
     func login(username: String, password: String, homeserver: String, deviceId: String? = nil) async throws -> (ClientProxy, String) {
-        Self.resetLocalSessionData()
+        try await clearStores()
 
         let client = try await makeBuilder(carryingUnsaved: false)
             .serverNameOrHomeserverUrl(homeserver)
@@ -639,7 +650,7 @@ final class AuthenticationService {
         prompt: OAuthPrompt? = nil,
         openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
     ) async throws -> (ClientProxy, String) {
-        Self.resetLocalSessionData()
+        try await clearStores()
 
         let client = try await makeBuilder(carryingUnsaved: false)
             .serverNameOrHomeserverUrl(homeserver)
@@ -724,7 +735,7 @@ final class AuthenticationService {
         providerId: String?,
         openURL: @escaping @concurrent @Sendable (URL) async throws -> URL
     ) async throws -> (ClientProxy, String) {
-        Self.resetLocalSessionData()
+        try await clearStores()
         let client = try await makeBuilder(carryingUnsaved: false)
             .serverNameOrHomeserverUrl(homeserver)
             .buildClient()
