@@ -25,16 +25,24 @@ struct CallAudioPolicy {
         case failed
     }
 
-    enum Action: Equatable, Sendable {
+    enum Action: Hashable, Sendable {
         /// Let the engine run in a session that is already on, or stop it.
         case start, stop
-        /// Set up category, session and engine anew.
-        case restart
+        /// Set up category, session and engine anew, and with a live
+        /// microphone the recording: a rebuild that failed has ended it.
+        case restart(recording: Bool)
         /// Only the category: the session is not ours to switch on.
         case configure
         case useReceiver, useSpeaker
         /// Look, in a moment, whether the engine runs.
         case checkEngine
+
+        var startsSound: Bool {
+            switch self {
+            case .start, .restart: true
+            default: false
+            }
+        }
     }
 
     private enum Owner { case nobody, liveKit, callKit }
@@ -109,7 +117,7 @@ struct CallAudioPolicy {
             granted = true
             borrowed = false
             isPaused = false
-            return [.start]
+            return joined ? [.start, .checkEngine] : [.start]
         case .deactivated:
             guard owner == .callKit, granted else { return [] }
             granted = false
@@ -171,7 +179,7 @@ struct CallAudioPolicy {
             }
             let actions = restart()
             repaired = true
-            return actions + [.checkEngine]
+            return actions
         default:
             return []
         }
@@ -181,6 +189,6 @@ struct CallAudioPolicy {
         isPaused = false
         interrupted = false
         repaired = false
-        return [.restart]
+        return joined ? [.restart(recording: true), .checkEngine] : [.restart(recording: false)]
     }
 }

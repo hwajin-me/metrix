@@ -77,7 +77,7 @@ final class CallAudio {
                 try device.perform(action)
             } catch {
                 log.error("\(String(describing: action), privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-                guard action == .start || action == .restart else { continue }
+                guard action.startsSound else { continue }
                 failure = error
                 _ = policy.apply(.failed)
             }
@@ -114,7 +114,7 @@ private final class LiveKitAudioDevice: CallAudioDevice {
             try audio.setEngineAvailability(.default)
         case .stop:
             try audio.setEngineAvailability(.none)
-        case .restart:
+        case .restart(let recording):
             // Without availability WebRTC lets go of its engine, so the next
             // one is new. LiveKit sets up its own session with it.
             try? audio.setEngineAvailability(.none)
@@ -124,6 +124,14 @@ private final class LiveKitAudioDevice: CallAudioDevice {
                 try AVAudioSession.sharedInstance().setActive(true)
             }
             #endif
+            // A rebuild that failed inside WebRTC has forgotten that anyone
+            // recorded. Asking for it unmutes, so only while nothing can run,
+            // and with the mute put back before it can.
+            if recording, !audio.engineAvailability.isInputAvailable {
+                let muted = audio.isMicrophoneMuted
+                defer { audio.isMicrophoneMuted = muted }
+                try audio.startLocalRecording()
+            }
             try audio.setEngineAvailability(.default)
         #if os(iOS)
         case .configure:

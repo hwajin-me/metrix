@@ -30,6 +30,9 @@ struct CallAudioTests {
         return policy
     }
 
+    /// Every rebuild is looked at afterwards.
+    private let rebuilt: [Action] = [.restart(recording: true), .checkEngine]
+
     nonisolated static let systemCall: [Event] = [.prepared, .began, .activated, .joined]
 
     // MARK: Interruptions
@@ -41,7 +44,7 @@ struct CallAudioTests {
         #expect(policy.apply(.interrupted) == [.stop])
         #expect(policy.isPaused)
         #expect(policy.apply(.interrupted) == [])
-        #expect(policy.apply(.interruptionEnded(shouldResume: true)) == [.restart])
+        #expect(policy.apply(.interruptionEnded(shouldResume: true)) == rebuilt)
         #expect(!policy.isPaused)
         #expect(policy.apply(.foreground) == [])
     }
@@ -51,18 +54,18 @@ struct CallAudioTests {
         #expect(policy.apply(.interruptionEnded(shouldResume: false)) == [])
         #expect(policy.isPaused)
         var other = policy
-        #expect(policy.apply(.foreground) == [.restart])
-        #expect(other.apply(.resume) == [.restart])
+        #expect(policy.apply(.foreground) == rebuilt)
+        #expect(other.apply(.resume) == rebuilt)
         #expect(!policy.isPaused && !other.isPaused)
         #expect(other.apply(.resume) == [])
     }
 
     @Test func comingToTheFrontEndsAnInterruptionThatNeverEnds() { // 4
         var policy = policy(.prepared, .began, .activated, .joined, .interrupted)
-        #expect(policy.apply(.foreground) == [.restart])
+        #expect(policy.apply(.foreground) == rebuilt)
         #expect(policy.apply(.foreground) == [])
         // WebRTC switches the session off at every end, also a late one.
-        #expect(policy.apply(.interruptionEnded(shouldResume: true)) == [.restart])
+        #expect(policy.apply(.interruptionEnded(shouldResume: true)) == rebuilt)
     }
 
     @Test func whatCallKitTakesOnlyCallKitGivesBack() { // 5, 6
@@ -71,26 +74,26 @@ struct CallAudioTests {
         #expect(policy.apply(.interruptionEnded(shouldResume: true)) == [])
         #expect(policy.apply(.foreground) == [])
         #expect(policy.isPaused)
-        #expect(policy.apply(.activated) == [.start])
+        #expect(policy.apply(.activated) == [.start, .checkEngine])
         #expect(!policy.isPaused)
     }
 
     @Test func anInterruptionThatEndsAfterCallKitGaveBackIsRepaired() { // 6
         var policy = policy(.prepared, .began, .activated, .joined, .interrupted, .deactivated)
-        #expect(policy.apply(.activated) == [.start])
-        #expect(policy.apply(.interruptionEnded(shouldResume: false)) == [.restart])
+        #expect(policy.apply(.activated) == [.start, .checkEngine])
+        #expect(policy.apply(.interruptionEnded(shouldResume: false)) == rebuilt)
         #expect(!policy.isPaused)
     }
 
     @Test func thePersonMayAskForWhatCallKitTook() { // 5
         var policy = policy(.prepared, .began, .activated, .joined, .deactivated)
-        #expect(policy.apply(.resume) == [.restart])
+        #expect(policy.apply(.resume) == rebuilt)
         #expect(!policy.isPaused)
         // Refused: it is CallKit's again.
         #expect(policy.apply(.failed) == [])
         #expect(policy.isPaused)
         #expect(policy.apply(.foreground) == [])
-        #expect(policy.apply(.activated) == [.start])
+        #expect(policy.apply(.activated) == [.start, .checkEngine])
     }
 
     // MARK: Media services
@@ -101,7 +104,7 @@ struct CallAudioTests {
         for event in start { _ = policy.apply(event) }
         #expect(policy.apply(.servicesLost) == [])
         #expect(policy.isPaused)
-        #expect(policy.apply(.servicesReset) == [.restart])
+        #expect(policy.apply(.servicesReset) == rebuilt)
         #expect(!policy.isPaused)
         #expect(policy.apply(.foreground) == [])
     }
@@ -144,11 +147,31 @@ struct CallAudioTests {
         var policy = policy(.began, .joined)
         #expect(policy.apply(.routeChanged(lostHeadset: false)) == [.checkEngine])
         #expect(policy.apply(.engineChecked(running: true)) == [])
-        #expect(policy.apply(.engineChecked(running: false)) == [.restart, .checkEngine])
+        #expect(policy.apply(.engineChecked(running: false)) == rebuilt)
         #expect(policy.apply(.engineChecked(running: false)) == [.stop])
         #expect(policy.isPaused)
         #expect(policy.apply(.engineChecked(running: false)) == [])
-        #expect(policy.apply(.resume) == [.restart])
+        #expect(policy.apply(.resume) == rebuilt)
+    }
+
+    @Test func anEngineThatRanAgainMayBeRebuiltAgain() { // 10
+        var policy = policy(.began, .joined)
+        #expect(policy.apply(.engineChecked(running: false)) == rebuilt)
+        #expect(policy.apply(.engineChecked(running: true)) == [])
+        #expect(policy.apply(.engineChecked(running: false)) == rebuilt)
+    }
+
+    @Test func soundThatOnlySeemsToResumeIsPausedAgain() { // 2, 10
+        var policy = policy(.began, .joined, .interrupted)
+        #expect(policy.apply(.interruptionEnded(shouldResume: true)) == rebuilt)
+        #expect(policy.apply(.engineChecked(running: false)) == rebuilt)
+        #expect(policy.apply(.engineChecked(running: false)) == [.stop])
+        #expect(policy.isPaused)
+    }
+
+    @Test func nothingRecordsBeforeTheMicrophoneIsPublished() {
+        var policy = policy(.prepared, .began, .activated, .interrupted)
+        #expect(policy.apply(.interruptionEnded(shouldResume: true)) == [.restart(recording: false)])
     }
 
     @Test func aRouteBeforeTheMicrophoneStartsIsNotChecked() { // 10
@@ -178,7 +201,7 @@ struct CallAudioTests {
         #expect(policy.apply(.interrupted) == [.stop])
         #expect(policy.apply(.joined) == [])
         #expect(policy.isPaused)
-        #expect(policy.apply(.interruptionEnded(shouldResume: true)).contains(.restart))
+        #expect(policy.apply(.interruptionEnded(shouldResume: true)) == rebuilt)
     }
 
     // MARK: The end of the call
@@ -220,14 +243,14 @@ struct CallAudioTests {
         let audio = CallAudio(device: device)
         audio.join(audio.begin {})
         device.report?(.interrupted)
-        device.failing = [.restart]
+        device.failing = [.restart(recording: true)]
         device.report?(.interruptionEnded(shouldResume: true))
         #expect(audio.isPaused)
-        #expect(device.done == [.start, .stop, .restart])
+        #expect(device.done == [.start, .stop, .restart(recording: true)])
         device.failing = []
         audio.resume()
         #expect(!audio.isPaused)
-        #expect(device.done == [.start, .stop, .restart, .restart])
+        #expect(device.done == [.start, .stop, .restart(recording: true), .restart(recording: true)])
     }
 
     @Test func theFirstActivationReportsItsFailure() {
@@ -279,7 +302,7 @@ struct CallAudioTests {
         device.engineRuns = false
         device.report?(.routeChanged(lostHeadset: false))
         for _ in 0..<500 where !audio.isPaused { try? await Task.sleep(for: .milliseconds(5)) }
-        #expect(device.done == [.start, .restart, .stop])
+        #expect(device.done == [.start, .restart(recording: true), .stop])
         #expect(audio.isPaused)
     }
 
