@@ -21,11 +21,15 @@ final class ChatKeyring {
         /// Joined or invited: those the SDK may share room keys with.
         var present: Set<String>
         var left: Set<String> = []
+        /// The identity key of each one present who has one.
+        var identities: [String: String] = [:]
     }
 
     private static let maximumKeysPerUser = 16
     private static let maximumKeys = 1024
     private static let maximumPostsPerHour = 20
+    /// Counted apart, so that others' requests cannot use up the rest.
+    private static let maximumRepeatsPerHour = 10
 
     private let room: String
     /// Posts the event, encrypted. False if it may not have been sent.
@@ -43,10 +47,11 @@ final class ChatKeyring {
     /// Everyone who may have read the present secret. Nil until it is posted.
     private var readers: Set<String>?
     private var left: Set<String> = []
+    private var identities: [String: String] = [:]
     private var stretch: UUID?
     private var checked: ContinuousClock.Instant?
     private var posting: Task<Void, Never>?
-    private var posts: [ContinuousClock.Instant] = []
+    private var posts: [(at: ContinuousClock.Instant, isRepeat: Bool)] = []
     private var nextPost: ContinuousClock.Instant
     private var spacing = 3
     /// Oldest first.
@@ -79,6 +84,7 @@ final class ChatKeyring {
         secret = Self.random()
         readers = nil
         left = []
+        identities = [:]
         checked = nil
     }
 
@@ -86,8 +92,10 @@ final class ChatKeyring {
     /// identity has changed since.
     private func retire(_ now: Members, _ stretch: UUID) {
         guard let readers else { return }
-        guard readers.isSubset(of: now.present), now.left.isSubset(of: left), stretch == self.stretch else { return renew() }
+        guard readers.isSubset(of: now.present), now.left.isSubset(of: left), stretch == self.stretch,
+              now.identities.allSatisfy({ identities[$0.key] == nil || identities[$0.key] == $0.value }) else { return renew() }
         self.readers = readers.union(now.present)
+        identities.merge(now.identities) { $1 }
         checked = clock()
     }
 
@@ -123,14 +131,16 @@ final class ChatKeyring {
     private func send(to before: Members, _ stretch: UUID) async -> Bool {
         if let posting { await posting.value; return false }
         let now = clock()
-        posts.removeAll { $0.duration(to: now) > .seconds(3600) }
-        guard nextPost <= now, posts.count < Self.maximumPostsPerHour else { return false }
+        let isRepeat = readers != nil
+        posts.removeAll { $0.at.duration(to: now) > .seconds(3600) }
+        guard nextPost <= now, posts.filter({ $0.isRepeat == isRepeat }).count
+                < (isRepeat ? Self.maximumRepeatsPerHour : Self.maximumPostsPerHour) else { return false }
         if nextPost.duration(to: now) > .seconds(60) { spacing = 3 }
         nextPost = now.advanced(by: .seconds(spacing))
         spacing = min(spacing * 2, 60)
-        posts.append(now)
-        let sent = generation, isFirst = readers == nil
-        if !isFirst { readers?.formUnion(before.present) }
+        posts.append((now, isRepeat))
+        let sent = generation
+        if isRepeat { readers?.formUnion(before.present) }
         let content = ["key": publicKey, "secret": secret.base64EncodedString()]
         let task = Task {
             let ok = await post(content)
@@ -139,14 +149,15 @@ final class ChatKeyring {
             // It may have been read all the same, by nobody knows whom, or
             // sending it may have shown that an identity changed.
             guard let after, trust() == stretch else {
-                if isFirst || trust() != stretch { renew() }
-                return
+                return renew()
             }
-            if isFirst {
+            if !isRepeat {
                 left = before.left
+                identities = before.identities
                 self.stretch = stretch
             }
-            readers = (readers ?? []).union(before.present).union(after.present)
+            readers = (readers ?? []).union(before.present)
+            retire(.init(present: before.present.union(after.present), left: left, identities: after.identities), stretch)
         }
         posting = task
         await task.value

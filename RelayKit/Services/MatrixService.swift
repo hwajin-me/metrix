@@ -3089,6 +3089,7 @@ public final class MatrixService: MatrixServiceProtocol {
     @ObservationIgnored private var liveChats: [String: RealtimeChat] = [:]
     @ObservationIgnored private var chatKeyBridges: [String: ChatKeyBridge] = [:]
     @ObservationIgnored private weak var chatKeyBridgeOwner: ClientProxy?
+    @ObservationIgnored private var identityPins: (account: String, pins: IdentityPins)?
 
     private func stopLiveChat(_ id: String) {
         liveChats.removeValue(forKey: id)?.stop()
@@ -3116,12 +3117,41 @@ public final class MatrixService: MatrixServiceProtocol {
     private func chatKeyring(_ id: String, room: MatrixRustSDK.Room, owner: ClientProxy) -> ChatKeyring? {
         if chatKeyBridgeOwner !== owner { stopChatKeyBridges() }
         if let bridge = chatKeyBridges[id] { return bridge.keyring }
-        guard let bridge = try? ChatKeyBridge(room: room, trust: { [weak self] in self?.timelineViewModels[id]?.settledIdentities }) else { return nil }
+        guard let bridge = try? ChatKeyBridge(room: room, trust: { [weak self] in self?.timelineViewModels[id]?.settledIdentities },
+                                              identities: { [weak self, weak owner] users in
+            guard let self, let owner, self.client === owner else { return nil }
+            return await self.acceptedIdentities(of: users, in: id, owner: owner)
+        }) else { return nil }
         bridge.keyring.changed = { [weak self] user in self?.liveChats[id]?.keysChanged(user) }
         bridge.start()
         chatKeyBridges[id] = bridge
         chatKeyBridgeOwner = owner
         return bridge.keyring
+    }
+
+    private func pins(_ owner: ClientProxy) -> IdentityPins {
+        if let identityPins, identityPins.account == owner.userID { return identityPins.pins }
+        let pins = IdentityPins(account: owner.userID)
+        identityPins = (owner.userID, pins)
+        return pins
+    }
+
+    private func acceptedIdentities(of users: Set<String>, in id: String, owner: ClientProxy) async -> [String: String]? {
+        let encryption = owner.encryption(), pins = pins(owner)
+        var keys: [String: String] = [:], isSettled = true
+        for user in users where user != owner.userID {
+            do {
+                guard let identity = try await encryption.userIdentity(userId: user, fallbackToServer: false),
+                      let key = identity.masterKey() else { continue }
+                if identity.isVerified() { pins.accept(user, key) }
+                if identity.hasVerificationViolation() || !pins.matches(user, key) {
+                    timelineViewModels[id]?.noteIdentityChange(user, wasVerified: identity.hasVerificationViolation())
+                    isSettled = false
+                }
+                keys[user] = key
+            } catch { return nil }
+        }
+        return isSettled ? keys : nil
     }
 
     private func stopChatKeyBridges() {
@@ -3250,6 +3280,10 @@ public final class MatrixService: MatrixServiceProtocol {
         vm.onIdentityChange = { [weak self, weak owner] in
             guard let self, let owner, self.client === owner else { return }
             self.liveChats[roomId]?.identityChanged()
+        }
+        vm.onIdentityAccepted = { [weak self, weak owner] user, key in
+            guard let self, let owner, self.client === owner else { return }
+            self.pins(owner).accept(user, key)
         }
         vm.onIncomingMedia = { [weak self, weak owner, weak queue = incomingMedia] event, replacing in
             if let self, let owner, self.client === owner, event.isRemote, event.origin == .sync {

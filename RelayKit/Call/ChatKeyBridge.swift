@@ -24,14 +24,25 @@ final class ChatKeyBridge {
 
     private(set) var keyring: ChatKeyring!
 
-    init(room: MatrixRustSDK.Room, trust: @escaping () -> UUID?) throws {
+    /// Larger rooms use Matrix alone: every member is checked at every use.
+    private static let maximumMembers = 200
+
+    /// `identities` gives the accepted identity keys of the users, or nil if
+    /// any has changed or cannot be read.
+    init(room: MatrixRustSDK.Room, trust: @escaping () -> UUID?,
+         identities: @escaping (Set<String>) async -> [String: String]?) throws {
         self.room = room
         let pair = try makeWidgetDriver(settings: WidgetSettings(
             widgetId: id, initAfterContentLoad: false, rawUrl: "https://metrix.invalid/chat"))
         driver = pair.driver
         handle = pair.handle
         keyring = ChatKeyring(room: room.id(), post: { [weak self] content in await self?.post(content) ?? false },
-                              members: { await Self.members(of: room) }, trust: trust)
+                              members: {
+                                  guard var members = await Self.members(of: room), members.present.count <= Self.maximumMembers,
+                                        let keys = await identities(members.present) else { return nil }
+                                  members.identities = keys
+                                  return members
+                              }, trust: trust)
     }
 
     private static func members(of room: MatrixRustSDK.Room) async -> ChatKeyring.Members? {
@@ -95,15 +106,11 @@ final class ChatKeyBridge {
             self?.finish(request, false)
         }
         defer { timeout.cancel() }
-        let sent = await withCheckedContinuation { continuation in
+        return await withCheckedContinuation { continuation in
             waiting[request] = continuation
             if isReady { Task { [handle] in _ = await handle?.send(msg: json) } }
             else { queued.append(json) }
         }
-        // Sending can be what shows that an identity changed. The report comes
-        // separately, so leave it time to arrive.
-        if sent { try? await Task.sleep(for: .milliseconds(300)) }
-        return sent
     }
 
     private func finish(_ request: String, _ sent: Bool) { waiting.removeValue(forKey: request)?.resume(returning: sent) }

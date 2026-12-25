@@ -94,10 +94,12 @@ struct LiveMessageTests {
     // MARK: Pairing
 
     private final class Room { var present: Set<String> = ["@a:x", "@b:x"], left: Set<String> = [], events: [[String: String]] = [], now = ContinuousClock.now
-        var stretch: UUID? = UUID(), answers = true }
+        var stretch: UUID? = UUID(), answers = true, identities: [String: String]? = [:], onPost: (() -> Void)? }
 
     private func keyring(_ room: Room, id: String = "!r") -> ChatKeyring {
-        ChatKeyring(room: id) { room.events.append($0); return room.answers } members: { .init(present: room.present, left: room.left) } trust: { room.stretch } clock: { room.now }
+        ChatKeyring(room: id) { room.events.append($0); room.onPost?(); return room.answers } members: { 
+            room.identities.map { .init(present: room.present, left: room.left, identities: $0) }
+        } trust: { room.stretch } clock: { room.now }
     }
 
     @Test func bothSidesPair() async throws {
@@ -146,6 +148,35 @@ struct LiveMessageTests {
         #expect(try #require(await a.current()) != first)
     }
 
+    /// The SDK reported nothing, but sending showed another identity key.
+    @Test func identityFoundChangedByPosting() async throws {
+        let room = Room(), a = keyring(room)
+        room.onPost = { room.identities = nil }
+        #expect(await a.current() == nil)
+        room.onPost = nil
+        room.identities = ["@b:x": "new"]
+        room.now += .seconds(3)
+        #expect(await a.current() != nil)
+        #expect(room.events[0]["secret"] != room.events[1]["secret"])
+        // Accepted elsewhere: the old identity's devices could read the last.
+        room.identities = ["@b:x": "newer"]
+        room.now += .seconds(10)
+        #expect(await a.current() != nil)
+        #expect(room.events.count == 3 && room.events[1]["secret"] != room.events[2]["secret"])
+    }
+
+    @Test func pinsRememberTheAcceptedKey() throws {
+        let name = "pins." + UUID().uuidString, store = try #require(UserDefaults(suiteName: name))
+        defer { store.removePersistentDomain(forName: name) }
+        let pins = IdentityPins(account: "@me:x", store: store)
+        #expect(pins.matches("@b:x", "one"))
+        #expect(!pins.matches("@b:x", "two"))
+        let later = IdentityPins(account: "@me:x", store: store)
+        #expect(!later.matches("@b:x", "two"))
+        later.accept("@b:x", "two")
+        #expect(later.matches("@b:x", "two") && !later.matches("@b:x", "one"))
+    }
+
     /// A post that was not confirmed may have been read all the same.
     @Test func unconfirmedPostIsNotReused() async throws {
         let room = Room(), a = keyring(room)
@@ -164,7 +195,7 @@ struct LiveMessageTests {
             room.now += .seconds(61)
             _ = await a.repeatPost()
         }
-        #expect(room.events.count == 20)
+        #expect(room.events.count == 11)
     }
 
     private func keyData() -> String { Data((0..<32).map { _ in UInt8.random(in: 0...255) }).base64EncodedString() }

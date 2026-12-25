@@ -45,6 +45,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     @ObservationIgnored var publishLive: ((LiveMessage, Data?) -> Void)?
     /// A member's identity is no longer the one accepted before, or is again.
     @ObservationIgnored var onIdentityChange: (() -> Void)?
+    /// The user accepted this identity key.
+    @ObservationIgnored var onIdentityAccepted: ((_ user: String, _ key: String) -> Void)?
     @ObservationIgnored private var identityStretch = UUID()
     @ObservationIgnored private var liveRows = LiveRows()
     @ObservationIgnored private var liveExpiry: Task<Void, Never>?
@@ -1850,7 +1852,12 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         let listener = SDKListener<[IdentityStatusChange]> { [weak self] changes in
             Task { @MainActor in await self?.apply(identityChanges: changes) }
         }
+        // The first report lists every change still open.
+        identityChanges.removeAll()
         do {
+            // Without the member list the SDK reports nothing.
+            _ = try await room.members()
+            guard !Task.isCancelled else { return }
             let handle = try await room.subscribeToIdentityStatusChanges(listener: listener)
             // Dropped on the spot if the timeline was suspended meanwhile.
             guard !Task.isCancelled else { return }
@@ -1866,6 +1873,14 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// Names the stretch of watching in which no identity changed. Nil while a
     /// change is not accepted, or changes are not being watched.
     var settledIdentities: UUID? { identityHandle != nil && identityChanges.isEmpty ? identityStretch : nil }
+
+    /// A change the SDK did not report.
+    func noteIdentityChange(_ user: String, wasVerified: Bool) {
+        guard !identityChanges.contains(where: { $0.userId == user }) else { return }
+        identityChanges.append(IdentityChange(userId: user, displayName: nil, wasVerified: wasVerified))
+        identityStretch = UUID()
+        onIdentityChange?()
+    }
 
     private func apply(identityChanges changes: [IdentityStatusChange]) async {
         // All are listed before any name is looked up, so a "pinned" that comes
@@ -1920,7 +1935,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             } else {
                 try await identity.pin()
             }
+            if let key = identity.masterKey() { onIdentityAccepted?(userId, key) }
             identityChanges.removeAll { $0.userId == userId }
+            identityStretch = UUID()
+            onIdentityChange?()
         } catch {
             errorReporter.report(.verificationFailed(error.localizedDescription))
         }

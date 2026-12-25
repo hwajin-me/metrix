@@ -142,7 +142,7 @@ final class RealtimeChat: NSObject, RoomDelegate {
     private var ownKey: String?
     /// Those whose key event has not been seen here, with their sender.
     private var unseen: [String: String] = [:]
-    /// How often the event was posted again for each participant.
+    /// How often the event was posted again for each user.
     private var repeats: [String: Int] = [:]
     /// This user's other devices, which need nothing from here.
     private var ownDevices = Set<String>()
@@ -328,9 +328,11 @@ final class RealtimeChat: NSObject, RoomDelegate {
         // introducing ourselves. It may also have reconnected without our
         // seeing it leave, and need our challenge again.
         if header.asks == true { await hello(to: [identity], asks: false) }
-        if encrypted, header.missing == true, header.sender != sender, repeats[identity, default: 0] < 3,
-           await access.isMember(header.sender) == true, await access.keyring()?.repeatPost() == true {
-            repeats[identity, default: 0] += 1
+        if encrypted, header.missing == true, header.sender != sender, repeats[header.sender, default: 0] < 6,
+           await access.isMember(header.sender) == true, let keyring = access.keyring(), await keyring.repeatPost() {
+            repeats[header.sender, default: 0] += 1
+            // It could not be confirmed, so the keyring has started over.
+            if keyring.posted == nil { return identityChanged() }
         }
         if let peer = peers[identity], !encrypted || peer.key == header.key {
             if header.asks == true { await challenge(identity) }
@@ -588,7 +590,6 @@ final class RealtimeChat: NSObject, RoomDelegate {
             guard let self else { return }
             early[identity] = nil
             unseen[identity] = nil
-            repeats[identity] = nil
             ownDevices.remove(identity)
             refused[identity] = nil
             for stream in incoming.values where stream.identity == identity { stream.read.cancel() }

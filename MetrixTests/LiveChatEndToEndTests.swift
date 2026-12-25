@@ -61,7 +61,14 @@ struct LiveChatEndToEndTests {
 
         func open(_ room: MatrixRustSDK.Room) throws {
             let url = try #require(ProcessInfo.processInfo.environment["METRIX_LIVEKIT"])
-            let bridge = try ChatKeyBridge(room: room, trust: { [weak self] in self?.stretch })
+            let bridge = try ChatKeyBridge(room: room, trust: { [weak self] in self?.stretch }, identities: { [client, user] users in
+                var keys: [String: String] = [:]
+                for other in users where other != user {
+                    guard let identity = try? await client.encryption().userIdentity(userId: other, fallbackToServer: false) else { continue }
+                    keys[other] = identity.masterKey()
+                }
+                return keys
+            })
             bridge.keyring.changed = { [weak self] in self?.chat?.keysChanged($0) }
             bridge.start()
             self.bridge = bridge
