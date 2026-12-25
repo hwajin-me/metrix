@@ -32,9 +32,8 @@ struct ForwardMessageSheet: View {
 
     private var rooms: [RoomSummary] {
         let joined = matrixService.rooms.filter { !$0.isSpace && $0.membership == .joined }
-        let term = query.trimmingCharacters(in: .whitespaces)
-        let matching = term.isEmpty ? joined : joined.filter { $0.name.localizedStandardContains(term) }
-        return matching.sorted { ($0.lastMessageTimestamp ?? .distantPast) > ($1.lastMessageTimestamp ?? .distantPast) }
+        let recent = joined.sorted { ($0.lastMessageTimestamp ?? .distantPast) > ($1.lastMessageTimestamp ?? .distantPast) }
+        return RoomSearch.rank(recent, for: query)
     }
 
     var body: some View {

@@ -488,6 +488,9 @@ private struct ComposeBarContent<Accessory: View>: View {
                             }
                         }
                     } : nil,
+                    onEditLast: {
+                        compose.attachments.isEmpty && compose.editingMessage == nil && compose.editLastHandler?() == true
+                    },
                     onHeightChange: { textViewHeight = $0 },
                     onMentionNavigateUp: {
                         compose.mentionSelectedIndex = max(
@@ -495,7 +498,9 @@ private struct ComposeBarContent<Accessory: View>: View {
                         )
                     },
                     onMentionNavigateDown: {
-                        compose.mentionSelectedIndex += 1
+                        compose.mentionSelectedIndex = max(0, min(
+                            compose.filteredMentionMembers.count - 1, compose.mentionSelectedIndex + 1
+                        ))
                     },
                     onMentionConfirm: {
                         return compose.confirmSelectedMention()
@@ -503,9 +508,8 @@ private struct ComposeBarContent<Accessory: View>: View {
                 )
                 #if os(macOS)
                 .onInputReady { [weak compose] in compose?.inputView = $0 }
-                #else
-                .onMediaPaste(onAttach)
                 #endif
+                .onMediaPaste(onAttach)
                 .frame(height: textViewHeight)
                 #if os(iOS)
                 // One line is a little lower than the button beside it, and

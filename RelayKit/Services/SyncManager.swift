@@ -933,7 +933,11 @@ final class SyncManager {
             await tearDownSyncForSleep()
 
         case .publishRunning:
+            let observed = observerGeneration
             await client?.enableAllSendQueues(enable: true)
+            // Stopped or suspended meanwhile, which ends the observer: the
+            // state it left is the true one.
+            guard observed == observerGeneration, !suspended else { return }
             syncState = .running
             activityLog.log(
                 category: .sync, severity: .info, source: "SyncManager",

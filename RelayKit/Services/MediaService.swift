@@ -76,6 +76,9 @@ final class MediaService {
     /// concurrent requests for the same thumbnail.
     private var avatarInflight: [String: Task<PlatformImage?, Never>] = [:]
 
+    /// Counts ``reset()`` calls: a write begun before one is not kept.
+    private var resets = 0
+
     /// In-flight media download tasks keyed by cache key.
     private let mediaInflight = MediaDownloads()
 
@@ -258,14 +261,19 @@ final class MediaService {
                 self.avatarCache.setObject(image, forKey: cacheKey as NSString, cost: Self.cost(of: image))
                 self.avatarKeys.setObject(cacheKey as NSString, forKey: mxcURL as NSString)
 
-                // Write to disk cache in the background.
-                await self.writeDiskCache(key: cacheKey, data: data)
-                if Task.isCancelled {
-                    // ``reset()`` may have emptied the directory before this
-                    // write finished.
-                    try? FileManager.default.removeItem(
-                        at: self.diskCacheURL.appending(path: self.diskFileName(for: cacheKey))
-                    )
+                // Write to disk cache in the background: the picture is shown
+                // without waiting for it.
+                let session = self.resets
+                Task(priority: .utility) {
+                    guard session == self.resets else { return }
+                    await self.writeDiskCache(key: cacheKey, data: data)
+                    if session != self.resets {
+                        // ``reset()`` may have emptied the directory before this
+                        // write finished.
+                        try? FileManager.default.removeItem(
+                            at: self.diskCacheURL.appending(path: self.diskFileName(for: cacheKey))
+                        )
+                    }
                 }
 
                 PerformanceSignposts.media.endInterval(
@@ -529,6 +537,7 @@ final class MediaService {
     /// Called during logout to ensure stale media from the previous session
     /// is not served after the next login.
     func reset() {
+        resets &+= 1
         // Cancelled rather than merely forgotten: a fetch still running would
         // otherwise complete after this and repopulate the caches with the
         // session being signed out of.

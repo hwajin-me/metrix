@@ -63,7 +63,22 @@ final class PasteHandler {
     // MARK: - Extraction
 
     private func extractPastedContent() -> Bool {
-        let pasteboard = NSPasteboard.general
+        guard let urls = Self.attachmentURLs(from: .general) else { return false }
+        pastedURLs = urls
+        return true
+    }
+
+    /// Whether a paste would attach something, without writing any of it out.
+    static func hasAttachment(on pasteboard: NSPasteboard) -> Bool {
+        if pasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) {
+            return true
+        }
+        if pasteboard.string(forType: .string) != nil { return false }
+        return pasteboard.availableType(from: imageTypes.map(\.type) + videoTypes.map(\.type)) != nil
+    }
+
+    /// The files a paste attaches, or `nil` when it is text's to take.
+    static func attachmentURLs(from pasteboard: NSPasteboard) -> [URL]? {
 
         // File URLs from Finder or other file managers. Checked first because
         // Finder also puts the filename as plain text on the pasteboard.
@@ -71,26 +86,23 @@ final class PasteHandler {
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
         ) as? [URL], !urls.isEmpty {
-            pastedURLs = urls
-            return true
+            return urls
         }
 
         // Plain text without file URLs — let the TextField handle it.
-        if pasteboard.string(forType: .string) != nil { return false }
+        if pasteboard.string(forType: .string) != nil { return nil }
 
         // Raw image data (screenshots, "Copy Image", etc.)
         if let url = extractRawImage(from: pasteboard) {
-            pastedURLs = [url]
-            return true
+            return [url]
         }
 
         // Raw video data
         if let url = extractRawVideo(from: pasteboard) {
-            pastedURLs = [url]
-            return true
+            return [url]
         }
 
-        return false
+        return nil
     }
 
     // MARK: - Raw Image
@@ -107,8 +119,8 @@ final class PasteHandler {
         (.tiff, ".png"),
     ]
 
-    private func extractRawImage(from pasteboard: NSPasteboard) -> URL? {
-        for (type, ext) in Self.imageTypes {
+    private static func extractRawImage(from pasteboard: NSPasteboard) -> URL? {
+        for (type, ext) in imageTypes {
             guard let rawData = pasteboard.data(forType: type) else { continue }
 
             let data: Data
@@ -142,8 +154,8 @@ final class PasteHandler {
         (NSPasteboard.PasteboardType("public.avi"), ".avi"),
     ]
 
-    private func extractRawVideo(from pasteboard: NSPasteboard) -> URL? {
-        for (type, ext) in Self.videoTypes {
+    private static func extractRawVideo(from pasteboard: NSPasteboard) -> URL? {
+        for (type, ext) in videoTypes {
             guard let data = pasteboard.data(forType: type) else { continue }
 
             let tempURL = FileManager.default.temporaryDirectory

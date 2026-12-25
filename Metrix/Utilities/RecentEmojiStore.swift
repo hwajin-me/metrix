@@ -25,8 +25,11 @@ final class RecentEmojiStore {
     /// Shared singleton instance.
     static let shared = RecentEmojiStore()
 
-    /// The maximum number of emoji to persist and display.
-    private static let maxEntries = 8
+    /// How many are shown.
+    private static let shownEntries = 8
+    /// How many are counted. More than are shown: one new to the list would
+    /// otherwise be dropped with its first use, every time, and never get in.
+    private static let maxEntries = 64
 
     /// Default emoji seeded on first launch before the user has any history.
     private static let defaults = ["👍", "❤️", "😂", "😮", "😢", "🙏", "🎉", "👎"]
@@ -42,7 +45,7 @@ final class RecentEmojiStore {
     private(set) var recentEmoji: [String] = []
 
     private var entries: [Entry] = [] {
-        didSet { recentEmoji = entries.map(\.emoji) }
+        didSet { recentEmoji = entries.prefix(Self.shownEntries).map(\.emoji) }
     }
 
     private init() {
@@ -62,9 +65,10 @@ final class RecentEmojiStore {
             if lhs.usageCount != rhs.usageCount { return lhs.usageCount > rhs.usageCount }
             return lhs.lastUsed > rhs.lastUsed
         }
-        // Evict least-used entries beyond the cap.
-        if entries.count > Self.maxEntries {
-            entries = Array(entries.prefix(Self.maxEntries))
+        // Beyond the cap, the one not used for longest goes.
+        while entries.count > Self.maxEntries,
+              let oldest = entries.indices.min(by: { entries[$0].lastUsed < entries[$1].lastUsed }) {
+            entries.remove(at: oldest)
         }
         saveToDisk()
     }

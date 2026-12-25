@@ -116,9 +116,7 @@ struct TimelineBottomBar: View {
                         inReplyTo: compose.replyingTo?.eventID, sendAt: date,
                         mentionedUserIds: outgoing.recipients)
                     try ScheduledMessages.shared.add(item)
-                    compose.text = ""
-                    compose.mentions = []
-                    compose.replyingTo = nil
+                    compose.clearDraft()
                     if !isThread { compose.persistDraft(roomId: roomId, matrixService: matrixService) }
                 },
                 onAttach: { urls in

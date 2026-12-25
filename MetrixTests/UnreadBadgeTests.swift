@@ -20,6 +20,18 @@ struct UnreadBadgeTests {
         var restored = try PropertyListDecoder().decode(UnreadBadge.State.self, from: data)
         #expect(restored.add("room", eventId: "299", serverUnread: nil) == 300)
     }
+
+    /// A push delivered after its message was read counts nothing.
+    @Test func latePushForAReadMessageIsNotCounted() {
+        var state = UnreadBadge.State()
+        _ = state.add("room", eventId: "pushed", serverUnread: nil)
+        state.replace(counts: [:], countedEventIDs: ["room": (0..<40).map { "s\($0)" }])
+        #expect(state.counts == [:])
+        #expect(state.events["room"]?.count == 16)
+        #expect(state.add("room", eventId: "s39", serverUnread: nil) == 0)
+        #expect(state.add("room", eventId: "new", serverUnread: nil) == 1)
+    }
+
     @Test func serverTotalCannotEraseOtherRooms() {
         var state = UnreadBadge.State()
         _ = state.add("first", eventId: "one", serverUnread: nil)

@@ -44,7 +44,6 @@
 /// ### Operations
 /// - ``DiffOperation``
 enum DiffEngine {
-    // swiftlint:disable cyclomatic_complexity
     /// Applies a single diff operation to an array, returning the updated array.
     ///
     /// - Parameters:
@@ -52,8 +51,16 @@ enum DiffEngine {
     ///   - items: The current array of items.
     /// - Returns: The array after applying the operation.
     static func apply<Element>(_ operation: DiffOperation<Element>, to items: [Element]) -> [Element] {
-    // swiftlint:enable cyclomatic_complexity
         var result = items
+        apply(operation, into: &result)
+        return result
+    }
+
+    // swiftlint:disable cyclomatic_complexity
+    /// Applies a single diff operation in place, so that a batch of them does
+    /// not copy the array for each.
+    private static func apply<Element>(_ operation: DiffOperation<Element>, into result: inout [Element]) {
+    // swiftlint:enable cyclomatic_complexity
         switch operation {
         case .append(let newItems):
             result.append(contentsOf: newItems)
@@ -87,7 +94,6 @@ enum DiffEngine {
         case .reset(let newItems):
             result = newItems
         }
-        return result
     }
 
     /// Applies a batch of diff operations to an array in order,
@@ -98,8 +104,8 @@ enum DiffEngine {
     ///   - items: The current array of items.
     /// - Returns: The array after applying all operations.
     static func applyBatch<Element>(_ operations: [DiffOperation<Element>], to items: [Element]) -> [Element] {
-        operations.reduce(items) { current, operation in
-            apply(operation, to: current)
+        operations.reduce(into: items) { current, operation in
+            apply(operation, into: &current)
         }
     }
 }

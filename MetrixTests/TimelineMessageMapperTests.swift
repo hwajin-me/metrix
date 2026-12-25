@@ -41,6 +41,15 @@ struct TimelineMessageMapperTests {
         #expect(state.apply([.reset([])]).messages.isEmpty)
     }
 
+    @Test func removalNamesTheModeratorAndReason() {
+        let text = TimelineMessageMapper.removalDetail(
+            change: .kicked, target: "@x:a.org", sender: "@mod:a.org", senderName: "Mod", reason: " spam\nagain ")
+        #expect(String(text.characters) == " by Mod: spam again")
+        let left = TimelineMessageMapper.removalDetail(
+            change: .left, target: "@x:a.org", sender: "@x:a.org", senderName: nil, reason: "bye")
+        #expect(left.characters.isEmpty)
+    }
+
     @Test("A membership change names the member and links them",
           arguments: [
             (MembershipChange.joined, " joined the room"),

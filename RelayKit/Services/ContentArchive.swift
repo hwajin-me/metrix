@@ -35,7 +35,18 @@ public actor ContentArchive {
     }
 
     static func hash(_ value: String) -> String {
-        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+        // Asked for with every picture shown: no format string for each byte.
+        let digest = SHA256.hash(data: Data(value.utf8))
+        return String(unsafeUninitializedCapacity: SHA256.byteCount * 2) { buffer in
+            var index = 0
+            for byte in digest {
+                for nibble in [byte >> 4, byte & 15] {
+                    buffer[index] = nibble < 10 ? 48 + nibble : 87 + nibble
+                    index += 1
+                }
+            }
+            return index
+        }
     }
 
     private var enabled: Bool { defaults.object(forKey: Self.enabledKey) as? Bool ?? true }

@@ -68,7 +68,7 @@ struct AddRoomToSpaceSheet: View {
     }
 
     private func roomList(_ rooms: [RoomSummary]) -> some View {
-        let filteredRooms = searchText.isEmpty ? rooms : rooms.filter { $0.name.localizedStandardContains(searchText) }
+        let filteredRooms = RoomSearch.rank(rooms, for: searchText)
         return List(filteredRooms) { room in
             RoomPickerRow(
                 room: room,

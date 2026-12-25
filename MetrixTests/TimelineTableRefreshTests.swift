@@ -138,6 +138,19 @@ struct TimelineTableRefreshTests {
                           info: info, isPaginationTrigger: false)
     }
 
+    /// Opening a room at a message: the first rows' own scroll to the bottom,
+    /// still queued, must not undo it.
+    @Test func openingAtAMessageStaysThere() async throws {
+        let table = Table()
+        #expect(!table.controller.scrollToRow(id: "$0", animated: false))
+        table.show((0..<40).map { row("$\($0)", long) })
+        #expect(table.controller.scrollToRow(id: "$0", animated: false))
+        #expect(!table.controller.scrollToRow(id: "$missing", animated: false))
+        try await Task.sleep(for: .milliseconds(200))
+        let index = try #require((0..<40).first { table.drawn($0)?.id == "$0" })
+        #expect(table.view.visibleRect.intersects(table.view.rect(ofRow: index)))
+    }
+
     @Test func resizeReusesHostsAndSkipsHeightOnlyInvalidation() async throws {
         let table = Table()
         table.show([row("$a", long)])

@@ -22,6 +22,9 @@ struct KeyboardShortcutsTests {
             ("Public Rooms", "d", [.command, .shift]), ("Edit Last Message", "e", [.command, .option]),
             ("Search", "f", .command), ("Next Conversation", "⇥", .control),
             ("Previous Conversation", "⇥", [.control, .shift]),
+            ("Reply to Previous Message", "↑", [.command, .control]),
+            ("Reply to Next Message", "↓", [.command, .control]),
+            ("Next Unread Conversation", "↓", [.command, .option]),
             ("Increase Text Size", "=", .command), ("Reset Text Size", "0", [.command, .option]),
             ("Decrease Text Size", "-", .command), ("Cancel Dialog", "⎋", [])
         ]

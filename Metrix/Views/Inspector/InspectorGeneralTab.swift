@@ -165,7 +165,7 @@ struct InspectorGeneralTab: View {
             }
             LabeledContent("Encryption", value: details.isEncrypted ? "On" : "Off")
             LabeledContent("Visibility", value: details.isPublic ? "Public" : "Private")
-            ShareLink(item: matrixToURL(for: details), preview: SharePreview(details.name)) {
+            ShareLink(item: shareURL(for: details), preview: SharePreview(details.name)) {
                 Label("Share \(entityName)", systemImage: "square.and.arrow.up")
             }
             .help("Share \(entityName)")
@@ -256,7 +256,7 @@ struct InspectorGeneralTab: View {
             if viewModel.canEditRoomDetails {
                 InspectorAction(title: "Edit", symbol: "pencil") { enterEditMode(details) }
             }
-            ShareLink(item: matrixToURL(for: details), preview: SharePreview(details.name)) {
+            ShareLink(item: shareURL(for: details), preview: SharePreview(details.name)) {
                 InspectorActionLabel(title: "Share", symbol: "square.and.arrow.up")
             }
             .buttonStyle(.plain)
@@ -295,17 +295,12 @@ struct InspectorGeneralTab: View {
         }
     }
 
-    // MARK: - Share URL
-
-    /// Builds a `https://matrix.to` URL for the room or space, preferring the
-    /// canonical alias (human-readable) and falling back to the room ID.
-    private func matrixToURL(for details: RoomDetails) -> URL {
-        let identifier = details.canonicalAlias ?? details.id
-        let encoded = identifier.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? ""
-        return URL(string: "https://matrix.to/#/\(encoded)") ?? URL(string: "https://matrix.to/")!
-    }
-
     // MARK: - Edit Mode
+
+    private func shareURL(for details: RoomDetails) -> URL {
+        RoomSummary.matrixToURL(alias: details.canonicalAlias, id: details.id,
+                                via: RoomSummary.server(ofUser: matrixService.userId()))
+    }
 
     private func enterEditMode(_ details: RoomDetails) {
         editName = details.name
