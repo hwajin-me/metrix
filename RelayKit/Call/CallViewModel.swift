@@ -96,9 +96,9 @@ final class CallViewModel: CallViewModelProtocol {
     /// UserDefaults key for the last-used microphone, preferred on the next call.
     @ObservationIgnored
     private let selectedAudioInputDefaultsKey = "selectedAudioInputDeviceID"
-    /// Whether the others may have been told that this device is in the call.
+    /// This call's hold on its membership event, until it is withdrawn.
     @ObservationIgnored
-    private var isAnnounced = false
+    private var claim: Int?
     @ObservationIgnored
     private var roomWatch: TaskHandle?
     /// This call's place in ``CallAudio``.
@@ -550,17 +550,20 @@ final class CallViewModel: CallViewModelProtocol {
                 watchRoomMembership()
                 // An earlier call's withdrawal must not undo this one.
                 let membership = encryptionService.roomID + encryptionService.stateKey
-                await Self.runWithTimeout(seconds: 3) { await CallDepartures.shared.stop(membership) }
+                let claim = CallDepartures.shared.claim(membership)
+                self.claim = claim
+                await CallDepartures.shared.stop(membership)
                 try checkStillWanted(attempt)
-                isAnnounced = true
-                // Also after a hang-up meanwhile, whose withdrawal may have
-                // reached the server first.
-                defer { isAnnounced = true }
+                let announce: @MainActor () async throws -> Void = {
+                    try await CallDepartures.shared.announce(membership, claim: claim) {
+                        try await encryptionService.sendCallMemberEvent(
+                            sfuServiceURL: sfuServiceURL,
+                            membershipId: membershipId, video: video
+                        )
+                    }
+                }
                 do {
-                    try await encryptionService.sendCallMemberEvent(
-                        sfuServiceURL: sfuServiceURL,
-                        membershipId: membershipId, video: video
-                    )
+                    try await announce()
                 } catch {
                     let description = String(reflecting: error)
                     self.logCallMembershipFailure(error, description: description)
@@ -574,9 +577,7 @@ final class CallViewModel: CallViewModelProtocol {
                 // we use a shorter interval to be safe against missed
                 // sends. Cancelled in `disconnect()`.
                 self.heartbeatTask = Self.startHeartbeat(
-                    encryptionService: encryptionService,
-                    sfuServiceURL: sfuServiceURL,
-                    membershipId: membershipId, video: video,
+                    announce: announce,
                     activityLog: self.activityLog,
                     roomID: self.roomID
                 )
@@ -785,9 +786,7 @@ final class CallViewModel: CallViewModelProtocol {
     /// Re-sends the call-member state event on a fixed interval until cancelled.
     /// Detached from `self` so the loop body has no actor hop.
     nonisolated private static func startHeartbeat(
-        encryptionService: CallEncryptionService,
-        sfuServiceURL: String,
-        membershipId: String?, video: Bool,
+        announce: @escaping @MainActor () async throws -> Void,
         activityLog: ActivityLog?,
         roomID: String?
     ) -> Task<Void, Never> {
@@ -800,10 +799,7 @@ final class CallViewModel: CallViewModelProtocol {
                 }
                 if Task.isCancelled { return }
                 do {
-                    try await encryptionService.sendCallMemberEvent(
-                        sfuServiceURL: sfuServiceURL,
-                        membershipId: membershipId, video: video
-                    )
+                    try await announce()
                     // Success entry already written by
                     // `CallEncryptionService.sendCallMemberEvent`.
                 } catch {
@@ -1046,9 +1042,9 @@ final class CallViewModel: CallViewModelProtocol {
     private func withdraw() async {
         guard let service = encryptionService else { return }
         let membership = service.roomID + service.stateKey
-        if isAnnounced {
-            isAnnounced = false
-            CallDepartures.shared.leave(membership) { try await service.removeCallMemberEvent() }
+        if let claim {
+            self.claim = nil
+            CallDepartures.shared.leave(membership, claim: claim) { try await service.removeCallMemberEvent() }
         }
         await Self.runWithTimeout(seconds: 2) { await CallDepartures.shared.finished(membership) }
     }
