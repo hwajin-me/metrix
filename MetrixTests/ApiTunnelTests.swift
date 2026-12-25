@@ -240,11 +240,36 @@ struct ApiTunnelTests {
         }
         await #expect(throws: TunnelError.closed) { try await tunnel.read(from: id) }
         let long = try await tunnel.open()
-        await tunnel.receive(Data([3, 0, 0, 0, UInt8(long)]) + Data(count: TunnelFrame.maximumPayload + 1))
+        let header = TunnelFrame(.data, long, Data([0])).encoded.prefix(5)
+        await tunnel.receive(header + Data(count: TunnelFrame.maximumPayload + 1))
         await #expect(throws: TunnelError.closed) { try await tunnel.read(from: long) }
         for _ in 0..<ApiTunnel.maximumStreams { _ = try await tunnel.open() }
         await #expect(throws: TunnelError.tooManyStreams) { try await tunnel.open() }
     }
+
+    /// LiveKit can lose what is sent right after joining.
+    @Test func asksAgainUntilTheGatewayAnswers() async throws {
+        let asked = Mailbox()
+        let tunnel = ApiTunnel { await asked.add($0) }
+        async let alive = tunnel.isAlive(within: .seconds(20))
+        while await asked.all.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        let pings = await asked.all.compactMap { TunnelFrame($0) }
+        #expect(pings.allSatisfy { $0.kind == .ping } && pings[0].payload == pings[1].payload)
+        await tunnel.receive(TunnelFrame(.pong, 0, pings[0].payload).encoded)
+        #expect(await alive)
+        #expect(await !ApiTunnel { _ in }.isAlive(within: .milliseconds(200)))
+    }
+
+    /// The gateway may still remember the numbers of an earlier connection.
+    @Test func startsAtAnotherNumberEachTime() async throws {
+        let first = ApiTunnel { _ in }, second = ApiTunnel { _ in }
+        let one = try await first.open()
+        #expect(try await first.open() == one + 1)
+        #expect(try await second.open() != one)
+        #expect(await first.opened == 2)
+    }
+
+    private actor Mailbox { var all: [Data] = []; func add(_ data: Data) { all.append(data) } }
 
     private actor Counter { var total = 0; func add(_ value: Int) { total += value } }
 

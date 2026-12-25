@@ -70,7 +70,9 @@ actor ApiTunnel {
 
     private let send: @Sendable (Data) async throws -> Void
     private var streams: [UInt32: Stream] = [:]
-    private var last: UInt32 = 0
+    /// Starts anywhere: the gateway may still remember the numbers that this
+    /// device used before it reconnected.
+    private var last = UInt32.random(in: 0 ..< 1 << 31)
     private var isClosed = false
     private var pong: Data?
 
@@ -78,12 +80,13 @@ actor ApiTunnel {
 
     var count: Int { streams.count }
     /// How many connections it has carried.
-    var opened: Int { Int(last) }
+    private(set) var opened = 0
 
     func open() async throws -> UInt32 {
         guard !isClosed, last < .max else { throw TunnelError.closed }
         guard streams.count < Self.maximumStreams else { throw TunnelError.tooManyStreams }
         last += 1
+        opened += 1
         let id = last
         streams[id] = Stream()
         do { try await send(TunnelFrame(.open, id).encoded) } catch {
@@ -201,12 +204,18 @@ actor ApiTunnel {
 
     private func answer(_ frame: TunnelFrame) async { try? await send(TunnelFrame(.pong, 0, frame.payload).encoded) }
 
-    /// Whether the gateway answers.
+    /// Whether the gateway answers. Asks again each second: LiveKit can lose
+    /// what is sent right after joining.
     func isAlive(within limit: Duration = .seconds(10)) async -> Bool {
         let mark = Data((0..<8).map { _ in UInt8.random(in: .min ... .max) }), end = ContinuousClock.now + limit
-        try? await send(TunnelFrame(.ping, 0, mark).encoded)
+        var next = ContinuousClock.now
         while ContinuousClock.now < end, !isClosed, !Task.isCancelled {
             if pong == mark { return true }
+            if ContinuousClock.now >= next {
+                next = .now + .seconds(1)
+                try? await send(TunnelFrame(.ping, 0, mark).encoded)
+                continue
+            }
             try? await Task.sleep(for: .milliseconds(50))
         }
         return false
