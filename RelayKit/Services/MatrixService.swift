@@ -1074,6 +1074,8 @@ public final class MatrixService: MatrixServiceProtocol {
     /// session and stores to the rest of this sign-out.
     /// Runs before a sign-out tears the client down.
     @ObservationIgnored public var willSignOut: (@MainActor () async -> Void)?
+    /// Runs once the client is gone, and before a sign-in may go on.
+    @ObservationIgnored public var didSignOut: (@MainActor () -> Void)?
 
     private func signingOut(_ work: @escaping @MainActor () async -> Void) async {
         if case let .loggedIn(userId: account) = authState {
@@ -1094,6 +1096,7 @@ public final class MatrixService: MatrixServiceProtocol {
             // Calls and fetches tied to the account end before the client goes.
             await self.willSignOut?()
             await work()
+            self.didSignOut?()
         }
         logoutInFlight = task
         authState = .loggedOut

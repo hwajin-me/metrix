@@ -13,7 +13,9 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 | Rule | Test | Status |
 |---|---|---|
 | The session is restored and synced without a window | none | partly: the need is shown with a small app, the fix is code only |
-| Signing out forgets banners, drafts, searches, per-room settings and the last room, before the next sign-in may start | `theSignOutPathForgetsBeforeItEnds`, `signingOutForgetsTheAccountWithoutAWindow` | partly: that it happens, not each store |
+| Signing out forgets banners, drafts, searches, per-room settings and the last room, before the next sign-in may start, and again once the client is gone | `theSignOutPathForgetsBeforeItEnds`, `signingOutForgetsTheAccountWithoutAWindow` | partly: that both hooks forget, not that the sign-out calls them, nor each store |
+| While signing out nothing is announced, though the client still reports | `nothingIsAnnouncedWhileSigningOut` | partly: the condition, not each place that asks it |
+| A click on a banner, or a reply in it, that launches the app waits for the saved session | `aBannerWaitsForTheSavedSession` | partly: the delegate and the wait, not a click |
 | The Dock badge follows the unread messages without a window | `badgeAndVerificationFollowTheServiceWithoutAWindow`, `badgeCountsByRule` | tested |
 | A request to verify a device is announced without a window | `badgeAndVerificationFollowTheServiceWithoutAWindow` | tested up to the notification |
 | The daily update check waits for nobody: a notification, once for each release, and an item in the app menu | `theDailyCheckTellsOnceAndWaitsForNobody`, `nothingNewIsNotMentioned` | tested up to the notification |

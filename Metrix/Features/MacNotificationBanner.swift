@@ -62,7 +62,7 @@ enum MacNotificationBanner {
             making -= 1
             await previous?.value
             let kind = MessageAlert(direct: event.isDirect, mention: event.isMention)
-            guard let owner, service.userId() == owner,
+            guard let owner, service.userId() == owner, MacAccountKeeper.mayNotify(service.authState),
                   kind.allowsDelivery(in: NotificationIcon.defaults, owner: owner,
                                       sender: event.senderId, room: event.roomId, body: event.focusText) else {
                 for attachment in banner.attachments { try? FileManager.default.removeItem(at: attachment.url) }

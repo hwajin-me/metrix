@@ -51,6 +51,8 @@ final class MacAccountKeeper {
             await PendingRoomLeaves.shared.finish()
             await service?.cancelManagedFetch()
         }
+        // Again: what was under way until the client was gone may have left more.
+        service.didSignOut = { [weak self] in self?.forgetAccount() }
         service.onNotificationEvent = { [weak self, weak service] event in
             // A call is announced below, when it is seen to begin.
             guard event.callEventId == nil else { return }
@@ -70,7 +72,7 @@ final class MacAccountKeeper {
         follow({ [weak calls] in calls?.hasActiveCall == true }) { _, isActive in
             if isActive { CallRinger.shared.stop() }
         }
-        tasks.append(Task { [weak self] in await self?.setupNotifications(service, actions: actions) })
+        tasks.append(Task { [weak self] in await self?.setupNotifications() })
         guard startsSession else { return }
         // The window does the same while it is open; the service starts each once.
         tasks.append(Task { await service.restoreSession() })
@@ -120,6 +122,12 @@ final class MacAccountKeeper {
         })
     }
 
+    /// Not while signing out: the client is still there and still reports, but
+    /// what it left on this Mac has been removed.
+    static func mayNotify(_ state: AuthState) -> Bool {
+        if case .loggedIn = state { true } else { false }
+    }
+
     private func forgetAccount() {
         digest.reset()
         forget()
@@ -155,10 +163,10 @@ final class MacAccountKeeper {
 
     // MARK: - Notifications
 
-    private func setupNotifications(_ matrixService: MatrixService, actions: AppActions) async {
-        let center = UNUserNotificationCenter.current()
-        center.delegate = notificationDelegate
-        notificationDelegate.matrixService = matrixService
+    /// Before the app has finished launching: a click on a banner that launched
+    /// it is reported right after, and lost without a delegate.
+    func receiveNotifications(for service: MatrixService, actions: AppActions, center: UNUserNotificationCenter = .current()) {
+        notificationDelegate.matrixService = service
         notificationDelegate.appActions = actions
         // Until a window has said how to open another: as a click on the Dock
         // icon does.
@@ -167,6 +175,11 @@ final class MacAccountKeeper {
                 NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: .init())
             }
         }
+        center.delegate = notificationDelegate
+    }
+
+    private func setupNotifications() async {
+        let center = UNUserNotificationCenter.current()
         _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
 
         // Register the verification request notification category with an Accept action.
@@ -210,7 +223,7 @@ final class MacAccountKeeper {
     /// opens the room, and for a direct chat a ring, unless the user is
     /// already on a call or has that room in front of them.
     private func handleCallStarted(in room: RoomSummary, _ matrixService: MatrixService) {
-        guard calls?.hasActiveCall != true,
+        guard Self.mayNotify(matrixService.authState), calls?.hasActiveCall != true,
               matrixService.effectiveNotificationMode(room.notificationMode, isDirect: room.isDirect) != .mute
         else { return }
         let isWatching = foregroundRoom(matrixService) == room.id
@@ -247,6 +260,7 @@ final class MacAccountKeeper {
     /// When the user is actively viewing the room, the banner is suppressed but
     /// the sound still plays (if warranted by the notification mode).
     private func handleNotificationEvent(_ event: RoomNotificationEvent, _ matrixService: MatrixService) {
+        guard Self.mayNotify(matrixService.authState) else { return }
         if let placeholder = event.removesID {
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [placeholder])
         }

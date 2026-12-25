@@ -65,6 +65,7 @@ struct MetrixMacApp: App {
         _audioPlayback = State(initialValue: audio)
         _keeper = State(initialValue: keeper)
         guard !Self.isPreview else { return }
+        keeper.receiveNotifications(for: service, actions: actions)
         // Not from a window: macOS may open the app without one.
         DispatchQueue.main.async {
             keeper.begin(service: service, calls: calls, actions: actions, startsSession: !Self.showsSampleData)
@@ -544,6 +545,20 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     /// Opens a main window, for a notification clicked after it was closed.
     var openMainWindow: (() -> Void)?
 
+    /// The account, once the saved session is back: a banner can launch the app.
+    func signedInUser() async -> String? {
+        await matrixService?.restoreSession()
+        return account
+    }
+
+    /// Known without a client too, while the server has not been reached since
+    /// the launch: a reply then says that it was not sent.
+    private var account: String? {
+        if let user = matrixService?.userId() { return user }
+        guard case .loggedIn(let user) = matrixService?.authState else { return nil }
+        return user
+    }
+
     /// Show notifications even when the app is in the foreground.
     ///
     /// When a notification has `.passive` interruption level (set when the user is
@@ -576,24 +591,24 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     /// Sends a reply typed into a banner. One that cannot go out says so, and
     /// becomes the conversation's draft unless something else is written there.
     private func sendReply(_ text: String, to roomId: String, expectedOwner: String) async {
-        guard let matrixService, let owner = matrixService.userId(), owner == expectedOwner,
+        guard let matrixService, let owner = account, owner == expectedOwner,
               case .loggedIn = matrixService.authState else { return }
         do {
             let result = await matrixService.sendTextNow(roomId: roomId, text: text, expectedOwner: expectedOwner)
             if case .failed(let reason) = result { throw RelayError.messageSendFailed(reason) }
         } catch {
-            guard matrixService.userId() == owner,
+            guard account == owner,
                   case .loggedIn = matrixService.authState else { return }
             var isKept = false
             let draft = await matrixService.loadDraft(roomId: roomId)
-            guard matrixService.userId() == owner,
+            guard account == owner,
                   case .loggedIn = matrixService.authState else { return }
             if (draft ?? "").isEmpty {
                 await matrixService.saveDraft(roomId: roomId, text: text)
-                guard matrixService.userId() == owner,
+                guard account == owner,
                       case .loggedIn = matrixService.authState else { return }
                 isKept = await matrixService.loadDraft(roomId: roomId) == text
-                guard matrixService.userId() == owner,
+                guard account == owner,
                       case .loggedIn = matrixService.authState else { return }
             }
             let content = UNMutableNotificationContent()
@@ -639,7 +654,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         if content.categoryIdentifier == Self.roomMessageCategoryIdentifier {
             // A banner left from an account signed out since opens nothing here.
             let owner = content.userInfo["userId"] as? String ?? ""
-            let currentUser = await MainActor.run { matrixService?.userId() }
+            let currentUser = await signedInUser()
             guard NotificationOwnerPolicy.matches(owner, currentUser: currentUser) else { return }
             let roomId = content.userInfo["roomId"] as? String
 
@@ -670,7 +685,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
 
             let eventId = content.userInfo["event_id"] as? String
             await MainActor.run {
-                guard matrixService?.userId() == owner else { return }
+                guard account == owner else { return }
                 if let roomId, let uri = InAppMessage.destination(room: roomId, event: eventId) {
                     matrixService?.pendingDeepLink = uri
                 } else if let roomId {
