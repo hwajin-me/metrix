@@ -13,7 +13,12 @@ struct LiveChatServerTests {
         var chat: RealtimeChat?
         var got: [(String, LiveMessage, Data, ContinuousClock.Instant)] = []
         var members: Set<String> = ["@a:x", "@b:x"]
-        var trusts: Bool? = true
+        /// Whether others' key events can be read here, as the SDK allows only
+        /// to devices signed by their owner's identity.
+        var reads = true
+        var postsFail = false
+        var posts = 0
+        var keyring: ChatKeyring?
         var changed: Set<String> = []
     }
 
@@ -32,16 +37,27 @@ struct LiveChatServerTests {
         return body + "." + part(Data(code))
     }
 
-    /// `route` stands in for Olm: it delivers a key with its true sender.
+    /// Stands in for the encrypted room: it carries key events to everyone in it.
+    private final class Board { var clients: [String: Client] = [:] }
+
     private func connect(_ client: Client, user: String, room: String, encrypted: Bool = false,
-                         mode: (() -> Bool?)? = nil,
-                         route: @escaping (_ from: String, _ to: String, [String: Any]) -> Void) throws {
+                         mode: (() -> Bool?)? = nil, board: Board = Board()) throws {
         let url = try #require(ProcessInfo.processInfo.environment["METRIX_LIVEKIT"])
+        let keyring = ChatKeyring(room: room) { [weak client] content in
+            guard let client, !client.postsFail else { return false }
+            client.posts += 1
+            for (name, other) in board.clients where name != user && other.reads && client.members.contains(name) {
+                other.keyring?.receive(from: user, content: content)
+            }
+            return true
+        } members: { [weak client] in client.map { .init(joined: $0.members) } }
+        keyring.changed = { [weak client] in client?.chat?.keysChanged() }
+        client.keyring = keyring
+        board.clients[user] = client
         let access = RealtimeChat.Access(
-            isEncrypted: mode ?? { encrypted }, isMember: { client.members.contains($0) }, isTrusted: { _, _ in client.trusts },
-            identityHolds: { !client.changed.contains($0) }, prepareKeys: {},
-            sendKey: { content, to, _ in route(user, to, content) })
-        client.chat = RealtimeChat(roomID: room, sender: user, device: "D" + user, access: access, credentials: { member in
+            isEncrypted: mode ?? { encrypted }, isMember: { client.members.contains($0) },
+            identityHolds: { !client.changed.contains($0) }, keyring: { keyring })
+        client.chat = RealtimeChat(roomID: room, sender: user, access: access, credentials: { member in
             (url, try Self.token(room: room, identity: #require(ChatPacket.identity(user, member))))
         }, receive: { _ in }, receiveMessage: { client.got.append(($0, $1, $2, .now)) })
     }
@@ -58,11 +74,9 @@ struct LiveChatServerTests {
     @Test(.timeLimit(.minutes(1)), arguments: [false, true])
     func messagesAndPictures(encrypted: Bool) async throws {
         let a = Client(), b = Client(), room = "!" + UUID().uuidString
-        let route: (String, String, [String: Any]) -> Void = { from, to, content in
-            (to == "@a:x" ? a : b).chat?.receiveKey(from: from, content: content)
-        }
-        try connect(a, user: "@a:x", room: room, encrypted: encrypted, route: route)
-        try connect(b, user: "@b:x", room: room, encrypted: encrypted, route: route)
+        let board = Board()
+        try connect(a, user: "@a:x", room: room, encrypted: encrypted, board: board)
+        try connect(b, user: "@b:x", room: room, encrypted: encrypted, board: board)
         defer { a.chat?.stop(); b.chat?.stop() }
         try #require(await wait { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
 
@@ -80,7 +94,7 @@ struct LiveChatServerTests {
         let start = ContinuousClock.now
         b.chat?.publish(LiveMessage(body: "", picture: .init(name: "p.jpg", mimetype: "image/jpeg", width: 9, height: 9)),
                         picture: bytes)
-        try #require(await wait(25) { a.got.count == 1 })
+        try #require(await wait(25) { a.got.count == 1 }, "ready: a \(a.chat?.readyPeers ?? -1), b \(b.chat?.readyPeers ?? -1)")
         #expect(a.got[0].2 == bytes)
         print("LIVE encrypted=\(encrypted) text median=\(delays.sorted()[10]) max=\(delays.max()!) 3MB=\(a.got[0].3 - start)")
 
@@ -95,47 +109,55 @@ struct LiveChatServerTests {
     /// is let back in after the change is accepted.
     @Test(.timeLimit(.minutes(1))) func identityChangesWhileConnected() async throws {
         let people = ["@a:x": Client(), "@b:x": Client()], room = "!" + UUID().uuidString
-        var keysToB = 0
-        let route: (String, String, [String: Any]) -> Void = { from, to, content in
-            if to == "@b:x", content["key"] != nil { keysToB += 1 }
-            people[to]?.chat?.receiveKey(from: from, content: content)
-        }
+        let board = Board()
         let a = try #require(people["@a:x"]), b = try #require(people["@b:x"])
         defer { a.chat?.stop(); b.chat?.stop() }
-        try connect(a, user: "@a:x", room: room, encrypted: true, route: route)
-        try connect(b, user: "@b:x", room: room, encrypted: true, route: route)
+        try connect(a, user: "@a:x", room: room, encrypted: true, board: board)
+        try connect(b, user: "@b:x", room: room, encrypted: true, board: board)
         try #require(await wait { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
         a.chat?.publish(LiveMessage(body: "before"))
         try #require(await wait { b.got.count == 1 })
 
         a.changed = ["@b:x"]
-        let keys = keysToB
         a.chat?.publish(LiveMessage(body: "secret"))
         b.chat?.publish(LiveMessage(body: "forged"))
         try await Task.sleep(for: .seconds(2))
         #expect(b.got.count == 1)
         #expect(a.got.isEmpty)
-        #expect(keysToB == keys)
 
         a.changed = []
         try #require(await wait(20) { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
         a.chat?.publish(LiveMessage(body: "after"))
         try #require(await wait { b.got.count == 2 })
         #expect(b.got[1].1.body == "after")
+
+        // The change is accepted before anyone sends anything. A device of the
+        // old identity cannot read new key events, so it stays out.
+        b.reads = false
+        a.changed = ["@b:x"]
+        a.chat?.identityChanged("@b:x")
+        a.changed = []
+        try await Task.sleep(for: .seconds(8))
+        a.chat?.publish(LiveMessage(body: "secret"))
+        b.chat?.publish(LiveMessage(body: "forged"))
+        try await Task.sleep(for: .seconds(1))
+        #expect(a.posts > 1)
+        #expect(b.got.count == 2)
+        #expect(a.got.isEmpty)
     }
 
     /// A check that could not be made is tried again without a reconnection.
     @Test(.timeLimit(.minutes(1))) func failedCheckIsRepeated() async throws {
         let people = ["@a:x": Client(), "@b:x": Client()], room = "!" + UUID().uuidString
-        let route: (String, String, [String: Any]) -> Void = { people[$1]?.chat?.receiveKey(from: $0, content: $2) }
+        let board = Board()
         let a = try #require(people["@a:x"]), b = try #require(people["@b:x"])
         defer { a.chat?.stop(); b.chat?.stop() }
-        a.trusts = nil
-        try connect(a, user: "@a:x", room: room, encrypted: true, route: route)
-        try connect(b, user: "@b:x", room: room, encrypted: true, route: route)
+        a.postsFail = true
+        try connect(a, user: "@a:x", room: room, encrypted: true, board: board)
+        try connect(b, user: "@b:x", room: room, encrypted: true, board: board)
         try await Task.sleep(for: .seconds(4))
         #expect(a.chat?.readyPeers == 0)
-        a.trusts = true
+        a.postsFail = false
         try #require(await wait(25) { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
     }
 
@@ -144,8 +166,8 @@ struct LiveChatServerTests {
         let a = Client(), room = "!" + UUID().uuidString
         let many = (0..<12).map { _ in Client() }
         defer { a.chat?.stop(); for client in many { client.chat?.stop() } }
-        try connect(a, user: "@a:x", room: room) { _, _, _ in }
-        for client in many { try connect(client, user: "@b:x", room: room) { _, _, _ in } }
+        try connect(a, user: "@a:x", room: room)
+        for client in many { try connect(client, user: "@b:x", room: room) }
         try #require(await wait(20) { a.chat?.readyPeers == 8 })
         try await Task.sleep(for: .seconds(3))
         #expect(a.chat?.readyPeers == 8)
@@ -155,15 +177,15 @@ struct LiveChatServerTests {
     @Test(.timeLimit(.minutes(1))) func thirdPersonJoinsAndLeaves() async throws {
         let people = ["@a:x": Client(), "@b:x": Client(), "@c:x": Client()], room = "!" + UUID().uuidString
         for person in people.values { person.members = Set(people.keys) }
-        let route: (String, String, [String: Any]) -> Void = { people[$1]?.chat?.receiveKey(from: $0, content: $2) }
+        let board = Board()
         let a = try #require(people["@a:x"]), b = try #require(people["@b:x"]), c = try #require(people["@c:x"])
         defer { for person in people.values { person.chat?.stop() } }
-        try connect(a, user: "@a:x", room: room, encrypted: true, route: route)
-        try connect(b, user: "@b:x", room: room, encrypted: true, route: route)
+        try connect(a, user: "@a:x", room: room, encrypted: true, board: board)
+        try connect(b, user: "@b:x", room: room, encrypted: true, board: board)
         try #require(await wait { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
         a.chat?.publish(LiveMessage(body: "two"))
         try #require(await wait { b.got.count == 1 })
-        try connect(c, user: "@c:x", room: room, encrypted: true, route: route)
+        try connect(c, user: "@c:x", room: room, encrypted: true, board: board)
         try #require(await wait { people.values.allSatisfy { $0.chat?.readyPeers == 2 } })
         try await Task.sleep(for: .milliseconds(300))
         a.chat?.publish(LiveMessage(body: "three"))
@@ -181,11 +203,9 @@ struct LiveChatServerTests {
     @Test(.timeLimit(.minutes(1))) func encryptionTurnedOn() async throws {
         let a = Client(), b = Client(), room = "!" + UUID().uuidString
         var encrypted: Bool? = false
-        let route: (String, String, [String: Any]) -> Void = { from, to, content in
-            (to == "@a:x" ? a : b).chat?.receiveKey(from: from, content: content)
-        }
-        try connect(a, user: "@a:x", room: room, mode: { encrypted }, route: route)
-        try connect(b, user: "@b:x", room: room, mode: { encrypted }, route: route)
+        let board = Board()
+        try connect(a, user: "@a:x", room: room, mode: { encrypted }, board: board)
+        try connect(b, user: "@b:x", room: room, mode: { encrypted }, board: board)
         defer { a.chat?.stop(); b.chat?.stop() }
         try #require(await wait { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
         encrypted = nil
@@ -200,24 +220,21 @@ struct LiveChatServerTests {
         #expect(try await wait(5) { b.got.map(\.1.body) == ["sealed"] })
     }
 
+    /// A device that cannot read key events, such as one a homeserver made up,
+    /// gets nothing even though everyone receives its own event.
     @Test(.timeLimit(.minutes(1))) func untrustedDeviceGetsNothing() async throws {
-        let a = Client(), b = Client(), room = "!" + UUID().uuidString
-        a.trusts = false
-        var keysFromA = 0, keysFromB = 0
-        let route: (String, String, [String: Any]) -> Void = { from, to, content in
-            if from == "@a:x" { keysFromA += 1 } else { keysFromB += 1 }
-            (to == "@a:x" ? a : b).chat?.receiveKey(from: from, content: content)
-        }
-        try connect(a, user: "@a:x", room: room, encrypted: true, route: route)
-        try connect(b, user: "@b:x", room: room, encrypted: true, route: route)
+        let a = Client(), b = Client(), room = "!" + UUID().uuidString, board = Board()
+        b.reads = false
+        try connect(a, user: "@a:x", room: room, encrypted: true, board: board)
+        try connect(b, user: "@b:x", room: room, encrypted: true, board: board)
         defer { a.chat?.stop(); b.chat?.stop() }
-        // The other side is trusted and keeps asking, so they are connected.
-        try #require(await wait { keysFromB > 0 })
-        try await Task.sleep(for: .seconds(3))
+        // Both have posted because each saw the other connect.
+        try #require(await wait { a.posts > 0 && b.posts > 0 })
+        try await Task.sleep(for: .seconds(5))
         a.chat?.publish(LiveMessage(body: "secret"))
         b.chat?.publish(LiveMessage(body: "forged"))
         try await Task.sleep(for: .seconds(1))
-        #expect(keysFromA == 0)
+        #expect(a.chat?.readyPeers == 0)
         #expect(a.got.isEmpty && b.got.isEmpty)
     }
 }

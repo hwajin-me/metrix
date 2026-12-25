@@ -43,6 +43,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     private(set) var hasReachedEnd = true
     var firstUnreadMessageId: String?
     @ObservationIgnored var publishLive: ((LiveMessage, Data?) -> Void)?
+    /// A member's identity is no longer the one accepted before.
+    @ObservationIgnored var onIdentityChange: ((String) -> Void)?
     @ObservationIgnored private var liveRows = LiveRows()
     @ObservationIgnored private var liveExpiry: Task<Void, Never>?
 
@@ -1864,18 +1866,28 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     private func apply(identityChanges changes: [IdentityStatusChange]) async {
+        // All are listed before any name is looked up, so a "pinned" that comes
+        // meanwhile removes its entry rather than being undone by it, and
+        // nothing is sent to one user while another's name is awaited.
         for change in changes {
             switch change.changedTo {
             case .pinViolation, .verificationViolation:
                 let wasVerified = change.changedTo == .verificationViolation
-                // Listed before the name is looked up, so a "pinned" that comes
-                // meanwhile removes this entry rather than being undone by it.
                 let entry = IdentityChange(userId: change.userId, displayName: nil, wasVerified: wasVerified)
                 if let index = identityChanges.firstIndex(where: { $0.userId == change.userId }) {
                     identityChanges[index] = entry
                 } else {
                     identityChanges.append(entry)
                 }
+                onIdentityChange?(change.userId)
+            case .pinned, .verified:
+                identityChanges.removeAll { $0.userId == change.userId }
+            }
+        }
+        for change in changes {
+            switch change.changedTo {
+            case .pinViolation, .verificationViolation:
+                let wasVerified = change.changedTo == .verificationViolation
                 if let displayName = try? await room.member(userId: change.userId).displayName,
                    let index = identityChanges.firstIndex(where: { $0.userId == change.userId && $0.wasVerified == wasVerified }),
                    identityChanges[index].displayName == nil {
@@ -1886,8 +1898,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                     summary: wasVerified ? "Verified identity changed" : "Member identity changed",
                     metadata: ["roomId": roomId, "userId": change.userId]
                 )
-            case .pinned, .verified:
-                identityChanges.removeAll { $0.userId == change.userId }
+            case .pinned, .verified: break
             }
         }
     }

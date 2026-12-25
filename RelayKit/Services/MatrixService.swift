@@ -3113,15 +3113,15 @@ public final class MatrixService: MatrixServiceProtocol {
 
     /// Kept until the account changes, because the SDK does not reliably end a
     /// stopped driver: one for each encrypted room, not one for each visit.
-    private func startChatKeyBridge(_ id: String, room: MatrixRustSDK.Room, owner: ClientProxy) {
+    private func chatKeyring(_ id: String, room: MatrixRustSDK.Room, owner: ClientProxy) -> ChatKeyring? {
         if chatKeyBridgeOwner !== owner { stopChatKeyBridges() }
-        guard chatKeyBridges[id] == nil else { return }
-        let bridge = try? ChatKeyBridge(room: room) { [weak self] user, content in
-            self?.liveChats[id]?.receiveKey(from: user, content: content)
-        }
-        bridge?.start()
+        if let bridge = chatKeyBridges[id] { return bridge.keyring }
+        guard let bridge = try? ChatKeyBridge(room: room) else { return nil }
+        bridge.keyring.changed = { [weak self] in self?.liveChats[id]?.keysChanged() }
+        bridge.start()
         chatKeyBridges[id] = bridge
         chatKeyBridgeOwner = owner
+        return bridge.keyring
     }
 
     private func stopChatKeyBridges() {
@@ -3140,6 +3140,8 @@ public final class MatrixService: MatrixServiceProtocol {
         for id in Set(liveChats.keys).subtracting(visible) { stopLiveChat(id) }
         for id in visible where liveChats[id] == nil {
             guard let room = room(id: id) else { continue }
+            // Identities are not watched while a conversation is closed.
+            chatKeyBridges[id]?.keyring.renew()
             let access = RealtimeChat.Access(
                 isEncrypted: {
                     switch room.encryptionState() {
@@ -3149,21 +3151,13 @@ public final class MatrixService: MatrixServiceProtocol {
                     }
                 },
                 isMember: { user in (try? await room.member(userId: user)).map { $0.membership == .join } },
-                isTrusted: { [weak self, weak owner] user, device in
-                    guard let owner, let self, let credentials = Self.chatCredentials(owner),
-                          self.timelineViewModels[id]?.identityHolds(user) == true else { return nil }
-                    return await credentials.isTrusted(user: user, device: device, encryption: owner.encryption())
-                },
                 identityHolds: { [weak self] user in self?.timelineViewModels[id]?.identityHolds(user) == true },
-                prepareKeys: { [weak self, weak owner] in
-                    guard let self, let owner, self.client === owner else { return }
-                    self.startChatKeyBridge(id, room: room, owner: owner)
-                },
-                sendKey: { [weak self] content, user, device in
-                    await self?.chatKeyBridges[id]?.send(content, user: user, device: device)
+                keyring: { [weak self, weak owner] in
+                    guard let self, let owner, self.client === owner else { return nil }
+                    return self.chatKeyring(id, room: room, owner: owner)
                 }
             )
-            liveChats[id] = RealtimeChat(roomID: id, sender: owner.userID, device: owner.deviceID, access: access) { [weak owner] member in
+            liveChats[id] = RealtimeChat(roomID: id, sender: owner.userID, access: access) { [weak owner] member in
                 guard let owner, let credentials = Self.chatCredentials(owner) else { throw LiveKitCredentialError.serverError }
                 return try await credentials.chatCredentials(roomID: id, member: member)
             } receive: { [weak self, weak owner] packet in
@@ -3254,6 +3248,10 @@ public final class MatrixService: MatrixServiceProtocol {
         vm.publishLive = { [weak self, weak owner] message, picture in
             guard let self, let owner, self.client === owner else { return }
             self.liveChats[roomId]?.publish(message, picture: picture)
+        }
+        vm.onIdentityChange = { [weak self, weak owner] user in
+            guard let self, let owner, self.client === owner else { return }
+            self.liveChats[roomId]?.identityChanged(user)
         }
         vm.onIncomingMedia = { [weak self, weak owner, weak queue = incomingMedia] event, replacing in
             if let self, let owner, self.client === owner, event.isRemote, event.origin == .sync {

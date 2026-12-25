@@ -35,12 +35,14 @@ nonisolated struct LiveMessage: Codable, Sendable, Equatable {
 /// picture's bytes.
 nonisolated struct LiveFrame: Sendable {
     struct Header: Codable, Sendable, Equatable {
-        enum Kind: String, Codable, Sendable { case hello, message }
+        enum Kind: String, Codable, Sendable { case hello, key, message }
         let kind: Kind
         let sender: String
         let member: String
-        /// In a hello only: where to send this participant's key.
-        var device: String?
+        /// In a hello only: the public key this device posted in the room.
+        var key: String?
+        /// In a hello only: the other side's event has not been seen here.
+        var missing: Bool?
         /// In a hello only: the sender wants one back.
         var asks: Bool?
         /// Set when the payload is sealed.

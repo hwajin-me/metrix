@@ -85,9 +85,8 @@ extension LiveKitCredentialService {
 ///
 /// `ChatPacket` carries typing and event IDs. `LiveFrame` carries messages and
 /// pictures. In an encrypted room these are sealed with this device's own key,
-/// which goes by Olm only to devices of joined members that pass
-/// ``Access/isTrusted``. A key is accepted only when it echoes a nonce sent to
-/// that same device, so another device cannot supply one in its place.
+/// which goes only to participants paired through ``ChatKeyring``. A key is
+/// accepted only when it echoes a nonce sent to that same participant.
 /// The SFU sees who is connected, sizes and times, never the contents.
 @MainActor
 final class RealtimeChat: NSObject, RoomDelegate {
@@ -97,23 +96,20 @@ final class RealtimeChat: NSObject, RoomDelegate {
         /// Whether the user is joined to the Matrix room. Nil when it cannot
         /// be told right now.
         let isMember: (String) async -> Bool?
-        /// Whether the device is signed by its owner's identity. Nil when it
-        /// cannot be told right now.
-        let isTrusted: (_ user: String, _ device: String) async -> Bool?
         /// False while the user's identity has changed without being accepted,
         /// or changes are not being watched. Asked at every use, since an
         /// identity can change long after its devices were let in.
         let identityHolds: (_ user: String) -> Bool
-        /// Called before keys are exchanged in an encrypted room.
-        let prepareKeys: () -> Void
-        /// Sends an Olm-encrypted message to one device.
-        let sendKey: (_ content: [String: Any], _ user: String, _ device: String) async -> Void
+        /// The room's keyring, made on first use. Encrypted rooms only.
+        let keyring: () -> ChatKeyring?
     }
 
     private struct Peer {
         let sender: String
         let member: String
-        let device: String
+        /// In an encrypted room only.
+        let key: String?
+        let pair: ChatPair?
         /// Sent to the device; its key must come back with it.
         let challenge = UUID().uuidString
         /// Received from the device; our key goes back with it.
@@ -129,7 +125,6 @@ final class RealtimeChat: NSObject, RoomDelegate {
     private let socket = makeLiveKitRoom()
     private let member = UUID().uuidString
     private let sender: String
-    private let device: String
     private let roomID: String
     private let access: Access
     private var connection: Task<Void, Never>?
@@ -142,8 +137,12 @@ final class RealtimeChat: NSObject, RoomDelegate {
     private var peers: [String: Peer] = [:]
     /// The sender of each participant being checked.
     private var checking: [String: String] = [:]
-    /// Nonces that arrived before their sender's hello was checked.
-    private var earlyAnswers: [String: String] = [:]
+    /// Sealed keys that arrived while their sender was being checked.
+    private var early: [String: Data] = [:]
+    /// The public key last introduced here. Peers are paired with it.
+    private var ownKey: String?
+    /// This user's other devices, which need nothing from here.
+    private var ownDevices = Set<String>()
     private var outgoing: Task<Void, Never>?
     private var greeting: Task<Void, Never>?
     private var incoming: [UUID: (identity: String, sender: String, read: Task<Data?, Never>)] = [:]
@@ -152,13 +151,12 @@ final class RealtimeChat: NSObject, RoomDelegate {
     /// Devices refused lately, so that repeated hellos cost no more lookups.
     private var refused: [String: ContinuousClock.Instant] = [:]
 
-    init(roomID: String, sender: String, device: String, access: Access,
+    init(roomID: String, sender: String, access: Access,
          credentials: @escaping (_ member: String) async throws -> (String, String),
          receive: @escaping (ChatPacket) -> Void,
          receiveMessage: @escaping (_ sender: String, LiveMessage, _ picture: Data) -> Void) {
         self.roomID = roomID
         self.sender = sender
-        self.device = device
         self.access = access
         self.receive = receive
         self.receiveMessage = receiveMessage
@@ -230,7 +228,8 @@ final class RealtimeChat: NSObject, RoomDelegate {
 
     private func forgetPeers() {
         peers.removeAll()
-        earlyAnswers.removeAll()
+        early.removeAll()
+        ownKey = nil
         refused.removeAll()
         sealer.rotate()
     }
@@ -249,16 +248,32 @@ final class RealtimeChat: NSObject, RoomDelegate {
 
     // MARK: - Introductions
 
-    /// To everyone unless told otherwise. `asks` wants a hello back.
-    private func hello(to identities: [String] = [], asks: Bool) async {
-        guard socket.connectionState == .connected else { return }
-        if currentMode() == true { access.prepareKeys() }
-        let header = LiveFrame.Header(kind: .hello, sender: sender, member: member, device: device, asks: asks)
-        guard let data = try? LiveFrame(header: header).encoded() else { return }
-        try? await socket.localParticipant.publish(
-            data: data, options: DataPublishOptions(
-                destinationIdentities: identities.map { Participant.Identity(from: $0) },
-                topic: LiveFrame.topic, reliable: true))
+    /// `asks` wants a hello back.
+    private func hello(to identities: [String], asks: Bool, missing: Bool = false) async {
+        guard socket.connectionState == .connected, let encrypted = currentMode() else { return }
+        if encrypted {
+            guard let mine = await access.keyring()?.current() else { return }
+            adopt(mine)
+            guard receive != nil, currentMode() == true, ownKey == mine else { return }
+        }
+        let header = LiveFrame.Header(kind: .hello, sender: sender, member: member, key: ownKey,
+                                      missing: missing ? true : nil, asks: asks)
+        await publish(LiveFrame(header: header), to: identities)
+    }
+
+    private func publish(_ frame: LiveFrame, to identities: [String]) async {
+        guard !identities.isEmpty, let data = try? frame.encoded() else { return }
+        try? await socket.localParticipant.publish(data: data, options: DataPublishOptions(
+            destinationIdentities: identities.map { Participant.Identity(from: $0) }, topic: LiveFrame.topic, reliable: true))
+    }
+
+    /// Everyone has to be paired again after this device's key changes.
+    private func adopt(_ key: String) {
+        guard ownKey != key else { return }
+        let isFirst = ownKey == nil
+        if !isFirst { forgetPeers() }
+        ownKey = key
+        if !isFirst { greet() }
     }
 
     /// A participant's data channel can open after it is announced, so repeat
@@ -271,25 +286,43 @@ final class RealtimeChat: NSObject, RoomDelegate {
                 let delays = [0, 1, 2, 4, 8, 15, 30, 60, 120]
                 let delay = round < delays.count ? delays[round] : 300
                 try? await Task.sleep(for: .seconds(delay))
+                // Only those still missing: in a full room, greeting everyone
+                // on each arrival would add up.
                 guard !Task.isCancelled, let self, self.socket.connectionState == .connected else { return }
-                let waiting = self.socket.remoteParticipants.keys.map(\.stringValue).filter { !self.isReady($0) }
-                if round > 4, waiting.isEmpty { return }
-                await self.hello(to: round > 4 ? waiting : [], asks: true)
-                for peer in self.peers.values where !peer.opener.isReady { await self.challenge(peer) }
-                if delay > 0, self.readyPeers >= self.socket.remoteParticipants.count { return }
+                let waiting = self.socket.remoteParticipants.keys.map(\.stringValue)
+                    .filter { !self.isReady($0) && !self.ownDevices.contains($0) }
+                if waiting.isEmpty { return }
+                await self.hello(to: waiting, asks: true)
+                for identity in waiting { await self.challenge(identity) }
             }
         }
     }
 
+    /// Someone's identity was replaced. Their devices go at once, and none
+    /// comes back on the strength of anything it could read before.
+    func identityChanged(_ user: String) {
+        guard mode == true else { return }
+        access.keyring()?.renew()
+        forgetPeers()
+        greet()
+    }
+
+    /// Another device's key event arrived, so a refusal may no longer hold.
+    func keysChanged() {
+        guard mode == true, socket.connectionState == .connected else { return }
+        refused.removeAll()
+        greet()
+    }
+
     private func handleHello(_ header: LiveFrame.Header, identity: String) async {
-        guard let device = header.device, !device.isEmpty, device.utf8.count <= 255,
-              let encrypted = currentMode() else { return }
+        guard let encrypted = currentMode() else { return }
         // It may have missed ours: its data channel can open after we stop
         // introducing ourselves. It may also have reconnected without our
         // seeing it leave, and need our challenge again.
         if header.asks == true { await hello(to: [identity], asks: false) }
-        if let peer = peers[identity] {
-            if header.asks == true { await challenge(peer) }
+        if encrypted, header.missing == true { await access.keyring()?.repeatPost() }
+        if let peer = peers[identity], !encrypted || peer.key == header.key {
+            if header.asks == true { await challenge(identity) }
             return
         }
         if let until = refused[identity], until > .now { return }
@@ -300,32 +333,50 @@ final class RealtimeChat: NSObject, RoomDelegate {
         checking[identity] = header.sender
         defer { checking[identity] = nil }
         var allowed = await access.isMember(header.sender)
+        var pair: ChatPair?
         if allowed == true, encrypted {
-            allowed = access.identityHolds(header.sender) ? await access.isTrusted(header.sender, device) : nil
+            // Asked first, so that a secret read by someone who has since left
+            // cannot be used here.
+            guard access.identityHolds(header.sender), let key = header.key, let keyring = access.keyring(),
+                  let mine = await keyring.current() else { return refuse(identity, seconds: 2) }
+            adopt(mine)
+            pair = keyring.pair(with: header.sender, key: key)
+            if pair == nil {
+                refuse(identity, seconds: 1)
+                return await hello(to: [identity], asks: false, missing: true)
+            }
             // It may have changed during the check.
             if !access.identityHolds(header.sender) { allowed = nil }
         }
         guard receive != nil else { return }
-        guard allowed == true else {
-            if refused.count >= 256 { refused.removeAll() }
-            refused[identity] = .now.advanced(by: .seconds(allowed == nil ? 2 : 20))
-            return
-        }
+        guard allowed == true else { return refuse(identity, seconds: allowed == nil ? 2 : 20) }
         // It may have left, or the room changed, while this was being checked.
-        guard currentMode() == encrypted, peers[identity] == nil,
+        guard currentMode() == encrypted, peers[identity] == nil || encrypted,
               socket.remoteParticipants.keys.contains(where: { $0.stringValue == identity }) else { return }
-        let peer = Peer(sender: header.sender, member: header.member, device: device)
-        peers[identity] = peer
+        peers[identity] = Peer(sender: header.sender, member: header.member, key: header.key, pair: pair)
         guard encrypted else { return }
-        await challenge(peer)
-        if let nonce = earlyAnswers.removeValue(forKey: identity) { await accept(nonce, from: identity) }
+        await challenge(identity)
+        if let data = early.removeValue(forKey: identity) { await handleKey(data, identity: identity) }
+    }
+
+    private func refuse(_ identity: String, seconds: Int) {
+        if refused.count >= 256 { refused.removeAll() }
+        refused[identity] = .now.advanced(by: .seconds(seconds))
     }
 
     // MARK: - Keys
 
-    private func challenge(_ peer: Peer) async {
-        guard mode == true else { return }
-        await access.sendKey(["member": member, "to": peer.member, "challenge": peer.challenge], peer.sender, peer.device)
+    private var here: ChatPair.End { .init(sender: sender, member: member) }
+
+    private func tell(_ content: [String: String], to identity: String) async {
+        guard mode == true, let peer = peers[identity],
+              let data = peer.pair?.seal(content, from: here, to: .init(sender: peer.sender, member: peer.member)) else { return }
+        await publish(LiveFrame(header: .init(kind: .key, sender: sender, member: member), payload: data), to: [identity])
+    }
+
+    private func challenge(_ identity: String) async {
+        guard let peer = peers[identity] else { return }
+        await tell(["challenge": peer.challenge], to: identity)
     }
 
     private func accept(_ nonce: String, from identity: String) async {
@@ -342,25 +393,22 @@ final class RealtimeChat: NSObject, RoomDelegate {
         guard currentMode() == true, let peer = peers[identity], peer.challenge == challenge,
               access.identityHolds(peer.sender), let answer = peer.answer else { return }
         let key = sealer.key.withUnsafeBytes { Data($0) }.base64EncodedString()
-        await access.sendKey(["member": member, "to": peer.member, "echo": answer, "epoch": String(sealer.epoch),
-                              "after": String(sealer.counter), "key": key], peer.sender, peer.device)
+        await tell(["echo": answer, "epoch": String(sealer.epoch), "after": String(sealer.counter), "key": key], to: identity)
     }
 
-    /// `user` was authenticated by Olm. Never log `content`.
-    func receiveKey(from user: String, content: [String: Any]) {
-        guard receive != nil, currentMode() == true, content["to"] as? String == member,
-              let from = content["member"] as? String, !from.isEmpty, from.utf8.count <= 255,
-              let identity = ChatPacket.identity(user, from) else { return }
-        if let nonce = content["challenge"] as? String, !nonce.isEmpty, nonce.utf8.count <= 64 {
-            if peers[identity] != nil {
-                Task { await accept(nonce, from: identity) }
-            } else if earlyAnswers.count < Self.maximumPeers {
-                earlyAnswers[identity] = nonce
-            }
-        } else if let echo = content["echo"] as? String, echo == peers[identity]?.challenge,
-                  let epoch = (content["epoch"] as? String).flatMap(UInt32.init),
-                  let counter = (content["after"] as? String).flatMap(UInt64.init),
-                  let key = (content["key"] as? String).flatMap({ Data(base64Encoded: $0) }), key.count == 32 {
+    /// Never log what this opens.
+    private func handleKey(_ data: Data, identity: String) async {
+        guard let peer = peers[identity] else {
+            if checking[identity] != nil { early[identity] = data }
+            return
+        }
+        guard receive != nil, currentMode() == true, access.identityHolds(peer.sender),
+              let content = peer.pair?.open(data, from: .init(sender: peer.sender, member: peer.member), to: here) else { return }
+        if let nonce = content["challenge"], !nonce.isEmpty, nonce.utf8.count <= 64 {
+            await accept(nonce, from: identity)
+        } else if content["echo"] == peer.challenge, let epoch = content["epoch"].flatMap(UInt32.init),
+                  let counter = content["after"].flatMap(UInt64.init),
+                  let key = content["key"].flatMap({ Data(base64Encoded: $0) }), key.count == 32 {
             peers[identity]?.opener.install(SymmetricKey(data: key), epoch: epoch, after: counter)
         }
     }
@@ -435,9 +483,16 @@ final class RealtimeChat: NSObject, RoomDelegate {
 
     private func handleFrame(_ data: Data, identity: String) async {
         guard receive != nil, let frame = LiveFrame(data),
-              ChatPacket.identity(frame.header.sender, frame.header.member) == identity,
-              frame.header.sender != sender else { return }
-        if frame.header.kind == .hello { return await handleHello(frame.header, identity: identity) }
+              ChatPacket.identity(frame.header.sender, frame.header.member) == identity else { return }
+        guard frame.header.sender != sender else {
+            ownDevices.insert(identity)
+            return
+        }
+        switch frame.header.kind {
+        case .hello: return await handleHello(frame.header, identity: identity)
+        case .key: return await handleKey(frame.payload, identity: identity)
+        case .message: break
+        }
         guard let encrypted = currentMode(), let peer = peers[identity] else { return }
         let payload: Data
         if encrypted {
@@ -486,19 +541,26 @@ final class RealtimeChat: NSObject, RoomDelegate {
 
     private func begin(_ id: UUID, _ read: Task<Data?, Never>, from identity: String) -> Bool {
         guard receive != nil, let sender = peers[identity]?.sender, incoming.count < 6,
-              incoming.values.filter({ $0.sender == sender }).count < 2, allowPacket(from: identity) else { return false }
+              incoming.values.filter({ $0.sender == sender }).count < 2 else { return false }
         incoming[id] = (identity, sender, read)
         return true
     }
 
-    /// Per participant, so that one cannot use up everyone's share.
+    /// Per participant, so that one cannot use up everyone's share. Well above
+    /// a burst of messages together with a round of keys.
     private func allowPacket(from identity: String) -> Bool {
         if window.duration(to: .now) >= .seconds(1) { window = .now; counts.removeAll() }
         counts[identity, default: 0] += 1
-        return counts[identity, default: 0] <= 24
+        return counts[identity, default: 0] <= 150
     }
 
     // MARK: - RoomDelegate
+
+    nonisolated func room(_ room: LiveKit.Room, didUpdateConnectionState state: ConnectionState, from old: ConnectionState) {
+        guard state == .connected else { return }
+        // Those present when a lost connection returns are not announced.
+        Task { @MainActor [weak self] in self?.greet() }
+    }
 
     nonisolated func room(_ room: LiveKit.Room, participantDidConnect participant: RemoteParticipant) {
         Task { @MainActor [weak self] in self?.greet() }
@@ -508,7 +570,8 @@ final class RealtimeChat: NSObject, RoomDelegate {
         guard let identity = participant.identity?.stringValue else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
-            earlyAnswers[identity] = nil
+            early[identity] = nil
+            ownDevices.remove(identity)
             refused[identity] = nil
             for stream in incoming.values where stream.identity == identity { stream.read.cancel() }
             if peers.removeValue(forKey: identity) != nil { await rotate() }

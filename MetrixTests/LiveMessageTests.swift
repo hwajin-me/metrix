@@ -91,45 +91,59 @@ struct LiveMessageTests {
         #expect(LiveFrame.unpack(try LiveFrame.pack(.init(body: ""), picture: nil)) == nil)
     }
 
-    // MARK: Device trust
+    // MARK: Pairing
 
-    private func signed(_ object: [String: Any], user: String, by key: Curve25519.Signing.PrivateKey) throws -> [String: Any] {
-        let text = try #require(DeviceTrust.canonical(object))
-        var out = object
-        out["signatures"] = [user: ["ed25519:" + name(key): unpadded(try key.signature(for: Data(text.utf8)))]]
-        out["unsigned"] = ["device_display_name": "x"]
-        return out
-    }
-    private func unpadded(_ data: Data) -> String { data.base64EncodedString().replacingOccurrences(of: "=", with: "") }
-    private func name(_ key: Curve25519.Signing.PrivateKey) -> String { unpadded(key.publicKey.rawRepresentation) }
+    private final class Room { var joined: Set<String> = ["@a:x", "@b:x"], left: Set<String> = [], events: [[String: String]] = [] }
 
-    @Test func onlyCrossSignedDevices() throws {
-        let user = "@a:x", master = Curve25519.Signing.PrivateKey(), own = Curve25519.Signing.PrivateKey()
-        let stranger = Curve25519.Signing.PrivateKey()
-        func response(selfSignedBy: Curve25519.Signing.PrivateKey, deviceSignedBy: Curve25519.Signing.PrivateKey) throws -> Data {
-            let signing = try signed(["user_id": user, "usage": ["self_signing"], "keys": ["ed25519:" + name(own): name(own)]],
-                                     user: user, by: selfSignedBy)
-            let device = try signed(["user_id": user, "device_id": "D", "algorithms": ["m.olm.v1"],
-                                     "keys": ["ed25519:D": "k", "curve25519:D": "c"]], user: user, by: deviceSignedBy)
-            return try JSONSerialization.data(withJSONObject: ["self_signing_keys": [user: signing],
-                                                               "device_keys": [user: ["D": device]]])
-        }
-        func check(_ data: Data, device: String = "D", key: Curve25519.Signing.PrivateKey? = nil) -> Bool {
-            DeviceTrust.isSigned(user: user, device: device, masterKey: name(key ?? master), response: data)
-        }
-        let good = try response(selfSignedBy: master, deviceSignedBy: own)
-        #expect(check(good))
-        #expect(!check(good, device: "E"))
-        #expect(!check(good, key: stranger))
-        #expect(!check(try response(selfSignedBy: stranger, deviceSignedBy: own)))
-        #expect(!check(try response(selfSignedBy: master, deviceSignedBy: stranger)))
-        #expect(!check(Data("{}".utf8)))
+    private func keyring(_ room: Room, id: String = "!r") -> ChatKeyring {
+        ChatKeyring(room: id) { room.events.append($0); return true } members: { .init(joined: room.joined, left: room.left) }
     }
 
-    @Test func canonicalOrderIsByCodePoint() {
-        #expect(DeviceTrust.canonical(["b": "1", "B": "2", "a10": "3", "a9": "4", "é": "\n/"])
-            == #"{"B":"2","a10":"3","a9":"4","b":"1","é":"\n/"}"#)
-        #expect(DeviceTrust.canonical(["a": 1.5]) == nil)
+    @Test func bothSidesPair() async throws {
+        let room = Room(), a = keyring(room), b = keyring(room)
+        let keyA = try #require(await a.current()), keyB = try #require(await b.current())
+        #expect(a.pair(with: "@b:x", key: keyB) == nil)
+        a.receive(from: "@b:x", content: room.events[1])
+        b.receive(from: "@a:x", content: room.events[0])
+        let one = try #require(a.pair(with: "@b:x", key: keyB)), two = try #require(b.pair(with: "@a:x", key: keyA))
+        let endA = ChatPair.End(sender: "@a:x", member: "1"), endB = ChatPair.End(sender: "@b:x", member: "2")
+        let sealed = try #require(one.seal(["k": "v"], from: endA, to: endB))
+        #expect(two.open(sealed, from: endA, to: endB) == ["k": "v"])
+        #expect(two.open(sealed, from: endB, to: endA) == nil)
+        #expect(two.open(sealed, from: endA, to: .init(sender: "@b:x", member: "3")) == nil)
+        // An event names its sender; another user's key cannot be passed off.
+        #expect(a.pair(with: "@c:x", key: keyB) == nil)
+    }
+
+    /// A device made up by the homeserver knows its own secret and every
+    /// public key, but not the secret of the device it talks to.
+    @Test func bothSecretsAreNeeded() async throws {
+        let room = Room(), a = keyring(room), fake = keyring(Room())
+        let keyA = try #require(await a.current()), keyFake = try #require(await fake.current())
+        fake.receive(from: "@a:x", content: ["key": keyA, "secret": Data(count: 32).base64EncodedString()])
+        let secret = Data((0..<32).map { _ in UInt8.random(in: 0...255) }).base64EncodedString()
+        a.receive(from: "@b:x", content: ["key": keyFake, "secret": secret])
+        let one = try #require(a.pair(with: "@b:x", key: keyFake)), two = try #require(fake.pair(with: "@a:x", key: keyA))
+        let end = ChatPair.End(sender: "@a:x", member: "1")
+        #expect(two.open(try #require(one.seal(["k": "v"], from: end, to: end)), from: end, to: end) == nil)
+    }
+
+    @Test func leavingRetiresTheSecret() async throws {
+        let room = Room(), a = keyring(room)
+        let first = try #require(await a.current())
+        room.joined.insert("@c:x")
+        #expect(await a.current() == first)
+        #expect(room.events.count == 1)
+        room.joined.remove("@c:x")
+        // Not at once: posts are spaced out. Until then there is no key to use.
+        #expect(await a.current() == nil)
+        try await Task.sleep(for: .seconds(3.1))
+        let second = try #require(await a.current())
+        #expect(second != first)
+        #expect(room.events.count == 2 && room.events[0]["secret"] != room.events[1]["secret"])
+        // Someone who joined and left between two checks counts as well.
+        room.left.insert("@d:x")
+        #expect(await a.current() == nil)
     }
 
     // MARK: Rows

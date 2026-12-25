@@ -60,19 +60,16 @@ struct LiveChatEndToEndTests {
 
         func open(_ room: MatrixRustSDK.Room) throws {
             let url = try #require(ProcessInfo.processInfo.environment["METRIX_LIVEKIT"])
-            let bridge = try ChatKeyBridge(room: room) { [weak self] user, content in
-                self?.chat?.receiveKey(from: user, content: content)
-            }
+            let bridge = try ChatKeyBridge(room: room)
+            bridge.keyring.changed = { [weak self] in self?.chat?.keysChanged() }
             bridge.start()
             self.bridge = bridge
-            let credentials = credentials, encryption = client.encryption()
+            let credentials = credentials
             let access = RealtimeChat.Access(
                 isEncrypted: { room.encryptionState() == .encrypted ? true : room.encryptionState() == .notEncrypted ? false : nil },
                 isMember: { (try? await room.member(userId: $0)).map { $0.membership == .join } },
-                isTrusted: { await credentials.isTrusted(user: $0, device: $1, encryption: encryption) },
-                identityHolds: { _ in true }, prepareKeys: {},
-                sendKey: { [weak bridge] in await bridge?.send($0, user: $1, device: $2) })
-            chat = RealtimeChat(roomID: room.id(), sender: user, device: device, access: access, credentials: { member in
+                identityHolds: { _ in true }, keyring: { [weak bridge] in bridge?.keyring })
+            chat = RealtimeChat(roomID: room.id(), sender: user, access: access, credentials: { member in
                 (url, try await Self.token(credentials, room: room.id(), member: member, url: url))
             }, receive: { _ in }, receiveMessage: { [weak self] in self?.got.append(($0, $1, $2)) })
         }
@@ -111,7 +108,9 @@ struct LiveChatEndToEndTests {
             #expect(tasks.count == 2)
             #expect(await Self.ends(tasks.last))
             if let peer {
-                await peer.bridge?.send(["probe": true], user: user, device: device)
+                peer.bridge?.keyring.renew()
+                // Posts are spaced out, so the first try can be too soon.
+                for _ in 0..<40 where await peer.bridge?.keyring.current() == nil { try? await Task.sleep(for: .milliseconds(500)) }
                 #expect(await Self.ends(tasks.first))
             }
             await sync.stop()
@@ -162,8 +161,12 @@ struct LiveChatEndToEndTests {
             try await Task.sleep(for: .seconds(2))
             #expect(a.got.isEmpty && b.got.isEmpty)
         }
+        // Key events are the only events sent here, and must not look like messages.
+        for room in rooms {
+            #expect(try await room.roomInfo().numUnreadMessages == 0)
+        }
         print("LIVE e2e encrypted=\(encrypted) crossSigned=\(crossSigned) connected=\(connected)")
-        await a.close(peer: b)
+        await a.close(peer: encrypted && crossSigned ? b : nil)
         await b.close()
     }
 }
