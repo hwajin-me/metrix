@@ -369,7 +369,7 @@ final class CallWidgetBridge: @unchecked Sendable {
             s.keyHolders.formUnion(members.keys)
             return (members, holderRemoved)
         }
-        if holderRemoved { await reportMembership(holderRemoved: true) }
+        if holderRemoved { reportMembership(holderRemoved: true) }
         if !toMembers.isEmpty { try await deliverEncryptionKey(key, keyIndex: keyIndex, toMembers: toMembers) }
         // The others have it; the caller tries again for the rest.
         if !known.unknown.isEmpty { throw CallWidgetBridgeError.membershipUnknown }
