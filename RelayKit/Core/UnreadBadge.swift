@@ -43,6 +43,12 @@ public enum UnreadBadge: Sendable {
             return max(0, counts.values.reduce(0, &+))
         }
 
+        /// Whether the app has this message and counts nothing unread in its room.
+        func isRead(_ roomId: String, eventId: String) -> Bool {
+            guard let counts, events[roomId]?.contains(eventId) == true else { return false }
+            return (counts[roomId] ?? 0) == 0
+        }
+
         /// Takes the app's own counts. A room read keeps its latest events:
         /// a push for one of them may still be on its way, and would count a
         /// message already read.
@@ -100,6 +106,11 @@ public enum UnreadBadge: Sendable {
         access(write: false) { counts in
             counts.counts.map { max(0, $0.values.reduce(0, &+)) }
         } ?? nil
+    }
+
+    /// Whether a message was read before its push came.
+    nonisolated public static func isRead(_ roomId: String, eventId: String) -> Bool {
+        access(write: false) { $0.isRead(roomId, eventId: eventId) } ?? false
     }
 
     /// Adds one message while holding the shared lock.

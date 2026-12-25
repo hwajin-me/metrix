@@ -108,6 +108,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                     PushPresentation.bind(content, room: roomId, owner: message.ownUserId)
                     message.apply(to: content)
                     if owner != nil { content.userInfo["metrixSender"] = message.senderId }
+                    if message.isInThread { content.userInfo["metrixThread"] = true }
                     pending?.burstEligible = owner != nil && !message.isMention && message.isNoisy
                         && !presentation.silent && content.interruptionLevel != .passive
                     let skip = message.call == nil && (content.interruptionLevel == .passive || presentation.silent)
@@ -221,7 +222,11 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         } else {
             duplicate = false
         }
-        if duplicate {
+        // Late, for a message read meanwhile: known by the app's own count,
+        // which leaves out calls and threads.
+        let isRead = ready.routingOwner != nil && ready.content.userInfo["metrixThread"] == nil
+            && UnreadBadge.isRead(ready.roomId, eventId: ready.eventId)
+        if duplicate || isRead {
             // Production lacks the filtering entitlement, so keep the prepared
             // generic fallback quiet rather than delivering blank content.
             let quietCopy = (ready.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()

@@ -28,6 +28,8 @@ struct NotificationMessage: Sendable {
     let isEncryptedRoom: Bool
     let isNoisy: Bool
     var isMention = false
+    /// The room's unread count leaves threads out.
+    private(set) var isInThread = false
     /// Set when the event is a call's notification rather than a message.
     var call: Call?
     /// The user the notification is for.
@@ -96,6 +98,9 @@ struct NotificationMessage: Sendable {
     private func applyCall(_ call: Call, to content: UNMutableNotificationContent) {
         let caller = isDirect ? roomName : (author ?? "Someone")
         let kind = call.isVideo ? "video call" : "call"
+        // Reading the room does not take a call's banner away.
+        content.userInfo["metrixCall"] = (call.hasExpired ? NotificationPreview.CallState.missed
+            : call.rings ? .incoming : .started).rawValue
         let reveals = Self.preview != .nothing
         if call.hasExpired || !call.rings {
             content.title = reveals ? (call.hasExpired ? "Missed \(kind)" : "Call in \(roomName)") : "Metrix"
@@ -304,7 +309,9 @@ struct NotificationMessage: Sendable {
         let raw = item.rawEvent.data(using: .utf8).flatMap {
             try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
         }
-        let mentions = (raw?["content"] as? [String: Any])?["m.mentions"] as? [String: Any]
+        let written = raw?["content"] as? [String: Any]
+        isInThread = (written?["m.relates_to"] as? [String: Any])?["rel_type"] as? String == "m.thread"
+        let mentions = written?["m.mentions"] as? [String: Any]
         let intentional = (mentions?["user_ids"] as? [String] ?? []).contains(currentUserID)
         isMention = highlight ?? item.hasMention ?? intentional
         switch item.event {

@@ -293,6 +293,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
                             NotificationPreview.limitKey: preview.rawValue]
         content.userInfo["event_id"] = deliveryEventId
         content.userInfo["metrixSender"] = event.senderId
+        if event.isInThread { content.userInfo["metrixThread"] = true }
         if event.callEventId == nil { content.userInfo[FocusAudience.matchedKey] = revision }
         content.categoryIdentifier = Self.roomMessageCategory
         if watching { content.interruptionLevel = .passive }
@@ -310,6 +311,76 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             identifier: requestID,
             content: content, trigger: nil
         ))
+    }
+
+    // MARK: - What Was Read
+
+    /// The messages the icon badge counts, by conversation: the unread
+    /// messages the room list shows that their notification mode lets
+    /// through. Reactions and edits are not messages, and are not counted.
+    /// Nil until the rooms are known: nothing counted is not nothing unread.
+    var unreadCounts: [String: UInt]? {
+        guard let matrixService, matrixService.hasLoadedRooms else { return nil }
+        var counts: [String: UInt] = [:]
+        for room in matrixService.rooms where room.successorRoomId == nil {
+            let count: UInt = switch matrixService.effectiveNotificationMode(room.notificationMode, isDirect: room.isDirect) {
+            case .mute: 0
+            case .mentionsAndKeywordsOnly: room.highlightCount
+            case .allMessages: room.notificationCount
+            }
+            if count > 0 { counts[room.id] = count }
+        }
+        return counts
+    }
+
+    /// Shows the number of unread messages on the icon, and leaves them
+    /// where the notification service extension counts from.
+    func showBadge(without roomId: String? = nil) async {
+        guard let matrixService, var counts = unreadCounts else { return }
+        if let roomId { counts[roomId] = nil }
+        UnreadBadge.store(counts, countedEventIDs: matrixService.syncedEventIDs)
+        try? await UNUserNotificationCenter.current().setBadgeCount(Int(counts.values.reduce(0, +)))
+    }
+
+    /// Brings the icon and Notification Center in line with the rooms, once a
+    /// sync that began at `before` has settled: what was read on another
+    /// device is no longer news here.
+    func reconcile(before: Date) async {
+        guard let matrixService, matrixService.hasLoadedRooms, case .loggedIn(let owner) = matrixService.authState else { return }
+        await showBadge()
+        let center = UNUserNotificationCenter.current()
+        let delivered = await center.deliveredNotifications()
+        // Signed out meanwhile: what is there now is not this account's.
+        guard matrixService.authState == .loggedIn(userId: owner) else { return }
+        let ids = DeliveredNotifications.read(
+            delivered.map { .init(id: $0.request.identifier, date: $0.date, content: $0.request.content) },
+            before: before, owner: owner
+        ) { matrixService.publishedRoom($0).map(DeliveredNotifications.isRead) ?? false }
+        if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+    }
+
+    @ObservationIgnored private var reconcileFrom: Date?
+    @ObservationIgnored private var reconciling = false
+
+    /// The same with the app in front, where the sync goes on by itself: once
+    /// it has had the time to settle that a background fetch gives it.
+    func reconcileSoon() {
+        reconcileFrom = .now
+        guard !reconciling else { return }
+        reconciling = true
+        Task { @MainActor in
+            defer { reconciling = false }
+            while let began = reconcileFrom {
+                reconcileFrom = nil
+                let start = ContinuousClock.now
+                try? await Task.sleep(for: .seconds(5))
+                // Suspended meanwhile, the sync has not settled; coming to the
+                // front asks again.
+                guard UIApplication.shared.applicationState == .active, matrixService?.syncState == .running,
+                      ContinuousClock.now - start < .seconds(10) else { continue }
+                await reconcile(before: began)
+            }
+        }
     }
 
     // MARK: - Calls
@@ -575,27 +646,8 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         }
         guard didRecord else { return }
         let center = UNUserNotificationCenter.current()
-        var counts: [String: UInt] = [:]
-        for room in matrixService.rooms where room.successorRoomId == nil && room.id != roomId {
-            let mode: DefaultNotificationMode = switch room.notificationMode {
-            case .mute: .mute
-            case .mentionsAndKeywordsOnly: .mentionsAndKeywordsOnly
-            case .allMessages: .allMessages
-            case nil:
-                room.isDirect
-                    ? matrixService.defaultDirectNotificationMode
-                    : matrixService.defaultGroupNotificationMode
-            }
-            let count: UInt = switch mode {
-            case .mute: 0
-            case .mentionsAndKeywordsOnly: room.highlightCount
-            case .allMessages: room.notificationCount
-            }
-            if count > 0 { counts[room.id] = count }
-        }
         MessageBursts.shared.remove(room: roomId)
-        UnreadBadge.store(counts, countedEventIDs: matrixService.syncedEventIDs)
-        try? await center.setBadgeCount(Int(counts.values.reduce(0, +)))
+        await showBadge(without: roomId)
         let delivered = await center.deliveredNotifications()
         center.removeDeliveredNotifications(withIdentifiers: delivered
             .filter { DeliveredNotifications.belongs($0.request.content, to: roomId) }

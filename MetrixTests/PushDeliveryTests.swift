@@ -1,0 +1,142 @@
+import Foundation
+import RelayInterface
+import Security
+import Testing
+import UserNotifications
+@testable import Metrix
+@testable import RelayKit
+
+/// The rules of docs/contracts/PUSH-DELIVERY-001.md that need no device.
+struct PushDeliveryTests {
+    private let me = "@me:example.test"
+    private let room = "!room:example.test"
+    private let synced = Date(timeIntervalSince1970: 1_000)
+
+    private func content(_ info: [String: Any], category: String = "ROOM_MESSAGE") -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.categoryIdentifier = category
+        content.userInfo = info
+        return content
+    }
+
+    private func banner(_ id: String, _ info: [String: Any] = [:], category: String = "ROOM_MESSAGE",
+                        age: TimeInterval = 10) -> DeliveredNotifications.Delivered {
+        let info = ["roomId": room, "userId": me].merging(info) { _, new in new }
+        return .init(id: id, date: synced - age, content: content(info, category: category))
+    }
+
+    private func read(_ banners: [DeliveredNotifications.Delivered], rooms: Set<String>? = nil) -> [String] {
+        let rooms = rooms ?? [room]
+        return DeliveredNotifications.read(banners, before: synced, owner: me) { rooms.contains($0) }
+    }
+
+    // MARK: - Read elsewhere
+
+    @Test func readElsewhereIsAPushOfItsOwn() {
+        func payload(_ aps: [String: Any], read: Any? = 1) -> [AnyHashable: Any] {
+            var info: [AnyHashable: Any] = ["aps": aps]
+            info["com.tuwunel.read"] = read
+            return info
+        }
+        let sent = payload(["badge": 3, "content-available": 1])
+        #expect(PushServer.isReadElsewhere(sent))
+        var named = sent
+        named["room_id"] = room
+        #expect(PushServer.isReadElsewhere(named))
+        // As it arrives, out of JSON.
+        let data = Data(#"{"aps":{"badge":0,"content-available":1},"com.tuwunel.read":1}"#.utf8)
+        #expect((try? JSONSerialization.jsonObject(with: data) as? [String: Any]).map(PushServer.isReadElsewhere) == true)
+
+        #expect(!PushServer.isReadElsewhere(payload(["badge": 3, "content-available": 1], read: nil)))
+        #expect(!PushServer.isReadElsewhere(payload(["badge": 3, "content-available": 1], read: 0)))
+        #expect(!PushServer.isReadElsewhere(payload(["badge": 3])))
+        for key in ["alert", "sound"] {
+            #expect(!PushServer.isReadElsewhere(payload(["content-available": 1, key: "x"])))
+        }
+        #expect(!PushServer.acceptsSyncWake(sent, pushEnabled: true, backgroundEnabled: true))
+        #expect(!PushServer.isMessageAlert(sent))
+    }
+
+    @Test func bannersOfReadRoomsGo() {
+        #expect(read([
+            banner("extension", ["event_id": "$a", "metrixSender": "@a:example.test"]),
+            banner("room-\(room)-$b"),
+            banner("private-room-\(room)-$c"),
+            // The extension could not read it: only what the server sent.
+            .init(id: "generic", date: synced - 5, content: content(["room_id": room, "event_id": "$d"], category: "")),
+        ]) == ["extension", "room-\(room)-$b", "private-room-\(room)-$c", "generic"])
+    }
+
+    @Test func bannersOfOtherRoomsStay() {
+        #expect(read([banner("unread")], rooms: []) == [])
+        #expect(read([banner("other", ["roomId": "!other:example.test"]), banner("mine")]) == ["mine"])
+    }
+
+    /// Pushed since the sync began, a message may not be in it.
+    @Test func aBannerNewerThanTheSyncStays() {
+        #expect(read([banner("new", age: -1), banner("same", age: 0), banner("old", age: 1)]) == ["old"])
+    }
+
+    @Test func whatIsNoMessageStays() {
+        #expect(read([
+            banner("call-\(room)-1", ["metrixCall": NotificationPreview.CallState.incoming.rawValue]),
+            banner("missed-call-\(room)-1", ["metrixCall": NotificationPreview.CallState.missed.rawValue]),
+            banner("reply-failed-\(room)-1"),
+            banner("private-reply-failed-\(room)-1"),
+            .init(id: "verification-1", date: synced - 9, content: content(["flowId": "1"], category: "VERIFICATION_REQUEST")),
+            .init(id: "test", date: synced - 9, content: content([:], category: "")),
+        ]) == [])
+    }
+
+    /// The room's count says nothing of these.
+    @Test func whatTheCountLeavesOutStays() {
+        #expect(read([
+            banner("thread", ["metrixThread": true]),
+            banner("utd-\(room)"),
+            banner("other account", ["userId": "@you:example.test"]),
+        ]) == [])
+    }
+
+    @MainActor @Test func aRoomIsReadOnceNothingSaysOtherwise() {
+        func summary(_ change: (RelayInterface.RoomSummary) -> Void = { _ in }) -> Bool {
+            let room = RelayInterface.RoomSummary(id: room, name: "Room")
+            change(room)
+            return DeliveredNotifications.isRead(room)
+        }
+        #expect(summary())
+        #expect(!summary { $0.notificationCount = 1 })
+        #expect(!summary { $0.highlightCount = 1 })
+        #expect(!summary { $0.isMarkedUnread = true })
+        // An invite counts nothing, and is not read.
+        #expect(!summary { $0.membership = .invited })
+    }
+
+    /// What marks a banner as a call or a thread survives a stricter preview.
+    @MainActor @Test func previewsKeepWhatABannerIs() {
+        let source = content(["roomId": room, "metrixCall": "Missed call", "metrixThread": true])
+        let safe = NotificationPreview.nothing.limitedContent(source)
+        #expect(safe.userInfo["metrixCall"] as? String == "Missed call")
+        #expect(safe.userInfo["metrixThread"] as? Bool == true)
+        // Only the extension says so, never the server.
+        PushPresentation(source.userInfo).prepare(source)
+        #expect(source.userInfo["metrixCall"] == nil && source.userInfo["metrixThread"] == nil)
+    }
+
+    // MARK: - Late pushes
+
+    @Test func aPushForAReadMessageIsKnown() {
+        var state = UnreadBadge.State()
+        #expect(!state.isRead(room, eventId: "$a"))
+        state.replace(counts: [:], countedEventIDs: [room: ["$a"]])
+        #expect(state.isRead(room, eventId: "$a"))
+        #expect(!state.isRead(room, eventId: "$unknown"))
+        #expect(!state.isRead("!other:example.test", eventId: "$a"))
+        // Unread again: every message there may be the unread one.
+        state.replace(counts: [room: 1], countedEventIDs: [room: ["$a", "$b"]])
+        #expect(!state.isRead(room, eventId: "$b"))
+        // One the extension has just counted is not read.
+        var fresh = UnreadBadge.State(counts: [:])
+        _ = fresh.add(room, eventId: "$c", serverUnread: nil)
+        #expect(!fresh.isRead(room, eventId: "$c"))
+    }
+}

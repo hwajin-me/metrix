@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import Foundation
+import RelayInterface
 import UserNotifications
 
 /// Removes delivered notifications once their room has been read.
@@ -24,6 +26,43 @@ enum DeliveredNotifications {
             ?? content.userInfo["room_id"] as? String
             ?? content.threadIdentifier
         return room == roomId
+    }
+
+    /// A banner in Notification Center.
+    nonisolated struct Delivered {
+        let id: String
+        let date: Date
+        let content: UNNotificationContent
+    }
+
+    /// The banners of messages read since, here or on another device, going by
+    /// a sync that began at `before`: what came later may not be in it.
+    nonisolated static func read(_ delivered: [Delivered], before: Date, owner: String,
+                                 isRead: (String) -> Bool) -> [String] {
+        delivered.filter { banner in
+            guard banner.date < before, isMessage(banner), let room = roomId(of: banner.content) else { return false }
+            let user = banner.content.userInfo["userId"] as? String
+            return (user == nil || user == owner) && isRead(room)
+        }.map(\.id)
+    }
+
+    /// Calls, missed calls and replies that were not sent are not read with
+    /// their room. Nor is a thread's message: the room's count leaves it out.
+    nonisolated private static func isMessage(_ banner: Delivered) -> Bool {
+        let info = banner.content.userInfo
+        guard info["metrixCall"] == nil, info["metrixThread"] as? Bool != true else { return false }
+        let id = banner.id.hasPrefix("private-") ? String(banner.id.dropFirst("private-".count)) : banner.id
+        // Not decrypted yet: not in the room's count either.
+        return !id.hasPrefix("reply-failed-") && !id.hasPrefix("utd-")
+    }
+
+    nonisolated private static func roomId(of content: UNNotificationContent) -> String? {
+        content.userInfo["roomId"] as? String ?? content.userInfo["room_id"] as? String
+    }
+
+    /// An invite counts nothing, and is not read.
+    static func isRead(_ room: RelayInterface.RoomSummary) -> Bool {
+        !room.isInvited && room.notificationCount == 0 && room.highlightCount == 0 && !room.isMarkedUnread
     }
 
     static func remove(forRoom roomId: String) {
