@@ -59,6 +59,9 @@ struct CallEncryptionService {
 
     // MARK: - Call Membership Signaling
 
+    /// Names this device's membership among a room's state events.
+    var stateKey: String { "_\(userID)_\(deviceID)_m.call" }
+
     /// Sends the MatrixRTC call membership state event so that Element-X and
     /// other MatrixRTC clients can discover our participation in the call.
     ///
@@ -74,12 +77,13 @@ struct CallEncryptionService {
     ///     `member.id` field in outbound encryption_keys to-device payloads
     ///     so peers can correlate our key with our membership event. When
     ///     `nil`, falls back to `userID:deviceID`.
+    /// - Note: A `wss` address is the media server itself, for which the
+    ///   homeserver signs tokens. Each member then asks its own homeserver.
     func sendCallMemberEvent(sfuServiceURL: String, membershipId: String? = nil, video: Bool) async throws {
         guard let sdkRoom else {
             throw CallEncryptionError.callMemberEventFailed
         }
 
-        let stateKey = "_\(userID)_\(deviceID)_m.call"
         let serviceURL = sfuServiceURL.trimmingCharacters(in: .init(charactersIn: "/"))
         let membership = membershipId ?? "\(userID):\(deviceID)"
         // `created_ts` makes each heartbeat a distinct event (Synapse can
@@ -100,11 +104,7 @@ struct CallEncryptionService {
                 "focus_selection": "oldest_membership"
             ] as [String: Any],
             "foci_preferred": [
-                [
-                    "type": "livekit",
-                    "livekit_service_url": serviceURL,
-                    "livekit_alias": roomID
-                ] as [String: Any]
+                Self.focus(serviceURL, roomID: roomID)
             ],
             "m.call.intent": video ? "video" : "audio",
             "membershipID": membership,
@@ -135,7 +135,7 @@ struct CallEncryptionService {
         guard let sdkRoom else {
             throw CallEncryptionError.callMemberEventFailed
         }
-        let stateKey = "_\(userID)_\(deviceID)_m.call"
+        guard sdkRoom.membership() == .joined else { throw CallEncryptionError.notInRoom }
         _ = try await sdkRoom.sendStateEventRaw(
             eventType: Self.callMemberEventType,
             stateKey: stateKey,
@@ -229,6 +229,10 @@ struct CallEncryptionService {
     }
 
     // MARK: - LiveKit Identity (MSC4195)
+
+    nonisolated static func focus(_ url: String, roomID: String) -> [String: Any] {
+        ["type": "livekit", url.hasPrefix("wss://") ? "url" : "livekit_service_url": url, "livekit_alias": roomID]
+    }
 
     /// Reproduces lk-jwt-service's `LiveKitIdentityFor` in Swift so we can
     /// route frame-cryptor keys to the same participant identity that the
@@ -458,11 +462,14 @@ struct CallEncryptionService {
 
 enum CallEncryptionError: LocalizedError {
     case callMemberEventFailed
+    case notInRoom
 
     var errorDescription: String? {
         switch self {
         case .callMemberEventFailed:
             return "Failed to send call membership state event."
+        case .notInRoom:
+            return "You are no longer in this room."
         }
     }
 }

@@ -1365,6 +1365,7 @@ final class SyncManager {
         invalidateObserver()
         wireSdkStateObserver(for: service)
 
+        await ApiLink.shared.ready()
         await service.start()
         guard session == stops, !Task.isCancelled, !suspended else {
             // Stopped while this was starting, when `stop()` had no service

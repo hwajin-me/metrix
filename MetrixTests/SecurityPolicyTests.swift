@@ -31,13 +31,13 @@ import Testing
 @MainActor
 struct SecurityPolicyTests {
 
-    private func makeConfiguredBuilder() throws -> ClientBuilderProxy {
-        try AuthenticationService(networkMonitor: NetworkMonitor()).makeBuilder()
+    private func makeConfiguredBuilder() async throws -> ClientBuilderProxy {
+        try await AuthenticationService(networkMonitor: NetworkMonitor()).makeBuilder()
     }
 
     @Test("Room keys go only to identity-signed devices (MSC4153)")
-    func recipientStrategyIsIdentityBased() throws {
-        let builder = try makeConfiguredBuilder()
+    func recipientStrategyIsIdentityBased() async throws {
+        let builder = try await makeConfiguredBuilder()
         // The strategy Element runs in its "exclude insecure devices" mode.
         // Any other value — or none, which falls back to the SDK default that
         // still shares with unsigned devices — is a regression of the app's
@@ -46,16 +46,16 @@ struct SecurityPolicyTests {
     }
 
     @Test("The local stores open with encryption")
-    func storeIsEncrypted() throws {
-        let builder = try makeConfiguredBuilder()
+    func storeIsEncrypted() async throws {
+        let builder = try await makeConfiguredBuilder()
         // False here means the Keychain key path broke and the Olm account,
         // Megolm sessions and device keys would land on disk in plaintext.
         #expect(builder.configuredStoreEncryption)
     }
 
     @Test("The search index is enabled, and never without the store key")
-    func searchIndexRequiresKey() throws {
-        let builder = try makeConfiguredBuilder()
+    func searchIndexRequiresKey() async throws {
+        let builder = try await makeConfiguredBuilder()
         // The index holds decrypted message text. Enabled without the store
         // key would mean either a plaintext index or one written with a
         // throwaway password — both regressions this suite exists to catch.
@@ -67,8 +67,8 @@ struct SecurityPolicyTests {
     }
 
     @Test("The app identifies itself as Metrix to homeservers")
-    func userAgentIsMetrix() throws {
-        let builder = try makeConfiguredBuilder()
+    func userAgentIsMetrix() async throws {
+        let builder = try await makeConfiguredBuilder()
         #expect(builder.configuredUserAgent == "Metrix")
     }
 }

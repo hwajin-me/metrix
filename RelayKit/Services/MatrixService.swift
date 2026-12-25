@@ -170,6 +170,11 @@ public final class MatrixService: MatrixServiceProtocol {
                 stopLiveChats()
                 observeClientSending()
                 if client != nil { updateLiveChats() }
+                if let client {
+                    ApiLink.shared.connect { [weak client] in client.flatMap(Self.chatCredentials) }
+                } else {
+                    ApiLink.shared.disconnect()
+                }
             }
             indexRebuildRequested = false
             if client !== oldValue {
@@ -504,6 +509,7 @@ public final class MatrixService: MatrixServiceProtocol {
                     self?.historyFetcher.isForeground = name == activeName
                     self?.updateLiveChats()
                     if name == activeName {
+                        ApiLink.shared.wake()
                         self?.resumeOnActivation()
                     } else if let account = self?.currentClient?.userID {
                         self?.archiveMaintenance?.cancel()
@@ -617,7 +623,10 @@ public final class MatrixService: MatrixServiceProtocol {
     /// Runs `body` with the databases open, in the background too.
     public func withStores<Value>(hold: Bool = true, _ body: () async throws -> Value) async rethrows -> Value {
         guard hold else { return try await body() }
-        return try await storeSuspension.withStores(body)
+        return try await storeSuspension.withStores {
+            await ApiLink.shared.ready()
+            return try await body()
+        }
     }
 
     /// Forces store pause when iOS expires a background task.
@@ -658,6 +667,7 @@ public final class MatrixService: MatrixServiceProtocol {
         let rebuild = syncManager.completedRebuildGeneration
         let wasAsleep = syncManager.isSleeping || syncManager.suspended || syncManager.isRebuilding
         guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+        await ApiLink.shared.ready()
         // The SDK refreshes MAS credentials during normal sync. Retry
         // persistence before suspension, including on timeout or cancellation.
         defer { auth.saveUnsavedSession() }
@@ -1071,6 +1081,10 @@ public final class MatrixService: MatrixServiceProtocol {
         UploadTracker.shared.reset()
         sessionGeneration = UUID()
         cancelTokenCheck()
+        stopLiveChats()
+        // The server ends the tunnel when it signs the device out, and with it
+        // its answer.
+        ApiLink.shared.disconnect()
         // Queued, not dropped: a reset asked for during a sign-out still resets.
         let previous = logoutInFlight
         let task = Task {
@@ -1422,6 +1436,7 @@ public final class MatrixService: MatrixServiceProtocol {
         prefetchedHistoryRooms.removeAll()
         #endif
         sessionGeneration = UUID()
+        CallDepartures.shared.stopAll()
         profileTask?.cancel()
         profileTask = nil
         cancelTokenCheck()
@@ -3257,7 +3272,7 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     private func updateLiveChats() {
-        guard historyFetcher.isForeground, let owner = client else { stopLiveChats(); return }
+        guard historyFetcher.isForeground, logoutInFlight == nil, let owner = client else { stopLiveChats(); return }
         let visible = Set(visibleTimelines.values)
         for id in Set(liveChats.keys).subtracting(visible) { stopLiveChat(id) }
         for id in visible where liveChats[id] == nil {
@@ -3284,7 +3299,7 @@ public final class MatrixService: MatrixServiceProtocol {
             )
             liveChats[id] = RealtimeChat(roomID: id, sender: owner.userID, device: owner.deviceID, access: access) { [weak owner] member in
                 guard let owner, let credentials = Self.chatCredentials(owner) else { throw LiveKitCredentialError.serverError }
-                return try await credentials.chatCredentials(roomID: id, member: member)
+                return try await credentials.nativeCredentials(roomID: id, member: member)
             } receive: { [weak self, weak owner] packet in
                 guard let self, let owner, self.client === owner, let chat = self.liveChats[id] else { return }
                 Task { [weak self, weak chat] in

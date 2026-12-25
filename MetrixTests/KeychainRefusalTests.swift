@@ -29,10 +29,10 @@ struct KeychainRefusalTests {
     // directory. A test that supplied a stub key would go further and reach the
     // real search index, whose stamp would not match — and discard it.
     @Test("No key, no client: the builder refuses instead of opening plaintext")
-    func builderRefusesWithoutKey() {
+    func builderRefusesWithoutKey() async {
         let auth = AuthenticationService(networkMonitor: NetworkMonitor(), storeKey: { nil })
-        #expect(throws: KeychainUnavailableError.self) {
-            try auth.makeBuilder()
+        await #expect(throws: KeychainUnavailableError.self) {
+            try await auth.makeBuilder()
         }
     }
 

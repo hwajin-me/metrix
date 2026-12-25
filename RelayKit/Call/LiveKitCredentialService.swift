@@ -58,7 +58,29 @@ struct LiveKitCredentialService {
             roomId: roomID
         )
         do {
-            let sfuURL = try await discoverSFUURL(roomID: roomID)
+            let sfuURL: String
+            var inUse: String?
+            do {
+                sfuURL = try await discoverSFUURL(roomID: roomID)
+                if sfuURL.hasPrefix("wss://") {
+                    inUse = sfuURL
+                    throw LiveKitCredentialError.sfuURLNotFound
+                }
+            } catch LiveKitCredentialError.sfuURLNotFound {
+                // No token service: the homeserver may sign tokens itself.
+                // Peers know this device's identity from the same two IDs,
+                // which its member event carries.
+                let (url, jwt) = try await nativeCredentials(
+                    roomID: roomID, member: Self.nativeMember(userID, deviceID), slot: Self.callSlot)
+                // Two media servers would be two calls that hear nothing of each other.
+                if let inUse, !Self.isSameServer(inUse, url) { throw LiveKitCredentialError.otherMediaServer }
+                activityLog?.log(
+                    category: .call, severity: .info, source: "LiveKitCredentialService",
+                    summary: "Call credentials obtained from the homeserver",
+                    roomId: roomID
+                )
+                return (url, jwt, url)
+            }
             activityLog?.log(
                 category: .call, severity: .debug, source: "LiveKitCredentialService",
                 summary: "SFU URL discovered",
@@ -87,6 +109,15 @@ struct LiveKitCredentialService {
             )
             throw error
         }
+    }
+
+    /// The slot of the room's one call, spelled as Element Call does.
+    static let callSlot = "m.call#ROOM"
+    static func nativeMember(_ user: String, _ device: String) -> String { "\(user):\(device)" }
+
+    /// The LiveKit identity a homeserver that signs tokens itself gives a device in a call.
+    static func nativeIdentity(_ user: String, _ device: String) -> String? {
+        ChatPacket.identity(user, nativeMember(user, device))
     }
 
     // MARK: - Step 1: Discover SFU URL
@@ -126,14 +157,26 @@ struct LiveKitCredentialService {
         isAcceptable(raw, schemes: ["https"])
     }
 
+    /// A token service, or a media server whose tokens homeservers sign.
+    static func server(of focus: [String: Any]) -> String? {
+        if let service = focus["livekit_service_url"] as? String { return isAcceptableServiceURL(service) ? service : nil }
+        guard let url = focus["url"] as? String, url.hasPrefix("wss://"), isAcceptableMediaURL(url) else { return nil }
+        return url
+    }
+
+    static func isSameServer(_ one: String, _ other: String) -> Bool {
+        guard let one = URL(string: one), let other = URL(string: other), let host = one.host() else { return false }
+        return host.lowercased() == other.host()?.lowercased() && one.port ?? 443 == other.port ?? 443
+    }
+
     /// The same rule for the media server address a call server hands back,
     /// which carries the LiveKit token: `wss` only, or `https` for servers
     /// that spell it that way.
-    static func isAcceptableMediaURL(_ raw: String) -> Bool {
+    nonisolated static func isAcceptableMediaURL(_ raw: String) -> Bool {
         isAcceptable(raw, schemes: ["wss", "https"])
     }
 
-    private static func isAcceptable(_ raw: String, schemes: Set<String>) -> Bool {
+    private nonisolated static func isAcceptable(_ raw: String, schemes: Set<String>) -> Bool {
         guard let url = URL(string: raw),
               let scheme = url.scheme?.lowercased(), schemes.contains(scheme),
               let host = url.host, !host.isEmpty,
@@ -238,8 +281,7 @@ struct LiveKitCredentialService {
                   (content["call_id"] as? String ?? "").isEmpty,
                   let fociPreferred = content["foci_preferred"] as? [[String: Any]],
                   let focus = fociPreferred.first(where: { ($0["type"] as? String) == "livekit" }),
-                  let serviceURL = focus["livekit_service_url"] as? String,
-                  Self.isAcceptableServiceURL(serviceURL)
+                  let serviceURL = Self.server(of: focus)
             else { continue }
 
             if (event["sender"] as? String) == userID,
@@ -458,6 +500,18 @@ struct LiveKitCredentialService {
 
 // MARK: - Errors
 
+/// The homeserver limits how often this may be asked.
+nonisolated struct RetryLater: LocalizedError, Equatable {
+    let seconds: TimeInterval
+    var errorDescription: String? { "The server is busy. Try again in a minute." }
+
+    /// Nil for any other answer.
+    init?(_ response: URLResponse, _ data: Data) {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 429 else { return nil }
+        seconds = SyncManager.retryAfter(header: http.value(forHTTPHeaderField: "Retry-After"), body: data) ?? 30
+    }
+}
+
 enum LiveKitCredentialError: LocalizedError {
     case sfuURLNotFound
     case invalidURL
@@ -465,6 +519,8 @@ enum LiveKitCredentialError: LocalizedError {
     /// that points at this Mac or its local network.
     case insecureURL
     case serverError
+    /// The call runs on another homeserver's media server.
+    case otherMediaServer
     case openIDTokenFailed
     /// The LiveKit JWT service rejected our request. Carries the HTTP
     /// status, Matrix `errcode`/`error` if present, and which endpoint
@@ -481,6 +537,8 @@ enum LiveKitCredentialError: LocalizedError {
             return "Could not construct a valid URL for the call server."
         case .insecureURL:
             return "The call server advertised for this call is not a secure, public address, so Metrix will not use it."
+        case .otherMediaServer:
+            return "This call runs on another server's call service, which your homeserver cannot give access to."
         case .serverError:
             return "The homeserver returned an error while fetching call credentials."
         case .openIDTokenFailed:

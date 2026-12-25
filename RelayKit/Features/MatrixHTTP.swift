@@ -5,6 +5,8 @@
 // else goes through the SDK.
 
 import Foundation
+import Network
+import Synchronization
 import MatrixRustSDK
 
 /// An error a homeserver answered with.
@@ -127,7 +129,7 @@ nonisolated struct MatrixHTTP: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         // Ephemeral: no cookies, no cache, nothing on disk.
-        let (data, response) = try await MatrixResponse.load(request, using: injectedSession?.configuration ?? configuration ?? .ephemeral)
+        let (data, response) = try await MatrixResponse.load(request, using: injectedSession?.configuration ?? configuration ?? .matrix)
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 
@@ -259,9 +261,33 @@ extension URLSession {
 
     /// For requests that carry a token or a password: it follows no
     /// redirect, which would take those along to a server nobody checked.
-    nonisolated static let withoutRedirects = URLSession(
+    /// Goes through ``ApiLink`` when that is in use.
+    nonisolated static var withoutRedirects: URLSession { routed.withLock { $0 } ?? direct }
+
+    nonisolated static let direct = URLSession(
         configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil
     )
+
+    private nonisolated static let routed = Mutex<URLSession?>(nil)
+
+    /// Called once: the proxy keeps its address, and a session that is still
+    /// in use elsewhere must not be invalidated.
+    nonisolated static func route(through proxy: ProxyConfiguration) {
+        URLSessionConfiguration.proxy.withLock { $0 = proxy }
+        let session = URLSession(configuration: .matrix, delegate: NoRedirects(), delegateQueue: nil)
+        routed.withLock { $0 = session }
+    }
+}
+
+nonisolated extension URLSessionConfiguration {
+    fileprivate static let proxy = Mutex<ProxyConfiguration?>(nil)
+
+    /// Ephemeral, and by way of ``ApiLink`` when that is in use.
+    static var matrix: URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        if let proxy = proxy.withLock({ $0 }) { configuration.proxyConfigurations = [proxy] }
+        return configuration
+    }
 }
 
 /// A redirect could carry a token or a password to another server.
@@ -309,7 +335,7 @@ extension MatrixService {
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("bytes=0-\(limit - 1)", forHTTPHeaderField: "Range")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-        let config = URLSessionConfiguration.ephemeral
+        let config = URLSessionConfiguration.matrix
         config.urlCache = nil
         config.networkServiceType = .background
         guard let (bytes, _) = try? await MatrixResponse.load(request, using: config, prefixLimit: limit),

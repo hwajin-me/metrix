@@ -111,6 +111,9 @@ public protocol CallViewModelProtocol: AnyObject, Observable {
     /// The current connection state of the call.
     var state: CallState { get }
 
+    /// Why the call ended, when the person did not end it and should be told.
+    var endReason: String? { get }
+
     /// All remote participants currently in the call.
     var participants: [CallParticipant] { get }
 
@@ -119,6 +122,16 @@ public protocol CallViewModelProtocol: AnyObject, Observable {
 
     /// Whether the local user's microphone is active.
     var isLocalMicrophoneEnabled: Bool { get }
+
+    /// Whether the connection to the call is being restored.
+    var isReconnecting: Bool { get }
+
+    /// Whether the call goes on without sound, as while a phone call or Siri
+    /// has it. The microphone's own setting is not affected.
+    var isAudioPaused: Bool { get }
+
+    /// Tries to bring the sound back after ``isAudioPaused``.
+    func resumeAudio()
 
     /// The identity of the local participant, set after connection.
     var localParticipantID: String? { get }

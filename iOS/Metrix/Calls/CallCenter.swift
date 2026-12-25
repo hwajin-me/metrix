@@ -429,12 +429,16 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         if let test = localTest {
             localTest = nil
             test.stop(reason == .failed ? "CallKit failed" : "Ended")
-            if audioOwned { audioOwned = false; try? SystemCallAudio.restore() }
+            if audioOwned {
+                audioOwned = false
+                SystemCallAudio.release()
+                try? SystemCallAudio.restore()
+            }
             return
         }
         if audioOwned {
             audioOwned = false
-            try? SystemCallAudio.activate(false)
+            SystemCallAudio.release()
         }
         if continueInApp { try? SystemCallAudio.restore(); return }
         Task { @MainActor [weak self] in
@@ -594,16 +598,18 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         }
         guard audioOwned else { return }
         do {
-            try SystemCallAudio.activate(true)
+            try SystemCallAudio.activated()
             activatedCall = state.id
+        } catch {
+            // A call that had sound goes on without it and says so.
+            if manager?.activeCallViewModel?.state != .connected { finish(reason: .failed) }
         }
-        catch { finish(reason: .failed) }
     }
 
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
         activatedCall = nil
         if localTest != nil, audioOwned { finish(reason: .failed); return }
-        if audioOwned { try? SystemCallAudio.activate(false) }
+        if audioOwned { SystemCallAudio.deactivated() }
     }
 
     func provider(_ provider: CXProvider, timedOutPerforming action: CXAction) {

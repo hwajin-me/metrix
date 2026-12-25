@@ -24,6 +24,7 @@ extension CallManager {
         onReady: @escaping @MainActor () -> Void = {}
     ) async -> Bool {
         guard let attempt = begin(roomId: roomId, video: video) else { return false }
+        onUnexpectedEnd = { errorReporter.report(.callFailed($0)) }
 
         let made = await matrixService.makeCallViewModel(roomId: roomId)
         guard isCurrent(attempt) else { return false }

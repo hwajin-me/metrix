@@ -334,7 +334,7 @@ final class AuthenticationService {
     ///   the disk could read is the one outcome worse than not starting.
     /// - Parameter carryingUnsaved: false for a new sign-in, which must not
     ///   take another session's tokens along.
-    func makeBuilder(carryingUnsaved: Bool = true) throws -> ClientBuilderProxy {
+    func makeBuilder(carryingUnsaved: Bool = true) async throws -> ClientBuilderProxy {
         guard let key = storeKey() else {
             activityLog?.log(
                 category: .auth, severity: .error, source: "AuthenticationService",
@@ -342,6 +342,7 @@ final class AuthenticationService {
             )
             throw KeychainUnavailableError()
         }
+        let proxy = await ApiLink.shared.prepare()
 
         // Invalidate the previous delegate so any lingering SDK callbacks
         // from an old client are silently dropped.
@@ -375,6 +376,7 @@ final class AuthenticationService {
             .roomKeyRecipientStrategy(.identityBasedStrategy)
             .userAgent("Metrix")
             .setSessionDelegate(sessionDelegate)
+        if let proxy { builder.proxy(proxy) }
 
         #if os(iOS)
         // The notification service extension opens the same stores; the

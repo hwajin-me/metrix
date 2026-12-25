@@ -1,0 +1,156 @@
+import Foundation
+import MatrixRustSDK
+import RelayInterface
+import Testing
+@testable import RelayKit
+
+/// The Matrix SDK on a real homeserver, only through the tunnel.
+/// `METRIX_API_HOME` is the homeserver's plain address on this computer, for
+/// making accounts and asking for a session. `METRIX_API_TLS` is
+/// `https://mx.invalid:PORT`: only the gateway can reach that name, so nothing
+/// can go around it. `METRIX_API_CA` is the file of its certificate (DER).
+@MainActor
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["METRIX_API_TLS"] != nil))
+struct ApiTunnelServerTests {
+    private struct Login: Decodable { let access_token: String; let user_id: String; let device_id: String }
+
+    private static func value(_ name: String) throws -> String {
+        try #require(ProcessInfo.processInfo.environment[name])
+    }
+
+    private static func post(_ path: String, _ body: [String: Any], token: String? = nil) async throws -> (Data, Int) {
+        var request = URLRequest(url: try #require(URL(string: try value("METRIX_API_HOME") + "/_matrix/client/v3/" + path)))
+        request.httpMethod = "POST"
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        if let token { request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+
+    private final class Person {
+        let link = ApiLink()
+        let client: Client
+        let sync: SyncService
+        let user: String
+        /// Of the device whose session the tunnel is.
+        let token: String
+        private let service: LiveKitCredentialService
+
+        init(_ name: String) async throws {
+            let password = UUID().uuidString, home = try value("METRIX_API_TLS")
+            var body: [String: Any] = ["username": name, "password": password, "inhibit_login": true], status = 0
+            for _ in 0..<2 where status != 200 {
+                let (data, code) = try await post("register", body)
+                status = code
+                let answer = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                body["auth"] = ["type": "m.login.registration_token", "token": try value("METRIX_REGISTRATION_TOKEN"),
+                                "session": answer?["session"] as? String ?? ""]
+            }
+            try #require(status == 200)
+            let (data, _) = try await post("login", ["type": "m.login.password", "password": password,
+                                                     "identifier": ["type": "m.id.user", "user": name]])
+            let login = try JSONDecoder().decode(Login.self, from: data)
+            token = login.access_token
+            link.requiresTLS = false
+            link.sessionHome = try value("METRIX_API_HOME")
+            let proxy = try #require(await link.prepare(isEnabled: true))
+            service = LiveKitCredentialService(homeserver: home, accessToken: login.access_token, userID: login.user_id,
+                                                   deviceID: login.device_id, serverName: "localhost", activityLog: nil)
+            link.connect { [service] in service }
+            for _ in 0..<300 where !link.isUp { try await Task.sleep(for: .milliseconds(50)) }
+            try #require(link.isUp)
+            client = try await ClientBuilder().homeserverUrl(url: home).inMemoryStore().proxy(url: proxy)
+                .addRootCertificates(certificates: [try Data(contentsOf: URL(fileURLWithPath: value("METRIX_API_CA")))])
+                .slidingSyncVersionBuilder(versionBuilder: .native).autoEnableCrossSigning(autoEnableCrossSigning: true).build()
+            try await client.login(username: name, password: password, initialDeviceName: "sdk", deviceId: nil)
+            await client.encryption().waitForE2eeInitializationTasks()
+            user = try client.session().userId
+            sync = try await client.syncService().finish()
+            await sync.start()
+        }
+
+        func timeline(_ id: String) async throws -> TimelineViewModel {
+            for _ in 0..<200 {
+                if let room = try client.getRoom(roomId: id), room.membership() == .joined {
+                    let model = TimelineViewModel(room: room, currentUserId: user, errorReporter: ErrorReporter(),
+                                                  encryption: client.encryption())
+                    await model.loadTimeline()
+                    return model
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            throw CancellationError()
+        }
+
+        /// The homeserver cannot be reached until the tunnel is back.
+        func reconnect() async throws {
+            link.disconnect()
+            link.connect { [service] in service }
+            for _ in 0..<300 where !link.isUp { try await Task.sleep(for: .milliseconds(50)) }
+            try #require(link.isUp)
+            await sync.start()
+        }
+
+        func close() async {
+            await sync.stop()
+            link.disconnect()
+        }
+    }
+
+    private func wait(_ seconds: Double, until done: () async -> Bool) async throws -> Bool {
+        let end = ContinuousClock.now.advanced(by: .seconds(seconds))
+        while await !done() {
+            if ContinuousClock.now > end { return false }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return true
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) func matrixThroughTheTunnel(encrypted: Bool) async throws {
+        let suffix = String(UUID().uuidString.prefix(8)).lowercased()
+        async let first = Person("t" + suffix)
+        async let second = Person("u" + suffix)
+        let (a, b) = try await (first, second)
+        let id = try await a.client.createRoom(request: CreateRoomParameters(
+            name: "tunnel", isEncrypted: encrypted, visibility: .private, preset: .privateChat, invite: [b.user]))
+        try #require(await wait(10) { (try? await b.client.joinRoomById(roomId: id)) != nil })
+        let mine = try await a.timeline(id), theirs = try await b.timeline(id)
+        // The sender must know of the other's devices before it encrypts.
+        try #require(await wait(15) { (try? await a.client.getRoom(roomId: id)?.member(userId: b.user))?.membership == .join })
+
+        func arrives(_ text: String, _ model: TimelineViewModel) async throws -> Bool {
+            try await wait(15) { model.messages.contains { $0.body == text } }
+        }
+        let clock = ContinuousClock()
+        var times: [Duration] = []
+        for index in 0..<10 {
+            let (from, to) = index.isMultiple(of: 2) ? (mine, theirs) : (theirs, mine)
+            let start = clock.now
+            #expect(await from.send(text: "text \(index)"))
+            #expect(try await arrives("text \(index)", to), "text \(index)")
+            times.append(start.duration(to: clock.now))
+        }
+        print("LIVE sdk encrypted=\(encrypted) median=\(times.sorted()[5]) slowest=\(times.max()!)")
+
+        let picture = Data((0..<3_000_000).map { UInt8(truncatingIfNeeded: $0 / 251 ^ $0) })
+        let url = try await a.client.uploadMedia(mimeType: "application/octet-stream", data: picture, progressWatcher: nil)
+        #expect(try await b.client.getMediaContent(mediaSource: MediaSource.fromUrl(url: url)) == picture)
+        try await a.client.setDisplayName(name: "Ä \(suffix)")
+        #expect(try await b.client.getProfile(userId: a.user).displayName == "Ä \(suffix)")
+
+        // The tunnel is lost under a running sync, and comes back.
+        let carried = await a.link.carried
+        #expect(carried > 0)
+        try await a.reconnect()
+        #expect(await theirs.send(text: "after"))
+        #expect(try await arrives("after", mine))
+        #expect(await mine.send(text: "back"))
+        #expect(try await arrives("back", theirs))
+
+        // Signing out takes the tunnel away.
+        #expect(try await Self.post("logout", [:], token: b.token).1 == 200)
+        #expect(try await wait(25) { !b.link.isUp })
+        await a.close()
+        await b.close()
+    }
+}

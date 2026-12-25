@@ -30,7 +30,11 @@ import SwiftUI
 @Observable
 @MainActor
 final class CallViewModel: CallViewModelProtocol {
-    private(set) var state: CallState = .idle
+    // Settable for tests.
+    var state: CallState = .idle {
+        didSet { followAudio() }
+    }
+    private(set) var endReason: String?
     private(set) var participants: [CallParticipant] = []
     private(set) var isLocalCameraEnabled: Bool = false
     private(set) var isLocalMicrophoneEnabled: Bool = false
@@ -93,6 +97,14 @@ final class CallViewModel: CallViewModelProtocol {
     /// UserDefaults key for the last-used microphone, preferred on the next call.
     @ObservationIgnored
     private let selectedAudioInputDefaultsKey = "selectedAudioInputDeviceID"
+    /// This call's hold on its membership event, until it is withdrawn.
+    @ObservationIgnored
+    private var claim: Int?
+    @ObservationIgnored
+    private var roomWatch: TaskHandle?
+    /// This call's place in ``CallAudio``.
+    @ObservationIgnored
+    private var audioID: UUID?
 
     // MARK: - E2EE State
     //
@@ -119,10 +131,17 @@ final class CallViewModel: CallViewModelProtocol {
     private var localKeyIndex: Int = 0
     /// A new key sent out after a member left, not yet in use.
     @ObservationIgnored
-    private var pendingRotation: (key: Data, index: Int)?
+    private var pendingRotation: (key: Data, index: Int, removals: Int)?
     /// Everyone else left: whoever comes next gets a key none of them had.
     @ObservationIgnored
     private var needsRotation = false
+    /// How often someone who had the key left the room, and how many of these
+    /// the key in use has been replaced for.
+    @ObservationIgnored
+    private var removals = 0
+    @ObservationIgnored
+    private var settledRemovals = 0
+    private var mustRotate: Bool { removals != settledRemovals }
     /// Rotations tried again after the new key could not be sent.
     @ObservationIgnored
     private var rotationRetries = 0
@@ -423,6 +442,7 @@ final class CallViewModel: CallViewModelProtocol {
                         keyProvider: self.keyProvider
                     )
                     bridge.activityLog = self.activityLog
+                    bridge.onKeyHolderRemoved = { [weak self] in self?.removals += 1 }
                     bridge.onCallMemberStateChanged = { [weak self] in
                         self?.redistributeKeyOnMembershipChange()
                     }
@@ -536,11 +556,23 @@ final class CallViewModel: CallViewModelProtocol {
                 // mutate them at join time, matching Element Call.
                 let membershipId = bridge?.membershipId
                 connectingPhase = "Announcing presence to the room…"
+                watchRoomMembership()
+                // An earlier call's withdrawal must not undo this one.
+                let membership = encryptionService.roomID + encryptionService.stateKey
+                let claim = CallDepartures.shared.claim(membership)
+                self.claim = claim
+                await CallDepartures.shared.stop(membership)
+                try checkStillWanted(attempt)
+                let announce: @MainActor () async throws -> Void = {
+                    try await CallDepartures.shared.announce(membership, claim: claim) {
+                        try await encryptionService.sendCallMemberEvent(
+                            sfuServiceURL: sfuServiceURL,
+                            membershipId: membershipId, video: video
+                        )
+                    }
+                }
                 do {
-                    try await encryptionService.sendCallMemberEvent(
-                        sfuServiceURL: sfuServiceURL,
-                        membershipId: membershipId, video: video
-                    )
+                    try await announce()
                 } catch {
                     let description = String(reflecting: error)
                     self.logCallMembershipFailure(error, description: description)
@@ -554,9 +586,7 @@ final class CallViewModel: CallViewModelProtocol {
                 // we use a shorter interval to be safe against missed
                 // sends. Cancelled in `disconnect()`.
                 self.heartbeatTask = Self.startHeartbeat(
-                    encryptionService: encryptionService,
-                    sfuServiceURL: sfuServiceURL,
-                    membershipId: membershipId, video: video,
+                    announce: announce,
                     activityLog: self.activityLog,
                     roomID: self.roomID
                 )
@@ -627,6 +657,7 @@ final class CallViewModel: CallViewModelProtocol {
             // is correct even when we defaulted.
             try checkStillWanted(attempt)
             if selectedCameraID == nil { selectedCameraID = currentCameraDeviceID() }
+            try requireConnection()
 
             isLocalCameraEnabled = video
             isLocalMicrophoneEnabled = true
@@ -708,6 +739,9 @@ final class CallViewModel: CallViewModelProtocol {
         // Update UI state immediately — SwiftUI re-renders to the
         // disconnected state while the awaited cleanup runs.
         state = .disconnected
+        isReconnecting = false
+        roomWatch?.cancel()
+        roomWatch = nil
         connectingPhase = nil
         participants = []
         isLocalCameraEnabled = false
@@ -718,6 +752,8 @@ final class CallViewModel: CallViewModelProtocol {
         localKeyIndex = 0
         pendingRotation = nil
         needsRotation = false
+        removals = 0
+        settledRemovals = 0
         rotationRetries = 0
         keyProvider?.setCurrentKeyIndex(0)
         callMembers = [:]
@@ -750,13 +786,10 @@ final class CallViewModel: CallViewModelProtocol {
 
         // Proper cleanup: send the empty `m.call.member` content so peers
         // see us leave immediately (otherwise they wait up to `expires`
-        // ms — 4 hours — before treating us as gone). Best-effort, capped
-        // by a short timeout so the UI never beach-balls if the homeserver
-        // is slow to respond.
-        let service = encryptionService
-        await Self.runWithTimeout(seconds: 2) {
-            try? await service?.removeCallMemberEvent()
-        }
+        // ms — 4 hours — before treating us as gone). Waited for only
+        // briefly, so the UI never beach-balls if the homeserver is slow to
+        // respond.
+        await withdraw()
 
         await room.disconnect()
     }
@@ -764,9 +797,7 @@ final class CallViewModel: CallViewModelProtocol {
     /// Re-sends the call-member state event on a fixed interval until cancelled.
     /// Detached from `self` so the loop body has no actor hop.
     nonisolated private static func startHeartbeat(
-        encryptionService: CallEncryptionService,
-        sfuServiceURL: String,
-        membershipId: String?, video: Bool,
+        announce: @escaping @MainActor () async throws -> Void,
         activityLog: ActivityLog?,
         roomID: String?
     ) -> Task<Void, Never> {
@@ -779,10 +810,7 @@ final class CallViewModel: CallViewModelProtocol {
                 }
                 if Task.isCancelled { return }
                 do {
-                    try await encryptionService.sendCallMemberEvent(
-                        sfuServiceURL: sfuServiceURL,
-                        membershipId: membershipId, video: video
-                    )
+                    try await announce()
                     // Success entry already written by
                     // `CallEncryptionService.sendCallMemberEvent`.
                 } catch {
@@ -960,6 +988,95 @@ final class CallViewModel: CallViewModelProtocol {
                 .first(where: { $0.deviceId == deviceId }) else { return }
             AudioManager.shared.inputDevice = avDevice
         }.value
+    }
+
+    /// Whether the call goes on without sound, as during a phone call.
+    var isAudioPaused: Bool { state == .connected && CallAudio.shared.isPaused }
+
+    func resumeAudio() { CallAudio.shared.resume() }
+
+    /// Whether the connection is being restored. The call goes on meanwhile.
+    var isReconnecting = false
+
+    /// Before the call is shown as connected: LiveKit's loss of the
+    /// connection meanwhile was not acted upon.
+    func requireConnection() throws {
+        guard room.connectionState != .disconnected, !room.isHollow else { throw CallViewModelError.connectionLost }
+    }
+
+    /// LiveKit is connected, or connected again. Only connect() marks the
+    /// call ready: membership, encryption and tracks come after the transport.
+    func connectionUp(hollow: Bool) {
+        guard state == .connected else { return }
+        if hollow {
+            activityLog?.log(
+                category: .call, severity: .warning, source: "CallViewModel",
+                summary: "Reconnected without joining: ending the call", roomId: roomID
+            )
+            connectionLost()
+            return
+        }
+        // A reconnect makes new cryptors, on index 0.
+        applyOutboundKeyIndex()
+        // Joining again brings no event for those who came or left meanwhile.
+        syncParticipants(trackChanged: true)
+    }
+
+    /// Lost, not hung up: the same clean-up as a hang-up, or the heartbeat
+    /// would keep this device in the call for the others, holding the old key.
+    func connectionLost() {
+        guard state == .connected else { return }
+        state = .disconnected
+        Task { await disconnect() }
+    }
+
+    /// Someone removed this account from the room, or it left elsewhere.
+    func roomMembershipChanged(joined: Bool) {
+        guard !joined, state == .connected || state == .connecting else { return }
+        activityLog?.log(
+            category: .call, severity: .info, source: "CallViewModel",
+            summary: "No longer in the room: ending the call", roomId: roomID
+        )
+        endReason = CallEncryptionError.notInRoom.errorDescription
+        state = .disconnected
+        Task { await disconnect() }
+    }
+
+    /// The widget driver stops without a word when this account leaves the
+    /// room, and runs only in encrypted ones.
+    private func watchRoomMembership() {
+        roomWatch?.cancel()
+        roomWatch = matrixRoom?.subscribeToRoomInfoUpdates(listener: SDKListener { [weak self] info in
+            let joined = info.membership == .joined
+            Task { @MainActor in self?.roomMembershipChanged(joined: joined) }
+        })
+    }
+
+    /// Withdraws this device from the call for the others. Goes on after the
+    /// call if the server cannot be reached.
+    private func withdraw() async {
+        guard let service = encryptionService else { return }
+        let membership = service.roomID + service.stateKey
+        if let claim {
+            self.claim = nil
+            CallDepartures.shared.leave(membership, claim: claim) { try await service.removeCallMemberEvent() }
+        }
+        await Self.runWithTimeout(seconds: 2) { await CallDepartures.shared.finished(membership) }
+    }
+
+    /// Looks after the sound from connecting to the end, however it ends.
+    private func followAudio() {
+        guard state == .connecting || state == .connected else {
+            if let id = audioID { CallAudio.shared.leave(id) }
+            audioID = nil
+            return
+        }
+        let id = audioID ?? CallAudio.shared.begin(
+            isMuted: { [weak self] in self?.isLocalMicrophoneEnabled != true },
+            onRouteChange: { [weak self] in Task { await self?.refreshAudioInputs() } }
+        )
+        audioID = id
+        if state == .connected { CallAudio.shared.join(id) }
     }
 
     func toggleMicrophone() async throws {
@@ -1324,6 +1441,33 @@ final class CallViewModel: CallViewModelProtocol {
     }
 
     /// `user|device` pairs, for comparing two target maps.
+    /// What a look at the call's devices asks for.
+    enum KeyStep: Equatable { case nothing, forget, rotate, send }
+
+    /// - Parameters:
+    ///   - previous: The devices on record as having the key.
+    ///   - onLeave: Whether to rotate when someone leaves the call,
+    ///     `needsRotation` being one that is still due.
+    ///   - onRemoval: The same for someone who left the room, and `mustRotate`.
+    ///   - underWay: A rotation for all this has begun.
+    static func keyStep(targets: Set<String>, previous: Set<String>, onLeave: Bool, needsRotation: Bool,
+                        onRemoval: Bool, mustRotate: Bool, underWay: Bool) -> KeyStep {
+        // Newcomers do not start one under way again: they get both keys.
+        if underWay, previous.isSubset(of: targets) { return targets == previous ? .nothing : .send }
+        if onRemoval, mustRotate { return .rotate }
+        // Everyone else left: forgotten, so one coming back from the same
+        // device is a newcomer and gets the key again.
+        if targets.isEmpty { return .forget }
+        // Someone left: they hold the key, so it is replaced before more is
+        // said. Everyone still here gets the new one. Asked before whether
+        // anyone moved: a rotation that failed has the devices on record.
+        if onLeave, needsRotation || !previous.subtracting(targets).isEmpty { return .rotate }
+        // Heartbeat / unchanged-member case: no new device, nothing to do.
+        // Compared per device, not per user: someone joining from a second
+        // device needs the key as much as a newcomer.
+        return targets == previous ? .nothing : .send
+    }
+
     fileprivate static func deviceSet(_ targets: [String: [String]]) -> Set<String> {
         Set(targets.flatMap { user, devices in devices.map { "\(user)|\($0)" } })
     }
@@ -1350,31 +1494,28 @@ final class CallViewModel: CallViewModelProtocol {
         Task { [weak self] in
             guard let self else { return }
             let targets = bridge.callTargets()
-            let targetDevices = Self.deviceSet(targets)
-            let previousDevices = await MainActor.run { Self.deviceSet(self.callMembers) }
-            // Everyone else left: forgotten, so one coming back from the same
-            // device is a newcomer and gets the key again.
-            if targetDevices.isEmpty {
-                if self.hangUps == call {
-                    if !previousDevices.isEmpty { self.needsRotation = true }
-                    self.callMembers = [:]
-                }
+            guard self.hangUps == call else { return }
+            let previousDevices = Self.deviceSet(self.callMembers)
+            switch Self.keyStep(
+                targets: Self.deviceSet(targets), previous: previousDevices,
+                onLeave: Self.rotatesKeysWhenMembersLeave, needsRotation: self.needsRotation,
+                onRemoval: Self.rotatesKeysOnRemoval, mustRotate: self.mustRotate,
+                underWay: self.pendingRotation?.removals == self.removals
+            ) {
+            case .nothing:
                 return
-            }
-            // Heartbeat / unchanged-member case: no new device, nothing to do.
-            // Compared per device, not per user: someone joining from a second
-            // device needs the key as much as a newcomer.
-            if targetDevices == previousDevices { return }
-            // Someone left: they hold the key, so it is replaced before more
-            // is said. Everyone still here gets the new one.
-            if Self.rotatesKeysWhenMembersLeave,
-               self.needsRotation || (!previousDevices.subtracting(targetDevices).isEmpty && !previousDevices.isEmpty) {
+            case .forget:
+                if !previousDevices.isEmpty { self.needsRotation = true }
+                self.callMembers = [:]
+                return
+            case .rotate:
                 await self.rotateKey(to: targets, call: call)
                 return
+            case .send:
+                break
             }
 
             let targetList = targets.keys.sorted().joined(separator: ", ")
-            guard self.hangUps == call else { return }
             // On record before the send: one who leaves while it is under way
             // was sent the key, and so is followed by a rotation.
             let before = self.callMembers
@@ -1423,6 +1564,13 @@ final class CallViewModel: CallViewModelProtocol {
     /// `defaults write <bundle id> call.rotateKeysOnLeave -bool YES`.
     static var rotatesKeysWhenMembersLeave: Bool {
         UserDefaults.standard.bool(forKey: "call.rotateKeysOnLeave")
+    }
+
+    /// Whether the key is replaced when someone who has it leaves the room or
+    /// is put out of it. Off for the same reason; turned on for testing with
+    /// `defaults write <bundle id> call.rotateKeysOnRemoval -bool YES`.
+    static var rotatesKeysOnRemoval: Bool {
+        UserDefaults.standard.bool(forKey: "call.rotateKeysOnRemoval")
     }
 
     /// How long the members still here get to install a new key before the
@@ -1474,10 +1622,12 @@ final class CallViewModel: CallViewModelProtocol {
             retryRotation(call: call)
             return
         }
-        pendingRotation = (key, index)
+        let covered = removals
+        pendingRotation = (key, index, covered)
         let before = Self.deviceSet(callMembers)
         do {
-            try await bridge.sendEncryptionKey(key, keyIndex: index, toMembers: targets)
+            // With nobody left it only has to be the one the next to come gets.
+            if !targets.isEmpty { try await bridge.sendEncryptionKey(key, keyIndex: index, toMembers: targets) }
         } catch {
             // A newer rotation, or a hang-up, has taken over: nothing to retry.
             guard hangUps == call, pendingRotation?.index == index else { return }
@@ -1541,6 +1691,7 @@ final class CallViewModel: CallViewModelProtocol {
         }
         pendingRotation = nil
         needsRotation = false
+        settledRemovals = covered
         rotationRetries = 0
         localEncryptionKey = key
         localKeyIndex = index
@@ -1671,10 +1822,18 @@ final class CallViewModel: CallViewModelProtocol {
     fileprivate func syncParticipants(trackChanged: Bool = false) {
         if trackChanged { videoTrackRevision += 1 }
 
+        // A homeserver's own tokens carry no name, only a hash as identity.
+        var users: [String: String] = [:]
+        if room.remoteParticipants.values.contains(where: { $0.name?.isEmpty != false }) {
+            for (user, devices) in widgetBridge?.callTargets() ?? [:] {
+                for device in devices { LiveKitCredentialService.nativeIdentity(user, device).map { users[$0] = user } }
+            }
+        }
         let newParticipants = room.remoteParticipants.values.map { participant in
             CallParticipant(
                 id: participant.identity?.stringValue ?? participant.sid?.stringValue ?? UUID().uuidString,
-                displayName: participant.name,
+                displayName: participant.name.flatMap { $0.isEmpty ? nil : $0 }
+                    ?? participant.identity.flatMap { users[$0.stringValue] },
                 isCameraEnabled: participant.isCameraEnabled(),
                 isMicrophoneEnabled: participant.isMicrophoneEnabled(),
                 isSpeaking: participant.isSpeaking
@@ -1738,19 +1897,9 @@ final class CallViewModel: CallViewModelProtocol {
                 guard let viewModel else { return }
                 switch connectionState {
                 case .connected:
-                    // The transport connects before membership, encryption and
-                    // tracks are ready. Only connect() marks the call ready.
-                    guard viewModel.state == .connected else { return }
-                    // A reconnect makes new cryptors, on index 0.
-                    viewModel.applyOutboundKeyIndex()
+                    viewModel.connectionUp(hollow: room.isHollow)
                 case .disconnected:
-                    if viewModel.state == .connected {
-                        // Lost, not hung up: the same clean-up as a hang-up,
-                        // or the heartbeat would keep this device in the call
-                        // for the others, holding the old key.
-                        viewModel.state = .disconnected
-                        Task { await viewModel.disconnect() }
-                    }
+                    viewModel.connectionLost()
                     viewModel.activityLog?.log(
                         category: .call, severity: .warning, source: "CallViewModel",
                         summary: "LiveKit connection disconnected",
@@ -1767,6 +1916,16 @@ final class CallViewModel: CallViewModelProtocol {
                     break
                 }
             }
+        }
+
+        /// For a quick reconnect these are the only sign.
+        func room(_ room: LiveKit.Room, didStartReconnectWithMode reconnectMode: ReconnectMode) {
+            Task { @MainActor [weak viewModel] in viewModel?.isReconnecting = true }
+        }
+
+        /// Also when LiveKit has given up.
+        func room(_ room: LiveKit.Room, didCompleteReconnectWithMode reconnectMode: ReconnectMode) {
+            Task { @MainActor [weak viewModel] in viewModel?.isReconnecting = false }
         }
 
         /// Fires when the SFU rejects the initial connection (auth, transport,
@@ -2050,36 +2209,17 @@ final class CallViewModel: CallViewModelProtocol {
 enum CallViewModelError: LocalizedError {
     case missingLocalParticipantIdentity
     case encryptionUnavailable
+    case connectionLost
 
     var errorDescription: String? {
         switch self {
         case .encryptionUnavailable:
             return "Call encryption could not be set up. Reconnect to try again."
+        case .connectionLost:
+            return "The connection was lost while joining the call. Try again."
         case .missingLocalParticipantIdentity:
             return "LiveKit didn't assign an identity to the local participant; "
                  + "the call can't be encrypted. Try reconnecting."
         }
     }
 }
-
-#if os(iOS)
-/// CallKit owns activation; LiveKit retains ownership of the media engine.
-@MainActor
-public enum SystemCallAudio {
-    public static func prepare() throws {
-        AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
-        try AudioManager.shared.setEngineAvailability(.none)
-        try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat,
-                                                       options: [.allowBluetoothHFP])
-    }
-
-    public static func activate(_ active: Bool) throws {
-        try AudioManager.shared.setEngineAvailability(active ? .default : .none)
-    }
-
-    public static func restore() throws {
-        AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = true
-        try AudioManager.shared.setEngineAvailability(.default)
-    }
-}
-#endif

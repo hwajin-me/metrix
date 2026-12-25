@@ -13,6 +13,7 @@ struct LiveChatServerTests {
         var chat: RealtimeChat?
         var got: [(String, LiveMessage, Data, ContinuousClock.Instant)] = []
         var members: Set<String> = ["@a:x", "@b:x"]
+        var hints: [ChatPacket] = []
         /// Whether this device is signed by its owner's identity.
         var signed = true
         var checksFail = false
@@ -90,7 +91,7 @@ struct LiveChatServerTests {
             identitiesHold: { client.changed.isEmpty }, keyring: { keyring })
         client.chat = RealtimeChat(roomID: room, sender: user, device: "D" + user, access: access, credentials: { member in
             (url, try Self.token(room: room, identity: #require(ChatPacket.identity(user, member))))
-        }, receive: { _ in }, receiveMessage: { client.got.append(($0, $1, $2, .now)) })
+        }, receive: { client.hints.append($0) }, receiveMessage: { client.got.append(($0, $1, $2, .now)) })
     }
 
     private func wait(_ seconds: Double = 15, until done: () -> Bool) async throws -> Bool {
@@ -138,6 +139,105 @@ struct LiveChatServerTests {
 
     /// Someone already connected gets nothing once their identity changes, and
     /// is let back in after the change is accepted.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) func typingIsForMembersOnly(encrypted: Bool) async throws {
+        let a = Client(), b = Client(), room = "t" + UUID().uuidString, board = Board()
+        try connect(a, user: "@a:x", room: room, encrypted: encrypted, board: board)
+        try connect(b, user: "@b:x", room: room, encrypted: encrypted, board: board)
+        defer { a.chat?.stop(); b.chat?.stop() }
+        try #require(await wait { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
+        a.chat?.publish(typing: true)
+        #expect(try await wait { b.hints.contains { $0.typing == true } })
+        // Removed from the room, and still connected to the media server.
+        a.members.remove("@b:x")
+        a.chat?.publish(typing: false)
+        a.chat?.publish(event: "$secret")
+        #expect(try await !wait(2) { b.hints.count > 1 })
+    }
+
+    private func server(_ word: String) async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["METRIX_LIVEKIT_CONTROL"]))
+        process.arguments = [word]
+        try process.run()
+        while process.isRunning { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(process.terminationStatus == 0)
+    }
+
+    /// Whoever signed out or was removed while the connection was gone is not
+    /// back when it returns.
+    @Test(.timeLimit(.minutes(3)), .enabled(if: ProcessInfo.processInfo.environment["METRIX_LIVEKIT_CONTROL"] != nil),
+          arguments: [false, true])
+    func nobodyReturnsWhoMayNot(encrypted: Bool) async throws {
+        try await server("start")
+        let a = Client(), b = Client(), c = Client(), d = Client(), room = "n" + UUID().uuidString, board = Board()
+        for (client, user) in [(a, "@a:x"), (b, "@b:x"), (c, "@c:x"), (d, "@d:x")] {
+            client.members = ["@a:x", "@b:x", "@c:x", "@d:x"]
+            try connect(client, user: user, room: room, encrypted: encrypted, board: board)
+        }
+        defer { for client in [a, b, c, d] { client.chat?.stop() } }
+        try #require(await wait(25) { [a, b, c, d].allSatisfy { $0.chat?.readyPeers == 3 } })
+        try await server("stop")
+        try await Task.sleep(for: .seconds(2))
+        b.chat?.stop()
+        a.members.remove("@c:x")
+        try await server("start")
+        // All three are really back once D has heard A and C, and both have
+        // heard D: what was sent before the loss was noticed went nowhere.
+        func heard(_ client: Client, _ user: String) -> Bool { client.got.contains { $0.0 == user } }
+        let end = ContinuousClock.now + .seconds(100)
+        while !(heard(d, "@a:x") && heard(d, "@c:x") && heard(a, "@d:x") && heard(c, "@d:x")), .now < end {
+            for client in [a, c, d] { client.chat?.publish(LiveMessage(body: UUID().uuidString)) }
+            a.chat?.publish(typing: true)
+            try await Task.sleep(for: .seconds(1))
+        }
+        #expect(heard(d, "@a:x") && heard(d, "@c:x") && heard(a, "@d:x") && heard(c, "@d:x"))
+        for _ in 0..<3 {
+            a.chat?.publish(LiveMessage(body: "not for you"))
+            a.chat?.publish(typing: true)
+        }
+        #expect(try await wait { d.got.filter { $0.1.body == "not for you" }.count == 3 })
+        // A no longer knows C, though C is in the media server's room.
+        #expect(!heard(c, "@a:x") && !c.hints.contains { $0.sender == "@a:x" } && !heard(a, "@c:x"))
+        #expect(b.got.isEmpty && b.chat?.readyPeers == 0 && b.chat?.isConnected == false)
+        #expect(a.chat?.readyPeers == 1 && d.chat?.readyPeers == 2)
+    }
+
+    /// The media server goes away for longer than LiveKit's own quick
+    /// reconnects take, and returns having forgotten everything.
+    /// `METRIX_LIVEKIT_CONTROL` is a program that takes `stop` or `start`.
+    @Test(.timeLimit(.minutes(3)), .enabled(if: ProcessInfo.processInfo.environment["METRIX_LIVEKIT_CONTROL"] != nil),
+          arguments: [(false, false), (false, true), (true, true)])
+    func theMediaServerRestarts(encrypted: Bool, uploading: Bool) async throws {
+        try await server("start")
+        let a = Client(), b = Client(), room = "r" + UUID().uuidString, board = Board()
+        try connect(a, user: "@a:x", room: room, encrypted: encrypted, board: board)
+        try connect(b, user: "@b:x", room: room, encrypted: encrypted, board: board)
+        defer { a.chat?.stop(); b.chat?.stop() }
+        try #require(await wait { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
+        a.chat?.publish(LiveMessage(body: "before"))
+        #expect(try await wait { b.got.contains { $0.1.body == "before" } })
+        // Much under way when it goes: LiveKit keeps what it could not send.
+        if uploading { a.chat?.publish(LiveMessage(kind: .image, body: "p", media: .init(name: "p", mimetype: "image/png")), picture: Data(count: 6_000_000)) }
+        try await Task.sleep(for: .milliseconds(50))
+        try await server("stop")
+        try await Task.sleep(for: .seconds(12))
+        try await server("start")
+        let clock = ContinuousClock.now
+        // Whoever is not yet back drops what it is given: Matrix has it.
+        var count = 0
+        func arrives() -> Bool {
+            b.got.contains { $0.1.body.hasPrefix("after") } && a.got.contains { $0.1.body.hasPrefix("back") }
+        }
+        while !arrives(), clock.duration(to: .now) < .seconds(100) {
+            count += 1
+            a.chat?.publish(LiveMessage(body: "after \(count)"))
+            b.chat?.publish(LiveMessage(body: "back \(count)"))
+            _ = try await wait(1) { arrives() }
+        }
+        #expect(arrives())
+        print("LIVE back after \(clock.duration(to: .now)) encrypted=\(encrypted) uploading=\(uploading)")
+    }
+
     @Test(.timeLimit(.minutes(1))) func identityChangesWhileConnected() async throws {
         let people = ["@a:x": Client(), "@b:x": Client()], room = "!" + UUID().uuidString
         let board = Board()

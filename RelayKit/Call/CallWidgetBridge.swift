@@ -87,6 +87,9 @@ final class CallWidgetBridge: @unchecked Sendable {
     /// E2EE key distribution after a peer's membership lands in room
     /// state. Closing on `[weak self]` is the caller's responsibility.
     var onCallMemberStateChanged: (() -> Void)?
+    /// Someone who was sent this device's key is no longer in the room. Called
+    /// before ``onCallMemberStateChanged``.
+    var onKeyHolderRemoved: (() -> Void)?
     /// Per-call MatrixRTC membership UUID. Must match the `membershipID`
     /// field in the `org.matrix.msc3401.call.member` state event and the
     /// `member.id` field in outbound `io.element.call.encryption_keys`
@@ -114,6 +117,14 @@ final class CallWidgetBridge: @unchecked Sendable {
         var readyContinuations: [CheckedContinuation<Void, Never>] = []
         var isReady: Bool = false
         var membership = CallMembershipTracker()
+        /// Users this device's key was sent to.
+        var keyHolders: Set<String> = []
+
+        nonisolated mutating func takeRemovedKeyHolders() -> Bool {
+            let removed = membership.takeRemoved().intersection(keyHolders)
+            keyHolders.subtract(removed)
+            return !removed.isEmpty
+        }
     }
     private let state = OSAllocatedUnfairLock<State>(initialState: State())
 
@@ -339,7 +350,8 @@ final class CallWidgetBridge: @unchecked Sendable {
 
     /// Sends an encrypted `io.element.call.encryption_keys` to-device message
     /// to the specified user/device map via a fromWidget `send_to_device`
-    /// request. The SDK handles Olm encryption transparently.
+    /// request. The SDK handles Olm encryption transparently. Those who are
+    /// not joined in the room are left out.
     ///
     /// - Parameters:
     ///   - key: Raw 16-byte AES-128-GCM key.
@@ -353,7 +365,33 @@ final class CallWidgetBridge: @unchecked Sendable {
         toMembers: [String: [String]]
     ) async throws {
         await awaitReady()
+        let room = self.room
+        let known = await CallMembershipTracker.joined(toMembers) { try await room.member(userId: $0).membership == .join }
+        let (toMembers, holderRemoved) = state.withLock { s in
+            for user in known.outside { s.membership.setJoined(false, user: user) }
+            let holderRemoved = s.takeRemovedKeyHolders()
+            // One removed while the others were looked up is left out as well.
+            let members = known.targets.filter { !s.membership.isOutside($0.key) }
+            // On record before the send: it may arrive although it fails.
+            s.keyHolders.formUnion(members.keys)
+            return (members, holderRemoved)
+        }
+        if holderRemoved { reportMembership(holderRemoved: true) }
+        if !toMembers.isEmpty { try await deliverEncryptionKey(key, keyIndex: keyIndex, toMembers: toMembers) }
+        // The others have it; the caller tries again for the rest.
+        if !known.unknown.isEmpty { throw CallWidgetBridgeError.membershipUnknown }
+    }
 
+    @MainActor private func reportMembership(holderRemoved: Bool) {
+        if holderRemoved { onKeyHolderRemoved?() }
+        onCallMemberStateChanged?()
+    }
+
+    private func deliverEncryptionKey(
+        _ key: Data,
+        keyIndex: Int,
+        toMembers: [String: [String]]
+    ) async throws {
         let base64Key = key.base64EncodedString()
         let sentTs = Int(Date().timeIntervalSince1970 * 1000)
 
@@ -578,7 +616,9 @@ final class CallWidgetBridge: @unchecked Sendable {
             let events = action == "update_state"
                 ? (data["state"] as? [[String: Any]] ?? [])
                 : [data]
-            let membershipChanged = state.withLockUnchecked { $0.membership.apply(events: events) }
+            let (membershipChanged, holderRemoved) = state.withLockUnchecked {
+                ($0.membership.apply(events: events), $0.takeRemovedKeyHolders())
+            }
             let logAction = action
             let logTypes = Set(events.compactMap { $0["type"] as? String }).sorted().joined(separator: ", ")
             Task { @MainActor [weak self] in
@@ -588,8 +628,8 @@ final class CallWidgetBridge: @unchecked Sendable {
                     summary: "Widget incoming \(logAction) (\(logTypes))",
                     roomId: self.roomId
                 )
-                if membershipChanged {
-                    self.onCallMemberStateChanged?()
+                if membershipChanged || holderRemoved {
+                    self.reportMembership(holderRemoved: holderRemoved)
                 }
             }
             responseBody = [:]
@@ -739,6 +779,7 @@ final class CallWidgetBridge: @unchecked Sendable {
         var participantIdentities: [String] = []
         if !deviceId.isEmpty {
             participantIdentities.append("\(sender):\(deviceId)")
+            if let native = LiveKitCredentialService.nativeIdentity(sender, deviceId) { participantIdentities.append(native) }
         }
         if !claimedDeviceId.isEmpty && !memberId.isEmpty {
             let v2Identity = CallEncryptionService.liveKitIdentity(
@@ -844,6 +885,7 @@ enum CallWidgetBridgeError: LocalizedError {
     case sendFailed
     case shutdown
     case widgetError(String)
+    case membershipUnknown
 
     var errorDescription: String? {
         switch self {
@@ -855,6 +897,8 @@ enum CallWidgetBridgeError: LocalizedError {
             return "Widget bridge was shut down before the request completed."
         case .widgetError(let message):
             return "Widget protocol error: \(message)"
+        case .membershipUnknown:
+            return "Could not tell whether everyone in the call is still in the room."
         }
     }
 }
