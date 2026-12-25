@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import Foundation
+import RelayInterface
 
 /// How far a conversation was read, and what of it the server still has to be
 /// told: messages may come into view offline, behind a locked screen or in a
@@ -33,6 +34,12 @@ struct FullyReadProgress: Equatable {
         else { return false }
         pending = event
         return isWatched && canSend
+    }
+
+    /// - Parameter rows: The rows as drawn: hidden and folded events have none
+    ///   of their own, and can neither come into view nor be the end.
+    mutating func sees(_ event: String, drawn rows: [MessageRow], isLive: Bool, isWatched: Bool, canSend: Bool) -> Bool {
+        sees(event, in: rows.lazy.map(\.message.eventID), isLive: isLive, isWatched: isWatched, canSend: canSend)
     }
 
     /// Only ever forward: where the order cannot be told, only the newest

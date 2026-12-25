@@ -73,6 +73,9 @@ enum NotificationPreview: String, CaseIterable, Identifiable {
     /// Local alerts record the limit at creation so willPresent can safely
     /// replace a stale notification without repeatedly scheduling copies.
     nonisolated static let limitKey = "metrixPreviewLimit"
+    /// Set on one of Metrix's own banners that became the system's. One that
+    /// already showed is passive: it goes into the list alone.
+    nonisolated static let handedOverKey = "metrixHandedOver"
     func tightens(_ original: Self) -> Bool {
         self != original && (self == .nothing || original == .nameAndMessage)
     }
@@ -91,7 +94,8 @@ enum NotificationPreview: String, CaseIterable, Identifiable {
         safe.interruptionLevel = source.interruptionLevel
         safe.relevanceScore = source.relevanceScore
         for key in ["roomId", "userId", "event_id", "room_id", "metrixSender",
-                    "metrixDuplicate", "metrixCall", "metrixThread", "metrixSent", FocusAudience.matchedKey] {
+                    "metrixDuplicate", "metrixCall", "metrixThread", "metrixSent", FocusAudience.matchedKey,
+                    Self.handedOverKey] {
             safe.userInfo[key] = source.userInfo[key]
         }
         return safe

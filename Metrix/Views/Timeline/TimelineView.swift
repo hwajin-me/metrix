@@ -1740,7 +1740,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     private func advanceFullyReadMarker(to eventId: String) {
         guard mayAdvanceFullyRead else { return }
-        guard fullyRead.sees(eventId, in: viewModel.messages.lazy.map(\.eventID), isLive: viewModel.timelineFocus == .live,
+        guard fullyRead.sees(eventId, drawn: cachedMessageRows, isLive: viewModel.timelineFocus == .live,
                              isWatched: isWatched, canSend: matrixService.canSendReadMarkers) else { return }
         fullyReadDebounceTask?.cancel()
         fullyReadDebounceTask = Task {

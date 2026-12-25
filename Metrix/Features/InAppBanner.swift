@@ -207,6 +207,8 @@ final class InAppBanners {
         let open: (InAppMessage) -> Void
         let spaces: (String) -> [String]
         var eligible: (InAppMessage) -> Bool
+        /// Read meanwhile, here or on another device.
+        let isRead: (InAppMessage) -> Bool
         var isActive: Bool
     }
     @ObservationIgnored private let post: (UNNotificationRequest) -> Void
@@ -475,6 +477,7 @@ final class InAppBanners {
 
     func register(_ id: UUID, open: @escaping (String) -> Void, spaces: @escaping (String) -> [String] = { _ in [] },
                   eventOpen: ((MatrixURI) -> Void)? = nil,
+                  isRead: @escaping (InAppMessage) -> Bool = { _ in false },
                   eligible: @escaping (InAppMessage) -> Bool) {
         hosts[id] = Host(open: { message in
             if let eventOpen, let uri = InAppMessage.destination(room: message.roomId, event: message.eventId) {
@@ -482,7 +485,7 @@ final class InAppBanners {
             } else {
                 open(message.roomId)
             }
-        }, spaces: spaces, eligible: eligible, isActive: hosts[id]?.isActive ?? false)
+        }, spaces: spaces, eligible: eligible, isRead: isRead, isActive: hosts[id]?.isActive ?? false)
         if activeHost == id { purgeIneligible() }
     }
 
@@ -531,8 +534,9 @@ final class InAppBanners {
     /// have shown to an empty room. Heard once, it only waits in the list.
     private func handToSystem() {
         let shown = isSeen ? nil : current
+        let isRead = activeHost.flatMap { hosts[$0]?.isRead } ?? { _ in false }
         let waiting = InAppNotificationStyle.current == .off ? [] :
-            ([shown].compactMap(\.self) + queue).filter { !$0.isSample && eligible($0) && allowsFocus($0) }
+            ([shown].compactMap(\.self) + queue).filter { !$0.isSample && eligible($0) && allowsFocus($0) && !isRead($0) }
         queue.removeAll()
         timer?.cancel()
         current = nil
@@ -548,6 +552,7 @@ final class InAppBanners {
                                 NotificationPreview.limitKey: NotificationPreview.current.rawValue]
             content.userInfo["event_id"] = message.eventId
             content.userInfo["metrixSender"] = message.senderId
+            content.userInfo[NotificationPreview.handedOverKey] = true
             MessageAlert(direct: message.isDirect, mention: message.isMention)
                 .apply(to: content, filter: .current(in: NotificationIcon.defaults))
             content.categoryIdentifier = "ROOM_MESSAGE"
@@ -1007,7 +1012,10 @@ private struct InAppBannerHost: ViewModifier {
         let openRoom = openRoom
         banners.register(id, open: open, spaces: { room in
             Array(service.rooms.first { $0.id == room }?.parentSpaceIds ?? [])
-        }, eventOpen: { service.pendingDeepLink = $0 }) { message in
+        }, eventOpen: { service.pendingDeepLink = $0 }, isRead: { message in
+            service.rooms.first { $0.id == message.roomId }
+                .map { DeliveredNotifications.isRead($0, sent: message.receivedAt) } ?? false
+        }) { message in
             guard message.owner == nil || message.owner == service.userId(), message.roomId != openRoom,
                   let room = service.rooms.first(where: { $0.id == message.roomId }) else { return false }
             return !room.isMuted && (room.notificationMode != .mentionsAndKeywordsOnly || message.isMention)

@@ -957,6 +957,23 @@ struct StoreSuspensionTests {
         #expect(slot.task == nil && started <= 2)
     }
 
+    /// Nothing asked for in the app begins while its stores are paused.
+    @Test(arguments: [true, false], [true, false])
+    func whatWasAskedForIsForgottenInTheBackground(isBackground: Bool, isSuspending: Bool) async {
+        let slot = MatrixService.ManagedFetchSlot()
+        var started = 0
+        slot.begin(status: "", background: isBackground, operation: { _ in
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)) }
+            return false
+        }, onComplete: { $0 })
+        let work = slot.task
+        slot.cancel()
+        slot.ask { started += 1 }
+        if isSuspending { slot.stopForSuspension() } else { slot.enterBackground() }
+        _ = await work?.value
+        #expect(started == 0 && slot.task == nil)
+    }
+
     @Test
     func managedFetchSlotIgnoresStaleCompletionAndStatusUpdates() async {
         let slot = MatrixService.ManagedFetchSlot()

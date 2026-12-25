@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import RelayInterface
 import Testing
 import UserNotifications
 @testable import Metrix
@@ -135,6 +136,41 @@ struct ScreenAttendanceTests {
         #expect(posted.count == 3 && banners.current == nil)
     }
 
+    /// From the lock to what the system is told: the delegate has the last word.
+    @Test func aBannerHandedOverReachesTheList() throws {
+        let attendance = attendance()
+        var posted: [UNNotificationContent] = []
+        let banners = InAppBanners(attendance: attendance, post: { posted.append($0.content) })
+        defer { banners.clear() }
+        let window = UUID(), me = "@me:x"
+        banners.register(window, open: { _ in }, isRead: { $0.roomId == "!read:x" }, eligible: { _ in true })
+        banners.setActive(window, true)
+        for room in ["!a:x", "!b:x", "!read:x"] {
+            banners.enqueue(InAppMessage(roomId: room, title: "A", body: "Hi", pictureName: "", pictureURL: nil,
+                                         pictureID: nil, isMention: false, owner: me))
+        }
+        lock()
+        // Read on another device meanwhile, one is not told of again.
+        try #require(posted.map(\.threadIdentifier) == ["!a:x", "!b:x"])
+        for content in posted {
+            #expect(ForegroundPresentation.mayShowOnMac(
+                owner: content.userInfo["userId"] as? String, account: me, isCall: false,
+                limit: content.userInfo[NotificationPreview.limitKey] as? String, isAppActive: false))
+        }
+        #expect(ForegroundPresentation.onMac(posted[0]) == [.list])
+        #expect(ForegroundPresentation.onPhone(posted[0]) == [.list])
+        #expect(ForegroundPresentation.onPhone(posted[0], isSilenced: true) == [.list])
+        // Never shown before, the next one still shows, and stays in the list.
+        #expect(ForegroundPresentation.onMac(posted[1]) == [.banner, .list, .sound])
+        #expect(ForegroundPresentation.onPhone(posted[1]) == [.banner, .list, .sound])
+        // The conversation in view only sounds.
+        let watched = UNMutableNotificationContent()
+        watched.interruptionLevel = .passive
+        #expect(ForegroundPresentation.onMac(watched) == [.sound] && ForegroundPresentation.onPhone(watched) == [.sound])
+        #expect(ForegroundPresentation.onPhone(watched, isSilenced: true) == [])
+        #expect(ForegroundPresentation.onPhone(watched, isRedacted: true) == [.list])
+    }
+
     /// An iPhone that locks itself, with the banner on its screen.
     @Test func theBannerThatShowsIsNotLostWithItsWindow() {
         var posted: [String] = []
@@ -190,6 +226,23 @@ struct ScreenAttendanceTests {
         // What still waits is sent from anywhere, and the end is always further.
         if !isSent { #expect(sees("$8", in: old, isLive: false)) }
         #expect(sees("$9", in: ["$7", "$9", "local"], isLive: true))
+    }
+
+    @Test func eventsWithoutARowDoNotHideTheEnd() {
+        func item(_ n: Int, _ kind: TimelineMessage.Kind = .text) -> TimelineMessage {
+            TimelineMessage(id: "$\(n)", senderID: "@a:x", body: "x", timestamp: Date(timeIntervalSince1970: 1_700_000_000 + Double(n)),
+                            isOutgoing: false, kind: kind)
+        }
+        func ends(_ visible: [TimelineMessage], all: [TimelineMessage]) -> Bool {
+            let rows = MessageRowBuilder.buildRows(for: visible, hasReachedStart: false, receiptSource: all)
+            var progress = FullyReadProgress()
+            progress.wasSent("$gone")
+            return progress.sees(rows.last?.message.eventID ?? "", drawn: rows, isLive: true, isWatched: true, canSend: true)
+        }
+        let folded = [item(1)] + (2...7).map { item($0, .membership) }
+        #expect(ends(folded, all: folded))
+        // Hidden in the settings.
+        #expect(ends([item(1)], all: folded))
     }
 
     @Test func aChangeIsToldOnce() async {

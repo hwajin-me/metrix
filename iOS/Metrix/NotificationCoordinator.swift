@@ -644,14 +644,11 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             }
             if content.userInfo["metrixRedacted"] as? Bool == true {
                 guard !isWatching(room) else { return [] }
-                if content.interruptionLevel == .passive { return [.list] }
-                return content.sound == nil || policy?.alert == .silent ? [.banner, .list] : [.banner, .list, .sound]
+                return ForegroundPresentation.onPhone(content, isRedacted: true, isSilenced: policy?.alert == .silent)
             }
-            if call == nil, policy?.alert == .silent {
-                return content.interruptionLevel == .passive ? [] : [.banner, .list]
-            }
+            return ForegroundPresentation.onPhone(content, isSilenced: call == nil && policy?.alert == .silent)
         }
-        return notification.request.content.interruptionLevel == .passive ? [.sound] : [.banner, .list, .sound]
+        return ForegroundPresentation.onPhone(content)
     }
 
     func userNotificationCenter(

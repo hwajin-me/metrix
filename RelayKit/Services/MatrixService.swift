@@ -571,9 +571,7 @@ public final class MatrixService: MatrixServiceProtocol {
             historyFetcher.isForeground = false
             cancelPrewarming()
             stopLiveChats()
-            if managedFetch != nil, !managedFetchIsBackground {
-                managedFetchSlot.interrupt()
-            }
+            managedFetchSlot.enterBackground()
         }
         storeSuspension.prepareToPause = { [weak self] urgent in
             guard let self else { return }
@@ -596,10 +594,7 @@ public final class MatrixService: MatrixServiceProtocol {
             preparingTasks.removeAll()
             preparingIDs.removeAll()
             let managedWork = managedFetch
-            if let managedWork {
-                if !managedFetchIsBackground { managedFetchSlot.interrupt() }
-                managedWork.cancel()
-            }
+            managedFetchSlot.stopForSuspension()
             let workBudget: Duration = urgent ? .milliseconds(350) : .seconds(1)
             let syncBudget: Duration = urgent ? .milliseconds(800) : .seconds(1.5)
             // `async let` runs both drains at once; a task group of main-actor
@@ -2320,6 +2315,16 @@ public final class MatrixService: MatrixServiceProtocol {
             task?.cancel()
         }
 
+        /// One the system gave time for in the background goes on; nothing
+        /// that was asked for in the app begins there.
+        func enterBackground() {
+            if isBackground { next = nil } else { interrupt() }
+        }
+
+        func stopForSuspension() {
+            if isBackground { cancel() } else { interrupt() }
+        }
+
         func takeInterruption() -> Bool {
             defer { wasInterrupted = false }
             return wasInterrupted
@@ -2339,7 +2344,6 @@ public final class MatrixService: MatrixServiceProtocol {
     public var managedStatus: String? { managedFetchSlot.status }
     @ObservationIgnored private let managedFetchSlot = ManagedFetchSlot()
     private var managedFetch: Task<Bool, Never>? { managedFetchSlot.task }
-    private var managedFetchIsBackground: Bool { managedFetchSlot.isBackground }
     private var historyRetry = HistoryRetry()
 
     /// When the whole history is gone through again by itself.

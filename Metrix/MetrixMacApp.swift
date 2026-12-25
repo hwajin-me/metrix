@@ -576,19 +576,12 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
             let call = content.userInfo["metrixCall"] as? Bool == true
             let limit = content.userInfo[NotificationPreview.limitKey] as? String
             let allowed = await MainActor.run {
-                let original = limit.flatMap(NotificationPreview.init(rawValue:)) ?? .nameAndMessage
-                guard let owner, owner == self.matrixService?.userId() else { return false }
-                if call { return NotificationPreview.current != .nothing || original == .nothing }
-                // Behind a locked screen the app is in front, but not in sight.
-                return (InAppNotificationStyle.current != .off || !PlatformActions.isAppActive)
-                    && !NotificationPreview.current.tightens(original)
+                ForegroundPresentation.mayShowOnMac(owner: owner, account: self.matrixService?.userId(), isCall: call,
+                                                    limit: limit, isAppActive: PlatformActions.isAppActive)
             }
             guard allowed else { return [] }
         }
-        if notification.request.content.interruptionLevel == .passive {
-            return [.sound]
-        }
-        return [.banner, .sound]
+        return ForegroundPresentation.onMac(content)
     }
 
     /// Sends a reply typed into a banner. One that cannot go out says so, and
