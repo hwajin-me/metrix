@@ -6,6 +6,38 @@ import Testing
 
 @MainActor
 struct MessageGroupingIncrementalTests {
+    @Test func duplicateIDsKeepTheLatestValueAtTheFirstPosition() {
+        let original = TimelineMessage(id: "$echo", senderID: "@a:example.org", body: "Local",
+                                       timestamp: Date(timeIntervalSince1970: 1), isOutgoing: true)
+        let next = TimelineMessage(id: "$next", senderID: "@b:example.org", body: "Next",
+                                   timestamp: Date(timeIntervalSince1970: 2), isOutgoing: false)
+        var confirmed = original
+        confirmed.body = "Confirmed"
+
+        let cache = TimelineRowCache()
+        let first = TimelineRowCache.Key(version: 1, reachedStart: true, membership: true, state: true)
+        let snapshot = cache.snapshot(first, messages: [original, next, confirmed])
+        #expect(snapshot.rows.map { $0.message.id } == ["$echo", "$next"])
+        #expect(snapshot.rows.first?.message.body == "Confirmed")
+
+        let second = TimelineRowCache.Key(version: 2, reachedStart: true, membership: true, state: true)
+        confirmed.body = "Edited"
+        let updated = cache.snapshot(second, changedIDs: ["$echo"], messages: [confirmed, next])
+        #expect(updated.rows == MessageRowBuilder.buildRows(for: [confirmed, next], hasReachedStart: true))
+    }
+
+    @Test func sharedReadersAppearOnceAtTheEndOfAMessageRun() {
+        let first = TimelineMessage(id: "$first", senderID: "@sender:example.org", body: "First",
+                                    timestamp: Date(timeIntervalSince1970: 1), isOutgoing: true)
+        var second = TimelineMessage(id: "$second", senderID: "@sender:example.org", body: "Second",
+                                     timestamp: Date(timeIntervalSince1970: 2), isOutgoing: true)
+        second.readByUserIds = ["@reader:example.org"]
+        let rows = MessageRowBuilder.buildRows(for: [first, second], hasReachedStart: true)
+        #expect(rows.map(\.info.readerPreview) == [[], ["@reader:example.org"]])
+        #expect(rows.first?.info.hasReaders == true)
+        #expect(MessageReaders.all(for: first, in: [first, second]) == ["@reader:example.org"])
+    }
+
     @Test func randomizedEditsMatchFullRows() {
         var messages = (0..<200).map { index in
             TimelineMessage(id: "$\(index)", senderID: "@a:example.org", body: "Hello",

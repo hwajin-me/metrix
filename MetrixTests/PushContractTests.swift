@@ -456,4 +456,84 @@ struct PushContractTests {
         content.threadIdentifier = ""
         #expect(!DeliveredNotifications.belongs(content, to: ""))
     }
+
+    @Test func burstClaimDeduplicatesSameEventWithoutConflatingDistinctEvents() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let owner = "@me:example.test"
+        let room = "!bridge:example.test"
+        #expect(MessageDelivery.claim(owner: owner, room: room, event: "$msg-1", directory: directory, now: 1000))
+        let duplicateSyncClaim = await MessageDelivery.claimFromSync(owner: owner, room: room, event: "$msg-1", directory: directory, now: 1000)
+        #expect(!duplicateSyncClaim)
+        #expect(MessageDelivery.claim(owner: owner, room: room, event: "$msg-2", directory: directory, now: 1000))
+        let freshSyncClaim = await MessageDelivery.claimFromSync(owner: owner, room: room, event: "$msg-3", directory: directory, now: 1000)
+        #expect(freshSyncClaim)
+        #expect(!MessageDelivery.claim(owner: owner, room: room, event: "$msg-3", directory: directory, now: 1000))
+        // Provisional UTD check does not consume the receipt needed by its decrypted replacement,
+        // but still suppresses a local UTD when APNs already claimed the canonical event ID.
+        #expect(await MessageDelivery.claimFromSync(owner: owner, room: room, event: "$utd-1", directory: directory, record: false, now: 1000))
+        #expect(await MessageDelivery.claimFromSync(owner: owner, room: room, event: "$utd-1", directory: directory, now: 1000))
+        #expect(!(await MessageDelivery.claimFromSync(owner: owner, room: room, event: "$msg-1", directory: directory, record: false, now: 1000)))
+        // Expired claims allow fresh delivery after TTL.
+        #expect(await MessageDelivery.claimFromSync(owner: owner, room: room, event: "$msg-1", directory: directory, now: 1000 + MessageDelivery.lifetime))
+    }
+
+    #if os(iOS)
+    @MainActor @Test func producerAndCanonicalIdentityRulesPreserveFallbackAndAccountScope() throws {
+        let registration = PushRegistration()
+        let value = try snapshot(background: false, ready: true)
+        registration.deviceToken = "0123456789abcdef"
+        registration.state = .registered
+        registration.receive(value, owner: "@me:example.test")
+
+        let proven = registration.expectsRemoteAlert(for: "@me:example.test", generic: false, duringWake: false)
+        #expect(proven)
+        #expect(NotificationCoordinator.prefersRemoteProducer(
+            isAppActive: true, supportsNativePushPresentation: true,
+            expectsRemoteAlert: proven, duringWake: false
+        ))
+        #expect(!NotificationCoordinator.prefersRemoteProducer(
+            isAppActive: true, supportsNativePushPresentation: false,
+            expectsRemoteAlert: proven, duringWake: false
+        ))
+        #expect(NotificationCoordinator.prefersRemoteProducer(
+            isAppActive: false, supportsNativePushPresentation: false,
+            expectsRemoteAlert: proven, duringWake: false
+        ))
+
+        let otherAccount = registration.expectsRemoteAlert(for: "@other:example.test", generic: false, duringWake: false)
+        #expect(!otherAccount)
+        #expect(!NotificationCoordinator.prefersRemoteProducer(
+            isAppActive: true, supportsNativePushPresentation: true,
+            expectsRemoteAlert: otherAccount, duringWake: false
+        ))
+        #expect(NotificationCoordinator.prefersRemoteProducer(
+            isAppActive: false, supportsNativePushPresentation: true,
+            expectsRemoteAlert: otherAccount, duringWake: true
+        ))
+
+        #expect(NotificationCoordinator.canonicalEventID(messageEventId: "$live", bridgeEventID: "$bridge") == "$live")
+        #expect(NotificationCoordinator.canonicalEventID(messageEventId: nil, bridgeEventID: "$bridge") == "$bridge")
+        #expect(NotificationCoordinator.canonicalEventID(messageEventId: "", bridgeEventID: "$bridge") == "$bridge")
+        #expect(NotificationCoordinator.canonicalEventID(messageEventId: nil, bridgeEventID: nil) == nil)
+    }
+    #endif
+
+    @Test func prepareClearsDuplicateMarkerWhilePreservingEventIdentity() {
+        let content = UNMutableNotificationContent()
+        content.userInfo = [
+            "room_id": "!bridge:example.test",
+            "event_id": "$msg-1",
+            "metrixDuplicate": true,
+            "roomId": "unverified",
+            "userId": "unverified"
+        ]
+        PushPresentation(content.userInfo).prepare(content)
+        #expect(content.userInfo["metrixDuplicate"] == nil)
+        #expect(content.userInfo["roomId"] == nil)
+        #expect(content.userInfo["userId"] == nil)
+        #expect(content.userInfo["room_id"] as? String == "!bridge:example.test")
+        #expect(content.userInfo["event_id"] as? String == "$msg-1")
+    }
 }

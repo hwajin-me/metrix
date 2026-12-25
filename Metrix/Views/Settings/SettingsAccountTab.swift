@@ -646,7 +646,7 @@ private struct ArchiveSettings: View {
         } header: {
             Text("Storage and iCloud")
         } footer: {
-            Text("Profiles, spaces, reading positions, loaded messages and downloaded originals are archived without app encryption, including content from encrypted rooms. Sign-out and Clear Cache keep archives. Only the retention settings remove expired copies. Session data and the search index stay encrypted.")
+            Text("Profiles, spaces, reading positions, loaded messages and downloaded originals are archived without app encryption, including content from encrypted rooms. Sign-out and Clear Cache keep archives. Use Storage and Retention to manage local copies and automatic expiry. Session data and the search index stay encrypted.")
         }
     }
 }
@@ -754,6 +754,150 @@ private struct ArchiveHistory: View {
     }
 }
 
+struct LocalMediaStorage: View {
+    @Environment(\.matrixService) private var matrixService
+    @State private var files: [ContentArchive.LocalMediaFile] = []
+    @State private var renderedAccount: String?
+    @State private var loading = true
+    @State private var failed = false
+
+    var body: some View {
+        let account = matrixService.userId()
+        let visibleFiles = renderedAccount == account ? files : []
+        Form {
+            if let account {
+                Section {
+                    LabeledContent("Saved Media", value: visibleFiles.reduce(Int64(0)) { $0 + $1.bytes }.formatted(.byteCount(style: .file)))
+                    Button("Refresh", systemImage: "arrow.clockwise") { Task { await reload(account) } }
+                        .disabled(loading)
+                }
+                Section {
+                    if loading && visibleFiles.isEmpty {
+                        ProgressView()
+                    } else if failed {
+                        Text("Couldn’t read the local archive.").foregroundStyle(.secondary)
+                    } else if visibleFiles.isEmpty {
+                        Text("No saved media on this device.").foregroundStyle(.secondary)
+                    }
+                    ForEach(visibleFiles) { file in
+                        NavigationLink {
+                            LocalMediaFileDetail(file: file, account: account) { await reload(account) }
+                        } label: {
+                            LabeledContent {
+                                Text(file.bytes, format: .byteCount(style: .file))
+                            } label: {
+                                Text("Saved File \(file.id.suffix(6).uppercased())")
+                                if file.modified != .distantPast {
+                                    Text(file.modified, format: .dateTime.year().month().day().hour().minute())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Local Archive Files")
+                } footer: {
+                    Text("Open a file to view its details or remove this device’s copy. A saved copy may be downloaded again when you open the media.")
+                }
+            } else {
+                Text("Sign in to manage saved media.").foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Local Storage")
+        .task(id: account) {
+            files = []
+            if let account { await reload(account) }
+        }
+        .refreshable {
+            if let account { await reload(account) }
+        }
+    }
+
+    private func reload(_ account: String) async {
+        guard matrixService.userId() == account else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let saved = try await ContentArchive.shared.localMediaFiles(account: account)
+            guard !Task.isCancelled, matrixService.userId() == account else { return }
+            files = saved
+            renderedAccount = account
+            failed = false
+        } catch is CancellationError {
+        } catch {
+            if matrixService.userId() == account { failed = true }
+        }
+    }
+}
+
+private struct LocalMediaFileDetail: View {
+    let file: ContentArchive.LocalMediaFile
+    let account: String
+    let onRemoved: () async -> Void
+    @Environment(\.matrixService) private var matrixService
+    @Environment(\.dismiss) private var dismiss
+    @State private var preview: NSImage?
+    @State private var confirming = false
+    @State private var removing = false
+    @State private var failed = false
+
+    var body: some View {
+        Form {
+            if let preview, matrixService.userId() == account {
+                Image(nsImage: preview)
+                    .resizable().scaledToFit()
+                    .frame(maxHeight: 240)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("Saved image preview")
+            }
+            Section {
+                LabeledContent("Size", value: file.bytes.formatted(.byteCount(style: .file)))
+                if file.modified != .distantPast {
+                    LabeledContent("Last Updated") { Text(file.modified, format: .dateTime.year().month().day().hour().minute()) }
+                }
+            }
+            if matrixService is MatrixService, matrixService.userId() == account {
+                Button("Remove Local Copy", role: .destructive) { confirming = true }
+                    .disabled(removing)
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Saved File")
+        .task(id: file.id) {
+            guard matrixService.userId() == account else { return }
+            let image = await ContentArchive.shared.localMediaThumbnail(id: file.id, account: account)
+            guard !Task.isCancelled, matrixService.userId() == account else { return }
+            preview = image
+        }
+        .alert("Remove Local Copy?", isPresented: $confirming) {
+            Button("Remove", role: .destructive) {
+                Task { await remove() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This removes the archive file from this device. If no other copy exists, it may be unavailable later.")
+        }
+        .alert("Couldn’t Remove File", isPresented: $failed) {
+            Button("OK") {}
+        }
+    }
+
+    private func remove() async {
+        guard !removing, let matrix = matrixService as? MatrixService else { return }
+        removing = true
+        defer { removing = false }
+        do {
+            try await matrix.removeLocalMedia(id: file.id, account: account)
+            await onRemoved()
+            dismiss()
+        } catch is CancellationError {
+        } catch {
+            failed = true
+        }
+    }
+}
+
 private struct ArchiveManagement: View {
     typealias Kind = ContentArchive.Category
     let account: String
@@ -777,6 +921,7 @@ private struct ArchiveManagement: View {
                     if let sizes {
                         LabeledContent("Local Archive", value: sizes.values.reduce(0, +).formatted(.byteCount(style: .file)))
                     }
+                    NavigationLink("Manage Local Media") { LocalMediaStorage() }
                     Button("Check Storage and Apply Policies") { revision += 1 }
                         .disabled(working)
                     if working { ProgressView() }

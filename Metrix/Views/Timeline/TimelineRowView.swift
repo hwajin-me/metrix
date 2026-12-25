@@ -122,6 +122,7 @@ struct TimelineRowView: View, Equatable {
         }
         .padding(.horizontal, layout[.margin])
         .environment(\.timelineActions, injectedActions ?? environmentActions)
+        .environment(\.mediaReveals, (injectedActions ?? environmentActions).mediaReveals)
         .environment(\.mentionNames, actions.readerProfiles.mentionNames)
         // Asked when a picture is opened: the first rows are drawn before the
         // conversation has set it.
@@ -165,7 +166,7 @@ struct TimelineRowView: View, Equatable {
                 expandedGroups: actions.expandedGroups
             )
             #if os(macOS)
-            .environment(\.messageHasReaders, !info.readerPreview.isEmpty)
+            .environment(\.messageHasReaders, info.hasReaders)
             #endif
             .id(message.id)
             .onAppear { onAppear(row) }
@@ -182,6 +183,7 @@ struct TimelineRowView: View, Equatable {
                 showSenderName: info.showSenderName,
                 replyIsAdjacentAbove: info.replyIsAdjacentAbove,
                 readerPreview: info.readerPreview,
+                highlightsBubble: showsHighlight,
                 // Track the precise bubble frame (MessageView is the single
                 // source — capturing here would report the whole row including
                 // the avatar gutter and fight the bubble's own updates).
@@ -197,7 +199,6 @@ struct TimelineRowView: View, Equatable {
                 contextMenu
             }
             #endif
-            .messageHighlight(showsHighlight)
 
             if showURLPreviews, message.kind == .text,
                !(message.formattedBody?.localizedCaseInsensitiveContains("data-mx-spoiler") ?? false),
@@ -221,7 +222,7 @@ struct TimelineRowView: View, Equatable {
         if actions.historyAvailable(), message.eventID.hasPrefix("$") {
             Button("View History", systemImage: "clock.arrow.circlepath") { actions.showHistory(message) }
         }
-        if !info.readerPreview.isEmpty {
+        if info.hasReaders {
             Button { actions.showReaders(message) } label: {
                 Label("Read by", systemImage: "person.2")
             }

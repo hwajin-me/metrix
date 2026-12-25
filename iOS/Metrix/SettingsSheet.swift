@@ -51,6 +51,7 @@ struct SettingsSheet: View {
                     link("Appearance", "paintbrush.fill", .blue) { SettingsAppearanceTab() }
                     link("Behavior", "slider.horizontal.3", .orange) { SettingsBehaviorTab() }
                     link("Devices & Sync", "laptopcomputer.and.iphone", .teal) { SettingsDevicesTab() }
+                    link("Local Storage", "internaldrive", .gray) { LocalMediaStorage() }
                     link("Contacts", "person.crop.circle.fill", .brown) { SettingsContactsTab() }
                     link("Keyboard Shortcuts", "keyboard", .gray) { SettingsShortcutsTab() }
                 }

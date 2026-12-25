@@ -46,6 +46,8 @@ struct MainView: View {
     @State private var focusedMessageId: String?
     @State private var searchJump: SearchJump?
     @State private var isSearching = false
+    @State private var showingCalls = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shownDashboard: RoomSummary?
     /// The Space whose settings follow its dashboard.
     @State private var dashboardSettings: RoomSummary?
@@ -88,28 +90,39 @@ struct MainView: View {
 
     var body: some View {
         NavigationSplitView(preferredCompactColumn: $compactColumn) {
-            RoomListColumn(
-                selectedRoomId: $selectedRoomId,
-                selectedSpaceId: $selectedSpaceId,
-                searchJump: $searchJump,
-                isSearching: $isSearching
-            )
-                .navigationTitle(spaceTitle)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { listToolbar }
-                // Swiped up from above the bottom bar, the Spaces, as the
-                // avatar at the top opens them: within the thumb's reach.
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    // Not while searching: what is swiped there is the results.
-                    if sizeClass == .compact, !isSearching, AppearanceLayout.shared[.showHandle] {
-                        SpacesSwipeZone(namespace: transition) {
-                            spacesFromGrabber = true
-                            showingSpaces = true
+            Group {
+                if showingCalls {
+                    CallsWorkspace(openConversation: { room in
+                        setShowingCalls(false)
+                        compactColumn = .detail
+                        selectedRoomId = room
+                    }, newChat: {
+                        setShowingCalls(false)
+                        CreationAction.message.perform(appActions)
+                    })
+                    .transition(.opacity)
+                } else {
+                    RoomListColumn(
+                        selectedRoomId: $selectedRoomId,
+                        selectedSpaceId: $selectedSpaceId,
+                        searchJump: $searchJump,
+                        isSearching: $isSearching
+                    )
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if sizeClass == .compact, !isSearching, AppearanceLayout.shared[.showHandle] {
+                            SpacesSwipeZone(namespace: transition) {
+                                spacesFromGrabber = true
+                                showingSpaces = true
+                            }
                         }
                     }
+                    .transition(.opacity)
                 }
-                // On iPad, where the list is a column of its own.
-                .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 460)
+            }
+            .navigationTitle(showingCalls ? "Calls" : spaceTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { listToolbar }
+            .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 460)
         } detail: {
             NavigationStack {
                 conversation
@@ -144,8 +157,12 @@ struct MainView: View {
         }
         .callPresentation(callManager)
         .onChange(of: searchJump?.id) {
-            if searchJump != nil { compactColumn = .detail }
+            if searchJump != nil {
+                setShowingCalls(false)
+                compactColumn = .detail
+            }
         }
+        .onChange(of: selectedSpaceId) { setShowingCalls(false) }
         .onChange(of: CombinedSpaces.shared.groups) { leaveCombinedIfGone() }
         .onChange(of: matrixService.spaces.map(\.id)) { leaveCombinedIfGone() }
         .onChange(of: selectedRoomId, initial: true) { _, roomId in
@@ -164,6 +181,7 @@ struct MainView: View {
             appActions.profileDestination = nil
             _ = closeSheets()
             showingSpaces = false
+            setShowingCalls(false)
             compactColumn = .detail
             selectedSpaceId = target.space
             selectedRoomId = target.room
@@ -171,6 +189,10 @@ struct MainView: View {
         .onChange(of: appActions.pendingRoomId, initial: true) { _, roomId in
             guard let roomId else { return }
             appActions.pendingRoomId = nil
+            if showingCalls {
+                setShowingCalls(false)
+                compactColumn = .detail
+            }
             selectedRoomId = roomId
         }
         // Initial too: a link may have launched the app, or waited for sign-in.
@@ -245,7 +267,10 @@ struct MainView: View {
     @ToolbarContentBuilder
     private var listToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button { showingSpaces = true } label: {
+            Button {
+                setShowingCalls(false)
+                showingSpaces = true
+            } label: {
                 AccountAvatar()
                     // New messages in another space than the one shown.
                     .overlay(alignment: .topTrailing) { ElsewhereDot(selected: selectedSpaceId) }
@@ -258,21 +283,41 @@ struct MainView: View {
                 .accessibilityIdentifier("spaces.open")
         }
         .sharedBackgroundVisibility(.hidden)
-        if let dashboardSpace {
+        if showingCalls {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Space Dashboard", systemImage: "square.grid.2x2") { shownDashboard = dashboardSpace }
-                    .accessibilityIdentifier("space.dashboard")
+                Button("Messages", systemImage: "bubble.left.and.bubble.right") { setShowingCalls(false) }
+                    .accessibilityIdentifier("calls.close")
+            }
+        } else {
+            if let dashboardSpace {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Space Dashboard", systemImage: "square.grid.2x2") { shownDashboard = dashboardSpace }
+                        .accessibilityIdentifier("space.dashboard")
+                }
+            }
+            if sizeClass == .compact {
+                DefaultToolbarItem(kind: .search, placement: .bottomBar)
+                ToolbarSpacer(.fixed, placement: .bottomBar)
+                ToolbarItem(placement: .bottomBar) { callsButton }
+                ToolbarItem(placement: .bottomBar) { composeButton }
+            } else {
+                ToolbarItem(placement: .topBarTrailing) { callsButton }
+                ToolbarItem(placement: .topBarTrailing) { composeButton }
             }
         }
-        if sizeClass == .compact {
-            // Search and the new message within the thumb's reach, as in
-            // Messages.
-            DefaultToolbarItem(kind: .search, placement: .bottomBar)
-            ToolbarSpacer(.fixed, placement: .bottomBar)
-            ToolbarItem(placement: .bottomBar) { composeButton }
-        } else {
-            ToolbarItem(placement: .topBarTrailing) { composeButton }
+    }
+
+    private var callsButton: some View {
+        Button("Calls", systemImage: callManager.internalRTC.isBusy ? "phone.fill" : "phone") {
+            setShowingCalls(true)
         }
+        .accessibilityIdentifier("calls.open")
+    }
+
+    private func setShowingCalls(_ visible: Bool) {
+        guard showingCalls != visible else { return }
+        if visible { isSearching = false }
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) { showingCalls = visible }
     }
 
     private func openDashboardSettings() {
@@ -511,6 +556,10 @@ struct MainView: View {
             previewedLink = uri
             previewingLinkedRoom = DirectoryRoom(link: uri)
             return
+        }
+        if showingCalls {
+            setShowingCalls(false)
+            compactColumn = .detail
         }
         if joined.isSpace, !joined.isInvited {
             selectedRoomId = nil

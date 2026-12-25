@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import AVFoundation
+import RelayKit
 import RelayInterface
 import SwiftUI
 import UniformTypeIdentifiers
@@ -22,19 +23,23 @@ import UniformTypeIdentifiers
 struct VideoMessageView: View {
     let message: TimelineMessage
     var inGallery = false
+    var refresh = 0
 
     private struct Source: Hashable {
         let id: String
         let video: String
         let poster: String?
+        let videoSource: String?
+        let posterSource: String?
     }
 
     var body: some View {
         if let media = message.mediaInfo {
             // A recycled tile must never inherit a different video's poster
             // or its tap-to-reveal state, including a replaced thumbnail.
-            VideoSurface(message: message, mediaInfo: media, inGallery: inGallery)
-                .id(Source(id: message.id, video: media.mxcURL, poster: media.thumbnailURL))
+            VideoSurface(message: message, mediaInfo: media, inGallery: inGallery, refresh: refresh)
+                .id(Source(id: message.id, video: media.mxcURL, poster: media.thumbnailURL,
+                           videoSource: media.mediaSourceJSON, posterSource: media.thumbnailSourceJSON))
         }
     }
 }
@@ -43,10 +48,12 @@ private struct VideoSurface: View {
     @Environment(\.mediaNeighbours) private var mediaNeighbours
     @Environment(\.matrixService) private var matrixService
     @Environment(\.mediaAutoReveal) private var autoReveal
+    @Environment(\.mediaReveals) private var mediaReveals
     @Environment(\.errorReporter) private var errorReporter
     let message: TimelineMessage
     let mediaInfo: TimelineMessage.MediaInfo
     let inGallery: Bool
+    let refresh: Int
 
     @State private var thumbnail: NSImage?
     @State private var viewport = MediaViewport()
@@ -59,7 +66,9 @@ private struct VideoSurface: View {
         mediaInfo.displaySize(defaultHeight: 180)
     }
 
-    private var shouldShow: Bool { autoReveal || isRevealed }
+    private var shouldShow: Bool {
+        autoReveal || isRevealed || mediaReveals?.contains(message.id, source: mediaInfo.mxcURL) == true
+    }
 
     var body: some View {
         if inGallery {
@@ -117,7 +126,11 @@ private struct VideoSurface: View {
                 // setting, and revealing it has to work from the keyboard and
                 // with VoiceOver too.
                 Button {
-                    isRevealed = true
+                    if let mediaReveals {
+                        mediaReveals.reveal(message.id, source: mediaInfo.mxcURL)
+                    } else {
+                        isRevealed = true
+                    }
                 } label: {
                     Rectangle()
                         .fill(Color(.systemGray).opacity(0.15))
@@ -188,42 +201,56 @@ private struct VideoSurface: View {
         .onHover { isHovering = $0 }
         .animation(.easeInOut(duration: 0.15), value: isHovering)
         .background { MediaProbe(viewport: viewport).allowsHitTesting(false) }
-        .task(id: shouldShow ? mediaInfo.mxcURL : nil) {
+        .task(id: shouldShow ? refresh : nil) {
             guard shouldShow, thumbnail == nil else { return }
             guard !Task.isCancelled else { return }
             guard await viewport.waitForVisibility() else { return }
             isLoading = true
 
-            let decoded = await mediaInfo.previewImage(using: matrixService, pixels: max(size.width, size.height) * 2,
-                                                       allowOriginal: false)
-            guard !Task.isCancelled else { return }
-            thumbnail = decoded
+            defer { isLoading = false }
+            let service = matrixService as? MatrixService
+            let account = matrixService.userId()
+            let hasSeparatePoster = mediaInfo.separatePosterURL != nil
+            if hasSeparatePoster,
+               let image = await mediaInfo.previewImage(using: matrixService, pixels: max(size.width, size.height) * 2,
+                                                       allowOriginal: false, isVideo: true),
+               !Task.isCancelled {
+                thumbnail = image
+                return
+            }
+            if let bytes = await service?.localVideoPoster(mxcURL: mediaInfo.mxcURL, mediaSourceJSON: mediaInfo.mediaSourceJSON),
+               let image = await ImageDecoding.decodedThumbnail(from: bytes, maxPixelSize: 480),
+               !Task.isCancelled {
+                thumbnail = image
+                return
+            }
+            if !hasSeparatePoster,
+               let image = await mediaInfo.previewImage(using: matrixService, pixels: max(size.width, size.height) * 2,
+                                                       allowOriginal: false, isVideo: true),
+               !Task.isCancelled {
+                thumbnail = image
+                return
+            }
 
-            isLoading = false
-            guard decoded == nil, await viewport.waitForVisibility(requireStill: true),
-                  let bytes = await matrixService.videoPrefix(mxcURL: mediaInfo.mxcURL,
-                                                             mediaSourceJSON: mediaInfo.mediaSourceJSON),
-                  !Task.isCancelled, let frame = await Self.firstFrame(bytes), !Task.isCancelled else { return }
-            #if os(macOS)
-            thumbnail = NSImage(cgImage: frame, size: .zero)
-            #else
-            thumbnail = UIImage(cgImage: frame)
-            #endif
+            guard await viewport.waitForVisibility(requireStill: true) else { return }
+            let poster: Data?
+            if let file = await service?.localVideoFile(mxcURL: mediaInfo.mxcURL, mediaSourceJSON: mediaInfo.mediaSourceJSON,
+                                                        expectedSize: mediaInfo.size) {
+                poster = await VideoPoster.make(from: file)?.bytes
+            } else if let bytes = await matrixService.videoPrefix(mxcURL: mediaInfo.mxcURL,
+                                                                   mediaSourceJSON: mediaInfo.mediaSourceJSON) {
+                poster = await VideoPosterCache.frame(prefix: bytes)
+            } else {
+                poster = nil
+            }
+            guard let poster, let image = await ImageDecoding.decodedThumbnail(from: poster, maxPixelSize: 480),
+                  !Task.isCancelled, matrixService.userId() == account else { return }
+            thumbnail = image
+            if let account {
+                await service?.saveVideoPoster(poster, mxcURL: mediaInfo.mxcURL,
+                                              mediaSourceJSON: mediaInfo.mediaSourceJSON, account: account)
+            }
         }
-    }
-
-    // Only local bytes are available to AVFoundation, even when metadata is missing.
-    @concurrent
-    private static func firstFrame(_ bytes: Data) async -> CGImage? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
-        defer { try? FileManager.default.removeItem(at: url) }
-        do {
-            try bytes.write(to: url)
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 720, height: 720)
-            return try await generator.image(at: .zero).image
-        } catch { return nil }
     }
 
     private func openPlayer() async {
@@ -239,6 +266,9 @@ private struct VideoSurface: View {
             errorReporter.report(.mediaPreviewFailed(filename: mediaInfo.filename, reason: "The video could not be downloaded."))
             return
         }
+        if thumbnail == nil {
+            VideoPosterCache.remember(from: file, info: mediaInfo, service: matrixService)
+        }
         AttachmentFiles.playVideo(file, title: mediaInfo.filename)
     }
 
@@ -252,4 +282,26 @@ private struct VideoSurface: View {
             errorReporter.report(.mediaSaveFailed(filename: mediaInfo.filename, reason: error.readableDescription))
         }
     }
+}
+
+enum VideoPosterCache {
+    @MainActor static func remember(from file: DownloadedMediaFile, info: TimelineMessage.MediaInfo,
+                                   service: any MatrixServiceProtocol) {
+        guard info.separatePosterURL == nil,
+              let matrix = service as? MatrixService, let account = service.userId() else { return }
+        Task(priority: .utility) {
+            defer { withExtendedLifetime(file) {} }
+            guard await matrix.localVideoPoster(mxcURL: info.mxcURL, mediaSourceJSON: info.mediaSourceJSON) == nil,
+                  let data = await VideoPoster.make(from: file.url)?.bytes else { return }
+            await matrix.saveVideoPoster(data, mxcURL: info.mxcURL, mediaSourceJSON: info.mediaSourceJSON, account: account)
+        }
+    }
+
+    @concurrent static func frame(prefix: Data) async -> Data? {
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: file) }
+        do { try prefix.write(to: file) } catch { return nil }
+        return await VideoPoster.make(from: file, partial: true)?.bytes
+    }
+
 }

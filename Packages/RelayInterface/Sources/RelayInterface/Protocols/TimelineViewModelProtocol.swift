@@ -39,6 +39,7 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
     /// every SwiftUI body evaluation.
     var messagesVersion: UInt { get }
     var lastChangedMessageIDs: Set<String>? { get }
+    var historyPageVersion: UInt { get }
 
     /// Whether the timeline is performing its initial load (before any messages are available).
     var isLoading: Bool { get }
@@ -230,6 +231,7 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
 
 public extension TimelineViewModelProtocol {
     var lastChangedMessageIDs: Set<String>? { nil }
+    var historyPageVersion: UInt { messagesVersion }
     func beginUnreadTracking(count: Int) {}
     var identityChanges: [IdentityChange] { [] }
     func acknowledgeIdentityChange(userId: String) async {}

@@ -73,7 +73,7 @@ struct RoomActionsPreviewCard: View {
             }
         }
         .padding(UIArea.list.gap(16))
-        .frame(idealWidth: 300, maxWidth: 340)
+        .frame(idealWidth: 360, maxWidth: 400)
         .background(.regularMaterial, in: .rect(cornerRadius: Radius.extraLarge, style: .continuous))
         .glassEffect(.regular, in: .rect(cornerRadius: Radius.extraLarge))
         .accessibilityElement(children: .combine)

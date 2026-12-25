@@ -111,6 +111,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var selectionTarget: MessageSelection?
     @State private var historyTarget: TimelineMessage?
     @State private var readerTarget: TimelineMessage?
+    @State private var readerProfileToOpen: UserProfile?
     @State private var messageToForward: TimelineMessage?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(AppActions.self) private var appActions
@@ -118,6 +119,9 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var tableProxy = TimelineTableProxy()
     @State private var isNearBottom = true
     @State private var timelineArrival: TimelineArrival?
+    @State private var returningToLatest = false
+    @State private var returnToLatestTask: Task<Void, Never>?
+    @State private var seenLiveEdge: String?
     @AppStorage(TimelineArrivalPreferences.styleKey) private var timelineBadge = ListUnreadStyle.count
     @AppStorage(TimelineArrivalPreferences.previewKey) private var showTimelinePreview = true
     @AppStorage(NotificationPreview.key) private var timelinePreviewPrivacy = NotificationPreview.standard
@@ -361,9 +365,18 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 RevisionSheet(account: owner, room: roomId, event: target.eventID).id(owner)
             }
         }
-        .sheet(item: $readerTarget) { target in
+        .sheet(item: $readerTarget, onDismiss: {
+            guard let profile = readerProfileToOpen else { return }
+            readerProfileToOpen = nil
+            onUserTap?(profile)
+        }) { target in
             ReaderList(ids: MessageReaders.all(for: target, in: viewModel.messages, filter: readerFilter),
-                       profiles: timelineActionsRef.readerProfiles)
+                       profiles: timelineActionsRef.readerProfiles,
+                       openProfile: onUserTap == nil ? nil : { userID in
+                           readerProfileToOpen = timelineActionsRef.readerProfiles.byID[userID].map(UserProfile.init(member:))
+                               ?? UserProfile(userId: userID)
+                           readerTarget = nil
+                       })
         }
         .sheet(item: $messageToForward) { message in
             ForwardMessageSheet(message: message, fromRoomId: roomId)
@@ -442,7 +455,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                         compose: compose,
                         viewModel: viewModel,
                         roomId: roomId,
-                        isThread: threadRootEventId != nil,
+                        threadRootEventId: threadRootEventId,
                         successorRoomId: successorRoomId,
                         onRoomTap: onRoomTap,
                         onSendWillScroll: {
@@ -626,6 +639,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
             guard !Task.isCancelled, !readOnly else { return }
             timelineReady = true
+            noteVisibleLiveEdge()
 
             // Only mark as read when the user can see the latest messages.
             // If we restored to a saved scroll position mid-history, wait
@@ -647,6 +661,9 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             saveReadingPosition()
             (matrixService as? MatrixService)?.trackTimeline(visibilityToken, roomId: nil)
             isTimelineVisible = false
+            returnToLatestTask?.cancel()
+            returnToLatestTask = nil
+            returningToLatest = false
             timelineArrival = nil
             fullyReadDebounceTask?.cancel()
             replyJump?.cancel()
@@ -739,6 +756,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 if pendingScrollToBottom, newLastID != previousLastID {
                     pendingScrollToBottom = false
                     scrollToBottom(animated: previousLastID != nil && !viewModel.isLoading)
+                    noteVisibleLiveEdge()
                     return markAsReadIfNeeded()
                 }
                 // UIKit pins the tail inside the snapshot transaction.
@@ -751,6 +769,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 #endif
 
                 if newLastID != previousLastID {
+                    noteVisibleLiveEdge()
                     markAsReadIfNeeded()
                 }
             }
@@ -786,7 +805,10 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 timelineArrival = current
             }
             .onChange(of: isNearBottom) { _, nearBottom in
-                if nearBottom, viewModel.timelineFocus == .live { timelineArrival = nil }
+                if nearBottom, viewModel.timelineFocus == .live {
+                    noteVisibleLiveEdge()
+                    timelineArrival = nil
+                }
             }
             .overlay(alignment: .bottomTrailing) { scrollToBottomButton }
             .overlay { loadingOrEmptyOverlay }
@@ -936,6 +958,11 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     /// Marks the room as read when the user can see the latest messages.
     /// Guards on near-bottom, app-active, and non-read-only state.
+    private func noteVisibleLiveEdge() {
+        guard timelineReady, isTimelineVisible, viewModel.timelineFocus == .live, isNearBottom else { return }
+        seenLiveEdge = timelineUpdate.newest
+    }
+
     private func markAsReadIfNeeded() {
         // The end of what was loaded around an old message is not the end of
         // the conversation, and this marks all of it.
@@ -1060,8 +1087,11 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     private var timelineUnreadCount: UInt {
         guard threadRootEventId == nil, !readOnly else { return 0 }
-        let count = roomLookup.summary(roomId, in: matrixService.rooms)?.notificationCount ?? 0
-        return max(count, timelineArrival?.roomID == roomId ? 1 : 0)
+        if viewModel.timelineFocus == .live {
+            if isNearBottom { return 0 }
+            if let seenLiveEdge, timelineUpdate.newest == seenLiveEdge { return 0 }
+        }
+        return roomLookup.summary(roomId, in: matrixService.rooms)?.notificationCount ?? 0
     }
 
     @ViewBuilder
@@ -1099,15 +1129,30 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         let count = timelineUnreadCount
         return Button {
             if viewModel.timelineFocus != .live {
-                Task { await viewModel.returnToLive() }
+                guard !returningToLatest else { return }
+                returningToLatest = true
+                returnToLatestTask = Task {
+                    await viewModel.returnToLive()
+                    guard !Task.isCancelled else { return }
+                    returningToLatest = false
+                    returnToLatestTask = nil
+                    if isTimelineVisible, viewModel.timelineFocus == .live { jumpToLatest() }
+                }
             } else {
-                scrollToBottom()
+                jumpToLatest()
             }
         } label: {
-            Image(systemName: viewModel.timelineFocus != .live ? "arrow.uturn.down" : "arrow.down")
-                .font(.body.weight(.semibold))
-                .frame(width: UIArea.message.size(28), height: UIArea.message.size(28))
+            Group {
+                if returningToLatest {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: viewModel.timelineFocus != .live ? "arrow.uturn.down" : "arrow.down")
+                        .font(.body.weight(.semibold))
+                }
+            }
+            .frame(width: UIArea.message.size(28), height: UIArea.message.size(28))
         }
+        .disabled(returningToLatest)
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
         .accessibilityLabel(viewModel.timelineFocus != .live ? "Return to Latest Messages" : "Scroll to Latest Messages")
@@ -1171,6 +1216,16 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     /// Scrolls to the bottom of the timeline, dispatching to the active
     /// renderer (NSTableView or LazyVStack).
+    private func jumpToLatest() {
+        #if os(iOS)
+        if !timelineUseLazyVStack {
+            tableProxy.jumpToLatest()
+            return
+        }
+        #endif
+        scrollToBottom()
+    }
+
     private func scrollToBottom(animated: Bool = true) {
         if timelineUseLazyVStack {
             if animated {
@@ -1220,14 +1275,14 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 if cachedMessageRows.contains(where: { $0.id == message.id }) {
                     #if os(iOS)
                     if !timelineUseLazyVStack {
-                        let positioned = restoring ? tableProxy.restoreTopAnchor(id: message.id, offset: offset)
+                        let positioned = restoring ? tableProxy.restoreTopAnchor(id: message.id, offset: offset, animated: !reduceMotion)
                             : tableProxy.scrollToRow(id: message.id, animated: !reduceMotion)
                         guard positioned else {
                             do { try await Task.sleep(for: .milliseconds(40)) } catch { return false }
                             continue
                         }
                     } else {
-                        scrollToRow(id: message.id, animated: !restoring)
+                        scrollToRow(id: message.id)
                     }
                     #else
                     scrollToRow(id: message.id, animated: !restoring)

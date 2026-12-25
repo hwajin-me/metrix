@@ -24,7 +24,8 @@ struct TimelineBottomBar: View {
     let viewModel: any TimelineViewModelProtocol
     let roomId: String
     /// Whether this is a thread's compose bar rather than the room's.
-    var isThread = false
+    var threadRootEventId: String?
+    private var isThread: Bool { threadRootEventId != nil }
     var successorRoomId: String?
     var onRoomTap: ((MatrixURI) -> Void)?
     var onSendWillScroll: () -> Void
@@ -101,7 +102,8 @@ struct TimelineBottomBar: View {
                         using: viewModel,
                         matrixService: matrixService,
                         roomId: roomId,
-                        keepsRoomDraft: !isThread
+                        keepsRoomDraft: !isThread,
+                        threadRootEventId: threadRootEventId
                     ) {
                         onSendWillScroll()
                     }
@@ -231,16 +233,24 @@ private struct MentionSupportCheck: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading) {
-            Button(checking ? "Checking…" : "Check Bridge Mention Support") { checking = true }
-                .disabled(checking)
-            if let result { Text(result) }
-            Text("Matrix mentions may not notify people on a bridged network.")
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "at.badge.exclamationmark")
                 .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(result ?? String(localized: "Mentions may not notify people on a bridged network."))
+                    .foregroundStyle(.secondary)
+                Button(checking ? "Checking…" : "Check Bridge Mention Support") { checking = true }
+                    .fontWeight(.semibold)
+                    .disabled(checking)
+            }
+            Spacer(minLength: 0)
         }
         .font(.caption)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.thinMaterial, in: .rect(cornerRadius: 12))
+        .padding(.horizontal, 8)
         .task(id: checking) {
             guard checking else { return }
             defer { checking = false }

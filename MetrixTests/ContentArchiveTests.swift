@@ -103,6 +103,36 @@ struct ContentArchiveTests {
         try FileManager.default.removeItem(at: preview)
     }
 
+    @Test func localMediaManagementIsAccountScoped() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let suite = UUID().uuidString
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let defaults = try archiveDefaults(suite)
+        defaults.set(false, forKey: ContentArchive.driveKey)
+        let archive = ContentArchive(root: root, defaults: defaults)
+        let account = "@one:example.org"
+        let other = "@two:example.org"
+        let keys = MediaService.compatibleLocalKeys("mxc://example.org/older-image", nil)
+        try #require(keys.count == 2)
+        let key = keys[1]
+        await archive.save(key, account: account, data: Data([1, 2, 3]))
+        await archive.save(key, account: other, data: Data([4]))
+        let files = try await archive.localMediaFiles(account: account)
+        #expect(files.count == 1)
+        let file = try #require(files.first)
+        #expect(file.bytes == 3)
+        #expect(await archive.readLocalMedia(keys, account: account) == Data([1, 2, 3]))
+        #expect(await archive.localMediaURL(key, account: account, expectedSize: 3) != nil)
+        #expect(await archive.localMediaURL(key, account: account, expectedSize: 4) == nil)
+        #expect(try await !archive.removeLocalMedia(id: "../image", account: account))
+        #expect(try await archive.removeLocalMedia(id: file.id, account: account))
+        #expect(try await archive.localMediaFiles(account: account).isEmpty)
+        #expect(try await archive.localMediaFiles(account: other).map(\.bytes) == [1])
+    }
+
     @Test func historyCountsIncomingHighlightsOnlyOnce() async throws {
         let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         let suite = UUID().uuidString

@@ -170,6 +170,22 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     /// A banner for a new message, if the room's notification mode lets it
     /// through. A room with no rule of its own follows the account's default
     /// for its kind, as the icon badge does.
+    nonisolated static func prefersRemoteProducer(
+        isAppActive: Bool,
+        supportsNativePushPresentation: Bool,
+        expectsRemoteAlert: Bool,
+        duringWake: Bool
+    ) -> Bool {
+        guard !isAppActive || supportsNativePushPresentation else { return false }
+        return expectsRemoteAlert || (!isAppActive && duringWake)
+    }
+
+    nonisolated static func canonicalEventID(messageEventId: String?, bridgeEventID: String?) -> String? {
+        if let messageEventId, !messageEventId.isEmpty { return messageEventId }
+        if let bridgeEventID, !bridgeEventID.isEmpty { return bridgeEventID }
+        return nil
+    }
+
     private func post(_ event: RoomNotificationEvent, ticket: UUID) async {
         if let placeholder = event.removesID {
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [placeholder])
@@ -197,13 +213,20 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             bridges: bridgeIDs, spaces: Array(service.publishedRoom(event.roomId)?.parentSpaceIds ?? []))
         if presentation?.alert == .blocked { return }
         if presentation?.alert == .silent { event.playsSound = false }
-        // Out of sight, the push brings this message in; a banner from here
-        // too would show it twice.
-        if UIApplication.shared.applicationState != .active {
-            let wake = BackgroundFetch.shared.refreshingFromPush
-            if push?.expectsRemoteAlert(for: account, generic: presentation?.generic == true,
-                                        duringWake: wake) ?? wake { return }
-        }
+        // Prefer APNs as the single producer when the route is proven, including
+        // in the foreground when native push presentation handles the alert.
+        let isActive = UIApplication.shared.applicationState == .active
+        let wake = isActive ? false : BackgroundFetch.shared.refreshingFromPush
+        let supportsNativePush = !isActive || UNUserNotificationCenter.current().delegate === self
+        let expectsRemote = push?.expectsRemoteAlert(
+            for: account, generic: presentation?.generic == true, duringWake: wake
+        ) ?? false
+        if Self.prefersRemoteProducer(
+            isAppActive: isActive,
+            supportsNativePushPresentation: supportsNativePush,
+            expectsRemoteAlert: expectsRemote,
+            duringWake: wake
+        ) { return }
 
         if event.callEventId == nil, NotificationPriority.quiet(matrixService?.userId()) {
             return
@@ -216,10 +239,15 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         // APNs handles background messages. Never replay them as a local digest.
         guard !event.isCatchUp || event.isMention || event.callEventId != nil else { return }
         let policyRevision = push?.policyRevision
-        if event.callEventId == nil, let id = event.messageEventId {
+        let deliveryEventId = Self.canonicalEventID(messageEventId: event.messageEventId,
+                                                    bridgeEventID: event.bridgeEventID)
+        if event.callEventId == nil, let id = deliveryEventId {
+            // Provisional UTD placeholders check for an existing APNs claim
+            // without consuming the receipt needed by their decrypted replacement.
             guard let owner = matrixService?.userId(),
                   await MessageDelivery.claimFromSync(owner: owner, room: event.roomId,
-                                                      event: id, directory: AppGroup.containerURL),
+                                                      event: id, directory: AppGroup.containerURL,
+                                                      record: event.replacementID == nil),
                   !Task.isCancelled, owner == matrixService?.userId() else { return }
         }
         if push?.policyRevision != policyRevision {
@@ -263,7 +291,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         content.threadIdentifier = event.roomId
         content.userInfo = ["roomId": event.roomId, "userId": matrixService?.userId() ?? "",
                             NotificationPreview.limitKey: preview.rawValue]
-        content.userInfo["event_id"] = event.messageEventId
+        content.userInfo["event_id"] = deliveryEventId
         content.userInfo["metrixSender"] = event.senderId
         if event.callEventId == nil { content.userInfo[FocusAudience.matchedKey] = revision }
         content.categoryIdentifier = Self.roomMessageCategory
@@ -275,8 +303,11 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
            UIApplication.shared.applicationState == .active,
            MessageBursts.shared.collect(owner: matrixService?.userId(), room: event.roomId,
                                         kind: kind, seconds: MessageBursts.window) { return }
+        let requestID = event.replacementID
+            ?? deliveryEventId.map { "room-\(event.roomId)-\($0)" }
+            ?? "room-\(event.roomId)-\(Date.now.timeIntervalSince1970)"
         try? await UNUserNotificationCenter.current().add(UNNotificationRequest(
-            identifier: event.replacementID ?? "room-\(event.roomId)-\(Date.now.timeIntervalSince1970)",
+            identifier: requestID,
             content: content, trigger: nil
         ))
     }

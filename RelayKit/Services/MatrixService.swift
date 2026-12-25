@@ -401,7 +401,11 @@ public final class MatrixService: MatrixServiceProtocol {
     /// Maximum number of ``TimelineViewModel`` instances to keep cached.
     /// When exceeded, the least-recently-used entry is evicted.
     /// Going back to a recent conversation shows it at once.
+    #if os(iOS)
+    private let timelineCacheCapacity = 7
+    #else
     private let timelineCacheCapacity = 16
+    #endif
     @ObservationIgnored private var visibleTimelines: [UUID: String] = [:]
     @ObservationIgnored private var preparedRooms: Set<String> = []
     #if os(iOS)
@@ -1610,9 +1614,15 @@ public final class MatrixService: MatrixServiceProtocol {
                 category: .sync, severity: .error, source: "MatrixService",
                 summary: "Sync failed", detail: error.localizedDescription
             )
-            // Not left half started: said, and tried again in a moment from
-            // the start, as the list would otherwise stay empty for good.
+            #if os(iOS)
+            // The connection banner times startup and reconnection failures.
+            // Failures in the room pipeline after sync is up still surface here.
+            if syncState == .running, !NetworkErrorClassifier.isOfflineShaped(error) {
+                errorReporter.report(.syncFailed(error.localizedDescription))
+            }
+            #else
             errorReporter.report(.syncFailed(error.localizedDescription))
+            #endif
             // A session the server no longer accepts is not tried again: it
             // asks for signing in instead.
             guard !NetworkErrorClassifier.isAuthenticationError(error) else {
@@ -2884,7 +2894,8 @@ public final class MatrixService: MatrixServiceProtocol {
             notificationKeywords: cachedNotificationKeywords,
             errorReporter: errorReporter,
             activityLog: _activityLog,
-            encryption: client?.encryption()
+            encryption: client?.encryption(),
+            allowsColdLiveSubmission: true
         )
         let owner = client
         vm.onIncomingMedia = { [weak self, weak owner, weak queue = incomingMedia] event, replacing in
@@ -2931,9 +2942,9 @@ public final class MatrixService: MatrixServiceProtocol {
         let generation = sessionGeneration
         let previous = preparation
         previous?.cancel()
-        // The SDK setup belongs to the model, not its waiter. Suspend only
-        // obsolete speculative opens. Tapping a room promotes it immediately.
-        let obsolete = preparingIDs.intersection(preparedRooms).subtracting(roomIds)
+        // A speculative timeline only stays warm while it's a candidate.
+        // Tapping a room promotes it out of this set immediately.
+        let obsolete = preparedRooms.subtracting(roomIds)
         discardTimelines(ids: Array(obsolete))
         let next = Task(priority: .utility) { [weak self] in
             await previous?.value
@@ -4074,12 +4085,61 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func mediaContent(mxcURL: String, mediaSourceJSON: String?) async -> Data? {
         guard let client = currentClient else { return nil }
-        return await media.mediaContent(mxcURL: mxcURL, mediaSourceJSON: mediaSourceJSON, client: client)
+        let data = await media.mediaContent(mxcURL: mxcURL, mediaSourceJSON: mediaSourceJSON, client: client)
+        return !Task.isCancelled && currentClient === client ? data : nil
+    }
+
+    public func localMediaPreview(mxcURL: String, mediaSourceJSON: String?, expectedSize: UInt64?,
+                                  pixels: UInt64) async -> PlatformImage? {
+        guard let account = userId() else { return nil }
+        let generation = sessionGeneration
+        let image = await media.localMediaPreview(mxcURL: mxcURL, mediaSourceJSON: mediaSourceJSON,
+                                                  expectedSize: expectedSize, pixels: pixels, account: account)
+        guard !Task.isCancelled, generation == sessionGeneration, account == userId() else { return nil }
+        return image
+    }
+
+    public func localVideoFile(mxcURL: String, mediaSourceJSON: String?, expectedSize: UInt64?) async -> URL? {
+        guard let account = userId() else { return nil }
+        let generation = sessionGeneration
+        for key in MediaService.compatibleLocalKeys(mxcURL, mediaSourceJSON) {
+            if let file = await ContentArchive.shared.localMediaURL(key, account: account, expectedSize: expectedSize) {
+                guard !Task.isCancelled, generation == sessionGeneration else { return nil }
+                return file
+            }
+        }
+        return nil
+    }
+
+    public func localVideoPoster(mxcURL: String, mediaSourceJSON: String?) async -> Data? {
+        guard let account = userId() else { return nil }
+        let generation = sessionGeneration
+        let key = Self.videoPosterKey(mxcURL, mediaSourceJSON)
+        let data = await ContentArchive.shared.readLocalMedia([key], account: account)
+        return generation == sessionGeneration && !Task.isCancelled ? data : nil
+    }
+
+    public func saveVideoPoster(_ data: Data, mxcURL: String, mediaSourceJSON: String?, account: String) async {
+        guard userId() == account, data.count <= 512 * 1024, !Task.isCancelled else { return }
+        await ContentArchive.shared.save(Self.videoPosterKey(mxcURL, mediaSourceJSON), account: account, data: data)
+    }
+
+    private static func videoPosterKey(_ url: String, _ json: String?) -> String {
+        let key = MediaService.compatibleLocalKeys(url, json).min() ?? MediaService.mediaKey(url, json)
+        return "video-poster-v1:" + key
+    }
+
+    public func removeLocalMedia(id: String, account: String) async throws {
+        guard userId() == account else { throw CancellationError() }
+        _ = try await ContentArchive.shared.removeLocalMedia(id: id, account: account)
+        guard userId() == account else { throw CancellationError() }
+        media.discardLocalOriginal(id: id)
     }
 
     public func mediaThumbnail(mxcURL: String, mediaSourceJSON: String?, width: UInt64, height: UInt64) async -> Data? {
         guard let client = currentClient else { return nil }
-        return await media.mediaThumbnail(mxcURL: mxcURL, mediaSourceJSON: mediaSourceJSON, width: width, height: height, client: client)
+        let data = await media.mediaThumbnail(mxcURL: mxcURL, mediaSourceJSON: mediaSourceJSON, width: width, height: height, client: client)
+        return !Task.isCancelled && currentClient === client ? data : nil
     }
 
     // MARK: - Notification Settings

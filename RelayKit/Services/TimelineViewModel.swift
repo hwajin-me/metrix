@@ -113,7 +113,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// alive, behind on every quick room switch.
     @ObservationIgnored private var setupGeneration = 0
     @ObservationIgnored private var focusRequest = 0
-    @ObservationIgnored private var openingLiveTimeline: Task<Void, Never>?
+    @ObservationIgnored private var openingTimeline: Task<Void, Never>?
 
     /// Fetches of quoted events still in flight, cancelled with the timeline.
     @ObservationIgnored private var replyFetchTask: Task<Void, Never>?
@@ -140,9 +140,11 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         notificationKeywords: [String] = [],
         errorReporter: ErrorReporter,
         activityLog: ActivityLog? = nil,
-        encryption: Encryption? = nil
+        encryption: Encryption? = nil,
+        allowsColdLiveSubmission: Bool = false
     ) {
         self.room = room
+        self.allowsColdLiveSubmission = allowsColdLiveSubmission
         self.encryption = encryption
         self.roomId = room.id()
         self.roomLabel = room.canonicalAlias() ?? room.displayName() ?? room.id()
@@ -158,7 +160,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
     isolated deinit {
         retryExpiry?.cancel()
-        openingLiveTimeline?.cancel()
+        openingTimeline?.cancel()
         observationTask?.cancel()
         paginationTask?.cancel()
         typingTask?.cancel()
@@ -170,8 +172,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     func loadTimeline() async {
         // A cold open may coincide with prewarming the same conversation.
         // Join its setup instead of installing two listeners on the same VM.
-        if let openingLiveTimeline {
-            await openingLiveTimeline.value
+        if let openingTimeline {
+            await openingTimeline.value
             return
         }
         guard sdkTimeline == nil else { return }
@@ -180,9 +182,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             guard let self, !Task.isCancelled else { return }
             await self.openLiveTimeline()
         }
-        openingLiveTimeline = opening
+        openingTimeline = opening
         await opening.value
-        if generation == setupGeneration { openingLiveTimeline = nil }
+        if generation == setupGeneration { openingTimeline = nil }
     }
 
     private func openLiveTimeline() async {
@@ -209,15 +211,36 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 summary: "Failed to load timeline in \(roomLabel)",
                 detail: error.localizedDescription, roomId: roomId
             )
+            #if os(iOS)
+            if !NetworkErrorClassifier.isOfflineShaped(error) {
+                errorReporter.report(.messageLoadFailed(error.localizedDescription))
+            }
+            #else
             errorReporter.report(.messageLoadFailed(error.localizedDescription))
+            #endif
             isLoading = false
         }
     }
 
     public func loadThreadTimeline(rootEventId: String) async {
+        if let openingTimeline {
+            await openingTimeline.value
+            return
+        }
         guard sdkTimeline == nil else { return }
         threadRootEventId = rootEventId
 
+        let generation = setupGeneration
+        let opening = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            await self.openThreadTimeline(rootEventId: rootEventId)
+        }
+        openingTimeline = opening
+        await opening.value
+        if generation == setupGeneration { openingTimeline = nil }
+    }
+
+    private func openThreadTimeline(rootEventId: String) async {
         isLoading = true
         do {
             try await setupTimeline(focus: .thread(rootEventId: rootEventId))
@@ -260,6 +283,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     @ObservationIgnored private var backPaginationGeneration: Int?
+    private(set) var historyPageVersion: UInt = 0
 
     func loadMoreHistory() async {
         guard let sdkTimeline, !isLoadingMore, !hasReachedStart,
@@ -276,7 +300,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
         do {
             let hitStart = try await sdkTimeline.paginateBackwards(numEvents: 100)
-            if !reportsStatus, generation == setupGeneration { hasReachedStart = hitStart }
+            guard generation == setupGeneration else { return }
+            historyPageVersion &+= 1
+            if !reportsStatus { hasReachedStart = hitStart }
         } catch {
             activityLog?.log(
                 category: .timeline, severity: .error, source: "TimelineViewModel",
@@ -354,29 +380,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             // A direct jump may target a threaded reply hidden in the live room.
             threadMode: .automatic(hideThreadedEvents: false)
         )
-        let config = TimelineConfiguration(
-            focus: focus,
-            filter: mediaOnly ? .onlyMessage(types: [.image, .video, .file, .audio]) : .all,
-            internalIdPrefix: nil, dateDividerMode: .daily,
-            trackReadReceipts: .allEvents, reportUtds: false
-        )
-        let (results, continuation) = AsyncStream<Result<Timeline, Error>>.makeStream()
-        let request = Task { @MainActor [room] in
-            do { continuation.yield(.success(try await room.timelineWithConfiguration(configuration: config))) }
-            catch { continuation.yield(.failure(error)) }
-            continuation.finish()
-        }
-        let timeout = Task { @MainActor in
-            do { try await Task.sleep(for: .seconds(15)) } catch { return }
-            continuation.yield(.failure(URLError(.timedOut)))
-            continuation.finish()
-        }
-        defer { request.cancel(); timeout.cancel(); continuation.finish() }
         var swapped = false
         do {
-            var iterator = results.makeAsyncIterator()
-            guard let result = await iterator.next() else { throw CancellationError() }
-            let prepared = try result.get()
+            let prepared = try await prepareTimeline(focus: focus)
             guard asked == focusRequest, generation == setupGeneration else { return }
             guard !Task.isCancelled, !isSuspended else { isLoading = false; return }
             teardownTimeline()
@@ -414,31 +420,75 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     func returnToLive() async {
+        guard !isSuspended, timelineFocus != .live || sdkTimeline == nil else { return }
+        let generation = setupGeneration
+        focusRequest &+= 1
+        let request = focusRequest
+        let focus = TimelineFocus.live(hideThreadedEvents: true)
         isLoading = true
-        teardownTimeline()
 
         do {
-            try await setupTimeline(focus: .live(hideThreadedEvents: true))
+            let prepared = try await prepareTimeline(focus: focus)
+            guard request == focusRequest, generation == setupGeneration, !isSuspended else { return }
+            try Task.checkCancellation()
+            teardownTimeline()
+            isLoading = true
+            try await setupTimeline(focus: focus, prepared: prepared)
             timelineFocus = .live
-        } catch is CancellationError {
-            isLoading = false
+            hasReachedEnd = true
+            observeTypingNotifications()
         } catch {
+            guard request == focusRequest, !isSuspended else { return }
+            isLoading = false
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
             activityLog?.log(
                 category: .timeline, severity: .error, source: "TimelineViewModel",
                 summary: "Failed to return to live timeline in \(roomLabel)",
                 detail: error.localizedDescription, roomId: roomId
             )
-            errorReporter.report(.messageLoadFailed(error.localizedDescription))
-            isLoading = false
+            errorReporter.report(.messageLoadFailed("Couldn’t load the latest messages. Try again."))
         }
     }
 
-    // If a cold open/prewarm is already in progress, join that exact setup.
-    // Never restart a suspended room or submit into a replacement timeline.
+    private func prepareTimeline(focus: TimelineFocus) async throws -> Timeline {
+        let config = TimelineConfiguration(
+            focus: focus,
+            filter: mediaOnly ? .onlyMessage(types: [.image, .video, .file, .audio]) : .all,
+            internalIdPrefix: nil, dateDividerMode: .daily,
+            trackReadReceipts: .allEvents, reportUtds: false
+        )
+        let (results, continuation) = AsyncStream<Result<Timeline, Error>>.makeStream()
+        let request = Task { @MainActor [room] in
+            do { continuation.yield(.success(try await room.timelineWithConfiguration(configuration: config))) }
+            catch { continuation.yield(.failure(error)) }
+            continuation.finish()
+        }
+        let timeout = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            continuation.yield(.failure(URLError(.timedOut)))
+            continuation.finish()
+        }
+        defer { request.cancel(); timeout.cancel(); continuation.finish() }
+        var iterator = results.makeAsyncIterator()
+        guard let result = await iterator.next() else { throw CancellationError() }
+        return try result.get()
+    }
+
+    private let allowsColdLiveSubmission: Bool
+
     private func timelineForSubmission() async -> Timeline? {
+        guard !Task.isCancelled else { return nil }
         let generation = setupGeneration
-        if sdkTimeline == nil, let openingLiveTimeline {
-            await openingLiveTimeline.value
+        if sdkTimeline == nil {
+            if let openingTimeline {
+                await openingTimeline.value
+            } else if !isSuspended, pendingSetups == 0 {
+                if let threadRootEventId {
+                    await loadThreadTimeline(rootEventId: threadRootEventId)
+                } else if allowsColdLiveSubmission {
+                    await loadTimeline()
+                }
+            }
         }
         guard !Task.isCancelled, generation == setupGeneration, !isSuspended else { return nil }
         return sdkTimeline
@@ -1074,15 +1124,15 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         needsResume = false
         suspends &+= 1
         // A resume queued on the main actor can still be waiting to start.
-        if isSuspended, let openingLiveTimeline {
-            openingLiveTimeline.cancel()
-            self.openingLiveTimeline = nil
+        if isSuspended, let openingTimeline {
+            openingTimeline.cancel()
+            self.openingTimeline = nil
             setupGeneration &+= 1
             return
         }
-        guard !isSuspended, sdkTimeline != nil || openingLiveTimeline != nil || pendingSetups > 0 else { return }
-        openingLiveTimeline?.cancel()
-        openingLiveTimeline = nil
+        guard !isSuspended, sdkTimeline != nil || openingTimeline != nil || pendingSetups > 0 else { return }
+        openingTimeline?.cancel()
+        openingTimeline = nil
         activityLog?.log(
             category: .timeline, severity: .info, source: "TimelineViewModel",
             summary: "Suspending timeline for \(roomLabel)",
@@ -1219,8 +1269,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         isLoadingFuture = false
         // A load cut short leaves no spinner; the next one shows its own.
         isLoading = false
-        openingLiveTimeline?.cancel()
-        openingLiveTimeline = nil
+        openingTimeline?.cancel()
+        openingTimeline = nil
         observationTask?.cancel()
         observationTask = nil
         paginationTask?.cancel()

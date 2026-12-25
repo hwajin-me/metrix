@@ -42,6 +42,7 @@ struct MessageView: View {
     /// timeline, allowing the reply preview bubble to be omitted.
     var replyIsAdjacentAbove: Bool = false
     var readerPreview: [String] = []
+    var highlightsBubble = false
 
     /// Reports the bubble's global frame as it changes, so the enclosing row
     /// can anchor the reaction picker to the precise bubble (not the whole
@@ -292,6 +293,7 @@ struct MessageView: View {
             }
         )
         .environment(\.bubbleEndsRun, isLastInGroup)
+        .messageHighlight(highlightsBubble)
         .overlay(alignment: .leading) {
             if swipeOffset > 0 {
                 swipeActionBar

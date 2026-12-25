@@ -1007,6 +1007,21 @@ extension Flow {
         XCTAssertFalse(done.isEnabled)
         draw()
         capture("inkPhoto")
+        for tool in ["Box", "Circle", "Mosaic"] {
+            hit(app.buttons[tool], tool)
+            draw()
+        }
+        hit(app.buttons["Text"], "textTool")
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4)).tap()
+        let textPrompt = app.alerts["Add Text"]
+        XCTAssertTrue(textPrompt.waitForExistence(timeout: 5))
+        textPrompt.textFields.firstMatch.tap()
+        textPrompt.textFields.firstMatch.typeText("Photo note")
+        hit(textPrompt.buttons["Add"], "addText")
+        hit(app.buttons["Adjust"], "adjust")
+        let brightness = app.sliders["Brightness"]
+        XCTAssertTrue(brightness.waitForExistence(timeout: 5))
+        brightness.adjust(toNormalizedSliderPosition: 0.7)
         hit(app.buttons["Crop"], "crop")
         let handle = app.descendants(matching: .any)["photo.corner.0"]
         XCTAssertTrue(handle.waitForExistence(timeout: 5))
@@ -1034,6 +1049,47 @@ extension Flow {
 }
 
 extension Flow {
+    func testCallsWorkspaceSwitchesFromMessages() {
+        fixture()
+        hit(app.buttons["calls.open"], "calls")
+        XCTAssertTrue(app.navigationBars["Calls"].waitForExistence(timeout: 8))
+        XCTAssertTrue(element("No Recent Metrix Calls").waitForExistence(timeout: 5))
+        hit(app.buttons["Dial"], "dial")
+        XCTAssertTrue(element("Nearby Voice").waitForExistence(timeout: 5))
+        hit(app.buttons["5"], "digit")
+        XCTAssertEqual(app.staticTexts["calls.dial.number"].label, "5")
+        XCTAssertFalse(app.buttons["Call in Phone"].isEnabled)
+        hit(app.buttons["Contacts"], "contacts")
+        XCTAssertTrue(element("No Linked Contacts").waitForExistence(timeout: 5))
+        hit(app.buttons["New Chat"], "newChatTab")
+        XCTAssertTrue(app.buttons["Start a Conversation"].waitForExistence(timeout: 5))
+        hit(app.buttons["calls.close"], "closeCalls")
+        XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 8))
+    }
+
+    func testLocalStorageSettings() {
+        fixture()
+        hit(app.buttons["spaces.open"], "account")
+        hit(app.buttons["Settings"], "settings")
+        let storage = element("Local Storage")
+        for _ in 0..<3 where !storage.isHittable { app.swipeUp() }
+        hit(storage, "localStorage")
+        XCTAssertTrue(app.navigationBars["Local Storage"].waitForExistence(timeout: 8))
+        XCTAssertTrue(element("Saved Media").waitForExistence(timeout: 5))
+        XCTAssertTrue(element("No saved media on this device.").waitForExistence(timeout: 8))
+    }
+
+    func testReadByOpensReaderProfile() {
+        start(["-metrix-ui-fixture", "-metrix-reader-fixture"])
+        hit(element("서울 디자인 회의"), "readerRoom")
+        let latest = app.otherElements.matching(NSPredicate(format: "label CONTAINS %@", "Sent message 40")).firstMatch
+        hit(latest.buttons["Read by"].firstMatch, "readByBadge")
+        let reader = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "@reader:example.org")).firstMatch
+        hit(reader, "readerProfile")
+        XCTAssertTrue(app.buttons["View Picture"].waitForExistence(timeout: 8))
+        XCTAssertTrue(element("@reader:example.org").waitForExistence(timeout: 5))
+    }
+
     func testConversationIcon() {
         func openInfo() {
             fixture()

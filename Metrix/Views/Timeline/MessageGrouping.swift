@@ -22,6 +22,8 @@ import RelayInterface
 /// so the `ForEach` body doesn't need index-based lookups.
 struct MessageGroupInfo: Equatable, Sendable {
     var readerPreview: [String] = []
+    var summarizesReadersInNextRow = false
+    var hasReaders: Bool { summarizesReadersInNextRow || !readerPreview.isEmpty }
     var isFirst = false
     var showDateHeader = false
     var showGroupSpacer = false
@@ -36,6 +38,7 @@ struct MessageGroupInfo: Equatable, Sendable {
     nonisolated static func == (lhs: MessageGroupInfo, rhs: MessageGroupInfo) -> Bool {
         lhs.isFirst == rhs.isFirst
             && lhs.readerPreview == rhs.readerPreview
+            && lhs.summarizesReadersInNextRow == rhs.summarizesReadersInNextRow
             && lhs.showDateHeader == rhs.showDateHeader
             && lhs.showGroupSpacer == rhs.showGroupSpacer
             && lhs.isLastInGroup == rhs.isLastInGroup
@@ -81,6 +84,7 @@ struct MessageRow: Identifiable, Equatable {
             // Incoming runs also toggle the sender picture.
             if message.isOutgoing { info.isLastInGroup = false }
             info.readerPreview = info.readerPreview.isEmpty ? [] : [""]
+            info.summarizesReadersInNextRow = false
             return (message, info)
         }
         return self != other
@@ -217,6 +221,11 @@ enum MessageRowBuilder {
                 let changedSender = previous.senderID != message.senderID
                 let boundary = system || previousSystem || changedSender || info.showDateHeader
                 result[index - 1].info.isLastInGroup = boundary
+                if !boundary, previous.threadRootEventID == message.threadRootEventID,
+                   !info.readerPreview.isEmpty, result[index - 1].info.readerPreview == info.readerPreview {
+                    result[index - 1].info.readerPreview.removeAll()
+                    result[index - 1].info.summarizesReadersInNextRow = true
+                }
                 info.showGroupSpacer = !system && !previousSystem && changedSender && !info.showDateHeader
                 info.showSenderName = !message.isOutgoing && !system && boundary
             } else {
@@ -399,18 +408,19 @@ final class TimelineRowCache {
 
     func snapshot(_ key: Key, changedIDs: Set<String>? = nil, messages: @autoclosure () -> [TimelineMessage]) -> Snapshot {
         if let entry, entry.0 == key { return entry.1 }
-        let source = messages()
+        let incoming = messages()
         if let previous = entry, let changedIDs,
            previous.0.reachedStart == key.reachedStart,
            previous.0.membership == key.membership, previous.0.state == key.state,
            previous.0.readerFilter == key.readerFilter, previous.0.timeHeaders == key.timeHeaders,
-           key.membership, key.state, source.count == self.source.count,
-           previous.1.rows.count == source.count {
+           key.membership, key.state, incoming.count == self.source.count,
+           previous.1.rows.count == incoming.count {
+            let source = incoming
             let indices = changedIDs.compactMap { positions[$0] }
             let safe = indices.count == changedIDs.count && indices.allSatisfy { index in
                 let old = self.source[index], new = source[index]
                 return old.id == new.id && !old.isSystemEvent && !new.isSystemEvent
-                    && old.senderID == new.senderID && old.eventID == new.eventID
+                    && old.senderID == new.senderID && old.eventID == new.eventID && old.timestamp == new.timestamp
                     && old.threadRootEventID == new.threadRootEventID && old.readByUserIds == new.readByUserIds
             }
             if safe {
@@ -426,6 +436,7 @@ final class TimelineRowCache {
                     var row = local[index - start]
                     row.info.isFirst = index == 0
                     row.info.readerPreview = rows[index].info.readerPreview
+                    row.info.summarizesReadersInNextRow = rows[index].info.summarizesReadersInNextRow
                     rows[index] = row
                 }
                 let snapshot = Snapshot(rows: rows, membershipCount: previous.1.membershipCount,
@@ -435,6 +446,22 @@ final class TimelineRowCache {
                 entry = (key, snapshot)
                 return snapshot
             }
+        }
+        let latest = Dictionary(incoming.enumerated().map { ($0.element.id, $0.offset) },
+                                uniquingKeysWith: { _, last in last })
+        let source: [TimelineMessage]
+        if latest.count == incoming.count {
+            source = incoming
+            positions = latest
+        } else {
+            // A local echo may overlap the server copy. Keep the final value
+            // at the ID's first position, as the table's row order does.
+            var seen = Set<String>()
+            source = incoming.compactMap { message in
+                guard seen.insert(message.id).inserted, let index = latest[message.id] else { return nil }
+                return incoming[index]
+            }
+            positions = Dictionary(uniqueKeysWithValues: source.enumerated().map { ($0.element.id, $0.offset) })
         }
         let visible: [TimelineMessage]
         if key.membership && key.state {
@@ -456,7 +483,6 @@ final class TimelineRowCache {
         )
         builds &+= 1
         self.source = source
-        positions = Dictionary(uniqueKeysWithValues: source.enumerated().map { ($0.element.id, $0.offset) })
         entry = (key, snapshot)
         return snapshot
     }

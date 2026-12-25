@@ -301,11 +301,38 @@ final class MediaService {
     ///   - mediaSourceJSON: Optional JSON-serialized media source with encryption metadata.
     ///   - client: The authenticated client proxy.
     /// - Returns: The raw media data, or `nil` if the download failed.
+    func localMediaPreview(mxcURL: String, mediaSourceJSON: String?, expectedSize: UInt64?,
+                           pixels: UInt64, account: String) async -> PlatformImage? {
+        let side = CGFloat(min(2048, max(1, pixels)))
+        for key in Self.compatibleLocalKeys(mxcURL, mediaSourceJSON) {
+            guard !Task.isCancelled else { return nil }
+            if let cached = mediaCache.object(forKey: "\(key)_thumb_\(pixels)x\(pixels)" as NSString),
+               let thumbnail = await ImageDecoding.decodedThumbnail(from: cached as Data, maxPixelSize: side) {
+                return thumbnail
+            }
+            if let cached = mediaCache.object(forKey: ContentArchive.hash(key) as NSString),
+               MatrixService.attachmentSizeMatches(actual: cached.length, expected: expectedSize),
+               let thumbnail = await ImageDecoding.decodedThumbnail(from: cached as Data, maxPixelSize: side) {
+                return thumbnail
+            }
+            if let file = await ContentArchive.shared.localMediaURL(key, account: account, expectedSize: expectedSize),
+               let thumbnail = await ImageDecoding.decodedThumbnail(file: file, maxPixelSize: side) {
+                return thumbnail
+            }
+        }
+        return nil
+    }
+
+    func discardLocalOriginal(id: String) {
+        mediaCache.removeObject(forKey: id as NSString)
+    }
+
     func mediaContent(mxcURL: String, mediaSourceJSON: String? = nil, client: any ClientProxyProtocol) async -> Data? {
         let cacheKey = Self.mediaKey(mxcURL, mediaSourceJSON)
+        let memoryKey = ContentArchive.hash(cacheKey) as NSString
 
         // 1. In-memory cache hit.
-        if let cached = mediaCache.object(forKey: cacheKey as NSString) {
+        if let cached = mediaCache.object(forKey: memoryKey) {
             PerformanceSignposts.media.emitEvent(
                 PerformanceSignposts.MediaName.mediaContent,
                 "memory hit: \(cached.count) bytes"
@@ -327,8 +354,16 @@ final class MediaService {
             )
 
             let account = client.userID
-            if let data = await ContentArchive.shared.read(cacheKey, account: account), !Task.isCancelled {
-                self.mediaCache.setObject(data as NSData, forKey: cacheKey as NSString, cost: data.count)
+            let keys = Self.compatibleLocalKeys(mxcURL, mediaSourceJSON)
+            let local = await ContentArchive.shared.readLocalMedia(keys, account: account)
+            let archived: Data?
+            if let local {
+                archived = local
+            } else {
+                archived = await ContentArchive.shared.read(cacheKey, account: account)
+            }
+            if let data = archived, !Task.isCancelled {
+                self.mediaCache.setObject(data as NSData, forKey: memoryKey, cost: data.count)
                 PerformanceSignposts.media.endInterval(PerformanceSignposts.MediaName.mediaContent, state, "archive")
                 return data
             }
@@ -350,7 +385,7 @@ final class MediaService {
                 Task(priority: .utility) {
                     await ContentArchive.shared.save(cacheKey, account: account, data: data)
                 }
-                self.mediaCache.setObject(data as NSData, forKey: cacheKey as NSString, cost: data.count)
+                self.mediaCache.setObject(data as NSData, forKey: memoryKey, cost: data.count)
 
                 PerformanceSignposts.media.endInterval(
                     PerformanceSignposts.MediaName.mediaContent,
@@ -365,7 +400,7 @@ final class MediaService {
                 if !Task.isCancelled,
                    let restored = await ContentArchive.shared.read(cacheKey, account: account, waitForDrive: true),
                    !Task.isCancelled {
-                    self.mediaCache.setObject(restored as NSData, forKey: cacheKey as NSString, cost: restored.count)
+                    self.mediaCache.setObject(restored as NSData, forKey: memoryKey, cost: restored.count)
                     PerformanceSignposts.media.endInterval(PerformanceSignposts.MediaName.mediaContent, state, "restored")
                     return restored
                 }
@@ -458,6 +493,18 @@ final class MediaService {
     nonisolated static func mediaKey(_ url: String, _ json: String?) -> String {
         let source = json.map { Data(SHA256.hash(data: Data($0.utf8))).base64EncodedString() } ?? ""
         return "\(url.utf8.count):\(url):\(source)"
+    }
+
+    // Older plain attachments may use either the URL or its serialized
+    // Matrix source. Encrypted sources must always match their exact key.
+    nonisolated static func compatibleLocalKeys(_ url: String, _ json: String?) -> [String] {
+        let key = mediaKey(url, json)
+        guard let plain = try? MediaSource.fromUrl(url: url) else { return [key] }
+        let canonical = plain.toJson()
+        guard let json else { return [key, mediaKey(url, canonical)] }
+        guard let parsed = try? MediaSource.fromJson(json: json), parsed.toJson() == canonical else { return [key] }
+        let alternatives = [mediaKey(url, nil), mediaKey(url, canonical)].filter { $0 != key }
+        return [key] + alternatives
     }
 
     // MARK: - Media Source Construction

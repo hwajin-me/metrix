@@ -10,8 +10,8 @@ protocol InternalRTCMedia: AnyObject {
     func stop()
 }
 
-/// Foreground-only, two-party LAN test. No Matrix credentials, contact
-/// identifiers, Keychain entries or automatic fallback from a room call.
+/// Direct two-party voice on the local network. Each invitation uses a
+/// fresh pairing code and expires if the peer never connects.
 @MainActor @Observable
 final class InternalRTC {
     static let frameBytes = 640 // 20 ms of signed little-endian mono PCM at 16 kHz
@@ -130,11 +130,12 @@ final class InternalRTC {
                     self.listener?.cancel()
                     self.listener = nil
                     self.status = "Waiting for answer…"
+                    self.awaitingAnswer = hosting
                     self.receive(connection)
                     #if os(iOS)
                     CallCenter.shared.startInternal(self, incoming: hosting)
                     #else
-                    if hosting { self.awaitingAnswer = true } else { self.activate() }
+                    if !hosting { self.activate() }
                     #endif
                 case .failed, .cancelled: self.stop("Connection ended")
                 default: break
@@ -143,6 +144,19 @@ final class InternalRTC {
         }
         connection.start(queue: .main)
     }
+
+    #if os(iOS)
+    func markAnswering() {
+        awaitingAnswer = false
+        status = "Connecting audio…"
+    }
+
+    func allowAnotherAnswer() {
+        guard isBusy, !connected, audio == nil else { return }
+        awaitingAnswer = true
+        status = "Waiting for answer…"
+    }
+    #endif
 
     func activate() {
         guard paired, let link, audio == nil else { return }
@@ -253,7 +267,13 @@ struct InternalRTCView: View {
                     Text(rtc.code).font(.body.monospaced()).textSelection(.enabled).privacySensitive()
                 }
                 if rtc.awaitingAnswer {
-                    Button("Answer") { rtc.activate() }.buttonStyle(.borderedProminent)
+                    Button("Answer") {
+                        #if os(iOS)
+                        CallCenter.shared.answerNearby()
+                        #else
+                        rtc.activate()
+                        #endif
+                    }.buttonStyle(.borderedProminent)
                 }
                 if rtc.connected {
                     Button(rtc.muted ? "Unmute" : "Mute") { rtc.setMuted(!rtc.muted) }

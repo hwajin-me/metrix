@@ -135,6 +135,9 @@ struct RoomListView: View {
         let spaces = SpaceMarks(matrixService.spaces, mark: spaceMark, selected: selectedSpaceId)
 
         conversationList(invites: invites, pinned: pinned, rows: rows, total: total, folded: folded, spaces: spaces)
+        #if os(iOS)
+        .scrollIndicators(.visible, axes: .vertical)
+        #endif
         .animation(glide ? .smooth(duration: 0.24) : nil, value: order)
         .overlay {
             emptyListOverlay(showNoMatches: selectedSpaceId != nil && feed.value(for: query) != nil &&
@@ -1537,10 +1540,13 @@ private struct ConversationPreparation: View {
     @Environment(\.matrixService) private var service
 
     var body: some View {
-        let ids = scene == .active ? rooms.candidates : []
+        let ids = scene == .active ? Array(rooms.candidates.prefix(2)) : []
         Color.clear.allowsHitTesting(false)
             .task(id: ids) {
-                guard !ids.isEmpty, !Task.isCancelled else { return }
+                guard !ids.isEmpty else { return }
+                do { try await Task.sleep(for: .milliseconds(350)) }
+                catch { return }
+                guard !Task.isCancelled else { return }
                 await service.prewarmTimelines(roomIds: ids)
             }
     }

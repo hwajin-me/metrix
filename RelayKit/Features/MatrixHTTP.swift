@@ -313,7 +313,7 @@ extension MatrixService {
         config.urlCache = nil
         config.networkServiceType = .background
         guard let (bytes, _) = try? await MatrixResponse.load(request, using: config, prefixLimit: limit),
-              bytes.count == limit else { return nil }
+              !bytes.isEmpty else { return nil }
         return bytes
     }
 }

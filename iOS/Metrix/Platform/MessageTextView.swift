@@ -127,11 +127,22 @@ struct MessageTextView: UIViewRepresentable {
                       defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
             guard case .link(let url) = textItem.content, LinkPolicy.isOpenable(url) else { return nil }
             let range = textItem.range
-            let open = UIAction(title: String(localized: "Open"), image: UIImage(systemName: "arrow.up.right")) {
+            let title: String
+            let symbol: String
+            switch url.scheme?.lowercased() {
+            case "tel":
+                title = String(localized: "Call")
+                symbol = "phone"
+            case "mailto":
+                title = String(localized: "Compose Email")
+                symbol = "envelope"
+            default:
+                title = String(localized: "Open")
+                symbol = "arrow.up.right"
+            }
+            let open = UIAction(title: title, image: UIImage(systemName: symbol)) {
                 [weak self, weak textView] _ in
-                guard let textView, NSMaxRange(range) <= textView.textStorage.length,
-                      textView.textStorage.attribute(.link, at: range.location, effectiveRange: nil) as? URL == url
-                else { return }
+                guard let textView else { return }
                 self?.activateLink(url, range: range, in: textView)
             }
             let copy = UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { _ in
@@ -141,6 +152,10 @@ struct MessageTextView: UIViewRepresentable {
         }
 
         func activateLink(_ url: URL, range: NSRange, in textView: UITextView) {
+            guard range.location < textView.textStorage.length,
+                  range.length <= textView.textStorage.length - range.location,
+                  let value = textView.textStorage.attribute(.link, at: range.location, effectiveRange: nil),
+                  LinkPolicy.url(from: value) == url else { return }
             if let uri = MatrixURI(url: url) {
                 switch uri {
                 case .user(let id): parent.onUserTap?(id)
@@ -229,8 +244,9 @@ struct MessageTextView: UIViewRepresentable {
             }
             let element = MessageTextAccessibilityElement(view: view, range: range)
             element.accessibilityLabel = Self.accessibilityText(resolved.attributedSubstring(from: range))
-            element.accessibilityTraits = attributes[.link] == nil ? .staticText : .link
-            if let url = attributes[.link] as? URL {
+            element.accessibilityTraits = .staticText
+            if let value = attributes[.link], let url = LinkPolicy.url(from: value), LinkPolicy.isOpenable(url) {
+                element.accessibilityTraits = .link
                 element.activate = { [weak coordinator, weak view] in
                     guard let view, let coordinator else { return false }
                     coordinator.activateLink(url, range: range, in: view)
@@ -314,7 +330,7 @@ final class MessageTextContent: UITextView {
         return hasLink(at: point)
     }
 
-    private func hasLink(at point: CGPoint) -> Bool {
+    func hasLink(at point: CGPoint) -> Bool {
         guard let text = attributedText, text.length > 0,
               let position = closestPosition(to: point) else { return false }
         let offset = self.offset(from: beginningOfDocument, to: position)

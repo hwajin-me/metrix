@@ -1,27 +1,100 @@
 import SwiftUI
 import ImageIO
+import CoreImage
 import RelayInterface
 
-// Points and crop coordinates are relative to the upright image, independent of
-// the sheet size, screen scale and orientation.
-private nonisolated struct PhotoInk: Sendable {
+private enum PhotoTool: String, CaseIterable {
+    case draw, rectangle, ellipse, mosaic, text, adjust, crop
+
+    var label: String {
+        switch self {
+        case .draw: String(localized: "Draw")
+        case .rectangle: String(localized: "Box")
+        case .ellipse: String(localized: "Circle")
+        case .mosaic: String(localized: "Mosaic")
+        case .text: String(localized: "Text")
+        case .adjust: String(localized: "Adjust")
+        case .crop: String(localized: "Crop")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .draw: "pencil.tip"
+        case .rectangle: "rectangle"
+        case .ellipse: "circle"
+        case .mosaic: "square.grid.3x3.fill"
+        case .text: "textformat"
+        case .adjust: "slider.horizontal.3"
+        case .crop: "crop"
+        }
+    }
+}
+
+private nonisolated struct PhotoAdjustments: Equatable, Sendable {
+    var brightness = 0.0
+    var contrast = 1.0
+    var saturation = 1.0
+    static let original = Self()
+}
+
+// Coordinates are relative to the upright image at every output size.
+private nonisolated struct PhotoInk: Sendable, Equatable {
+    enum Kind: Sendable, Equatable {
+        case stroke, rectangle, ellipse, mosaic, text(String)
+    }
+
+    let kind: Kind
     var points: [CGPoint]
     let color: UIColor
     let width: CGFloat
 
-    func paint(in context: CGContext, size: CGSize) {
+    func paint(in context: CGContext, size: CGSize, mosaic: CGImage?) {
         guard let first = points.first else { return }
-        func pixel(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * size.width, y: p.y * size.height) }
+        func pixel(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: point.x * size.width, y: point.y * size.height)
+        }
+        let start = pixel(first)
+        let end = pixel(points.last ?? first)
+        let selection = CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
+                               width: abs(end.x - start.x), height: abs(end.y - start.y))
         let thickness = width * min(size.width, size.height)
+        context.saveGState()
+        defer { context.restoreGState() }
         context.setLineCap(.round)
         context.setLineJoin(.round)
         context.setLineWidth(thickness)
         context.setStrokeColor(color.cgColor)
-        let start = pixel(first)
-        context.move(to: start)
-        context.addLine(to: start)
-        for point in points.dropFirst() { context.addLine(to: pixel(point)) }
-        context.strokePath()
+
+        switch kind {
+        case .stroke:
+            context.move(to: start)
+            context.addLine(to: start)
+            for point in points.dropFirst() { context.addLine(to: pixel(point)) }
+            context.strokePath()
+        case .rectangle:
+            context.stroke(selection)
+        case .ellipse:
+            context.strokeEllipse(in: selection)
+        case .mosaic:
+            guard let mosaic, !selection.isEmpty else { return }
+            context.clip(to: selection)
+            context.interpolationQuality = .none
+            context.translateBy(x: 0, y: size.height)
+            context.scaleBy(x: 1, y: -1)
+            context.draw(mosaic, in: CGRect(origin: .zero, size: size))
+        case .text(let value):
+            let font = UIFont.systemFont(ofSize: max(0.025, width * 3.5) * min(size.width, size.height), weight: .semibold)
+            let label = NSAttributedString(string: value, attributes: [.font: font, .foregroundColor: color])
+            let area = CGSize(width: size.width * 0.9, height: size.height)
+            let bounds = label.boundingRect(with: area, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).integral
+            let x = min(start.x, max(0, size.width - bounds.width))
+            let y = min(start.y, max(0, size.height - bounds.height))
+            UIGraphicsPushContext(context)
+            defer { UIGraphicsPopContext() }
+            label.draw(with: CGRect(x: x, y: y, width: bounds.width, height: bounds.height),
+                       options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        }
     }
 }
 
@@ -51,8 +124,49 @@ private enum PhotoFile {
         return UIImage(cgImage: cg)
     }
 
-    @concurrent static func render(_ image: UIImage, crop: CGRect, lines: [PhotoInk],
-                                   filename: String) async throws -> (URL, UIImage) {
+    private nonisolated static let context = CIContext()
+
+    private nonisolated static func adjusted(_ image: CIImage, using settings: PhotoAdjustments) -> CIImage {
+        guard settings != .original else { return image }
+        return image.applyingFilter("CIColorControls", parameters: [
+            kCIInputBrightnessKey: settings.brightness,
+            kCIInputContrastKey: settings.contrast,
+            kCIInputSaturationKey: settings.saturation
+        ])
+    }
+
+    private nonisolated static func pixelated(_ image: CIImage) -> CGImage? {
+        let extent = image.extent
+        let scale = max(4, min(extent.width, extent.height) / 30)
+        let output = image.clampedToExtent().applyingFilter("CIPixellate", parameters: [kCIInputScaleKey: scale])
+        return context.createCGImage(output, from: extent)
+    }
+
+    @concurrent static func previewBase(_ image: UIImage) async -> CGImage? {
+        guard let source = image.cgImage, !Task.isCancelled else { return nil }
+        let scale = min(1, 1200 / CGFloat(max(source.width, source.height)))
+        guard scale < 1 else { return source }
+        let input = CIImage(cgImage: source).transformed(by: .init(scaleX: scale, y: scale))
+        return context.createCGImage(input, from: input.extent)
+    }
+
+    @concurrent static func preview(_ source: CGImage, settings: PhotoAdjustments,
+                                    needsMosaic: Bool) async -> (UIImage, CGImage?)? {
+        guard !Task.isCancelled else { return nil }
+        let output = adjusted(CIImage(cgImage: source), using: settings)
+        guard let preview = context.createCGImage(output, from: output.extent), !Task.isCancelled else { return nil }
+        return (UIImage(cgImage: preview), needsMosaic ? pixelated(output) : nil)
+    }
+
+    @concurrent static func render(_ image: UIImage, crop: CGRect, marks: [PhotoInk],
+                                   settings: PhotoAdjustments, filename: String) async throws -> (URL, UIImage) {
+        try Task.checkCancellation()
+        guard let source = image.cgImage else { throw PhotoEditError.unavailable }
+        let filtered = adjusted(CIImage(cgImage: source), using: settings)
+        guard let edited = context.createCGImage(filtered, from: filtered.extent) else { throw PhotoEditError.unavailable }
+        let requiresMosaic = marks.contains { if case .mosaic = $0.kind { true } else { false } }
+        let mosaic = requiresMosaic ? pixelated(filtered) : nil
+        guard !requiresMosaic || mosaic != nil else { throw PhotoEditError.unavailable }
         let size = image.size
         let bounds = CGRect(origin: .zero, size: size)
         let rect = crop.applying(.init(scaleX: size.width, y: size.height)).integral.intersection(bounds)
@@ -60,12 +174,13 @@ private enum PhotoFile {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.preferredRange = .standard
+        try Task.checkCancellation()
         let renderer = UIGraphicsImageRenderer(size: rect.size, format: format)
         let data = renderer.pngData { output in
             let context = output.cgContext
             context.translateBy(x: -rect.minX, y: -rect.minY)
-            image.draw(in: bounds)
-            for line in lines { line.paint(in: context, size: size) }
+            UIImage(cgImage: edited).draw(in: bounds)
+            for mark in marks { mark.paint(in: context, size: size, mosaic: mosaic) }
         }
         guard let preview = ImageDecoding.thumbnail(from: data, maxPixelSize: 160) else {
             throw PhotoEditError.unavailable
@@ -83,16 +198,30 @@ struct StagedPhotoEditor: View {
     let apply: (URL, UIImage) -> Bool
     @Environment(\.dismiss) private var dismiss
     @State private var image: UIImage?
+    @State private var previewBase: CGImage?
+    @State private var saveTask: Task<Void, Never>?
+    @GestureState private var annotating = false
+    @GestureState private var draggingCrop = false
     @State private var error: String?
     @State private var saving = false
-    @State private var cropping = false
-    @State private var lines: [PhotoInk] = []
+    @State private var tool = PhotoTool.draw
+    @State private var marks: [PhotoInk] = []
+    @State private var adjustments = PhotoAdjustments.original
+    @State private var filteredImage: UIImage?
+    @State private var mosaic: CGImage?
+    @State private var writingText = false
+    @State private var text = ""
+    @State private var textPoint = CGPoint.zero
+    private var cropping: Bool { tool == .crop }
     @State private var drawing: PhotoInk?
     @State private var color = Color.red
     @State private var width = 0.012
     @State private var crop = full
     @State private var originalCrop: CGRect?
     private static let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+    private var needsMosaic: Bool {
+        tool == .mosaic || marks.contains { if case .mosaic = $0.kind { true } else { false } }
+    }
 
     var body: some View {
         NavigationStack {
@@ -124,7 +253,7 @@ struct StagedPhotoEditor: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", action: save)
-                        .disabled(image == nil || (lines.isEmpty && crop == Self.full))
+                        .disabled(image == nil || (marks.isEmpty && crop == Self.full && adjustments == .original))
                         .accessibilityIdentifier("photo.done")
                 }
             }
@@ -134,35 +263,81 @@ struct StagedPhotoEditor: View {
                                                                set: { if !$0 { error = nil } })) {
                 Button("OK") { error = nil }
             } message: { Text(error ?? "") }
+            .alert("Add Text", isPresented: $writingText) {
+                TextField("Text", text: $text)
+                Button("Cancel", role: .cancel) {}
+                Button("Add") {
+                    let value = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240))
+                    if !value.isEmpty {
+                        marks.append(PhotoInk(kind: .text(value), points: [textPoint], color: UIColor(color), width: width))
+                    }
+                }
+            }
         }
         .preferredColorScheme(.dark)
+        .interactiveDismissDisabled(saving)
+        .onDisappear { saveTask?.cancel() }
+        .onChange(of: annotating) { _, active in if !active { drawing = nil } }
+        .onChange(of: draggingCrop) { _, active in if !active { originalCrop = nil } }
         .task {
-            do { image = try await PhotoFile.load(photo.url) }
-            catch { self.error = error.localizedDescription }
+            do {
+                let loaded = try await PhotoFile.load(photo.url)
+                guard !Task.isCancelled else { return }
+                image = loaded
+                previewBase = await PhotoFile.previewBase(loaded)
+            } catch is CancellationError {
+            } catch { self.error = error.localizedDescription }
+        }
+        .task(id: PreviewRequest(source: previewBase.map(ObjectIdentifier.init), adjustments: adjustments, mosaic: needsMosaic)) {
+            guard let previewBase else { return }
+            let settings = adjustments
+            let shouldPixelate = needsMosaic
+            do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+            if let (preview, pixelated) = await PhotoFile.preview(previewBase, settings: settings, needsMosaic: shouldPixelate),
+               !Task.isCancelled {
+                filteredImage = preview
+                mosaic = pixelated
+            }
+        }
+    }
+
+    private struct PreviewRequest: Equatable {
+        let source: ObjectIdentifier?
+        let adjustments: PhotoAdjustments
+        let mosaic: Bool
+    }
+
+    private struct CommittedMarks: View, Equatable {
+        let marks: [PhotoInk]
+        let mosaic: CGImage?
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.marks == rhs.marks && lhs.mosaic === rhs.mosaic
+        }
+
+        var body: some View {
+            Canvas { context, size in
+                context.withCGContext { cg in
+                    for mark in marks { mark.paint(in: cg, size: size, mosaic: mosaic) }
+                }
+            }
+            .allowsHitTesting(false)
         }
     }
 
     private func canvas(_ image: UIImage, size: CGSize) -> some View {
-        Image(uiImage: image).resizable()
+        Image(uiImage: filteredImage ?? image).resizable()
+            .overlay { CommittedMarks(marks: marks, mosaic: mosaic).equatable() }
             .overlay {
                 Canvas { context, size in
                     context.withCGContext { cg in
-                        for line in lines { line.paint(in: cg, size: size) }
-                        drawing?.paint(in: cg, size: size)
+                        drawing?.paint(in: cg, size: size, mosaic: mosaic)
                     }
                 }
             }
             .clipped()
             .contentShape(.rect)
-            .gesture(DragGesture(minimumDistance: 0).onChanged { event in
-                let point = CGPoint(x: min(1, max(0, event.location.x / size.width)),
-                                    y: min(1, max(0, event.location.y / size.height)))
-                if drawing == nil { drawing = PhotoInk(points: [], color: UIColor(color), width: width) }
-                drawing?.points.append(point)
-            }.onEnded { _ in
-                if let drawing { lines.append(drawing) }
-                drawing = nil
-            }, including: cropping ? .none : .all)
+            .gesture(annotationGesture(size), including: cropping || tool == .adjust ? .none : .all)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Photo canvas")
             .accessibilityIdentifier("photo.canvas")
@@ -185,63 +360,191 @@ struct StagedPhotoEditor: View {
             }
     }
 
+    private func annotationGesture(_ size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .updating($annotating) { _, active, _ in active = true }
+            .onChanged { event in
+                guard let kind = inkKind else { return }
+                let point = unitPoint(event.location, in: size)
+                if drawing == nil {
+                    drawing = PhotoInk(kind: kind, points: [point], color: UIColor(color), width: width)
+                } else if case .stroke = kind {
+                    if let previous = drawing?.points.last,
+                       hypot(point.x - previous.x, point.y - previous.y) < 0.0025 { return }
+                    drawing?.points.append(point)
+                } else if let start = drawing?.points.first {
+                    drawing?.points = [start, point]
+                }
+            }
+            .onEnded { event in
+                if tool == .text, hypot(event.translation.width, event.translation.height) < 12 {
+                    text = ""
+                    textPoint = unitPoint(event.location, in: size)
+                    writingText = true
+                } else if let drawing {
+                    if case .stroke = drawing.kind {
+                        marks.append(drawing)
+                    } else if abs(event.translation.width) > 3, abs(event.translation.height) > 3 {
+                        marks.append(drawing)
+                    }
+                }
+                drawing = nil
+            }
+    }
+
+    private var inkKind: PhotoInk.Kind? {
+        switch tool {
+        case .draw: .stroke
+        case .rectangle: .rectangle
+        case .ellipse: .ellipse
+        case .mosaic: .mosaic
+        case .text, .adjust, .crop: nil
+        }
+    }
+
+    private func unitPoint(_ point: CGPoint, in size: CGSize) -> CGPoint {
+        CGPoint(x: min(1, max(0, point.x / max(1, size.width))),
+                y: min(1, max(0, point.y / max(1, size.height))))
+    }
+
     private func handle(_ corner: Int, frame: CGRect, size: CGSize) -> some View {
         let left = corner % 2 == 0, top = corner < 2
         return Circle().fill(.white).frame(width: 16, height: 16).shadow(radius: 2)
             .frame(width: 44, height: 44).contentShape(.rect)
-            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global).onChanged { event in
-                let base = originalCrop ?? crop
-                originalCrop = base
-                let dx = event.translation.width / size.width, dy = event.translation.height / size.height
-                let w = min(1, 48 / size.width), h = min(1, 48 / size.height)
-                let x1 = left ? max(0, min(base.maxX - w, base.minX + dx)) : base.minX
-                let y1 = top ? max(0, min(base.maxY - h, base.minY + dy)) : base.minY
-                let x2 = left ? base.maxX : min(1, max(base.minX + w, base.maxX + dx))
-                let y2 = top ? base.maxY : min(1, max(base.minY + h, base.maxY + dy))
-                crop = CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1)
-            }.onEnded { _ in originalCrop = nil })
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .updating($draggingCrop) { _, active, _ in active = true }
+                .onChanged { event in
+                    let base = originalCrop ?? crop
+                    originalCrop = base
+                    crop = resizedCrop(base, corner: corner, translation: event.translation, size: size)
+                }.onEnded { _ in originalCrop = nil })
             .accessibilityElement()
-            .accessibilityLabel("Crop corner \(corner + 1)")
+            .accessibilityLabel(cropCornerLabel(corner))
             .accessibilityIdentifier("photo.corner.\(corner)")
+            .accessibilityAdjustableAction { direction in
+                let step: CGFloat
+                switch direction {
+                case .increment: step = 12
+                case .decrement: step = -12
+                @unknown default: return
+                }
+                let translation = CGSize(width: left ? -step : step, height: top ? -step : step)
+                crop = resizedCrop(crop, corner: corner, translation: translation, size: size)
+            }
             .position(x: left ? frame.minX : frame.maxX, y: top ? frame.minY : frame.maxY)
     }
 
+    private func cropCornerLabel(_ corner: Int) -> Text {
+        switch corner {
+        case 0: Text("Top left crop corner")
+        case 1: Text("Top right crop corner")
+        case 2: Text("Bottom left crop corner")
+        default: Text("Bottom right crop corner")
+        }
+    }
+
+    private func resizedCrop(_ base: CGRect, corner: Int, translation: CGSize, size: CGSize) -> CGRect {
+        let left = corner % 2 == 0, top = corner < 2
+        let width = max(1, size.width), height = max(1, size.height)
+        let dx = translation.width / width, dy = translation.height / height
+        let w = min(1, 48 / width), h = min(1, 48 / height)
+        let x1 = left ? max(0, min(base.maxX - w, base.minX + dx)) : base.minX
+        let y1 = top ? max(0, min(base.maxY - h, base.minY + dy)) : base.minY
+        let x2 = left ? base.maxX : min(1, max(base.minX + w, base.maxX + dx))
+        let y2 = top ? base.maxY : min(1, max(base.minY + h, base.maxY + dy))
+        return CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1)
+    }
+
     private var controls: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             if cropping {
                 HStack {
                     Text("Drag the corners to crop").foregroundStyle(.secondary)
                     Spacer()
-                    Button("Reset") { crop = Self.full }
-                }.frame(height: 44)
+                    Button("Reset") {
+                        originalCrop = nil
+                        crop = Self.full
+                    }
+                }.frame(minHeight: 44)
+            } else if tool == .adjust {
+                VStack(spacing: 4) {
+                    adjustment("Brightness", value: $adjustments.brightness, range: -0.5...0.5)
+                    adjustment("Contrast", value: $adjustments.contrast, range: 0.5...1.5)
+                    adjustment("Saturation", value: $adjustments.saturation, range: 0...2)
+                    Button("Reset Color") { adjustments = .original }
+                        .disabled(adjustments == .original)
+                }
             } else {
-                HStack(spacing: 20) {
-                    ColorPicker("Ink", selection: $color, supportsOpacity: false).labelsHidden()
-                    Slider(value: $width, in: 0.003...0.06).accessibilityLabel("Line width")
-                    Button("Undo", systemImage: "arrow.uturn.backward") { _ = lines.popLast() }
-                        .labelStyle(.iconOnly).disabled(lines.isEmpty).frame(width: 44, height: 44)
+                HStack(spacing: 12) {
+                    if tool == .mosaic {
+                        Text("Drag over the area to pixelate")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    } else {
+                        ColorPicker("Ink", selection: $color, supportsOpacity: false).labelsHidden()
+                        Slider(value: $width, in: 0.003...0.06)
+                            .accessibilityLabel(tool == .text ? "Text size" : "Line width")
+                    }
+                    Button("Undo", systemImage: "arrow.uturn.backward") { _ = marks.popLast() }
+                        .labelStyle(.iconOnly).disabled(marks.isEmpty).frame(width: 44, height: 44)
                 }
             }
-            Picker("Tool", selection: $cropping) {
-                Label("Draw", systemImage: "pencil.tip").tag(false)
-                Label("Crop", systemImage: "crop").tag(true)
-            }.pickerStyle(.segmented)
+            ScrollView(.horizontal) {
+                HStack(spacing: 4) {
+                    ForEach(PhotoTool.allCases, id: \.self) { choice in
+                        Button {
+                            drawing = nil
+                            originalCrop = nil
+                            tool = choice
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: choice.symbol).font(.body)
+                                Text(choice.label).font(.caption2.weight(.medium))
+                            }
+                            .frame(minWidth: 44, minHeight: 46)
+                            .padding(.horizontal, 2)
+                            .background(tool == choice ? Color.accentColor.opacity(0.26) : .clear, in: .rect(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text(choice.label))
+                        .accessibilityAddTraits(tool == choice ? .isSelected : [])
+                    }
+                }
+                .padding(4)
+            }
+            .scrollIndicators(.hidden)
+            .background(.thinMaterial, in: .rect(cornerRadius: 15))
         }
-        .padding(.horizontal, 24).padding(.bottom, 12)
+        .font(.subheadline)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 12)
+    }
+
+    private func adjustment(_ title: LocalizedStringKey, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        HStack {
+            Text(title).frame(minWidth: 80, alignment: .leading)
+            Slider(value: value, in: range).accessibilityLabel(Text(title))
+        }
     }
 
     private func save() {
         guard let image, !saving else { return }
         saving = true
-        Task {
-            defer { saving = false }
+        saveTask = Task {
+            defer { saving = false; saveTask = nil }
             do {
-                let (url, preview) = try await PhotoFile.render(image, crop: crop, lines: lines, filename: photo.filename)
+                let (url, preview) = try await PhotoFile.render(image, crop: crop, marks: marks, settings: adjustments,
+                                                              filename: photo.filename)
+                if Task.isCancelled {
+                    try? FileManager.default.removeItem(at: url)
+                    return
+                }
                 guard apply(url, preview) else {
                     try? FileManager.default.removeItem(at: url)
                     throw PhotoEditError.unavailable
                 }
                 dismiss()
+            } catch is CancellationError {
             } catch { self.error = error.localizedDescription }
         }
     }

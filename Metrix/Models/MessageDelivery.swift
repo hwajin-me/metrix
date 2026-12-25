@@ -14,16 +14,18 @@ nonisolated enum MessageDelivery {
     private static let writer = DispatchQueue(label: "Metrix.NotificationReceipts", qos: .userInitiated)
 
     static func claimFromSync(owner: String, room: String, event: String,
-                              directory: URL?) async -> Bool {
+                              directory: URL?, record: Bool = true,
+                              now suppliedTime: Double? = nil) async -> Bool {
         await withCheckedContinuation { continuation in
             writer.async {
-                continuation.resume(returning: claim(owner: owner, room: room, event: event, directory: directory))
+                continuation.resume(returning: claim(owner: owner, room: room, event: event,
+                                                   directory: directory, record: record, now: suppliedTime))
             }
         }
     }
 
     static func claim(owner: String?, room: String, event: String?, directory: URL?,
-                      now suppliedTime: Double? = nil) -> Bool {
+                      record: Bool = true, now suppliedTime: Double? = nil) -> Bool {
         guard let owner, !owner.isEmpty, !room.isEmpty, let event, !event.isEmpty,
               let directory else { return true }
         let digest = Array(SHA256.hash(data: Data([owner, room, event].joined(separator: "\0").utf8)))
@@ -43,15 +45,16 @@ nonisolated enum MessageDelivery {
         defer { flock(fd, LOCK_UN) }
         // Sample after locking. A task that started earlier may finish second.
         let now = suppliedTime ?? Date.now.timeIntervalSince1970
-        var record = [UInt8](repeating: 0, count: stride)
-        let bytes = record.withUnsafeMutableBytes { pread(fd, $0.baseAddress, stride, offset) }
-        if bytes == stride, record.prefix(24).elementsEqual(digest.prefix(24)) {
-            let previous = record.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 24, as: Double.self) }
+        var existing = [UInt8](repeating: 0, count: stride)
+        let bytes = existing.withUnsafeMutableBytes { pread(fd, $0.baseAddress, stride, offset) }
+        if bytes == stride, existing.prefix(24).elementsEqual(digest.prefix(24)) {
+            let previous = existing.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 24, as: Double.self) }
             if now >= previous && now - previous < lifetime { return false }
         }
-        record.replaceSubrange(0..<24, with: digest.prefix(24))
-        withUnsafeBytes(of: now) { record.replaceSubrange(24..<stride, with: $0) }
-        _ = record.withUnsafeBytes { pwrite(fd, $0.baseAddress, stride, offset) }
+        guard record else { return true }
+        existing.replaceSubrange(0..<24, with: digest.prefix(24))
+        withUnsafeBytes(of: now) { existing.replaceSubrange(24..<stride, with: $0) }
+        _ = existing.withUnsafeBytes { pwrite(fd, $0.baseAddress, stride, offset) }
         return true
     }
 }

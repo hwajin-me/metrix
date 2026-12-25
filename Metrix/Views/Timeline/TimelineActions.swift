@@ -97,6 +97,22 @@ final class TimelineActions: Equatable {
     }
     /// The pictures and videos around a message, to swipe through.
     let mediaNeighbours = MediaNeighbourSource()
+
+    /// Kept with the timeline so a recycled cell retains the user's reveal.
+    @Observable @MainActor
+    final class MediaReveals {
+        private var revealedSources: [String: String] = [:]
+
+        func contains(_ messageID: String, source: String) -> Bool {
+            revealedSources[messageID] == source
+        }
+
+        func reveal(_ messageID: String, source: String) {
+            revealedSources[messageID] = source
+        }
+    }
+
+    let mediaReveals = MediaReveals()
     /// Opens the thread rooted at a message. Parameter: the root's event ID.
     var openThread: (String) -> Void = { _ in }
 

@@ -37,6 +37,7 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
     private var pendingReports: Set<UUID> = []
     private var deferredEnd: [UUID: CXCallEndedReason] = [:]
     private weak var localTest: InternalRTC?
+    private var nearbyAnswer: UUID?
     private var audioOwned = false
     private var activatedCall: UUID?
 
@@ -90,6 +91,7 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         guard manager?.internalRTC === test, test.isBusy,
               let id = state.begin(incoming: incoming) else { test.stop("CallKit is busy"); return }
         localTest = test
+        callAccount = service?.userId()
         self.incoming = incoming
         connected = false
         test.onStop = { [weak self] in
@@ -106,7 +108,7 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
             if !incoming { provider.reportOutgoingCall(with: id, connectedAt: .now) }
         }
         startMonitor()
-        let name = "Metrix Internal RTC"
+        let name = "Metrix Nearby Call"
         if incoming {
             pendingReports.insert(id)
             provider.reportNewIncomingCall(with: id, update: update(name: name)) { [weak self] error in
@@ -115,7 +117,11 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
                     self.pendingReports.remove(id)
                     if let reason = self.deferredEnd.removeValue(forKey: id) {
                         if error == nil { self.provider.reportCall(with: id, endedAt: .now, reason: reason) }
-                    } else if error != nil, self.state.id == id { self.finish(reason: .failed) }
+                    } else if error != nil, self.state.id == id {
+                        self.finish(reason: .failed)
+                    } else if self.nearbyAnswer == id {
+                        self.requestNearbyAnswer(id)
+                    }
                 }
             }
         } else {
@@ -125,6 +131,26 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
                     guard let self, self.state.id == id, error != nil else { return }
                     self.finish(reason: .failed)
                 }
+            }
+        }
+    }
+
+    func answerNearby() {
+        guard let id = state.id, localTest?.awaitingAnswer == true, incoming,
+              !state.answered, nearbyAnswer == nil else { return }
+        nearbyAnswer = id
+        localTest?.markAnswering()
+        if !pendingReports.contains(id) { requestNearbyAnswer(id) }
+    }
+
+    private func requestNearbyAnswer(_ id: UUID) {
+        guard state.id == id, nearbyAnswer == id, !state.answered else { return }
+        controller.request(CXTransaction(action: CXAnswerCallAction(call: id))) { [weak self] error in
+            guard error != nil else { return }
+            Task { @MainActor in
+                guard let self, self.state.id == id, self.nearbyAnswer == id, !self.state.answered else { return }
+                self.nearbyAnswer = nil
+                self.localTest?.allowAnotherAnswer()
             }
         }
     }
@@ -183,7 +209,7 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
                 if error != nil {
                     let ring = self.fallback
                     self.fallback = nil
-                    self.finish(reason: .failed)
+                    self.finish(reason: .failed, record: ring == nil)
                     ring?()
                 } else {
                     self.fallback = nil
@@ -369,8 +395,17 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         try SystemCallAudio.prepare()
     }
 
-    private func finish(reason: CXCallEndedReason = .remoteEnded, continueInApp: Bool = false, report: Bool = true) {
-        guard state.id != nil else { return }
+    private func finish(reason: CXCallEndedReason = .remoteEnded, continueInApp: Bool = false,
+                        report: Bool = true, record: Bool = true) {
+        guard let id = state.id else { return }
+        nearbyAnswer = nil
+        if record, !continueInApp, let account = callAccount, service?.authState == .loggedIn(userId: account) {
+            let room = roomId
+            let title = room.flatMap { id in service?.rooms.first { $0.id == id }?.name }
+                ?? (localTest == nil ? String(localized: "Metrix Call") : String(localized: "Nearby Voice"))
+            CallRecents.shared.save(.init(id: id, roomID: room, title: title, date: .now,
+                                          incoming: incoming, connected: connected), account: account)
+        }
         let attempt = manager?.callAttempt
         activatedCall = nil
         endReason = reason
@@ -438,8 +473,10 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
             return
         }
         guard incoming else { action.fail(); return }
-        if localTest != nil {
+        if let localTest {
             guard state.answer(action.callUUID) else { action.fail(); return }
+            nearbyAnswer = nil
+            localTest.markAnswering()
             do { try prepareAudio(); action.fulfill() }
             catch { action.fail(); finish(reason: .failed) }
             return

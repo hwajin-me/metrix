@@ -196,7 +196,7 @@ struct AuditFixesTests {
         #expect(newest.source.withUnsafeBufferPointer { a in
             input.withUnsafeBufferPointer { b in a.baseAddress == b.baseAddress }
         })
-        #expect(rows.map { $0.info.readerPreview } == [["bob"], ["bob"], ["bob"]])
+        #expect(rows.map { $0.info.readerPreview } == [[], ["bob"], ["bob"]])
         #expect(rows.map { $0.info.isLastInGroup } == [false, true, true])
         #expect(rows.map { $0.info.showDateHeader } == [true, false, true])
         let events = (0..<5).map { item($0, kind: .membership) }

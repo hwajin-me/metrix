@@ -30,20 +30,25 @@ private struct MessageHighlight: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .background {
-                let shape = RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
+            .overlay {
+                let shape = RoundedRectangle(cornerRadius: Radius.large, style: .continuous)
                 shape
-                    .fill(.tint.opacity(active ? (glow ? 0.24 : 0.14) : 0))
-                    .overlay {
-                        shape.strokeBorder(.tint.opacity(active ? (glow ? 0.7 : 0.35) : 0), lineWidth: glow ? 2 : 1)
+                    .strokeBorder(.white.opacity(glow ? 0.92 : 0.68), lineWidth: 1)
+                    .padding(-2)
+                    .background {
+                        shape.stroke(.tint.opacity(glow ? 0.66 : 0.34), lineWidth: 3)
+                            .blur(radius: glow ? 4 : 2)
                     }
-                    .animation(.easeOut(duration: active ? 0.18 : 0.6), value: active)
+                    .opacity(active ? 1 : 0)
+                    .scaleEffect(glow ? 1.015 : 1)
+                    .animation(reduceMotion ? nil : .easeOut(duration: active ? 0.18 : 0.45), value: active)
                     .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             .task(id: active) {
                 guard active, !reduceMotion else { glow = false; return }
                 withAnimation(.easeOut(duration: 0.22)) { glow = true }
-                try? await Task.sleep(for: .milliseconds(420))
+                do { try await Task.sleep(for: .milliseconds(420)) } catch { return }
                 withAnimation(.easeInOut(duration: 0.5)) { glow = false }
             }
     }

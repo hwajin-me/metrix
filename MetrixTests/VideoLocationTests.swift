@@ -14,6 +14,7 @@
 
 import AVFoundation
 import Foundation
+import ImageIO
 @testable import RelayKit
 import Testing
 
@@ -24,6 +25,16 @@ struct VideoLocationTests {
     private let located = URL(filePath: #filePath)
         .deletingLastPathComponent()
         .appending(path: "Fixtures/located.mov")
+
+    @Test func posterIsOneUprightFrame() async throws {
+        let rotated = located.deletingLastPathComponent().appending(path: "located-rotated.mp4")
+        let poster = try #require(await VideoPoster.make(from: rotated))
+        let source = try #require(CGImageSourceCreateWithData(poster.bytes as CFData, nil))
+        #expect(CGImageSourceGetCount(source) == 1)
+        #expect(poster.width == 32)
+        #expect(poster.height == 64)
+        #expect(poster.bytes.count <= 512 * 1024)
+    }
 
     @Test func fixtureHasALocation() async throws {
         #expect(try await videoHasLocation(located))

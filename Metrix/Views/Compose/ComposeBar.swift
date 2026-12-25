@@ -30,7 +30,7 @@ struct ComposeBar: View {
     @Bindable var compose: ComposeViewModel
 
     /// Called when the user submits a message.
-    var onSend: () async -> Void
+    var onSend: () -> Void
     var onSchedule: ((Date) throws -> Void)? = nil
 
     /// Called when the user stages files (from file picker, drag, or paste).
@@ -204,7 +204,7 @@ struct ComposeBar: View {
     // MARK: - Action Buttons
 
     private var actionButtons: some View {
-        ComposeBarActions(compose: compose, onSchedule: onSchedule, onSend: { Task { await onSend() } }, onStartRecording: startVoice)
+        ComposeBarActions(compose: compose, onSchedule: onSchedule, onSend: onSend, onStartRecording: startVoice)
     }
 
     private func startVoice() {
@@ -327,7 +327,8 @@ struct ComposeBar: View {
     /// Takes over rather than sitting alongside the text field: the two actions
     /// are mutually exclusive, and a live waveform needs the width.
     private var recordingStrip: some View {
-        HStack(spacing: UIArea.compose.gap(10)) {
+        let level = CGFloat(recorder.levels.last ?? 0) / CGFloat(WaveformExtractor.maximumAmplitude)
+        return HStack(spacing: UIArea.compose.gap(10)) {
             Button {
                 recorder.cancel()
             } label: {
@@ -351,6 +352,8 @@ struct ComposeBar: View {
             )
             .frame(height: UIArea.compose.size(24))
             .frame(maxWidth: .infinity)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
 
             Text(recorder.duration.formattedDuration)
                 .font(.callout)
@@ -367,6 +370,8 @@ struct ComposeBar: View {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: UIArea.compose.size(26)))
                     .foregroundStyle(Color.accentColor)
+                    .scaleEffect(reduceMotion ? 1 : 1 + 0.28 * level)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.10), value: level)
                     .voiceTouchTarget()
             }
             .buttonStyle(.plain)
@@ -420,15 +425,19 @@ private struct ComposeBarContent<Accessory: View>: View {
         let radius = AppearanceLayout.shared[.fieldRadius]
         return Radius.scaled(compose.attachments.isEmpty ? radius : min(radius, 16))
     }
-    var onSend: () async -> Void
+    var onSend: () -> Void
     /// What stands in the field's trailing end.
     @ViewBuilder var accessory: Accessory
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if compose.text.hasPrefix("/notifyroom ") {
-                Label("Notifies this room only, if permitted. Other rooms in the Space are not included.", systemImage: "at")
-                    .font(.caption).foregroundStyle(.secondary)
+            if compose.text == "/notifyroom" || compose.text.hasPrefix("/notifyroom ") {
+                Label("Notifies this room only, if permitted.", systemImage: "at")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, UIArea.compose.gap(10))
+                    .padding(.vertical, UIArea.compose.gap(4))
+                    .accessibilityHint("Other rooms in the Space are not included")
             }
             if !compose.attachments.isEmpty {
                 AttachmentStagingView(compose: compose)
@@ -467,7 +476,7 @@ private struct ComposeBarContent<Accessory: View>: View {
                     focusHandler: $compose.focusHandler,
                     onSubmit: {
                         if compose.hasContent {
-                            Task { await onSend() }
+                            onSend()
                         }
                     },
                     onCancel: compose.editingMessage != nil || compose.replyingTo != nil ? {

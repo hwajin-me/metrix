@@ -43,6 +43,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         var counted = false
         var skipArtwork = false
         var burstEligible = false
+        var claimed: Bool?
     }
 
     private let pending = Mutex<Pending?>(nil)
@@ -90,11 +91,20 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                    !MessageAlert.Filter.restrictsPriority(in: store) {
                     NSUbiquitousKeyValueStore.default.synchronize()
                 }
+                let claimed = owner.map {
+                    MessageDelivery.claim(owner: $0, room: roomId, event: eventId,
+                                          directory: AppGroup.containerURL)
+                }
                 return self?.pending.withLock { pending in
                     pending?.routingOwner = owner
+                    pending?.claimed = claimed
                     pending?.call = message.call
                     pending?.focusText = message.focusText
                     guard let content = pending?.content else { return false }
+                    if claimed == false {
+                        pending?.skipArtwork = true
+                        return false
+                    }
                     PushPresentation.bind(content, room: roomId, owner: message.ownUserId)
                     message.apply(to: content)
                     if owner != nil { content.userInfo["metrixSender"] = message.senderId }
@@ -135,6 +145,10 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                         guard error == nil else { self?.countInBadge(); self?.finish(); return }
                         self?.finish(with: UNNotificationContent())
                     }
+                    return
+                }
+                if pending.withLock({ $0?.claimed == false }) {
+                    finish()
                     return
                 }
                 countInBadge()
@@ -198,10 +212,28 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let result = verified && (!candidate.title.isEmpty || !candidate.body.isEmpty)
             ? NotificationMessage.preview.limitedContent(candidate, call: callState)
             : candidate
-        let duplicate = ready.routingOwner.map {
-            !MessageDelivery.claim(owner: $0, room: ready.roomId, event: ready.eventId,
-                                   directory: AppGroup.containerURL)
-        } ?? false
+        let duplicate: Bool
+        if let claimed = ready.claimed {
+            duplicate = !claimed
+        } else if let owner = ready.routingOwner {
+            duplicate = !MessageDelivery.claim(owner: owner, room: ready.roomId, event: ready.eventId,
+                                               directory: AppGroup.containerURL)
+        } else {
+            duplicate = false
+        }
+        if duplicate {
+            // Production lacks the filtering entitlement, so keep the prepared
+            // generic fallback quiet rather than delivering blank content.
+            let quietCopy = (ready.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
+            quietCopy.filterCriteria = FocusAudience.suppressed
+            quietCopy.userInfo["metrixDuplicate"] = true
+            ready.presentation.restrict(quietCopy, quiet: true)
+            if !ready.presentation.hideBadge, let badge = UnreadBadge.current {
+                quietCopy.badge = NSNumber(value: badge)
+            }
+            ready.deliver(quietCopy)
+            return
+        }
         let store = UserDefaults(suiteName: AppGroup.identifier)
         // A generic alert has no trusted sender. A verified call has a bound
         // owner but deliberately no routingOwner and stays outside the filter.

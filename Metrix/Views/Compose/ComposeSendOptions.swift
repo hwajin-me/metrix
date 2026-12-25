@@ -37,7 +37,8 @@ struct ComposeSendOptions: View {
             } else if !compose.hasContent && voiceShortcut {
                 Menu { choices } label: {
                     Image(systemName: "mic")
-                        .frame(width: UIArea.compose.size(40), height: UIArea.compose.size(40))
+                        .font(.system(size: UIArea.compose.size(15)))
+                        .frame(width: UIArea.compose.size(34), height: UIArea.compose.size(34))
                         .contentShape(Circle())
                         .glassEffect(.regular.interactive(), in: .circle)
                 } primaryAction: {

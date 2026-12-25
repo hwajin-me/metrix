@@ -24,6 +24,7 @@ struct ImageMessageView: View {
     @Environment(\.mediaNeighbours) private var mediaNeighbours
     @Environment(\.matrixService) private var matrixService
     @Environment(\.mediaAutoReveal) private var autoReveal
+    @Environment(\.mediaReveals) private var mediaReveals
     @Environment(\.errorReporter) private var errorReporter
     @Environment(\.gifAnimationOverride) private var gifAnimationOverride
     @Environment(\.webPAnimationOverride) private var webPAnimationOverride
@@ -96,7 +97,9 @@ struct ImageMessageView: View {
     }
 
     @State private var loadedSource: String?
-    private var shouldShow: Bool { autoReveal || isRevealed }
+    private var shouldShow: Bool {
+        autoReveal || isRevealed || mediaReveals?.contains(message.id, source: mediaInfo.mxcURL) == true
+    }
 
     /// What VoiceOver says for the image: its caption when the sender wrote
     /// one, else its file name, which is often all there is.
@@ -142,7 +145,11 @@ struct ImageMessageView: View {
                 // setting, and revealing it has to work from the keyboard and
                 // with VoiceOver too.
                 Button {
-                    isRevealed = true
+                    if let mediaReveals {
+                        mediaReveals.reveal(message.id, source: mediaInfo.mxcURL)
+                    } else {
+                        isRevealed = true
+                    }
                 } label: {
                     Rectangle()
                         .fill(Color(.systemGray).opacity(0.15))
@@ -319,12 +326,17 @@ struct MediaNeighbours {
             }, loadFile: {
                 guard service.userId() == account else { return nil }
                 let file = try? await AttachmentFiles.download(info, service: service)
-                return service.userId() == account ? file : nil
+                guard service.userId() == account else { return nil }
+                if message.kind == .video, let file {
+                    VideoPosterCache.remember(from: file, info: info, service: service)
+                }
+                return file
             }, needsSignIn: {
                 (service as? MatrixService)?.errorReporter.needsSignIn == true
             }, size: info.size, eventID: message.eventID, thumbnail: {
                 guard service.userId() == account else { return nil }
-                let result = await info.previewImage(using: service, pixels: 120, allowOriginal: false)
+                let result = await info.previewImage(using: service, pixels: 120, allowOriginal: false,
+                                                     isVideo: message.kind == .video)
                 return service.userId() == account ? result : nil
             })
         }, selectedID: selectedID)

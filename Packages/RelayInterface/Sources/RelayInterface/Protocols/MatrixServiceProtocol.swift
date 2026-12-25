@@ -520,6 +520,9 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// - Returns: The raw media data, or `nil` if the download failed.
     func mediaContent(mxcURL: String, mediaSourceJSON: String?) async -> Data?
 
+    /// Decodes a preview using only this device's existing media.
+    func localMediaPreview(mxcURL: String, mediaSourceJSON: String?, expectedSize: UInt64?, pixels: UInt64) async -> PlatformImage?
+
     /// Downloads a thumbnail of a Matrix media URL at the specified dimensions.
     ///
     /// - Parameters:
@@ -1002,6 +1005,7 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
 }
 
 public extension MatrixServiceProtocol {
+    func localMediaPreview(mxcURL: String, mediaSourceJSON: String?, expectedSize: UInt64?, pixels: UInt64) async -> PlatformImage? { nil }
     func videoPrefix(mxcURL: String, mediaSourceJSON: String?) async -> Data? { nil }
     func renameDevice(id: String, name: String) async throws { throw URLError(.unsupportedURL) }
     func cachedAvatar(mxcURL: String) -> PlatformImage? { nil }

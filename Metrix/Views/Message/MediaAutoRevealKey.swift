@@ -27,3 +27,7 @@ extension EnvironmentValues {
         set { self[MediaAutoRevealKey.self] = newValue }
     }
 }
+
+extension EnvironmentValues {
+    @Entry var mediaReveals: TimelineActions.MediaReveals?
+}

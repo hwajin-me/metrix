@@ -137,6 +137,79 @@ public actor ContentArchive {
         try FileManager.default.removeItem(at: fresh)
     }
 
+    public struct LocalMediaFile: Identifiable, Sendable {
+        public let id: String
+        public let bytes: Int64
+        public let modified: Date
+    }
+
+    public func localMediaFiles(account: String) throws -> [LocalMediaFile] {
+        guard !account.isEmpty else { return [] }
+        let directory = folder(account)
+        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys),
+                                                                options: .skipsHiddenFiles)
+        return try files.compactMap { file -> LocalMediaFile? in
+            try Task.checkCancellation()
+            guard file.pathExtension == Category.media.rawValue, Self.ownsName(file),
+                  let values = try? file.resourceValues(forKeys: keys),
+                  values.isRegularFile == true, values.isSymbolicLink != true,
+                  let size = values.fileSize else { return nil }
+            return LocalMediaFile(id: file.deletingPathExtension().lastPathComponent,
+                                  bytes: Int64(size), modified: values.contentModificationDate ?? .distantPast)
+        }.sorted {
+            $0.modified == $1.modified ? $0.id < $1.id : $0.modified > $1.modified
+        }
+    }
+
+    private func localMediaFile(id: String, account: String) -> URL? {
+        guard !account.isEmpty, id.count == 64,
+              id.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        let file = folder(account).appending(path: id + ".media")
+        guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
+        return file
+    }
+
+    func localMediaURL(_ key: String, account: String, expectedSize: UInt64?) -> URL? {
+        guard enabled, rule(.media, account).enabled, !Task.isCancelled,
+              let file = localMediaFile(id: Self.hash(key), account: account),
+              !rule(.media, account).expired(file),
+              let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+              MatrixService.attachmentSizeMatches(actual: values.fileSize, expected: expectedSize) else { return nil }
+        if let date = values.contentModificationDate, Date().timeIntervalSince(date) >= 60 {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        }
+        return file
+    }
+
+    func readLocalMedia(_ keys: [String], account: String) -> Data? {
+        for key in keys {
+            guard let file = localMediaURL(key, account: account, expectedSize: nil),
+                  let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size <= MediaDownloadLimits.contentBytes else { continue }
+            if let data = try? Data(contentsOf: file, options: .mappedIfSafe) { return data }
+        }
+        return nil
+    }
+
+    public func localMediaThumbnail(id: String, account: String) async -> PlatformImage? {
+        guard let file = localMediaFile(id: id, account: account) else { return nil }
+        return await ImageDecoding.decodedThumbnail(file: file, maxPixelSize: 480)
+    }
+
+    @discardableResult
+    public func removeLocalMedia(id: String, account: String) throws -> Bool {
+        try Task.checkCancellation()
+        guard let file = localMediaFile(id: id, account: account) else { return false }
+        do { try FileManager.default.removeItem(at: file) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile { return false }
+        pending[account]?.remove(file)
+        failedWrites[account]?.remove(file)
+        return true
+    }
+
     func lookup(_ key: String, account: String, waitForDrive: Bool = false) async -> URL? {
         guard enabled, !account.isEmpty, rule(.media, account).enabled, !Task.isCancelled else { return nil }
         let file = media(key, account)

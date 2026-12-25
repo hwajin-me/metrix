@@ -25,7 +25,14 @@ struct OfflineBanner: View {
     @Environment(\.matrixService) private var matrixService
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var retrying = false
+    #if os(iOS)
+    private enum ConnectionNotice {
+        case hidden, reconnecting, failed
+    }
+    @State private var connectionNotice = ConnectionNotice.hidden
+    #else
     @State private var sustainedFailure = false
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @State private var remaining = 0
     private var stopped: Bool {
@@ -44,12 +51,16 @@ struct OfflineBanner: View {
 
     /// A reconnect under way is not a server found down.
     private var isReconnecting: Bool {
+        #if os(iOS)
+        connectionNotice == .reconnecting
+        #else
         !isNetworkOffline && matrixService.isReconnecting
+        #endif
     }
 
     private var titleText: String {
-        if isNetworkOffline { return "Network Offline" }
         if isReconnecting { return "Reconnecting\u{2026}" }
+        if isNetworkOffline { return "Network Offline" }
         if stopped { return String(localized: "Sync Stopped") }
         if remaining > 0 { return String(localized: "Retry in \(remaining)s") }
         return String(localized: "Messages Not Updating")
@@ -62,14 +73,14 @@ struct OfflineBanner: View {
     /// ``foo.badge.exclamationmark`` symbols Apple uses elsewhere.
     @ViewBuilder
     private func statusIcon(size: CGFloat) -> some View {
-        if isNetworkOffline {
-            Image(systemName: "wifi.slash")
-                .font(.system(size: size))
-                .foregroundStyle(.secondary)
-        } else if isReconnecting {
+        if isReconnecting {
             ProgressView()
                 .controlSize(.small)
                 .frame(width: size, height: size)
+        } else if isNetworkOffline {
+            Image(systemName: "wifi.slash")
+                .font(.system(size: size))
+                .foregroundStyle(.secondary)
         } else {
             Image(systemName: "xserve")
                 .font(.system(size: size))
@@ -86,6 +97,27 @@ struct OfflineBanner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        #if os(iOS)
+        let checking = scenePhase == .active &&
+            (matrixService.syncState != .running || matrixService.isReconnecting || isNetworkOffline)
+        ZStack {
+            if checking, connectionNotice != .hidden { notice }
+        }
+        .task(id: checking) {
+            connectionNotice = .hidden
+            guard checking else { return }
+            do {
+                let clock = ContinuousClock()
+                let started = clock.now
+                try await clock.sleep(until: started + .seconds(10))
+                try Task.checkCancellation()
+                connectionNotice = .reconnecting
+                try await clock.sleep(until: started + .seconds(30))
+                try Task.checkCancellation()
+                connectionNotice = .failed
+            } catch {}
+        }
+        #else
         let offline = matrixService.syncState == .offline
         let checking = offline && !isNetworkOffline && scenePhase == .active
         ZStack {
@@ -100,6 +132,7 @@ struct OfflineBanner: View {
             guard !Task.isCancelled else { return }
             sustainedFailure = true
         }
+        #endif
     }
 
     private var notice: some View {

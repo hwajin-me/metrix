@@ -116,6 +116,12 @@ final class ContactsDirectory {
         return ContactPerson(id: id, name: record.displayName, hasImage: record.hasImage)
     }
 
+    func phoneNumbers(for id: ContactRecord.ID) -> [String] {
+        _ = revision
+        guard enabled, isAuthorized, linkFields.contains(.phoneNumbers) else { return [] }
+        return records[id]?.phones ?? []
+    }
+
     func thumbnail(for id: ContactRecord.ID) async -> Data? {
         guard enabled, isAuthorized, records[id]?.hasImage == true else { return nil }
         if let data = thumbnails.object(forKey: id as NSString) { return data as Data }

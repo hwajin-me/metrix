@@ -280,9 +280,14 @@ final class ComposeViewModel {
     @ObservationIgnored private var lastSend: Task<Void, Never>?
     @ObservationIgnored private var lastSave: Task<Void, Never>?
 
-    private func enqueueSend(_ operation: @escaping @MainActor () async -> Void) {
+    private func enqueueSend(roomId: String, service: any MatrixServiceProtocol,
+                             _ operation: @escaping @MainActor () async -> Void) {
+        let matrix = service as? MatrixService
+        let token = UUID()
+        matrix?.trackTimeline(token, roomId: roomId)
         let previous = lastSend
         lastSend = Task {
+            defer { matrix?.trackTimeline(token, roomId: nil) }
             await previous?.value
             await operation()
         }
@@ -386,6 +391,7 @@ final class ComposeViewModel {
         matrixService: any MatrixServiceProtocol,
         roomId: String,
         keepsRoomDraft: Bool = true,
+        threadRootEventId: String? = nil,
         onScrollToBottom: (() -> Void)? = nil
     ) {
         let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -399,7 +405,9 @@ final class ComposeViewModel {
         if let editing = editingMessage {
             let editId = editing.eventID
             cancelEdit()
-            enqueueSend { [self] in
+            enqueueSend(roomId: roomId, service: matrixService) { [self] in
+                guard !isDiscarded else { return }
+                if let threadRootEventId { await viewModel.loadThreadTimeline(rootEventId: threadRootEventId) }
                 guard !isDiscarded else { return }
                 let isSent = await viewModel.edit(
                     messageId: editId, newText: messageText, mentionedUserIds: mentionedUserIds
@@ -421,7 +429,9 @@ final class ComposeViewModel {
         onScrollToBottom?()
         if keepsRoomDraft { save("", roomId: roomId, service: matrixService) }
         // A typing notice is never a prerequisite for submitting a message.
-        enqueueSend { [self] in
+        enqueueSend(roomId: roomId, service: matrixService) { [self] in
+            guard !isDiscarded else { restore(pendingAttachments); return }
+            if let threadRootEventId { await viewModel.loadThreadTimeline(rootEventId: threadRootEventId) }
             guard !isDiscarded else { restore(pendingAttachments); return }
             if !messageText.isEmpty {
                 let isSent = await viewModel.send(

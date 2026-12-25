@@ -72,19 +72,28 @@ struct SeenByLabel: View {
 struct ReaderList: View {
     let ids: [String]
     let profiles: ReaderProfiles
-    @Environment(\.dismiss) private var dismiss
+    var openProfile: ((String) -> Void)?
 
     var body: some View {
         SheetStack(title: "Read By", message: "^[\(ids.count) person](inflect: true)", cancelTitle: "Done") {
             List(ids, id: \.self) { id in
-                HStack(spacing: UIArea.message.gap(12)) {
-                    profiles.avatar(id, size: UIArea.message.size(36))
-                    VStack(alignment: .leading, spacing: UIArea.message.gap(3)) {
-                        Text(profiles.name(id))
-                        Text(id).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                if let openProfile {
+                    Button { openProfile(id) } label: {
+                        HStack {
+                            reader(id)
+                            Spacer(minLength: 8)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
+                        }
+                        .contentShape(.rect)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the reader’s profile")
+                } else {
+                    reader(id)
                 }
-                .padding(.vertical, UIArea.message.gap(4))
             }
             .listStyle(.inset)
             .overlay {
@@ -98,6 +107,20 @@ struct ReaderList: View {
         #else
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .presentationBackground(.thickMaterial)
         #endif
+    }
+
+    private func reader(_ id: String) -> some View {
+        HStack(spacing: UIArea.message.gap(12)) {
+            profiles.avatar(id, size: UIArea.message.size(36))
+            VStack(alignment: .leading, spacing: UIArea.message.gap(3)) {
+                Text(profiles.name(id)).font(.body.weight(.medium))
+                Text(id).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+        }
+        .padding(.vertical, UIArea.message.gap(4))
+        .frame(minHeight: 44, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 }

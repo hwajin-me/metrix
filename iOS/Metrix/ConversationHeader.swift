@@ -130,7 +130,7 @@ struct ConversationHeaderFade: View {
         let mode = ConversationBackdrop.effective(color, strength: strength)
         if mode != .transparent {
             ZStack {
-                if !reduceTransparency { Rectangle().fill(.regularMaterial) }
+                if !reduceTransparency { Rectangle().fill(.ultraThinMaterial) }
                 switch mode {
                 case .black: Color.black.opacity(reduceTransparency ? 1 : 0.76)
                 case .white: Color.white.opacity(reduceTransparency ? 1 : 0.82)
@@ -138,7 +138,7 @@ struct ConversationHeaderFade: View {
                     ZStack {
                         Color(uiColor: .systemBackground)
                         ConversationGround(depth: depth)
-                    }.opacity(reduceTransparency ? 1 : 0.50)
+                    }.opacity(reduceTransparency ? 1 : 0.20)
                 case .transparent: Color.clear
                 }
             }

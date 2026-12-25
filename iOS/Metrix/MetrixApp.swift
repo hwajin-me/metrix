@@ -205,7 +205,10 @@ struct MetrixApp: App {
                 .onChange(of: matrixService.authState) { old, state in
                     // A session that ended without a sign-out (revoked elsewhere).
                     if case let .loggedIn(userId: account) = old, old != state {
-                        if state == .loggedOut { ScheduledMessages.shared.removeAccount(account) }
+                        if state == .loggedOut {
+                            ScheduledMessages.shared.removeAccount(account)
+                            CallRecents.shared.remove(account: account)
+                        }
                         let cleanup = BackgroundFetch.shared.captureAccountCleanup(for: account)
                         Task { @MainActor in
                             await cleanup.value

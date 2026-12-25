@@ -626,7 +626,7 @@ struct InAppBannerView: View {
                     }
                     .accessibilityHidden(true)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: UIArea.banners.gap(6)) {
                     Text(message.title)
                         .font(.subheadline.weight(.semibold))
@@ -657,11 +657,12 @@ struct InAppBannerView: View {
                         .foregroundStyle(.orange)
                 }
                 if expanded && canExpand {
-                    ViewThatFits(in: .vertical) {
-                        previewText.fixedSize(horizontal: false, vertical: true)
+                    if message.body.count > 300 || message.body.split(separator: "\n").count > 6 {
                         ScrollView { previewText }
+                            .frame(height: 144)
+                    } else {
+                        previewText.fixedSize(horizontal: false, vertical: true)
                     }
-                    .frame(maxHeight: 220)
                 } else {
                     previewText.lineLimit(size.lines)
                 }

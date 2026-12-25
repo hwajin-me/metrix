@@ -48,6 +48,7 @@ struct MediaGallery: View {
     @State private var stalled = false
     @State private var viewModel: (any TimelineViewModelProtocol)?
     @State private var neighbourSource = MediaNeighbourSource()
+    @State private var mediaReveals = TimelineActions.MediaReveals()
     @State private var kind = Kind.photos
     @State private var isAtEnd = false
     @State private var refresh = 0
@@ -92,7 +93,7 @@ struct MediaGallery: View {
                         ForEach(messages) { message in
                             VStack(alignment: .leading, spacing: UIArea.media.gap(6)) {
                                 switch message.kind {
-                                case .video: VideoMessageView(message: message, inGallery: true).id(refresh)
+                                case .video: VideoMessageView(message: message, inGallery: true, refresh: refresh)
                                 case .audio: AudioMessageView(message: message, inGallery: true)
                                 default: FileMessageView(message: message, inGallery: true)
                                 }
@@ -159,7 +160,14 @@ struct MediaGallery: View {
                 if viewModel == nil { timelineAttempt &+= 1 }
             }
         }
+        .onChange(of: matrixService.syncState == .running && matrixService.isNetworkConnected) { _, ready in
+            guard ready else { return }
+            refresh &+= 1
+            stalled = false
+            if viewModel == nil { timelineAttempt &+= 1 }
+        }
         .environment(\.mediaNeighbours, neighbourSource)
+        .environment(\.mediaReveals, mediaReveals)
         .task(id: timelineAttempt) {
             guard viewModel == nil else { return }
             unavailable = false
@@ -195,15 +203,19 @@ struct MediaGallery: View {
                     .padding()
                     .onScrollVisibilityChange(threshold: 0.1) { isAtEnd = $0 }
                     .task(id: isAtEnd) {
+                        var emptyPages = 0
                         while isAtEnd && !viewModel.hasReachedStart && !Task.isCancelled {
                             if viewModel.isLoading || viewModel.isLoadingMore {
                                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                                 continue
                             }
                             let before = viewModel.messagesVersion
+                            let page = viewModel.historyPageVersion
                             await viewModel.loadMoreHistory()
                             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-                            if !viewModel.hasReachedStart && before == viewModel.messagesVersion {
+                            guard !viewModel.hasReachedStart else { return }
+                            emptyPages = before == viewModel.messagesVersion ? emptyPages + 1 : 0
+                            if (page == viewModel.historyPageVersion && emptyPages > 0) || emptyPages >= 4 {
                                 stalled = true
                                 return
                             }
@@ -222,13 +234,19 @@ private struct GalleryTile: View {
 
     @Environment(\.matrixService) private var matrixService
     @Environment(\.mediaAutoReveal) private var autoReveal
-    @Environment(\.errorReporter) private var errorReporter
+    @Environment(\.mediaReveals) private var mediaReveals
     @State private var image: NSImage?
-    @State private var isRevealed = false
-    @State private var isOpening = false
+    @State private var loadedMedia: TimelineMessage.MediaInfo?
+    private struct LoadRequest: Equatable {
+        let media: TimelineMessage.MediaInfo?
+        let refresh: Int
+    }
     @State private var thumbnailFailed = false
 
-    private var isVisible: Bool { autoReveal || isRevealed || message.isOutgoing }
+    private var isVisible: Bool {
+        autoReveal || message.isOutgoing ||
+            mediaReveals?.contains(message.id, source: message.mediaInfo?.mxcURL ?? "") == true
+    }
 
     var body: some View {
         Button(action: open) {
@@ -236,7 +254,7 @@ private struct GalleryTile: View {
                 .fill(.fill.tertiary)
                 .aspectRatio(1, contentMode: .fit)
                 .overlay {
-                    if let image, isVisible {
+                    if let image, isVisible, loadedMedia == message.mediaInfo {
                         Image(nsImage: image).resizable().scaledToFill()
                     } else {
                         if isVisible, !thumbnailFailed {
@@ -246,7 +264,6 @@ private struct GalleryTile: View {
                                 .font(.title3).foregroundStyle(.secondary)
                         }
                     }
-                    if isOpening { ProgressView() }
                 }
                 .clipShape(.rect(cornerRadius: Radius.medium, style: .continuous))
                 .contentShape(Rectangle())
@@ -270,38 +287,33 @@ private struct GalleryTile: View {
             }
         }
         .accessibilityLabel("\(isVisible ? "Photo" : "Hidden photo") from \(message.displayName), \(message.timestamp.formatted(date: .abbreviated, time: .shortened))")
-        .task(id: "\(isVisible)-\(refresh)-\(message.mediaInfo?.mxcURL ?? "")") {
+        .accessibilityHint(thumbnailFailed ? "Opens the original photo" : "")
+        .task(id: LoadRequest(media: isVisible ? message.mediaInfo : nil, refresh: refresh)) {
             guard isVisible, let info = message.mediaInfo else { image = nil; return }
+            if loadedMedia != info {
+                loadedMedia = info
+                image = nil
+            }
+            guard image == nil else { return }
             thumbnailFailed = false
             let result = await info.previewImage(using: matrixService, pixels: 384, allowOriginal: true)
             guard !Task.isCancelled else { return }
-            image = result
-            thumbnailFailed = result == nil
+            if let result { image = result }
+            thumbnailFailed = image == nil
         }
     }
 
     private func open() {
+        guard let info = message.mediaInfo else { return }
         guard isVisible else {
-            isRevealed = true
+            mediaReveals?.reveal(message.id, source: info.mxcURL)
             return
         }
-        guard let info = message.mediaInfo, !isOpening else { return }
-        if let neighbours = mediaNeighbours(message.id) {
+        // The standalone case keeps the viewer's file-backed fallback too.
+        let neighbours = mediaNeighbours(message.id)
+            ?? MediaNeighbours(messages: [message], selectedID: message.id, service: matrixService)
+        if let neighbours {
             MediaViewer.show(.image(Data()), title: info.filename, neighbours: neighbours)
-            return
-        }
-        isOpening = true
-        Task {
-            defer { isOpening = false }
-            guard let data = await matrixService.mediaContent(
-                mxcURL: info.mxcURL, mediaSourceJSON: info.mediaSourceJSON
-            ) else {
-                errorReporter.report(.mediaPreviewFailed(filename: info.filename, reason: "The image could not be downloaded."))
-                return
-            }
-            if await !MediaViewer.showImage(data, title: info.filename, neighbours: mediaNeighbours(message.id)) {
-                errorReporter.report(.mediaPreviewFailed(filename: info.filename, reason: "The image could not be displayed."))
-            }
         }
     }
 }
@@ -310,10 +322,21 @@ extension TimelineMessage.MediaInfo {
     /// Do not ask a server to resize ciphertext. Prefer the sender's
     /// independently encrypted poster, then the homeserver thumbnail.
     @MainActor
-    func previewImage(using service: any MatrixServiceProtocol, pixels: CGFloat, allowOriginal: Bool) async -> NSImage? {
+    var separatePosterURL: String? {
+        thumbnailURL.flatMap { $0.hasPrefix("mxc://") && $0 != mxcURL ? $0 : nil }
+    }
+
+    func previewImage(using service: any MatrixServiceProtocol, pixels: CGFloat, allowOriginal: Bool,
+                      isVideo: Bool = false) async -> NSImage? {
         let side = UInt64(min(2048, max(1, pixels.isFinite ? pixels : 384)))
-        if let thumbnailURL, thumbnailURL.hasPrefix("mxc://"), thumbnailURL != mxcURL,
-           let data = await service.mediaContent(mxcURL: thumbnailURL, mediaSourceJSON: thumbnailSourceJSON),
+        let poster = separatePosterURL
+        if let poster, let image = await service.localMediaPreview(mxcURL: poster, mediaSourceJSON: thumbnailSourceJSON,
+                                                                  expectedSize: nil, pixels: side) { return image }
+        if !isVideo, let image = await service.localMediaPreview(mxcURL: mxcURL, mediaSourceJSON: mediaSourceJSON,
+                                                       expectedSize: size, pixels: side) { return image }
+        guard !Task.isCancelled else { return nil }
+        if let poster,
+           let data = await service.mediaContent(mxcURL: poster, mediaSourceJSON: thumbnailSourceJSON),
            !Task.isCancelled, let image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: CGFloat(side)) {
             return image
         }
