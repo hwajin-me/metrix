@@ -1575,7 +1575,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func startSyncIfNeeded() {
         // Not with a session the server turned away, nor while signing out.
-        guard !errorReporter.needsSignIn, !isTearingDown else { return }
+        guard !errorReporter.needsSignIn, !isTearingDown, logoutInFlight == nil else { return }
         if syncManager.isSleeping { syncManager.wake(); return }
         if syncManager.syncState == .offline {
             syncManager.retryNow()
