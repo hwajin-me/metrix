@@ -122,6 +122,40 @@ struct PushDeliveryTests {
         #expect(source.userInfo["metrixCall"] == nil && source.userInfo["metrixThread"] == nil)
     }
 
+    // MARK: - In front
+
+    @Test func aMessageWhosePushDoesNotComeIsToldOf() {
+        func tells(waited: Duration = MessageDelivery.pushWait, active: Bool = true,
+                   watching: Bool = false, delivered: Bool = false) -> Bool {
+            MessageDelivery.tellsItself(waited: waited, isActive: active, isWatching: watching, isDelivered: delivered)
+        }
+        #expect(tells())
+        #expect(!tells(active: false))
+        #expect(!tells(watching: true))
+        #expect(!tells(delivered: true))
+        // Suspended meanwhile: news from another visit.
+        #expect(!tells(waited: .seconds(60)))
+    }
+
+    /// Whichever claims the message first is the one that shows it.
+    @Test func neverTwoAlertsForOneMessage() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let wait = Double(MessageDelivery.pushWait.components.seconds)
+        #expect(wait < MessageDelivery.lifetime)
+        // The push was read: the app, after its wait, says nothing.
+        #expect(MessageDelivery.claim(owner: me, room: room, event: "$1", directory: directory, now: 1_000))
+        #expect(!(await MessageDelivery.claimFromSync(owner: me, room: room, event: "$1", directory: directory, now: 1_000 + wait)))
+        // The app told of it: a push that comes later is quiet, readable or not.
+        #expect(await MessageDelivery.claimFromSync(owner: me, room: room, event: "$2", directory: directory, now: 1_000))
+        #expect(!MessageDelivery.claim(owner: me, room: room, event: "$2", directory: directory, now: 1_010))
+        #expect(!MessageDelivery.claim(owner: me, room: room, event: "$2", directory: directory, record: false, now: 1_010))
+        // One that could not be read claims nothing, and the app still tells.
+        #expect(MessageDelivery.claim(owner: me, room: room, event: "$3", directory: directory, record: false, now: 1_000))
+        #expect(await MessageDelivery.claimFromSync(owner: me, room: room, event: "$3", directory: directory, now: 1_005))
+    }
+
     // MARK: - Late pushes
 
     @Test func aPushForAReadMessageIsKnown() {

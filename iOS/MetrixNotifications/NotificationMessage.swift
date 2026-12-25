@@ -232,6 +232,12 @@ struct NotificationMessage: Sendable {
         }
     }
 
+    /// Whose push this is, where the event itself could not be read.
+    static var signedInUser: String? {
+        guard case .found(let data) = KeychainService.lookUpSession() else { return nil }
+        return try? JSONDecoder().decode(StoredSession.self, from: data).userId
+    }
+
     static func allowsMedia(_ presentation: PushPresentation) -> Bool {
         guard let store = UserDefaults(suiteName: AppGroup.identifier) else { return false }
         return preview.permitsMedia(enabled: store.object(forKey: NotificationIcon.mediaKey) as? Bool != false,

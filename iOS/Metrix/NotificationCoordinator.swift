@@ -209,6 +209,8 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
                                             sender: event.senderId ?? "")
         guard !Task.isCancelled, account == service.userId() else { return }
         if let id = event.replacementID, placeholders[id] != ticket { return }
+        // Before the wait for the push, during which the rules can change.
+        let policyRevision = push?.policyRevision
         var presentation = push?.presentation(owner: account, room: event.roomId, sender: event.senderId ?? "",
             bridges: bridgeIDs, spaces: Array(service.publishedRoom(event.roomId)?.parentSpaceIds ?? []))
         if presentation?.alert == .blocked { return }
@@ -226,7 +228,12 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             supportsNativePushPresentation: supportsNativePush,
             expectsRemoteAlert: expectsRemote,
             duringWake: wake
-        ) { return }
+        ) {
+            // In front a push can fail without a trace: late, lost, or one the
+            // extension could not read, which willPresent does not show.
+            guard isActive, await pushFailed(event), account == service.userId() else { return }
+            if let id = event.replacementID, placeholders[id] != ticket { return }
+        }
 
         if event.callEventId == nil, NotificationPriority.quiet(matrixService?.userId()) {
             return
@@ -238,7 +245,6 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             owner: matrixService?.userId(), sender: event.senderId, room: event.roomId, body: event.focusText) { return }
         // APNs handles background messages. Never replay them as a local digest.
         guard !event.isCatchUp || event.isMention || event.callEventId != nil else { return }
-        let policyRevision = push?.policyRevision
         let deliveryEventId = Self.canonicalEventID(messageEventId: event.messageEventId,
                                                     bridgeEventID: event.bridgeEventID)
         if event.callEventId == nil, let id = deliveryEventId {
@@ -311,6 +317,19 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             identifier: requestID,
             content: content, trigger: nil
         ))
+    }
+
+    private func pushFailed(_ event: RoomNotificationEvent) async -> Bool {
+        guard !isWatching(event.roomId),
+              let id = Self.canonicalEventID(messageEventId: event.messageEventId, bridgeEventID: event.bridgeEventID)
+        else { return false }
+        let start = ContinuousClock.now
+        try? await Task.sleep(for: MessageDelivery.pushWait)
+        let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
+        return MessageDelivery.tellsItself(
+            waited: ContinuousClock.now - start,
+            isActive: UIApplication.shared.applicationState == .active, isWatching: isWatching(event.roomId),
+            isDelivered: delivered.contains { $0.request.content.userInfo["event_id"] as? String == id })
     }
 
     // MARK: - What Was Read
