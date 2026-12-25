@@ -67,6 +67,7 @@ extension LiveKitCredentialService {
                 let (data, response) = try await URLSession.withoutRedirects.boundedData(for: req, maximumBytes: 65536)
                 let status = (response as? HTTPURLResponse)?.statusCode
                 if status == 200 { return data }
+                if let later = RetryLater(response, data) { throw later }
                 if status != 404 && status != 405 { throw LiveKitCredentialError.serverError }
             }
             throw LiveKitCredentialError.sfuURLNotFound
@@ -199,6 +200,7 @@ final class RealtimeChat: NSObject, RoomDelegate {
                         try await Task.sleep(for: .seconds(2))
                     }
                 } catch LiveKitCredentialError.sfuURLNotFound { return }
+                catch let later as RetryLater { delay = max(delay, Int(later.seconds.rounded(.up))) }
                 catch { }
                 lane.close()
                 // Not waited for: it can hang when the connection is broken.
@@ -206,7 +208,7 @@ final class RealtimeChat: NSObject, RoomDelegate {
                 if Task.isCancelled { return }
                 self?.forgetPeers()
                 // Not all at once when a media server comes back.
-                try? await Task.sleep(for: .seconds(Double(delay) * .random(in: 0.75...1.25)))
+                try? await Task.sleep(for: .seconds(Double(delay) * .random(in: 1...1.25)))
                 delay = min(delay * 2, 120)
             }
         }

@@ -74,9 +74,10 @@ public final class ApiLink {
                 guard let self else { return }
                 let started = ContinuousClock.now
                 do { if let service = credentials() { try await run(service) } }
-                catch Failure.notOffered { delay = 3600 } catch { }
+                catch Failure.notOffered { delay = 3600 }
+                catch let later as RetryLater { delay = max(delay, Int(later.seconds.rounded(.up))) } catch { }
                 if started.duration(to: .now) > .seconds(120) { delay = 5 }
-                try? await Task.sleep(for: .seconds(delay))
+                try? await Task.sleep(for: .seconds(Double(delay) * .random(in: 1...1.25)))
                 delay = min(delay * 2, 3600)
             }
         }
@@ -179,6 +180,7 @@ public final class ApiLink {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data("{}".utf8)
         let (data, response) = try await URLSession.direct.boundedData(for: request, maximumBytes: 65536)
+        if let later = RetryLater(response, data) { throw later }
         switch (response as? HTTPURLResponse)?.statusCode {
         case 200: return try JSONDecoder().decode(Session.self, from: data)
         case 404, 405: throw Failure.notOffered

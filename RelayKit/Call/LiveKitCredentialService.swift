@@ -500,6 +500,18 @@ struct LiveKitCredentialService {
 
 // MARK: - Errors
 
+/// The homeserver limits how often this may be asked.
+nonisolated struct RetryLater: LocalizedError, Equatable {
+    let seconds: TimeInterval
+    var errorDescription: String? { "The server is busy. Try again in a minute." }
+
+    /// Nil for any other answer.
+    init?(_ response: URLResponse, _ data: Data) {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 429 else { return nil }
+        seconds = SyncManager.retryAfter(header: http.value(forHTTPHeaderField: "Retry-After"), body: data) ?? 30
+    }
+}
+
 enum LiveKitCredentialError: LocalizedError {
     case sfuURLNotFound
     case invalidURL

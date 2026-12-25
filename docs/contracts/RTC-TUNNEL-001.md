@@ -38,13 +38,13 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 
 **Timeouts:** session request 10 s, gateway present 12 s, first PONG 10 s, OPENED 5 s, silence 15 s and then
 10 s for an answer (3 s after waking), LiveKit taking nothing 8 s.
-**Retry:** 5 s, doubling to 1 h; back to 5 s after a session of 2 min. A server without the route: 1 h.
+**Retry:** 5 s, doubling to 1 h; back to 5 s after a session of 2 min. A server without the route: 1 h. After 429 at least as
+long as the server asks (`waitsAsLongAsTheServerAsks`). Up to a quarter more at random.
 **Cancellation:** signing out or turning it off cancels the session and closes every stream.
 
 ## Open gaps
 
-1. `Retry-After` is not read, and retries have no jitter.
-2. `http` homeservers are not supported through the proxy (405); they are allowed only on this computer.
-3. If another program holds the port for good after iOS closed it, the SDK stays offline until that ends: its proxy
+1. `http` homeservers are not supported through the proxy (405); they are allowed only on this computer.
+2. If another program holds the port for good after iOS closed it, the SDK stays offline until that ends: its proxy
    address cannot be changed. The app keeps trying, at most 30 s apart.
-4. Real devices, mobile networks, system proxies and VPNs: not tested.
+3. Real devices, mobile networks, system proxies and VPNs: not tested.

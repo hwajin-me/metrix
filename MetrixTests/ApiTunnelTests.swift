@@ -603,6 +603,17 @@ struct ApiTunnelTests {
         #expect(await sent.all.isEmpty && !lane.isStuck(for: .zero))
     }
 
+    @Test func waitsAsLongAsTheServerAsks() throws {
+        func later(_ status: Int, _ header: [String: String] = [:], _ body: String = "{}") -> TimeInterval? {
+            RetryLater(HTTPURLResponse(url: URL(string: "https://x.example")!, statusCode: status, httpVersion: nil, headerFields: header)!,
+                       Data(body.utf8))?.seconds
+        }
+        #expect(later(429, ["Retry-After": "42"]) == 42)
+        #expect(later(429, [:], #"{"errcode":"M_LIMIT_EXCEEDED","retry_after_ms":30000}"#) == 30)
+        #expect(later(429) == 30)
+        #expect(later(503, ["Retry-After": "42"]) == nil)
+    }
+
     @MainActor @Test func oneCallOneMediaServer() {
         #expect(LiveKitCredentialService.server(of: ["url": "wss://sfu.example.org"]) == "wss://sfu.example.org")
         #expect(LiveKitCredentialService.server(of: ["url": "ws://sfu.example.org"]) == nil)

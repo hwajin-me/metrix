@@ -26,7 +26,7 @@ Code: `RelayKit/Call/RealtimeChat.swift`, `PacketLane.swift`, `LiveKitRoom.swift
 | One connection at a time | none | untested; one task does it all |
 | Encryption stays as it was; a removed member gets no messages, typing or event IDs | `messagesAndPictures`, `thirdPersonJoinsAndLeaves` | partly: not across a reconnect |
 | Nothing after sign-out | `signedOutDeviceGetsNothingMore` | partly: a device signed out elsewhere |
-| Waits 3 s, doubling to 120 s, a quarter more or less at random | none | untested |
+| Waits 3 s, doubling to 120 s, up to a quarter more at random; after 429 at least as long as the server asks | none | untested |
 | Network change, background, sleep and wake | none | untested; needs devices |
 
 **Timeouts:** LiveKit's own for connecting and for its ping; one packet 30 s.
