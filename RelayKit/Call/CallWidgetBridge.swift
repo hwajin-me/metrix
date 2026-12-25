@@ -273,7 +273,7 @@ final class CallWidgetBridge: @unchecked Sendable {
         // The ID is a UUID, safe to put in as it is.
         let handle = handle
         let wake = #"{"api":"fromWidget","action":"supported_api_versions","requestId":"metrix-close","widgetId":"\#(widgetId)","data":{}}"#
-        Task { _ = await handle?.send(msg: wake) }
+        if let handle { Task { _ = await handle.send(msg: wake) } }
 
         // Fail any pending outbound continuations so callers don't hang.
         let pending = state.withLock { s -> [CheckedContinuation<Void, Error>] in
