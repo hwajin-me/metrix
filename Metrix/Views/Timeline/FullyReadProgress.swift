@@ -23,35 +23,38 @@ struct FullyReadProgress: Equatable {
     /// The furthest that came into view, sent once it may be.
     var pending: String?
 
-    /// Whether `event`, which came into view, is to be sent now.
+    /// Whether what `row`, which came into view, reaches to is to be sent now.
     /// - Parameters:
-    ///   - rows: The events loaded, oldest first. After a jump they may be a
-    ///     piece of the conversation without what was read before.
-    ///   - isLive: Whether the rows reach to the end of the conversation.
-    mutating func sees(_ event: String, in rows: some BidirectionalCollection<String>, isLive: Bool,
+    ///   - rows: The rows as drawn: hidden and folded events have none of their
+    ///     own, so they only say which row is the last.
+    ///   - messages: All that is loaded, oldest first: it alone tells the order.
+    ///     After a jump it may be a piece without what was read before.
+    ///   - isLive: Whether they reach to the end of the conversation.
+    mutating func sees(_ row: MessageRow, drawn rows: [MessageRow], of messages: [TimelineMessage], isLive: Bool,
                        isWatched: Bool, canSend: Bool) -> Bool {
-        guard event.hasPrefix("$"), event != sent, event == pending || isFurther(event, in: rows, isLive: isLive)
+        sees(row.newestEventID, in: messages.lazy.map(\.eventID),
+             end: isLive ? rows.last { $0.newestEventID.hasPrefix("$") }?.newestEventID : nil,
+             isWatched: isWatched, canSend: canSend)
+    }
+
+    /// - Parameter end: The last event of the conversation, nil when it is not loaded.
+    mutating func sees(_ event: String, in order: some BidirectionalCollection<String>, end: String?,
+                       isWatched: Bool, canSend: Bool) -> Bool {
+        guard event.hasPrefix("$"), event != sent, event == pending || isFurther(event, in: order, end: end)
         else { return false }
         pending = event
         return isWatched && canSend
     }
 
-    /// - Parameter rows: The rows as drawn: hidden and folded events have none
-    ///   of their own, and can neither come into view nor be the end.
-    mutating func sees(_ event: String, drawn rows: [MessageRow], isLive: Bool, isWatched: Bool, canSend: Bool) -> Bool {
-        sees(event, in: rows.lazy.map(\.message.eventID), isLive: isLive, isWatched: isWatched, canSend: canSend)
-    }
-
-    /// Only ever forward: where the order cannot be told, only the newest
-    /// message of all is surely further.
-    private func isFurther(_ event: String, in rows: some BidirectionalCollection<String>, isLive: Bool) -> Bool {
+    /// Only ever forward: where the order cannot be told, only the last event
+    /// is surely further.
+    private func isFurther(_ event: String, in order: some BidirectionalCollection<String>, end: String?) -> Bool {
         let known = [sent, pending].compactMap(\.self)
-        guard !known.isEmpty else { return isLive }
-        if isLive, rows.last(where: { $0.hasPrefix("$") }) == event { return true }
+        guard !known.isEmpty else { return end != nil }
         // Searched from the end, where the marker nearly always is: this runs
         // for every row that scrolls into view.
-        guard let place = rows.lastIndex(where: { $0 == event || known.contains($0) }), rows[place] == event else { return false }
-        return known.allSatisfy(rows[..<place].reversed().contains)
+        guard let place = order.lastIndex(where: { $0 == event || known.contains($0) }), order[place] == event else { return false }
+        return event == end || known.allSatisfy(order[..<place].reversed().contains)
     }
 
     mutating func wasSent(_ event: String) {

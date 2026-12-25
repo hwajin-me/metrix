@@ -1336,7 +1336,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 },
                 onPaginateForward: { loadMoreFuture() },
                 onNewestVisibleRow: { row in
-                    advanceFullyReadMarker(to: row.message.eventID)
+                    advanceFullyReadMarker(to: row)
                 },
                 onScrollSettled: { markAsReadIfNeeded() },
                 isLoadingMore: viewModel.isLoadingMore,
@@ -1364,7 +1364,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 showURLPreviews: showURLPreviews,
                 actions: timelineActionsRef,
                 typingIndicatorShown: isTypingRevealed,
-                onAppear: { row in advanceFullyReadMarker(to: row.message.eventID) },
+                onAppear: { row in advanceFullyReadMarker(to: row) },
                 onNearBottomChanged: { nearBottom in
                     if !nearBottom { pendingScrollToBottom = false }
                     isNearBottom = nearBottom
@@ -1408,7 +1408,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                 showURLPreviews: showURLPreviews,
                 actions: timelineActionsRef,
                 typingIndicatorShown: isTypingRevealed,
-                onAppear: { row in advanceFullyReadMarker(to: row.message.eventID) },
+                onAppear: { row in advanceFullyReadMarker(to: row) },
                 onNearBottomChanged: { nearBottom in
                     if !nearBottom { pendingScrollToBottom = false }
                     isNearBottom = nearBottom
@@ -1734,14 +1734,15 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         markAsReadIfNeeded()
     }
 
-    private func sendPendingFullyRead() {
-        if let pending = fullyRead.pending { advanceFullyReadMarker(to: pending) }
+    private func advanceFullyReadMarker(to row: MessageRow) {
+        guard mayAdvanceFullyRead else { return }
+        guard fullyRead.sees(row, drawn: cachedMessageRows, of: viewModel.messages, isLive: viewModel.timelineFocus == .live,
+                             isWatched: isWatched, canSend: matrixService.canSendReadMarkers) else { return }
+        sendPendingFullyRead()
     }
 
-    private func advanceFullyReadMarker(to eventId: String) {
-        guard mayAdvanceFullyRead else { return }
-        guard fullyRead.sees(eventId, drawn: cachedMessageRows, isLive: viewModel.timelineFocus == .live,
-                             isWatched: isWatched, canSend: matrixService.canSendReadMarkers) else { return }
+    private func sendPendingFullyRead() {
+        guard let eventId = fullyRead.pending, mayAdvanceFullyRead, isWatched, matrixService.canSendReadMarkers else { return }
         fullyReadDebounceTask?.cancel()
         fullyReadDebounceTask = Task {
             try? await Task.sleep(for: .seconds(1))

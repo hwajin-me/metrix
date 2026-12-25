@@ -53,9 +53,17 @@ enum DeliveredNotifications {
     nonisolated private static func isMessage(_ banner: Delivered) -> Bool {
         let info = banner.content.userInfo
         guard info["metrixCall"] == nil, info["metrixThread"] as? Bool != true else { return false }
-        let id = banner.id.hasPrefix("private-") ? String(banner.id.dropFirst("private-".count)) : banner.id
         // Not decrypted yet: not in the room's count either.
-        return !id.hasPrefix("reply-failed-") && !id.hasPrefix("utd-")
+        return !plain(banner.id).hasPrefix("reply-failed-") && placeholder(banner.id) == nil
+    }
+
+    nonisolated private static func plain(_ id: String) -> String {
+        id.hasPrefix("private-") ? String(id.dropFirst("private-".count)) : id
+    }
+
+    /// The identifier, if it is that of a message not decrypted yet.
+    nonisolated static func placeholder(_ id: String) -> String? {
+        plain(id).hasPrefix("utd-") ? plain(id) : nil
     }
 
     nonisolated private static func roomId(of content: UNNotificationContent) -> String? {

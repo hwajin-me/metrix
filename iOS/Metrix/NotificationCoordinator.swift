@@ -592,7 +592,8 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             let passive = content.interruptionLevel == .passive
             let audible = !passive && local?.alert != .silent && content.sound != nil
             if !passive, summary != nil, InAppBanners.shared.presentRemote(safe, owner: owner, room: room,
-                                                 kind: kind, playsSound: audible) { return [] }
+                                                 kind: kind, playsSound: audible,
+                                                 identifier: notification.request.identifier) { return [] }
             // willPresent can only choose presentation options for the original.
             // Suppress it and submit the redacted local copy instead.
             if safe !== content {
@@ -629,7 +630,8 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
                InAppBanners.shared.canShowInApp {
                 guard !isWatching(room) else { return [] }
                 if InAppBanners.shared.presentRemote(preview.limitedContent(content), owner: owner, room: room,
-                    kind: kind, playsSound: content.sound != nil && policy?.alert != .silent) { return [] }
+                    kind: kind, playsSound: content.sound != nil && policy?.alert != .silent,
+                    identifier: notification.request.identifier) { return [] }
             }
             let original = (content.userInfo[NotificationPreview.limitKey] as? String)
                 .flatMap(NotificationPreview.init(rawValue:)) ?? .nameAndMessage

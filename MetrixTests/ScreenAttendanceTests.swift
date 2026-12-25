@@ -179,6 +179,69 @@ struct ScreenAttendanceTests {
         #expect(ForegroundPresentation.onMac(message, isAttended: false) == [.list, .sound])
     }
 
+    /// The room's count says nothing of a thread, or of what is not decrypted.
+    @Test func aBannerOutsideTheRoomsCountIsNotTakenForRead() throws {
+        let attendance = attendance()
+        var posted: [UNNotificationRequest] = []
+        let banners = InAppBanners(attendance: attendance, post: { posted.append($0) })
+        defer { banners.clear() }
+        let window = UUID(), me = "@me:x"
+        banners.register(window, open: { _ in }, isRead: { _ in true }, eligible: { _ in true })
+        banners.setActive(window, true)
+        func arrive(_ room: String, isInThread: Bool = false, placeholderID: String? = nil) {
+            banners.enqueue(InAppMessage(roomId: room, title: "A", body: "Hi", pictureName: "", pictureURL: nil, pictureID: nil,
+                                         isMention: false, owner: me, isInThread: isInThread, placeholderID: placeholderID))
+        }
+        arrive("!read:x")
+        arrive("!thread:x", isInThread: true)
+        // A message beside the thread does not make its reply read.
+        arrive("!thread:x")
+        arrive("!utd:x", placeholderID: "utd-!utd:x")
+        lock()
+        try #require(posted.map(\.content.threadIdentifier) == ["!thread:x", "!utd:x"])
+        // The message takes the placeholder's place once it is decrypted.
+        #expect(posted[1].identifier == "utd-!utd:x")
+        // Nor does the sweep of read rooms take them, but it would another.
+        let plain = UNMutableNotificationContent()
+        plain.userInfo = ["roomId": "!read:x", "userId": me]
+        let delivered = posted.map { DeliveredNotifications.Delivered(id: $0.identifier, date: .distantPast, content: $0.content) }
+            + [.init(id: "room-!read:x-1", date: .distantPast, content: plain)]
+        #expect(DeliveredNotifications.read(delivered, before: .now, owner: me) { _, _ in true } == ["room-!read:x-1"])
+        #expect(DeliveredNotifications.placeholder("private-utd-!a:x") == "utd-!a:x")
+        #expect(DeliveredNotifications.placeholder("room-!a:x-1") == nil)
+    }
+
+    /// A Focus that goes by the text was asked when the message came.
+    @Test func aBannerHandedOverPassesTheFocusItPassed() throws {
+        let suite = "HandedOver-" + UUID().uuidString
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let intent = MessageFocusIntent()
+        intent.alerts = .standard
+        intent.messageContains = "release"
+        MessageFilterSettings.record(.standard, id: nil, in: store, conditions: intent.conditions)
+        let rule = MessageFilterSettings.resolve(in: store, lists: [])
+        _ = MessageFocusIntent.apply(rule.type, id: rule.id, list: rule.list, in: store, conditions: rule.conditions)
+        let revision = try #require(store.string(forKey: FocusAudience.revisionKey))
+        let attendance = attendance()
+        var posted: [UNNotificationContent] = []
+        let banners = InAppBanners(attendance: attendance, post: { posted.append($0.content) })
+        defer { banners.clear() }
+        let window = UUID()
+        banners.register(window, open: { _ in }, eligible: { _ in true })
+        banners.setActive(window, true)
+        banners.enqueue(InAppMessage(roomId: "!a:x", title: "A", body: "Hi", pictureName: "", pictureURL: nil,
+                                     pictureID: nil, isMention: false, focusRevision: revision))
+        lock()
+        let content = try #require(posted.first)
+        // As the iPhone's delegate asks, which has no text to go by.
+        for shown in [content, NotificationPreview.nothing.limitedContent(content)] {
+            #expect(MessageAlert.group.allowsDelivery(in: store, owner: "@me:x", sender: "@a:x", room: "!a:x",
+                                                      checkedRevision: shown.userInfo[FocusAudience.matchedKey] as? String))
+        }
+        #expect(!MessageAlert.group.allowsDelivery(in: store, owner: "@me:x", sender: "@a:x", room: "!a:x", checkedRevision: nil))
+    }
+
     /// An iPhone that locks itself, with the banner on its screen.
     @Test func theBannerThatShowsIsNotLostWithItsWindow() {
         var posted: [String] = []
@@ -198,7 +261,7 @@ struct ScreenAttendanceTests {
     @Test func whatCameIntoViewUnseenIsReadLater() {
         var progress = FullyReadProgress()
         func sees(_ event: String, isWatched: Bool, canSend: Bool = true) -> Bool {
-            progress.sees(event, in: ["$1", "$2", "$3", "$4", "$5"], isLive: true, isWatched: isWatched, canSend: canSend)
+            progress.sees(event, in: ["$1", "$2", "$3", "$4", "$5"], end: "$5", isWatched: isWatched, canSend: canSend)
         }
         #expect(sees("$1", isWatched: true))
         progress.wasSent("$1")
@@ -218,7 +281,7 @@ struct ScreenAttendanceTests {
     @Test(arguments: [true, false]) func aJumpToAnOldMessageDoesNotMoveTheMarkerBack(isSent: Bool) {
         var progress = FullyReadProgress()
         func sees(_ event: String, in rows: [String], isLive: Bool, isWatched: Bool = true) -> Bool {
-            progress.sees(event, in: rows, isLive: isLive, isWatched: isWatched, canSend: true)
+            progress.sees(event, in: rows, end: isLive ? "$9" : nil, isWatched: isWatched, canSend: true)
         }
         let old = ["$1", "$2", "$3"]
         // Nothing read yet: an old message says nothing of where the marker is.
@@ -236,21 +299,51 @@ struct ScreenAttendanceTests {
         #expect(sees("$9", in: ["$7", "$9", "local"], isLive: true))
     }
 
-    @Test func eventsWithoutARowDoNotHideTheEnd() {
-        func item(_ n: Int, _ kind: TimelineMessage.Kind = .text) -> TimelineMessage {
-            TimelineMessage(id: "$\(n)", senderID: "@a:x", body: "x", timestamp: Date(timeIntervalSince1970: 1_700_000_000 + Double(n)),
-                            isOutgoing: false, kind: kind)
+    private func message(_ n: Int, _ kind: TimelineMessage.Kind = .text) -> TimelineMessage {
+        TimelineMessage(id: "$\(n)", senderID: "@a:x", body: "x", timestamp: Date(timeIntervalSince1970: 1_700_000_000 + Double(n)),
+                        isOutgoing: false, kind: kind)
+    }
+
+    /// Every row comes into view, and what is to be sent is sent at once.
+    private func show(_ messages: [TimelineMessage], hidesJoins: Bool = false, to progress: inout FullyReadProgress) -> [String] {
+        let visible = messages.filter { !hidesJoins || $0.kind != .membership }
+        let rows = MessageRowBuilder.buildRows(for: visible, hasReachedStart: false, receiptSource: messages)
+        var sent: [String] = []
+        for row in rows + rows.reversed()
+        where progress.sees(row, drawn: rows, of: messages, isLive: true, isWatched: true, canSend: true) {
+            guard let event = progress.pending else { continue }
+            sent.append(event)
+            progress.wasSent(event)
         }
-        func ends(_ visible: [TimelineMessage], all: [TimelineMessage]) -> Bool {
-            let rows = MessageRowBuilder.buildRows(for: visible, hasReachedStart: false, receiptSource: all)
+        return sent
+    }
+
+    @Test func eventsWithoutARowDoNotHideTheEnd() {
+        let joins = (2...7).map { message($0, .membership) }
+        for hidesJoins in [false, true] {
             var progress = FullyReadProgress()
             progress.wasSent("$gone")
-            return progress.sees(rows.last?.message.eventID ?? "", drawn: rows, isLive: true, isWatched: true, canSend: true)
+            #expect(show([message(1)] + joins, hidesJoins: hidesJoins, to: &progress) == [hidesJoins ? "$1" : "$7"])
         }
-        let folded = [item(1)] + (2...7).map { item($0, .membership) }
-        #expect(ends(folded, all: folded))
-        // Hidden in the settings.
-        #expect(ends([item(1)], all: folded))
+    }
+
+    @Test func aRowThatIsFoldedAwayTakesNothingBack() {
+        // A fourth join folds the three before it.
+        var folded = FullyReadProgress()
+        let joins = (2...5).map { message($0, .membership) }
+        #expect(show([message(1)] + joins.dropLast(), to: &folded).last == "$4")
+        #expect(show([message(1)] + joins, to: &folded) == ["$5"])
+        // Older history makes a group longer at its beginning.
+        var extended = FullyReadProgress()
+        let group = (10...13).map { message($0, .membership) }
+        #expect(show(group, to: &extended) == ["$13"])
+        #expect(show((4...9).map { message($0, .membership) } + group, to: &extended).isEmpty)
+        // The last one read is hidden in the settings.
+        var hidden = FullyReadProgress()
+        let last = [message(1), message(2, .membership)]
+        #expect(show(last, to: &hidden).last == "$2")
+        #expect(show(last, hidesJoins: true, to: &hidden).isEmpty)
+        #expect(show(last + [message(3)], hidesJoins: true, to: &hidden) == ["$3"])
     }
 
     @Test func aChangeIsToldOnce() async {

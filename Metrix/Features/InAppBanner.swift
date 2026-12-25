@@ -148,6 +148,11 @@ struct InAppMessage: Identifiable, Equatable {
     var eventId: String?
     var receivedAt: Date = .now
     var isContentRedacted = false
+    /// The room's count leaves a thread's messages out.
+    var isInThread = false
+    /// Not decrypted yet, it is in no count either: what the system's
+    /// notification is called, so that the message can take its place.
+    var placeholderID: String?
 
     static func destination(room: String, event: String?) -> MatrixURI? {
         guard room.hasPrefix("!"), let event, event.hasPrefix("$"), event.count > 1,
@@ -186,6 +191,7 @@ struct InAppMessage: Identifiable, Equatable {
         var result = isMention && !incoming.isMention ? self : incoming
         result.id = id
         result.count = count + incoming.count
+        result.isInThread = isInThread || incoming.isInThread
         return result
     }
 }
@@ -290,13 +296,14 @@ final class InAppBanners {
             senderId: event.senderId, focusRevision: NotificationIcon.defaults?.string(forKey: FocusAudience.revisionKey),
             eventId: event.messageEventId,
             receivedAt: .now,
-            isContentRedacted: preview != .nameAndMessage))
+            isContentRedacted: preview != .nameAndMessage,
+            isInThread: event.isInThread, placeholderID: event.replacementID))
         return true
     }
 
     /// The extension already applied privacy, sounds, grouping and Focus.
     func presentRemote(_ content: UNNotificationContent, owner: String, room: String,
-                       kind: MessageAlert, playsSound: Bool) -> Bool {
+                       kind: MessageAlert, playsSound: Bool, identifier: String) -> Bool {
         guard canShowInApp else { return false }
         switch InAppNotificationStyle.current {
         case .off: return true
@@ -317,7 +324,9 @@ final class InAppBanners {
                              focusRevision: content.userInfo[FocusAudience.matchedKey] as? String,
                              eventId: content.userInfo["event_id"] as? String,
                              receivedAt: .now,
-                             isContentRedacted: isRedacted))
+                             isContentRedacted: isRedacted,
+                             isInThread: content.userInfo["metrixThread"] as? Bool == true,
+                             placeholderID: DeliveredNotifications.placeholder(identifier)))
         return true
     }
 
@@ -536,7 +545,8 @@ final class InAppBanners {
         let shown = isSeen ? nil : current
         let isRead = activeHost.flatMap { hosts[$0]?.isRead } ?? { _ in false }
         let waiting = InAppNotificationStyle.current == .off ? [] :
-            ([shown].compactMap(\.self) + queue).filter { !$0.isSample && eligible($0) && allowsFocus($0) && !isRead($0) }
+            ([shown].compactMap(\.self) + queue).filter { !$0.isSample && eligible($0) && allowsFocus($0)
+                && ($0.isInThread || $0.placeholderID != nil || !isRead($0)) }
         queue.removeAll()
         timer?.cancel()
         current = nil
@@ -553,12 +563,16 @@ final class InAppBanners {
             content.userInfo["event_id"] = message.eventId
             content.userInfo["metrixSender"] = message.senderId
             content.userInfo[NotificationPreview.handedOverKey] = true
+            if message.isInThread { content.userInfo["metrixThread"] = true }
+            // Checked against the text, which nobody after this sees whole.
+            content.userInfo[FocusAudience.matchedKey] = message.focusRevision
             MessageAlert(direct: message.isDirect, mention: message.isMention)
                 .apply(to: content, filter: .current(in: NotificationIcon.defaults))
             content.categoryIdentifier = "ROOM_MESSAGE"
             if pending.id == shown?.id { content.interruptionLevel = .passive }
             post(UNNotificationRequest(
-                identifier: "room-\(message.roomId)-\(Date.now.timeIntervalSince1970)", content: content, trigger: nil))
+                identifier: message.placeholderID ?? "room-\(message.roomId)-\(Date.now.timeIntervalSince1970)",
+                content: content, trigger: nil))
         }
     }
 
