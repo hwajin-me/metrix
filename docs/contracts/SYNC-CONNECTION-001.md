@@ -2,7 +2,7 @@
 
 Requirement: section 23 (connection). Platforms: macOS, iOS; on iOS the databases also close in the background,
 which `StoreSuspension` decides and this contract does not cover.
-Code: `RelayKit/Services/SyncManager.swift`, `SyncDiagnostics.swift`; `Metrix/Utilities/ActivityLogRedactor.swift`.
+Code: `RelayKit/Services/SyncManager.swift`, `SyncAnswers.swift`, `SyncDiagnostics.swift`; `Metrix/Utilities/ActivityLogRedactor.swift`.
 
 Status: **tested** = an automated test fails when the rule is broken; **partly** = see the note;
 **untested** = code only.
@@ -25,6 +25,8 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 | The same for newer tokens from the Keychain, which are tried again once the service has ended | `recoverWithHungStop` | partly: not the retry |
 | Every sign-in, and every client on disk, waits for it as well | `clearWithHungStop`, `builderWaitsForStores` | partly: the wait, not each way to sign in |
 | The banner says so, in any state, and offers no retry | `aStuckSyncIsToldInAnyState` | partly: that it shows, on the Mac |
+| `hasAnswered(since:)` holds at the second answer after the mark, or the first of a service started after it; not once stopped, nor for another account | `markBeforeColdLaunch`, `markDuringRequest`, `markAcrossPause`, `markAcrossRebuild`, `markAcrossStop`, `answersOfServices`, `markOfAnotherAccount` | tested with the SDK |
+| The SDK tells of every answer, also an empty one, and of none on attaching | `everyAnswerIsTold` | tested with the SDK |
 | A stop never follows a start within 250 ms, which the SDK can lose | `sleepDuringFirstStart` | tested with the SDK |
 | Signing out ends after 10 s at most, stopped or not | `hungStopAtSignOut` | tested with 0.5 s |
 | A route that changes during a rebuild or the first start restarts the sync once; a rebuild still without an answer ends at once | `routeChangeRestartsOnce`, `routeChangeDuringRebuild`, `routeChangeDuringFirstStart`, `active` | partly: from the reported route on, not the system's report |
@@ -57,6 +59,14 @@ On a healthy network that can last until the app is quit. Tried with the SDK on 
 of these ended one within a few seconds: a second `stop()` (10 services), `start()` and `stop()` (10), `expireSessions()`, pausing
 and resuming the client, cancelling the call, turning off the send queues (4 each). Dropping the connections of the
 optional API link would, but only for who uses it, and is not done.
+
+## Has the server answered since?
+
+`MatrixService.syncMark()` and `hasAnswered(since:)`, for notifications. No clock and no main actor: answers are counted on
+the thread the SDK calls. The room list has one request out at a time, so the second answer after a mark is to a request
+made after it. An answer the SDK has but has not told of yet, for a moment, counts as after the mark:
+a mark taken just then can hold one answer early. Two answers told of as one only make it hold later. A mark taken before
+the session is restored holds for whichever account that is.
 
 ## Limits
 

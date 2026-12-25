@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import MatrixRustSDK
 import RelayInterface
+import Synchronization
 import Testing
 @testable import RelayKit
 
@@ -23,6 +24,17 @@ struct SyncRecoveryTests {
 
     /// The services really running, counted where the SDK is called.
     private final class Services { var alive = 0, most = 0, started = 0 }
+
+    /// The answers the SDK tells of for one service.
+    private final class Count {
+        nonisolated let value = Mutex(0)
+        func listen(_ service: SyncService) -> TaskHandle {
+            service.roomListService().state(listener: SDKListener<RoomListServiceState> { [self] state in
+                if SyncManager.isAnswer(state) { value.withLock { $0 += 1 } }
+            })
+        }
+        var now: Int { value.withLock(\.self) }
+    }
 
     private struct Bench {
         let server: FakeHomeserver
@@ -62,6 +74,13 @@ struct SyncRecoveryTests {
                 await service.stop()
                 services.alive -= 1
             }
+        }
+
+        /// For the service started last, from before its start.
+        @MainActor func counting() -> () -> Int {
+            var count = Count(), handles: [TaskHandle] = []
+            manager.startService = { count = Count(); handles.append(count.listen($0)); await $0.start() }
+            return { withExtendedLifetime(handles) { count.now } }
         }
 
         @MainActor func start() async throws {
@@ -420,6 +439,156 @@ struct SyncRecoveryTests {
         gate.open()
         #expect(await Self.reaches { bench.services.alive == 0 } != nil)
         await bench.end()
+    }
+
+    // MARK: - Has the server answered since?
+
+    @Test("A mark from before the first start holds at the first answer", .timeLimit(.minutes(1)))
+    func markBeforeColdLaunch() async throws {
+        let bench = try await Bench()
+        let answers = bench.manager.answers
+        let mark = answers.mark()
+        bench.server.syncDelay = 1
+        _ = try await bench.manager.startSync(client: bench.client)
+        while bench.server.roomAnswers == 0 {
+            #expect(!answers.hasAnswered(since: mark))
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(await Self.reaches(within: .milliseconds(500)) { answers.hasAnswered(since: mark) } != nil)
+        await bench.end()
+        #expect(!answers.hasAnswered(since: mark))
+    }
+
+    @Test("An answer already under way does not count, the next one does", .timeLimit(.minutes(1)))
+    func markDuringRequest() async throws {
+        let bench = try await Bench()
+        try await bench.start()
+        let answers = bench.manager.answers
+        bench.server.syncDelay = 1
+        for _ in 0..<3 {
+            var count = bench.server.roomAnswers
+            #expect(await Self.reaches { bench.server.roomAnswers > count } != nil)
+            try await Task.sleep(for: .milliseconds(300))
+            count = bench.server.roomAnswers
+            let mark = answers.mark()
+            #expect(await Self.reaches { bench.server.roomAnswers == count + 1 } != nil)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(!answers.hasAnswered(since: mark) && bench.server.roomAnswers == count + 1)
+            #expect(await Self.reaches { answers.hasAnswered(since: mark) } != nil)
+            #expect(bench.server.roomAnswers == count + 2)
+        }
+        await bench.end()
+    }
+
+    @Test("Marks from before and during a pause hold at the first answer after it", .timeLimit(.minutes(1)))
+    func markAcrossPause() async throws {
+        let bench = try await Bench()
+        try await bench.start()
+        let answers = bench.manager.answers
+        bench.server.syncDelay = 1
+        let before = answers.mark()
+        bench.manager.sleep()
+        #expect(await Self.reaches { bench.manager.isSleeping && bench.services.alive == 0 } != nil)
+        let during = answers.mark()
+        let told = bench.counting()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!answers.hasAnswered(since: during))
+        bench.manager.wake()
+        #expect(await Self.reaches { answers.hasAnswered(since: during) && answers.hasAnswered(since: before) } != nil)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(told() == 1)
+        await bench.end()
+    }
+
+    @Test("Silence is no answer, and a mark holds at the first answer after a rebuild", .timeLimit(.minutes(1)))
+    func markAcrossRebuild() async throws {
+        let bench = try await Bench()
+        try await bench.start()
+        let answers = bench.manager.answers
+        await bench.loseServer(.silent)
+        let mark = answers.mark(), told = bench.counting()
+        try await Task.sleep(for: .seconds(2))
+        #expect(!answers.hasAnswered(since: mark))
+        bench.server.syncDelay = 1
+        bench.server.reach = .up
+        #expect(await Self.reaches(within: .seconds(40)) { answers.hasAnswered(since: mark) } != nil)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(told() == 1)
+        await bench.end()
+    }
+
+    @Test("Stopped, nothing holds until the next sync is answered")
+    func markAcrossStop() async throws {
+        let bench = try await Bench()
+        let answers = bench.manager.answers
+        let mark = answers.mark()
+        try await bench.start()
+        #expect(await Self.reaches { answers.hasAnswered(since: mark) } != nil)
+        await bench.manager.stop()
+        #expect(!answers.hasAnswered(since: mark) && !answers.hasAnswered(since: answers.mark()))
+        try await bench.start()
+        #expect(await Self.reaches { answers.hasAnswered(since: mark) } != nil)
+        await bench.end()
+    }
+
+    @Test("The SDK tells of every answer, also one with nothing new, and of none on attaching", .timeLimit(.minutes(1)))
+    func everyAnswerIsTold() async throws {
+        let bench = try await Bench()
+        let early = Count(), middle = Count()
+        var service: SyncService?, handles: [TaskHandle] = []
+        bench.manager.startService = { handles.append(early.listen($0)); service = $0; await $0.start() }
+        try await bench.start()
+        // No event comes to this account: all but the first are empty.
+        #expect(await Self.reaches { bench.server.roomAnswers >= 4 } != nil)
+        bench.server.syncDelay = 1
+        var count = bench.server.roomAnswers
+        #expect(await Self.reaches { bench.server.roomAnswers > count } != nil)
+        try await Task.sleep(for: .milliseconds(200))
+        count = bench.server.roomAnswers
+        #expect(early.now == count)
+        handles.append(middle.listen(try #require(service)))
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(middle.now == 0 && bench.server.roomAnswers == count)
+        #expect(await Self.reaches { bench.server.roomAnswers >= count + 3 } != nil)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(early.now == bench.server.roomAnswers && middle.now == bench.server.roomAnswers - count)
+        await bench.end()
+    }
+
+    @Test("Answers are told apart by the service they came to")
+    func answersOfServices() {
+        let answers = SyncAnswers()
+        let cold = answers.mark()
+        let first = answers.begin()
+        let started = answers.mark()
+        #expect(!answers.hasAnswered(since: cold))
+        answers.count(from: first)
+        #expect(answers.hasAnswered(since: cold) && !answers.hasAnswered(since: started))
+        answers.count(from: first)
+        #expect(answers.hasAnswered(since: started))
+        let mark = answers.mark()
+        let second = answers.begin()
+        // Late, from the service before.
+        answers.count(from: first); answers.count(from: first)
+        #expect(!answers.hasAnswered(since: mark) && answers.hasAnswered(since: started))
+        answers.count(from: second)
+        #expect(answers.hasAnswered(since: mark))
+        answers.end()
+        answers.count(from: second); answers.count(from: second)
+        #expect(!answers.hasAnswered(since: cold))
+    }
+
+    @Test("Another account's answers say nothing of this one's")
+    func markOfAnotherAccount() {
+        let service = MatrixService()
+        let unknown = service.syncMark()
+        service.authState = .loggedIn(userId: "@one:example.org")
+        let one = service.syncMark()
+        service.authState = .loggedIn(userId: "@two:example.org")
+        service.syncManager.answers.count(from: service.syncManager.answers.begin())
+        #expect(service.hasAnswered(since: unknown) && !service.hasAnswered(since: one))
+        service.authState = .loggedIn(userId: "@one:example.org")
+        #expect(service.hasAnswered(since: one))
     }
 
     @Test("A server slower than the limit is reached all the same", .timeLimit(.minutes(1)))

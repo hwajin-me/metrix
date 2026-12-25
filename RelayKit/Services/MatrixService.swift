@@ -89,6 +89,22 @@ public final class MatrixService: MatrixServiceProtocol {
     public var syncDiagnostics: SyncDiagnostics { syncManager.diagnostics }
     /// The last connection does not end, so none can follow.
     public var isSyncStopOverdue: Bool { syncManager.isStopOverdue }
+
+    /// A mark to ask ``hasAnswered(since:)`` about later.
+    public func syncMark() -> SyncMark {
+        var mark = syncManager.answers.mark()
+        if case .loggedIn(let account) = authState { mark.account = account }
+        return mark
+    }
+
+    /// Whether the server has answered a sync asked for after `mark`: the second
+    /// answer since then, or the first to a service started since. False once
+    /// sync is stopped, until it is started and answered again, and for a mark
+    /// taken with another account signed in.
+    public func hasAnswered(since mark: SyncMark) -> Bool {
+        guard case .loggedIn(let account) = authState, mark.account == nil || mark.account == account else { return false }
+        return syncManager.answers.hasAnswered(since: mark)
+    }
     public var syncState: SyncState { syncManager.syncState }
     public var rooms: [RelayInterface.RoomSummary] { roomListManager.rooms }
     public func publishedRoom(_ id: String) -> RelayInterface.RoomSummary? {

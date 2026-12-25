@@ -548,6 +548,7 @@ final class SyncManager {
     @ObservationIgnored private var answersHandle: TaskHandle?
     /// The server has answered the service there is now.
     @ObservationIgnored private var answered = false
+    @ObservationIgnored let answers = SyncAnswers()
     @ObservationIgnored private var retryGeneration: UInt = 0
     private(set) var suspended = false
     private(set) var suspensionGeneration: UInt = 0
@@ -820,6 +821,7 @@ final class SyncManager {
         lastPathRestart = nil
         retryNotBefore = .distantPast
         stops += 1
+        answers.end()
         eventLoopTask?.cancel()
         eventLoopTask = nil
         inputContinuation?.finish()
@@ -1666,9 +1668,12 @@ final class SyncManager {
             }
         }
         syncStateHandle = service.state(listener: listener)
-        // Set again at every answer, also when it stays the same.
-        answersHandle = service.roomListService().state(listener: SDKListener<RoomListServiceState> { [weak self] state in
+        // Set again at every answer, also when it stays the same or has
+        // nothing new. Nothing comes for the state there is on attaching.
+        let number = answers.begin()
+        answersHandle = service.roomListService().state(listener: SDKListener<RoomListServiceState> { [weak self, answers] state in
             guard Self.isAnswer(state) else { return }
+            answers.count(from: number)
             Task { @MainActor [weak self] in
                 guard let self, generation == self.observerGeneration else { return }
                 self.noteAnswer()
