@@ -30,7 +30,9 @@ import SwiftUI
 @Observable
 @MainActor
 final class CallViewModel: CallViewModelProtocol {
-    private(set) var state: CallState = .idle
+    private(set) var state: CallState = .idle {
+        didSet { followAudio() }
+    }
     private(set) var participants: [CallParticipant] = []
     private(set) var isLocalCameraEnabled: Bool = false
     private(set) var isLocalMicrophoneEnabled: Bool = false
@@ -93,6 +95,9 @@ final class CallViewModel: CallViewModelProtocol {
     /// UserDefaults key for the last-used microphone, preferred on the next call.
     @ObservationIgnored
     private let selectedAudioInputDefaultsKey = "selectedAudioInputDeviceID"
+    /// This call's place in ``CallAudio`` while connected.
+    @ObservationIgnored
+    private var audioID: UUID?
 
     // MARK: - E2EE State
     //
@@ -957,6 +962,25 @@ final class CallViewModel: CallViewModelProtocol {
             detail: "Microphone: \(device.name)",
             roomId: roomID
         )
+    }
+
+    /// Whether the call goes on without sound, as during a phone call.
+    var isAudioPaused: Bool { state == .connected && CallAudio.shared.isPaused }
+
+    func resumeAudio() { CallAudio.shared.resume() }
+
+    /// Looks after the sound for as long as the call is connected, however it
+    /// ends.
+    private func followAudio() {
+        if state == .connected {
+            guard audioID == nil else { return }
+            audioID = CallAudio.shared.join { [weak self] in
+                Task { await self?.refreshAudioInputs() }
+            }
+        } else if let id = audioID {
+            audioID = nil
+            CallAudio.shared.leave(id)
+        }
     }
 
     func toggleMicrophone() async throws {
@@ -2045,25 +2069,3 @@ enum CallViewModelError: LocalizedError {
         }
     }
 }
-
-#if os(iOS)
-/// CallKit owns activation; LiveKit retains ownership of the media engine.
-@MainActor
-public enum SystemCallAudio {
-    public static func prepare() throws {
-        AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
-        try AudioManager.shared.setEngineAvailability(.none)
-        try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat,
-                                                       options: [.allowBluetoothHFP])
-    }
-
-    public static func activate(_ active: Bool) throws {
-        try AudioManager.shared.setEngineAvailability(active ? .default : .none)
-    }
-
-    public static func restore() throws {
-        AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = true
-        try AudioManager.shared.setEngineAvailability(.default)
-    }
-}
-#endif

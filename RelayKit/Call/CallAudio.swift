@@ -1,0 +1,234 @@
+import AVFoundation
+import LiveKit
+import Observation
+import os
+#if os(iOS)
+import UIKit
+#endif
+
+/// The audio session and LiveKit's engine, or a test's stand-in.
+@MainActor
+protocol CallAudioDevice: AnyObject {
+    var engineRuns: Bool { get }
+    func perform(_ action: CallAudioPolicy.Action) throws
+    /// Tells of interruptions, resets and routes, until given nil.
+    func watch(_ report: ((CallAudioPolicy.Event) -> Void)?)
+}
+
+/// Keeps a call's sound alive. LiveKit and CallKit do most of it; this does
+/// what they leave undone, as ``CallAudioPolicy`` decides.
+@MainActor
+@Observable
+final class CallAudio {
+    static let shared = CallAudio(device: LiveKitAudioDevice())
+
+    /// Whether the call goes on without sound.
+    private(set) var isPaused = false
+
+    @ObservationIgnored private let device: any CallAudioDevice
+    @ObservationIgnored private let checkAfter: Duration
+    @ObservationIgnored private var policy = CallAudioPolicy()
+    @ObservationIgnored private var watching = false
+    @ObservationIgnored private var check: Task<Void, Never>?
+    @ObservationIgnored private var call: (id: UUID, onRouteChange: () -> Void)?
+    @ObservationIgnored private let log = Logger(subsystem: "RelayKit", category: "CallAudio")
+
+    /// - Parameter checkAfter: Longer than the second that WebRTC spends
+    ///   starting an engine.
+    init(device: any CallAudioDevice, checkAfter: Duration = .seconds(2)) {
+        self.device = device
+        self.checkAfter = checkAfter
+    }
+
+    /// The call's microphone is live.
+    ///
+    /// - Returns: What to end it with, so that a call that ends late does not
+    ///   end the next one's sound.
+    func join(onRouteChange: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        call = (id, onRouteChange)
+        handle(.joined)
+        return id
+    }
+
+    func leave(_ id: UUID) {
+        guard call?.id == id else { return }
+        call = nil
+        handle(.left)
+    }
+
+    func resume() { handle(.resume) }
+
+    /// - Returns: Why the sound could not be started, if so.
+    @discardableResult
+    func handle(_ event: CallAudioPolicy.Event) -> (any Error)? {
+        var failure: (any Error)?
+        for action in policy.apply(event) {
+            log.info("\(String(describing: event), privacy: .public): \(String(describing: action), privacy: .public)")
+            guard failure == nil else { break }
+            if action == .checkEngine { checkSoon(); continue }
+            do {
+                try device.perform(action)
+            } catch {
+                log.error("\(String(describing: action), privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                guard action == .start || action == .restart else { continue }
+                failure = error
+                _ = policy.apply(.failed)
+            }
+        }
+        if isPaused != policy.isPaused { isPaused = policy.isPaused }
+        if policy.isIdle || policy.isPaused { check?.cancel(); check = nil }
+        if watching == policy.isIdle {
+            watching.toggle()
+            device.watch(watching ? { [weak self] in self?.handle($0) } : nil)
+        }
+        if case .routeChanged = event { call?.onRouteChange() }
+        return failure
+    }
+
+    private func checkSoon() {
+        check?.cancel()
+        check = Task { [weak self, checkAfter] in
+            try? await Task.sleep(for: checkAfter)
+            guard !Task.isCancelled, let self else { return }
+            handle(.engineChecked(running: device.engineRuns))
+        }
+    }
+}
+
+private final class LiveKitAudioDevice: CallAudioDevice {
+    private var observers: [any NSObjectProtocol] = []
+
+    var engineRuns: Bool { AudioManager.shared.isEngineRunning }
+
+    func perform(_ action: CallAudioPolicy.Action) throws {
+        let audio = AudioManager.shared
+        switch action {
+        case .start:
+            try audio.setEngineAvailability(.default)
+        case .stop:
+            try audio.setEngineAvailability(.none)
+        case .restart:
+            // Without availability WebRTC lets go of its engine, so the next
+            // one is new. LiveKit sets up its own session with it.
+            try? audio.setEngineAvailability(.none)
+            #if os(iOS)
+            if !audio.audioSession.isAutomaticConfigurationEnabled {
+                try SystemCallAudio.configure()
+                try AVAudioSession.sharedInstance().setActive(true)
+            }
+            #endif
+            try audio.setEngineAvailability(.default)
+        #if os(iOS)
+        case .configure:
+            try SystemCallAudio.configure()
+        case .useReceiver:
+            audio.isSpeakerOutputPreferred = false
+        case .useSpeaker:
+            audio.isSpeakerOutputPreferred = true
+        #endif
+        default:
+            break
+        }
+    }
+
+    func watch(_ report: ((CallAudioPolicy.Event) -> Void)?) {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        // WebRTC listens from here on at the latest, so it hears each
+        // notification before this does and has reacted by then.
+        AudioManager.prepare()
+        #if os(macOS)
+        if let report {
+            let report = Report(send: report)
+            AudioManager.shared.onDeviceUpdate = { _ in
+                Task { @MainActor in report.send(.routeChanged(lostHeadset: false)) }
+            }
+        } else {
+            AudioManager.shared.onDeviceUpdate = nil
+        }
+        #else
+        guard let report else { return }
+        let sends = Report(send: report)
+        func observe(_ name: Notification.Name, _ read: @escaping @Sendable (Notification) -> CallAudioPolicy.Event?) {
+            // Never waits for the main thread, which may itself be waiting for
+            // the thread that posts this.
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { note in
+                guard let event = read(note) else { return }
+                Task { @MainActor in sends.send(event) }
+            })
+        }
+        observe(AVAudioSession.interruptionNotification, Self.interruption)
+        observe(AVAudioSession.routeChangeNotification, Self.route)
+        observe(AVAudioSession.mediaServicesWereLostNotification) { _ in .servicesLost }
+        observe(AVAudioSession.mediaServicesWereResetNotification) { _ in .servicesReset }
+        observe(UIApplication.didBecomeActiveNotification) { _ in .foreground }
+        #endif
+    }
+
+    /// Carries the report through callbacks that come on any thread; it is
+    /// only called on the main actor.
+    private struct Report: @unchecked Sendable {
+        let send: (CallAudioPolicy.Event) -> Void
+    }
+
+    #if os(iOS)
+    private nonisolated static func interruption(_ note: Notification) -> CallAudioPolicy.Event? {
+        guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return nil }
+        guard type == .ended else { return .interrupted }
+        let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+        return .interruptionEnded(shouldResume: AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume))
+    }
+
+    private nonisolated static func route(_ note: Notification) -> CallAudioPolicy.Event? {
+        guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt else { return nil }
+        switch AVAudioSession.RouteChangeReason(rawValue: raw) {
+        case .oldDeviceUnavailable:
+            let old = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+            let headsets: Set<AVAudioSession.Port> = [.headphones, .bluetoothHFP, .bluetoothA2DP, .bluetoothLE, .usbAudio]
+            return .routeChanged(lostHeadset: old?.outputs.contains { headsets.contains($0.portType) } == true)
+        case .newDeviceAvailable, .noSuitableRouteForCategory:
+            return .routeChanged(lostHeadset: false)
+        default:
+            // A new category or an override: this code or the person did that.
+            return nil
+        }
+    }
+    #endif
+}
+
+#if os(iOS)
+/// CallKit owns activation; LiveKit retains ownership of the media engine.
+@MainActor
+public enum SystemCallAudio {
+    public static func prepare() throws {
+        AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = false
+        try AudioManager.shared.setEngineAvailability(.none)
+        try configure()
+        CallAudio.shared.handle(.prepared)
+    }
+
+    static func configure() throws {
+        try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat,
+                                                       options: [.allowBluetoothHFP])
+    }
+
+    /// CallKit switched the session on.
+    public static func activated() throws {
+        if let error = CallAudio.shared.handle(.activated) { throw error }
+    }
+
+    /// CallKit took the session; the call may go on without sound.
+    public static func deactivated() { CallAudio.shared.handle(.deactivated) }
+
+    /// The system call is over.
+    public static func release() { CallAudio.shared.handle(.released) }
+
+    public static func restore() throws {
+        AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = true
+        defer { CallAudio.shared.handle(.restored) }
+        try AudioManager.shared.setEngineAvailability(.default)
+    }
+}
+#endif

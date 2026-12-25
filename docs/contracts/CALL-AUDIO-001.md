@@ -4,6 +4,9 @@
 - **Platforms**: iOS, macOS
 - **Code**: `RelayKit/Call/CallAudioPolicy.swift` decides, `RelayKit/Call/CallAudio.swift` acts, `iOS/Metrix/Calls/CallCenter.swift` passes on CallKit
 - **Tests**: `MetrixTests/CallAudioTests.swift`
+- **Review**: none yet
+
+"Tested" means the policy and what drives it, against a stand-in for LiveKit and the session. The code that reads iOS notifications and calls LiveKit is compiled, not tested.
 
 ## Who does what
 
@@ -61,7 +64,7 @@ Inputs are the events and outputs the actions of `CallAudioPolicy`. The call's s
 
 ## Invariants
 
-- The policy has no action for the microphone's mute: what the person chose is never touched. *Tested: there is no such action, and mute stays as it was. That LiveKit keeps it across a rebuild is untested.*
+- The policy has no action for the microphone's mute: what the person chose is never touched. WebRTC mutes the new engine's input like the old one's (`audio_engine_device.mm`, "Run-time mute toggling"). *Partly tested: the type has no such action; that a rebuilt engine is muted needs a device.*
 - No action follows once the call has ended, also from a check that was waiting. *Tested.*
 - An event that changes nothing causes nothing: a second beginning, a second pause, coming to the front while sound runs. *Tested.*
 - Each end of an interruption and each reset causes one rebuild. A repeated one causes another, because WebRTC switches the session off each time. *Tested.*
