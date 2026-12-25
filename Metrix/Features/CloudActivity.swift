@@ -312,7 +312,8 @@ final class CloudActivity {
 
     /// At sign-out, before the account's rooms go: nothing more of it is sent.
     func end() {
-        endedUser = userId ?? signedInUser
+        // Off, no step would forget it again.
+        endedUser = isOn ? userId ?? signedInUser : nil
         userId = nil
         reset()
     }
@@ -344,6 +345,11 @@ final class CloudActivity {
             if loopOwner == me {
                 use(service)
                 step()
+            }
+            // Off: nothing to share until it is turned on.
+            guard isOn else {
+                await waits(until: { self.isOn })
+                continue
             }
             try? await Task.sleep(for: .seconds(10), tolerance: .seconds(3))
         }

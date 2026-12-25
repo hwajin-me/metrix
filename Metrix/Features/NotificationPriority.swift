@@ -193,7 +193,9 @@ struct PriorityPublisher: ViewModifier {
                     for _ in 0..<5 {
                         guard !Task.isCancelled else { return }
                         NotificationPriority.publish(account: account, policy: policy, registered: registered, channel: channel)
-                        try? await Task.sleep(for: .seconds(12))
+                        // Also without a change: the other device goes by how
+                        // fresh this is.
+                        try? await Task.sleep(for: .seconds(12), tolerance: .seconds(3))
                     }
                 } else {
                     try? await Task.sleep(for: .seconds(30))

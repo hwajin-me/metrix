@@ -22,6 +22,7 @@ import OSLog
 ///
 /// - **Timeline**: Diff processing, message mapping, table updates
 /// - **RoomList**: Room list rebuilds, room info updates
+/// - **Sync**: Rebuilds of the connection and the server's first answer
 /// - **Media**: Avatar and media loading, cache hit/miss rates
 ///
 /// Usage:
@@ -83,6 +84,19 @@ nonisolated enum PerformanceSignposts: Sendable {
         static let mapSingleItem: StaticString = "mapSingleItem"
         /// Cache lookup via FFI event ID extraction.
         static let cacheLookup: StaticString = "cacheLookup"
+    }
+
+    // MARK: - Sync
+
+    /// Signposts for making the connection again.
+    static let sync = OSSignposter(subsystem: subsystem, category: "Sync")
+
+    /// Names for sync signposts.
+    nonisolated enum SyncName: Sendable {
+        /// From the start of a rebuild until it is done, failed or given up.
+        static let rebuild: StaticString = "rebuild"
+        /// The server's first answer to a new sync service.
+        static let firstAnswer: StaticString = "firstAnswer"
     }
 
     // MARK: - Room List

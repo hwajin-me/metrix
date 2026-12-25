@@ -86,6 +86,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public internal(set) var authState: AuthState = .unknown
     public var lastSyncedAt: Date? { syncManager.lastSyncedAt }
+    public var syncDiagnostics: SyncDiagnostics { syncManager.diagnostics }
     public var syncState: SyncState { syncManager.syncState }
     public var rooms: [RelayInterface.RoomSummary] { roomListManager.rooms }
     public func publishedRoom(_ id: String) -> RelayInterface.RoomSummary? {
@@ -1702,7 +1703,7 @@ public final class MatrixService: MatrixServiceProtocol {
                     throw CancellationError()
                 }
                 // Away for long, a call found running is not a new one.
-                let away = self.syncManager.lastSyncedAt.map { Date.now.timeIntervalSince($0) > 180 } ?? true
+                let away = self.syncManager.syncedBeforeRebuild.map { Date.now.timeIntervalSince($0) > 180 } ?? true
                 if self.needsInitialSyncSetup {
                     try await self.completeInitialSyncSetup(client: current, syncService: syncService, callsAreNews: !away)
                 } else if self.roomListManager.roomListService == nil {
@@ -1800,15 +1801,11 @@ public final class MatrixService: MatrixServiceProtocol {
                 category: .sync, severity: .error, source: "MatrixService",
                 summary: "Sync failed", detail: error.localizedDescription
             )
-            #if os(iOS)
             // The connection banner times startup and reconnection failures.
             // Failures in the room pipeline after sync is up still surface here.
             if syncState == .running, !NetworkErrorClassifier.isOfflineShaped(error) {
                 errorReporter.report(.syncFailed(error.localizedDescription))
             }
-            #else
-            errorReporter.report(.syncFailed(error.localizedDescription))
-            #endif
             // A session the server no longer accepts is not tried again: it
             // asks for signing in instead.
             guard !NetworkErrorClassifier.isAuthenticationError(error) else {
