@@ -108,23 +108,24 @@ final class ChatKeyring {
                 return ready
             }
         }
-        let hold = await devicesHold()
+        await recheckDevices()
         guard mine == generation else { return ready }
-        guard hold else { return nil }
         checked = clock()
         return ready
     }
 
-    /// False if it cannot be told whether every device given the secret is
-    /// still its owner's. Starts over if one is not.
-    private func devicesHold() async -> Bool {
-        guard let last = devicesChecked else { return true }
+    /// Starts over if a device given the secret is no longer its owner's, or
+    /// that could not be told for too long.
+    private func recheckDevices() async {
+        guard let last = devicesChecked else { return }
         let age = last.duration(to: clock())
-        guard age >= Self.recheck.soon else { return true }
+        guard age >= Self.recheck.soon else { return }
         let look = checkDevices()
-        guard age >= Self.recheck.now else { return true }
+        guard age >= Self.recheck.now else { return }
+        let mine = generation
         await look.value
-        return devicesChecked.map { $0.duration(to: clock()) < Self.unanswered } ?? true
+        // Without the one that cannot be checked, the others can go on.
+        if mine == generation, let devicesChecked, devicesChecked.duration(to: clock()) >= Self.unanswered { renew() }
     }
 
     /// Looks at all devices given the secret. For one just met, this is asked

@@ -55,7 +55,7 @@ struct PollMessageView: View {
                         isSelected: mySelections.contains(answer.id),
                         share: share(of: answer),
                         showsResults: poll.showsResults,
-                        isEnabled: !poll.hasEnded
+                        isEnabled: !poll.hasEnded && !message.isLive
                     ) {
                         toggle(answer)
                     }

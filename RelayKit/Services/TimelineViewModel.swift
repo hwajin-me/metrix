@@ -51,6 +51,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     @ObservationIgnored private var identityRetry: Task<Void, Never>?
     @ObservationIgnored private var liveRows = LiveRows()
     @ObservationIgnored private var liveExpiry: Task<Void, Never>?
+    @ObservationIgnored private var liveShowing: Task<Void, Never>?
+    @ObservationIgnored private var liveShown = ContinuousClock.now - .seconds(1)
+    /// False if another timeline of this room already published this local echo.
+    @ObservationIgnored var claimEcho: ((_ transaction: String) -> Bool)?
 
     private var liveTyping: [String: TypingUser] = [:]
     @ObservationIgnored private var typingExpiry: [String: Task<Void, Never>] = [:]
@@ -65,8 +69,12 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     func clearLiveHints() {
         liveExpiry?.cancel()
         liveExpiry = nil
+        liveShowing?.cancel()
+        liveShowing = nil
+        // Undone first: afterwards nothing knows what Matrix had there.
+        let durable = liveRows.matrix(from: messages)
         liveRows.removeAll()
-        showLiveRows()
+        show(durable)
         liveGeneration &+= 1
         for task in typingExpiry.values { task.cancel() }
         typingExpiry.removeAll()
@@ -87,27 +95,49 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             return
         }
         let durable = liveRows.matrix(from: messages)
+        // Other threads' changes come here too.
+        if message.kind.isChange, threadRootEventId != nil, !durable.contains(where: { $0.eventID == message.target }) { return }
         guard liveRows.add(message, picture: picture, from: sender, moderates: moderates, after: durable) else { return }
         if !message.kind.isChange {
             liveTyping[sender] = nil
             typingExpiry.removeValue(forKey: sender)?.cancel()
         }
-        showLiveRows()
+        showLiveRowsSoon()
         guard liveExpiry == nil else { return }
         liveExpiry = Task { [weak self] in
-            while !Task.isCancelled, let self, !self.liveRows.isEmpty {
+            // Not held while asleep: a closed thread must be able to go.
+            while self?.liveRows.isEmpty == false {
                 try? await Task.sleep(for: .seconds(2))
-                if !Task.isCancelled, self.liveRows.expire() { self.showLiveRows() }
+                guard !Task.isCancelled, let self else { return }
+                if self.liveRows.expire() { self.showLiveRows() }
             }
             self?.liveExpiry = nil
         }
     }
 
     private func showLiveRows() {
-        let merged = liveRows.merge(into: liveRows.matrix(from: messages))
-        guard merged != messages else { return }
-        messages = merged
-        lastChangedMessageIDs = nil
+        liveShown = .now
+        show(liveRows.merge(into: liveRows.matrix(from: messages)))
+    }
+
+    /// At once, or together with others that come within a moment: every
+    /// member's receipt for one message arrives at about the same time.
+    private func showLiveRowsSoon() {
+        guard liveShowing == nil else { return }
+        guard liveShown.duration(to: .now) < .milliseconds(100) else { return showLiveRows() }
+        liveShowing = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, let self else { return }
+            self.liveShowing = nil
+            self.showLiveRows()
+        }
+    }
+
+    private func show(_ rows: [TimelineMessage]) {
+        guard rows != messages else { return }
+        let isSameOrder = rows.count == messages.count && zip(rows, messages).allSatisfy { $0.id == $1.id }
+        lastChangedMessageIDs = isSameOrder ? Set(zip(rows, messages).filter { $0 != $1 }.map(\.0.id)) : nil
+        messages = rows
         messagesVersion &+= 1
     }
 
@@ -696,7 +726,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         let editedContent = EditedContent.roomMessage(content: content)
         do {
             let before = messages.last { $0.id == messageId || $0.eventID == messageId }
-            if let before, before.eventID.hasPrefix("$") { liveEdits[before.eventID] = before.body }
+            if let before, before.eventID.hasPrefix("$") { liveEdits[before.eventID] = (before.body, .now) }
             try await sdkTimeline.edit(eventOrTransactionId: itemId, newContent: editedContent)
             return true
         } catch {
@@ -705,6 +735,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 summary: "Failed to edit message in \(roomLabel)",
                 detail: error.localizedDescription, roomId: roomId
             )
+            liveEdits[messages.last { $0.id == messageId || $0.eventID == messageId }?.eventID ?? messageId] = nil
             errorReporter.report(.editFailed(error.localizedDescription))
             return false
         }
@@ -718,11 +749,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         let itemId = eventOrTransactionId(from: messageId)
         do {
             let before = messages.last { $0.id == messageId || $0.eventID == messageId }
-            let had = before?.reactions.contains { $0.key == key && $0.highlightedByCurrentUser } ?? false
-            _ = try await sdkTimeline.toggleReaction(itemId: itemId, key: key)
+            let isAdded = try await sdkTimeline.toggleReaction(itemId: itemId, key: key)
             publishChange(.reaction, to: before?.eventID) {
                 $0.values = [key]
-                $0.isRemoved = had
+                $0.isRemoved = !isAdded
             }
         } catch {
             activityLog?.log(
@@ -757,7 +787,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     // MARK: - Live copies
 
     /// The text of each message being edited, until the new one shows here.
-    @ObservationIgnored private var liveEdits: [String: String] = [:]
+    @ObservationIgnored private var liveEdits: [String: (old: String, asked: ContinuousClock.Instant)] = [:]
     @ObservationIgnored private var publishedEchoes = Set<String>()
 
     func publishChange(_ kind: LiveMessage.Kind, to event: String?, _ fill: (inout LiveMessage) -> Void = { _ in }) {
@@ -771,10 +801,13 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// commands, formatting and mentions have been applied by then.
     private func publishEchoes(_ rows: [TimelineMessage]) {
         guard publishLive != nil else { return }
-        for (event, old) in liveEdits {
+        for (event, (old, asked)) in liveEdits {
+            // It may have changed nothing, and must not claim a later change.
+            guard asked.duration(to: .now) < .seconds(30) else { liveEdits[event] = nil; continue }
             guard let row = rows.last(where: { $0.eventID == event }) else { continue }
-            guard row.body != old else { continue }
+            guard row.body != old || row.kind == .redacted else { continue }
             liveEdits[event] = nil
+            guard row.kind != .redacted else { continue }
             publishChange(.edit, to: event) {
                 $0.body = row.body
                 $0.formattedBody = row.formattedBody
@@ -782,8 +815,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
         for row in rows.suffix(12) where row.isOutgoing && !row.eventID.hasPrefix("$") && row.sendState == .notSentYet {
             // One left over from an earlier session is not news.
-            guard abs(row.timestamp.timeIntervalSinceNow) < 10, let message = Self.liveCopy(row, thread: threadRootEventId),
-                  publishedEchoes.insert(row.eventID).inserted else { continue }
+            guard abs(row.timestamp.timeIntervalSinceNow) < 10, let message = Self.liveCopy(row, thread: threadRootEventId ?? row.threadRootEventID),
+                  publishedEchoes.insert(row.eventID).inserted, claimEcho?(row.eventID) ?? true else { continue }
             publishLive?(message, nil)
         }
     }
@@ -860,6 +893,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         let status = bridgeDelivery.display(update, now: Self.retryNow)
         guard status != messages[index].bridgeStatus else { return }
         lastChangedMessageIDs = [messages[index].id]
+        liveRows.note(target) { $0.bridgeStatus = status }
         messages[index].bridgeStatus = status
         messagesVersion &+= 1
     }

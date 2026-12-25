@@ -1,5 +1,6 @@
 import Foundation
 import MatrixRustSDK
+import RelayInterface
 import Testing
 @testable import RelayKit
 
@@ -141,6 +142,81 @@ struct LiveChatEndToEndTests {
             try await Task.sleep(for: .milliseconds(50))
         }
         return true
+    }
+
+    /// Two real timelines. What one does reaches the other live and then as an
+    /// event, and nothing live stays once live chat stops.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) func timelines(encrypted: Bool) async throws {
+        let suffix = String(UUID().uuidString.prefix(8)).lowercased()
+        let a = try await Person("c" + suffix, device: "A" + suffix), b = try await Person("d" + suffix, device: "B" + suffix)
+        let id = try await a.client.createRoom(request: CreateRoomParameters(
+            name: "live", isEncrypted: encrypted, visibility: .private, preset: .privateChat, invite: [b.user]))
+        try #require(await wait(10) { (try? await b.client.joinRoomById(roomId: id)) != nil })
+        var models: [TimelineViewModel] = []
+        for person in [a, b] {
+            try #require(await wait(10) {
+                guard let room = try? person.client.getRoom(roomId: id), room.joinedMembersCount() == 2,
+                      let state = try? await room.latestEncryptionState() else { return false }
+                return (state == .encrypted) == encrypted
+            })
+            let room = try #require(try person.client.getRoom(roomId: id))
+            let model = TimelineViewModel(room: room, currentUserId: person.user, errorReporter: ErrorReporter(),
+                                          encryption: person.client.encryption())
+            await model.loadTimeline()
+            models.append(model)
+        }
+        let mine = models[0], theirs = models[1]
+        var sent: [LiveMessage] = []
+        mine.publishLive = { [weak theirs] message, data in
+            sent.append(message)
+            theirs?.receiveLiveMessage(message, picture: data ?? Data(), from: a.user)
+        }
+        func text(_ model: TimelineViewModel) -> TimelineMessage? {
+            model.messages.last { $0.senderID == a.user && $0.eventID.hasPrefix("$") && [.text, .redacted].contains($0.kind) }
+        }
+        #expect(await mine.send(text: "**one**"))
+        try #require(await wait(10) { text(mine)?.body.contains("one") == true && text(theirs)?.body.contains("one") == true })
+        #expect(sent.map(\.kind) == [.text] && sent[0].formattedBody?.contains("<strong>") == true)
+        #expect(!theirs.messages.contains { $0.isLive })
+        let event = try #require(text(theirs)).eventID, original = try #require(text(theirs))
+
+        // Nothing stands behind these.
+        for change in [LiveMessage(kind: .edit, body: "fake", target: event), LiveMessage(kind: .redaction, target: event)] {
+            theirs.receiveLiveMessage(change, picture: Data(), from: a.user)
+            try #require(await wait(2) { text(theirs)?.body != original.body })
+            theirs.clearLiveHints()
+            #expect(text(theirs)?.body == original.body && text(theirs)?.kind == .text)
+        }
+
+        #expect(await mine.edit(messageId: event, newText: "two"))
+        try #require(await wait(10) { sent.count == 2 && text(theirs)?.body == "two" })
+        await mine.toggleReaction(messageId: event, key: "👍")
+        try #require(await wait(10) { text(mine)?.reactions.first?.highlightedByCurrentUser == true && text(theirs)?.reactions.first?.count == 1 })
+        await mine.toggleReaction(messageId: event, key: "👍")
+        try #require(await wait(10) { text(theirs)?.reactions.isEmpty == true })
+        #expect(sent.dropFirst().map(\.kind) == [.edit, .reaction, .reaction])
+        #expect(sent.suffix(2).map { $0.isRemoved == true } == [false, true])
+        await mine.redact(messageId: event)
+        #expect(sent.last?.kind == .redaction)
+        try #require(await wait(10) { text(mine)?.kind == .redacted && text(theirs)?.kind == .redacted })
+        // From Matrix, not only live.
+        try #require(await wait(10) { theirs.clearLiveHints(); return text(theirs)?.kind == .redacted })
+
+        // A closed thread is let go, even with something live in it.
+        let room = try #require(try b.client.getRoom(roomId: id))
+        var thread: TimelineViewModel? = TimelineViewModel(room: room, currentUserId: b.user, errorReporter: ErrorReporter(),
+                                                           encryption: b.client.encryption())
+        await thread?.loadThreadTimeline(rootEventId: event)
+        thread?.receiveLiveMessage(LiveMessage(body: "in thread", thread: event), picture: Data(), from: a.user)
+        thread?.receiveLiveMessage(LiveMessage(body: "elsewhere", thread: "$other"), picture: Data(), from: a.user)
+        thread?.receiveLiveMessage(LiveMessage(kind: .receipt, target: "$other"), picture: Data(), from: a.user)
+        try #require(await wait(2) { thread?.messages.contains { $0.isLive } == true })
+        #expect(thread?.messages.filter(\.isLive).map(\.body) == ["in thread"])
+        weak var closed = thread
+        thread = nil
+        #expect(try await wait(8) { closed == nil })
+        await a.sync.stop()
+        await b.sync.stop()
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [(false, true), (true, true), (true, false)])

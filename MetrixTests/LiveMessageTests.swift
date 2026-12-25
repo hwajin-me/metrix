@@ -161,11 +161,18 @@ struct LiveMessageTests {
         room.now = room.now.advanced(by: .seconds(200))
         #expect(await a.current() == first)
         room.now = room.now.advanced(by: .seconds(150))
-        #expect(await a.current() == nil)
+        let without = await a.current()
+        #expect(without != nil && without != first)
+        #expect(await a.share(with: "@b:x", device: "B") == false)
+        // It is back.
+        room.signed = true
+        room.now = room.now.advanced(by: .seconds(10))
+        #expect(await a.share(with: "@b:x", device: "B"))
+        room.now = room.now.advanced(by: .seconds(100))
         // One is gone: everyone starts over.
         room.signed = false
         let next = await a.current()
-        #expect(next != first)
+        #expect(next != without)
         #expect(await a.share(with: "@b:x", device: "B2") == false)
     }
 
@@ -425,8 +432,36 @@ struct LiveMessageTests {
             .init(kind: .image, media: .init(name: "s", mimetype: nil, url: "mxc://x/y")), .init(kind: .location, geoURI: "http://x"),
             .init(kind: .poll, body: "Q", poll: .init(answers: [], maxSelections: 1, isDisclosed: true)), .init(body: "x", thread: "t"),
             .init(kind: .audio, media: .init(name: "a", mimetype: nil, duration: -1)),
+            .init(kind: .audio, media: .init(name: "a", mimetype: nil, duration: 1e30)),
+            .init(kind: .image, media: .init(name: "a", mimetype: nil, width: .max, height: 1)),
+            .init(kind: .image, media: .init(name: "a", mimetype: nil, width: 1, height: 0)),
+            .init(kind: .file, media: .init(name: "a", mimetype: nil, size: .max)),
+            .init(kind: .endPoll, target: "$1", sent: 1e300),
+            .init(kind: .poll, body: "Q", poll: .init(answers: [.init(id: "1", text: "A"), .init(id: "1", text: "B")], maxSelections: 1, isDisclosed: true)),
         ]
         for message in bad { #expect(!message.isValid) }
+    }
+
+    @Test func withdrawalCanComeFirst() {
+        var rows = LiveRows()
+        let clock = ContinuousClock.now, message = LiveMessage(kind: .image, media: picture)
+        let found = rows.withdraw(picture.name, from: "@a:x", clock: clock)
+        let isShown = rows.add(message, picture: Data([1]), from: "@a:x", after: [], clock: clock)
+        #expect(!found && !isShown && rows.isEmpty)
+        let isNext = rows.add(LiveMessage(kind: .image, media: picture), picture: Data([1]), from: "@a:x", after: [], clock: clock)
+        #expect(isNext)
+    }
+
+    /// A row can get a bridge status while a live change is shown on it.
+    @Test func otherUpdatesKeepTheOriginal() {
+        let base = [row("$1", "old")]
+        var rows = LiveRows()
+        _ = rows.add(.init(kind: .edit, body: "new", target: "$1"), picture: Data(), from: "@a:x", after: base)
+        var shown = rows.merge(into: base)
+        rows.note("$1") { $0.uploadProgress = 0.5 }
+        shown[0].uploadProgress = 0.5
+        let restored = rows.matrix(from: shown)
+        #expect(restored[0].body == "old" && restored[0].uploadProgress == 0.5)
     }
 
     @Test func ownRowsAreCopied() throws {

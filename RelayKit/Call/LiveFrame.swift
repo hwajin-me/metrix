@@ -75,11 +75,15 @@ nonisolated struct LiveMessage: Codable, Sendable, Equatable {
         guard UUID(uuidString: id) != nil, body.utf8.count <= Self.maximumBody, (formattedBody?.utf8.count ?? 0) <= Self.maximumBody,
               Self.isEvent(replyTo), Self.isEvent(thread), Self.isEvent(target), kind.isChange == (target != nil),
               (values ?? []).count <= 20, (values ?? []).allSatisfy({ $0.utf8.count <= 512 }) else { return false }
+        guard sent.isFinite, (0...1e11).contains(sent) else { return false }
         if withdrawn == true { return !body.isEmpty }
         if let media {
             guard !media.name.isEmpty, media.name.utf8.count <= 512, (media.mimetype?.utf8.count ?? 0) <= 255,
                   (media.waveform?.count ?? 0) <= 1024, (media.url?.utf8.count ?? 0) <= 1024,
-                  (media.source?.utf8.count ?? 0) <= 4096, media.duration.map({ $0.isFinite && $0 >= 0 }) ?? true else { return false }
+                  (media.source?.utf8.count ?? 0) <= 4096, media.duration.map({ (0...1e7).contains($0) }) ?? true,
+                  // The views turn these into sizes and lengths, where absurd ones would trap.
+                  [media.width, media.height].allSatisfy({ $0.map { (1...1_000_000).contains($0) } ?? true }),
+                  (media.size ?? 0) <= 1 << 50 else { return false }
         }
         switch kind {
         case .text, .emote, .notice, .edit: return !body.isEmpty
@@ -88,6 +92,7 @@ nonisolated struct LiveMessage: Codable, Sendable, Equatable {
         case .location: return geoURI?.hasPrefix("geo:") == true && (geoURI?.utf8.count ?? 0) <= 512
         case .poll:
             guard !body.isEmpty, let poll, (1...20).contains(poll.answers.count), (1...20).contains(poll.maxSelections) else { return false }
+            guard Set(poll.answers.map(\.id)).count == poll.answers.count else { return false }
             return poll.answers.allSatisfy { !$0.id.isEmpty && $0.id.utf8.count <= 255 && $0.text.utf8.count <= 1024 }
         case .reaction: return values?.count == 1 && values?.first?.isEmpty == false
         case .vote: return values != nil

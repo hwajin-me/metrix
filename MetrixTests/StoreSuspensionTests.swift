@@ -797,9 +797,8 @@ struct StoreSuspensionTests {
         #expect(watch.isArmed)
 
         // Waking in foreground must clear the armed task without firing.
-        try? await Task.sleep(for: .milliseconds(60))
+        #expect(await waitUntil { !watch.isArmed })
         #expect(fired == 0)
-        #expect(!watch.isArmed)
 
         // Re-arm for a second background entry; cancel before timeout (foreground return).
         inBackground = true
@@ -818,9 +817,8 @@ struct StoreSuspensionTests {
             shouldCancel: { inBackground },
             onTimeout: { fired += 1 }
         )
-        try? await Task.sleep(for: .milliseconds(90))
+        #expect(await waitUntil { !watch.isArmed })
         #expect(fired == 1)
-        #expect(!watch.isArmed)
     }
 
     @Test(.timeLimit(.minutes(1)))

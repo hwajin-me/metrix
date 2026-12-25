@@ -37,6 +37,9 @@ nonisolated struct LiveRows {
     private var originals: [String: (matrix: TimelineMessage, shown: TimelineMessage)] = [:]
     private var replacedBy = Set<String>()
     private var seen = Set<String>()
+    /// Withdrawn before they were here: a picture takes longer than the word
+    /// that it was discarded.
+    private var withdrawn: [String: ContinuousClock.Instant] = [:]
     private(set) var pictures: [String: Data] = [:]
 
     var isEmpty: Bool { entries.isEmpty && changes.isEmpty }
@@ -50,6 +53,15 @@ nonisolated struct LiveRows {
             guard let original = originals[row.eventID], original.shown == row else { return row }
             return original.matrix
         }
+    }
+
+    /// Something other than a change was written on a shown row. Without this
+    /// the row would no longer be known as one with a change on it.
+    mutating func note(_ event: String, _ edit: (inout TimelineMessage) -> Void) {
+        guard var original = originals[event] else { return }
+        edit(&original.matrix)
+        edit(&original.shown)
+        originals[event] = original
     }
 
     /// Returns false when there is nothing new to show.
@@ -72,6 +84,7 @@ nonisolated struct LiveRows {
         guard entries.count < Self.maximumRows,
               entries.filter({ $0.row.senderID == sender }).count < Self.maximumRowsPerSender, seen.insert(sender + message.id).inserted,
               pictures.values.reduce(picture.count, { $0 + $1.count }) <= Self.maximumPictureBytes else { return false }
+        if let until = withdrawn.removeValue(forKey: sender + "|" + (message.media?.name ?? message.body)), until > clock { return false }
         // Never the sender's ID, which another sender could repeat.
         let unique = UUID().uuidString
         let known = messages.last { $0.senderID == sender }
@@ -123,8 +136,12 @@ nonisolated struct LiveRows {
     }
 
     /// The sender discarded it before it became an event.
-    mutating func withdraw(_ text: String, from sender: String) -> Bool {
-        guard let index = entries.lastIndex(where: { $0.row.senderID == sender && ($0.row.mediaInfo?.filename ?? $0.row.body) == text }) else { return false }
+    mutating func withdraw(_ text: String, from sender: String, clock: ContinuousClock.Instant = .now) -> Bool {
+        guard let index = entries.lastIndex(where: { $0.row.senderID == sender && ($0.row.mediaInfo?.filename ?? $0.row.body) == text }) else {
+            if withdrawn.count >= 64 { withdrawn.removeAll() }
+            withdrawn[sender + "|" + text] = clock.advanced(by: .seconds(60))
+            return false
+        }
         forget(entries.remove(at: index).row)
         return true
     }
@@ -198,7 +215,7 @@ nonisolated struct LiveRows {
         case .endPoll:
             guard let poll = rows[index].poll, !poll.hasEnded, rows[index].senderID == sender || moderates else { return true }
             rows[index].poll = .init(question: poll.question, answers: poll.answers, maxSelections: poll.maxSelections,
-                                     isDisclosed: poll.isDisclosed, endedAt: Date(timeIntervalSince1970: message.sent))
+                                     isDisclosed: poll.isDisclosed, endedAt: min(.now, Date(timeIntervalSince1970: message.sent)))
         case .receipt:
             let before = rows.lastIndex { $0.readByUserIds.contains(sender) }
             guard before.map({ $0 < index }) ?? true, rows[index].senderID != sender else { return true }
@@ -241,5 +258,6 @@ nonisolated struct LiveRows {
         pictures.removeAll()
         replacedBy.removeAll()
         seen.removeAll()
+        withdrawn.removeAll()
     }
 }

@@ -260,7 +260,8 @@ final class RealtimeChat: NSObject, RoomDelegate {
     // MARK: - Typing and event IDs
 
     func publish(event: String? = nil, typing: Bool? = nil) {
-        guard socket.connectionState == .connected else { return }
+        let event = access.introduces() ? event : nil
+        guard socket.connectionState == .connected, event != nil || typing != nil else { return }
         let packet = ChatPacket(sender: sender, member: member, event: event, typing: typing)
         Task { [weak self, socket] in
             guard self?.receive != nil else { return }
@@ -576,7 +577,13 @@ final class RealtimeChat: NSObject, RoomDelegate {
             }
             // Opened first: a newer key could arrive during the checks.
             guard access.identitiesHold(), let opened = peers[identity]?.opener.open(frame, room: roomID),
-                  await access.keyring()?.isCurrent(ownKey) == true else { return }
+                  let keyring = access.keyring() else { return }
+            guard await keyring.isCurrent(ownKey) else {
+                // It may have started over just now. Everyone is told, or
+                // nothing would be readable here until this device sends.
+                if receive != nil, currentMode() == true, let mine = keyring.ready { adopt(mine) }
+                return
+            }
             payload = opened
         } else {
             guard frame.header.epoch == nil else { return }

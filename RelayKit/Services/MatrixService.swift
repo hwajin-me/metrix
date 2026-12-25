@@ -3092,6 +3092,7 @@ public final class MatrixService: MatrixServiceProtocol {
         weak var model: TimelineViewModel?
     }
     @ObservationIgnored private var threadTimelines: [ThreadTimeline] = []
+    @ObservationIgnored private var publishedEchoes = Set<String>()
     @ObservationIgnored private var chatKeyBridges: [String: ChatKeyBridge] = [:]
     @ObservationIgnored private weak var chatKeyBridgeOwner: ClientProxy?
     @ObservationIgnored private var identityPins: (account: String, pins: IdentityPins)?
@@ -3109,7 +3110,10 @@ public final class MatrixService: MatrixServiceProtocol {
             serverName: owner.userID.split(separator: ":").dropFirst().joined(separator: ":"), activityLog: nil)
     }
 
-    private static func mayPost(_ message: LiveMessage, _ user: String, _ levels: RoomPowerLevels) -> Bool {
+    private static func mayPost(_ message: LiveMessage, _ user: String, _ levels: RoomPowerLevels, isEncrypted: Bool) -> Bool {
+        // Reactions and deletions are never encrypted; the rest needs both levels.
+        if isEncrypted, ![.reaction, .redaction, .receipt].contains(message.kind),
+           (try? levels.canUserSendMessage(userId: user, message: .roomEncrypted)) != true { return false }
         let type: MessageLikeEventType? = switch message.kind {
         case .reaction: .reaction
         case .sticker: .sticker
@@ -3127,6 +3131,12 @@ public final class MatrixService: MatrixServiceProtocol {
     private func liveTimelines(_ id: String) -> [TimelineViewModel] {
         threadTimelines.removeAll { $0.model == nil }
         return (timelineViewModels[id].map { [$0] } ?? []) + threadTimelines.filter { $0.room == id }.compactMap(\.model)
+    }
+
+    /// Two timelines can show the same local echo: a thread open twice.
+    private func claimEcho(_ transaction: String) -> Bool {
+        if publishedEchoes.count >= 512 { publishedEchoes.removeAll() }
+        return publishedEchoes.insert(transaction).inserted
     }
 
     private func publishLive(_ message: LiveMessage, _ data: Data?, in roomId: String, owner: ClientProxy?) {
@@ -3234,7 +3244,7 @@ public final class MatrixService: MatrixServiceProtocol {
             } receiveMessage: { [weak self, weak owner] sender, message, picture in
                 guard let self, let owner, self.client === owner, let chat = self.liveChats[id] else { return }
                 // The homeserver would refuse the event itself.
-                guard let levels = try? await room.getPowerLevels(), Self.mayPost(message, sender, levels),
+                guard let levels = try? await room.getPowerLevels(), Self.mayPost(message, sender, levels, isEncrypted: room.encryptionState() != .notEncrypted),
                       let ignored = try? await owner.ignoredUsers(), !ignored.contains(sender),
                       self.liveChats[id] === chat else { return }
                 let moderates = (try? levels.canUserRedactOther(userId: sender)) == true
@@ -3312,6 +3322,7 @@ public final class MatrixService: MatrixServiceProtocol {
             allowsColdLiveSubmission: true
         )
         let owner = client
+        vm.claimEcho = { [weak self] in self?.claimEcho($0) ?? false }
         vm.publishLive = { [weak self, weak owner] message, picture in
             self?.publishLive(message, picture, in: roomId, owner: owner)
         }
@@ -3566,6 +3577,7 @@ public final class MatrixService: MatrixServiceProtocol {
             encryption: client?.encryption()
         )
         let owner = client
+        vm.claimEcho = { [weak self] in self?.claimEcho($0) ?? false }
         vm.publishLive = { [weak self, weak owner] message, data in
             self?.publishLive(message, data, in: roomId, owner: owner)
         }
