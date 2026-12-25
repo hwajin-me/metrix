@@ -202,6 +202,26 @@ struct CallMembershipTrackerTests {
         #expect(await late.next() == "@gone:b.org false")
     }
 
+    @Test("A look-up that began before someone joined does not shut them out")
+    func anOlderAnswerDoesNotUndoAJoin() {
+        var tracker = CallMembershipTracker()
+        tracker.apply(event: member("@alice:a.org", "PHONE"))
+        let before = tracker.joins
+        tracker.apply(event: room("@alice:a.org", "join"))
+        let changed = tracker.lookedUpOutside("@alice:a.org", joinsBefore: before)
+        #expect(!changed && targets(tracker) == ["@alice:a.org": ["PHONE"]])
+        let later = tracker.lookedUpOutside("@alice:a.org", joinsBefore: tracker.joins)
+        #expect(later && targets(tracker).isEmpty)
+    }
+
+    @Test("A key that could not be sent is tried for as long as the call lasts")
+    func aFailedSendIsTriedOnAndOn() {
+        #expect(CallViewModel.retryDelay(after: 0, sendFailed: true) == .seconds(2))
+        #expect(CallViewModel.retryDelay(after: 500, sendFailed: true) == .seconds(60))
+        #expect(CallViewModel.retryDelay(after: 3, sendFailed: false) == .seconds(30))
+        #expect(CallViewModel.retryDelay(after: 4, sendFailed: false) == nil)
+    }
+
     @Test("Someone outside who announces a device again is looked up again")
     func whoComesBackIsLookedUpAgain() {
         var tracker = CallMembershipTracker()

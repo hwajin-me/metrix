@@ -180,6 +180,32 @@ struct TimelineTableRefreshTests {
                 "\(table.view.visibleRect) \(table.view.rect(ofRow: index))")
     }
 
+    /// A little above the bottom, with the newest message getting shorter:
+    /// no empty space opens below it.
+    @Test func neverScrolledPastTheNewestMessage() async throws {
+        let table = Table()
+        table.window.setContentSize(.init(width: 340, height: 600))
+        table.controller.view.layoutSubtreeIfNeeded()
+        // Of the newest, less than half the view: the one above it shows most.
+        let newest = String(repeating: "word ", count: 60)
+        table.show((0..<40).map { row("$\($0)", $0 == 39 ? newest : String(repeating: long, count: 4)) })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(table.drawn(0)?.id == "$39")
+        let clip = try #require(table.view.enclosingScrollView?.contentView)
+        clip.scroll(to: .init(x: 0, y: 60))
+        table.controller.view.layoutSubtreeIfNeeded()
+        let before = table.view.rect(ofRow: 0).height
+        try #require(before - 60 < 270, "\(before)")
+        table.window.setContentSize(.init(width: 1600, height: 600))
+        table.controller.view.layoutSubtreeIfNeeded()
+        try #require(table.view as? BottomAnchoredTableView).onLiveResizeEnd?()
+        for _ in 0..<10 { try await Task.sleep(for: .milliseconds(30)) }
+        let after = table.view.rect(ofRow: 0).height
+        try #require(before - after > 65, "\(before) \(after)")
+        let lowest = clip.constrainBoundsRect(.init(x: 0, y: -10_000, width: clip.bounds.width, height: clip.bounds.height)).minY
+        #expect(clip.bounds.minY >= lowest - 0.5, "\(clip.bounds) \(lowest)")
+    }
+
     @Test func aMessageThatFillsTheViewStaysWhenItShrinks() async throws {
         let table = Table()
         table.window.setContentSize(.init(width: 340, height: 400))

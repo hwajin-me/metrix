@@ -1228,9 +1228,12 @@ final class TimelineTableViewController: NSViewController {
             // all of it.
             let shown = min(mostShown, rect.height)
             let targetY = min(max(rect.minY - anchorOffset, rect.minY + shown - visibleRect.height), rect.maxY - shown)
-            let current = scrollView.contentView.bounds.origin
-            if abs(current.y - targetY) > 0.5 {
-                scrollView.contentView.scroll(to: CGPoint(x: 0, y: targetY))
+            // Never past either end: rows below this one may have shrunk.
+            var target = scrollView.contentView.bounds
+            target.origin = CGPoint(x: 0, y: targetY)
+            let targetPoint = scrollView.contentView.constrainBoundsRect(target).origin
+            if abs(scrollView.contentView.bounds.origin.y - targetPoint.y) > 0.5 {
+                scrollView.contentView.scroll(to: targetPoint)
                 scrollView.reflectScrolledClipView(scrollView.contentView)
             }
         }

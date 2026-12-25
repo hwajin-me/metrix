@@ -145,6 +145,7 @@ final class CallViewModel: CallViewModelProtocol {
     /// Rotations tried again after the new key could not be sent.
     @ObservationIgnored
     private var rotationRetries = 0
+    private var retryTask: Task<Void, Never>?
     /// Service for MatrixRTC call-member signaling and LiveKit key plumbing.
     @ObservationIgnored
     private var encryptionService: CallEncryptionService?
@@ -620,7 +621,7 @@ final class CallViewModel: CallViewModelProtocol {
                     } catch {
                         // Not on record as sent: tried again shortly.
                         if self.callMembers == targets { self.callMembers = [:] }
-                        retryRotation(call: hangUps)
+                        retryRotation(call: hangUps, sendFailed: true)
                         activityLog?.log(
                             category: .call, severity: .warning, source: "CallViewModel",
                             summary: "E2EE key distribution failed",
@@ -1522,7 +1523,7 @@ final class CallViewModel: CallViewModelProtocol {
             } catch {
                 // Not sent after all: tried again shortly, and at the next update.
                 if self.hangUps == call, self.callMembers == targets { self.callMembers = before }
-                self.retryRotation(call: call)
+                self.retryRotation(call: call, sendFailed: true)
                 let description = error.localizedDescription
                 await MainActor.run {
                     self.activityLog?.log(
@@ -1610,7 +1611,7 @@ final class CallViewModel: CallViewModelProtocol {
             // A newer rotation, or a hang-up, has taken over: nothing to retry.
             guard hangUps == call, pendingRotation?.index == index else { return }
             pendingRotation = nil
-            retryRotation(call: call)
+            retryRotation(call: call, sendFailed: true)
             activityLog?.log(
                 category: .call, severity: .warning, source: "CallViewModel",
                 summary: "E2EE key rotation postponed: the new key could not be sent",
@@ -1682,15 +1683,23 @@ final class CallViewModel: CallViewModelProtocol {
         )
     }
 
-    /// Tries the key exchange again a little later, a few times, after a
-    /// send failed: nothing else would, while the call's members stay put.
-    private func retryRotation(call: Int) {
-        guard rotationRetries < 4 else { return }
-        let delay: Duration = [.seconds(2), .seconds(5), .seconds(15), .seconds(30)][rotationRetries]
+    /// How long to wait before the key exchange is tried again. A send that
+    /// failed is tried for as long as the call lasts, as a server may be away
+    /// for minutes; anything else a few times only.
+    nonisolated static func retryDelay(after attempt: Int, sendFailed: Bool) -> Duration? {
+        let delays: [Duration] = [.seconds(2), .seconds(5), .seconds(15), .seconds(30)]
+        return attempt < delays.count ? delays[attempt] : sendFailed ? .seconds(60) : nil
+    }
+
+    /// Tries the key exchange again a little later: nothing else would, while
+    /// the call's members stay put. One at a time.
+    private func retryRotation(call: Int, sendFailed: Bool = false) {
+        guard let delay = Self.retryDelay(after: rotationRetries, sendFailed: sendFailed) else { return }
         rotationRetries += 1
-        Task { [weak self] in
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
-            guard let self, self.hangUps == call else { return }
+            guard let self, !Task.isCancelled, self.hangUps == call else { return }
             self.redistributeKeyOnMembershipChange()
         }
     }
