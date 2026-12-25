@@ -130,10 +130,17 @@ final class CallViewModel: CallViewModelProtocol {
     private var localKeyIndex: Int = 0
     /// A new key sent out after a member left, not yet in use.
     @ObservationIgnored
-    private var pendingRotation: (key: Data, index: Int)?
+    private var pendingRotation: (key: Data, index: Int, removals: Int)?
     /// Everyone else left: whoever comes next gets a key none of them had.
     @ObservationIgnored
     private var needsRotation = false
+    /// How often someone who had the key left the room, and how many of these
+    /// the key in use has been replaced for.
+    @ObservationIgnored
+    private var removals = 0
+    @ObservationIgnored
+    private var settledRemovals = 0
+    private var mustRotate: Bool { removals != settledRemovals }
     /// Rotations tried again after the new key could not be sent.
     @ObservationIgnored
     private var rotationRetries = 0
@@ -434,6 +441,7 @@ final class CallViewModel: CallViewModelProtocol {
                         keyProvider: self.keyProvider
                     )
                     bridge.activityLog = self.activityLog
+                    bridge.onKeyHolderRemoved = { [weak self] in self?.removals += 1 }
                     bridge.onCallMemberStateChanged = { [weak self] in
                         self?.redistributeKeyOnMembershipChange()
                     }
@@ -743,6 +751,8 @@ final class CallViewModel: CallViewModelProtocol {
         localKeyIndex = 0
         pendingRotation = nil
         needsRotation = false
+        removals = 0
+        settledRemovals = 0
         rotationRetries = 0
         keyProvider?.setCurrentKeyIndex(0)
         callMembers = [:]
@@ -1412,6 +1422,33 @@ final class CallViewModel: CallViewModelProtocol {
     }
 
     /// `user|device` pairs, for comparing two target maps.
+    /// What a look at the call's devices asks for.
+    enum KeyStep: Equatable { case nothing, forget, rotate, send }
+
+    /// - Parameters:
+    ///   - previous: The devices on record as having the key.
+    ///   - onLeave: Whether to rotate when someone leaves the call,
+    ///     `needsRotation` being one that is still due.
+    ///   - onRemoval: The same for someone who left the room, and `mustRotate`.
+    ///   - underWay: A rotation for all this has begun.
+    static func keyStep(targets: Set<String>, previous: Set<String>, onLeave: Bool, needsRotation: Bool,
+                        onRemoval: Bool, mustRotate: Bool, underWay: Bool) -> KeyStep {
+        // Newcomers do not start one under way again: they get both keys.
+        if underWay, previous.isSubset(of: targets) { return targets == previous ? .nothing : .send }
+        if onRemoval, mustRotate { return .rotate }
+        // Everyone else left: forgotten, so one coming back from the same
+        // device is a newcomer and gets the key again.
+        if targets.isEmpty { return .forget }
+        // Someone left: they hold the key, so it is replaced before more is
+        // said. Everyone still here gets the new one. Asked before whether
+        // anyone moved: a rotation that failed has the devices on record.
+        if onLeave, needsRotation || !previous.subtracting(targets).isEmpty { return .rotate }
+        // Heartbeat / unchanged-member case: no new device, nothing to do.
+        // Compared per device, not per user: someone joining from a second
+        // device needs the key as much as a newcomer.
+        return targets == previous ? .nothing : .send
+    }
+
     fileprivate static func deviceSet(_ targets: [String: [String]]) -> Set<String> {
         Set(targets.flatMap { user, devices in devices.map { "\(user)|\($0)" } })
     }
@@ -1435,31 +1472,28 @@ final class CallViewModel: CallViewModelProtocol {
         Task { [weak self] in
             guard let self else { return }
             let targets = bridge.callTargets()
-            let targetDevices = Self.deviceSet(targets)
-            let previousDevices = await MainActor.run { Self.deviceSet(self.callMembers) }
-            // Everyone else left: forgotten, so one coming back from the same
-            // device is a newcomer and gets the key again.
-            if targetDevices.isEmpty {
-                if self.hangUps == call {
-                    if !previousDevices.isEmpty { self.needsRotation = true }
-                    self.callMembers = [:]
-                }
+            guard self.hangUps == call else { return }
+            let previousDevices = Self.deviceSet(self.callMembers)
+            switch Self.keyStep(
+                targets: Self.deviceSet(targets), previous: previousDevices,
+                onLeave: Self.rotatesKeysWhenMembersLeave, needsRotation: self.needsRotation,
+                onRemoval: Self.rotatesKeysOnRemoval, mustRotate: self.mustRotate,
+                underWay: self.pendingRotation?.removals == self.removals
+            ) {
+            case .nothing:
                 return
-            }
-            // Heartbeat / unchanged-member case: no new device, nothing to do.
-            // Compared per device, not per user: someone joining from a second
-            // device needs the key as much as a newcomer.
-            if targetDevices == previousDevices { return }
-            // Someone left: they hold the key, so it is replaced before more
-            // is said. Everyone still here gets the new one.
-            if Self.rotatesKeysWhenMembersLeave,
-               self.needsRotation || (!previousDevices.subtracting(targetDevices).isEmpty && !previousDevices.isEmpty) {
+            case .forget:
+                if !previousDevices.isEmpty { self.needsRotation = true }
+                self.callMembers = [:]
+                return
+            case .rotate:
                 await self.rotateKey(to: targets, call: call)
                 return
+            case .send:
+                break
             }
 
             let targetList = targets.keys.sorted().joined(separator: ", ")
-            guard self.hangUps == call else { return }
             // On record before the send: one who leaves while it is under way
             // was sent the key, and so is followed by a rotation.
             let before = self.callMembers
@@ -1503,6 +1537,13 @@ final class CallViewModel: CallViewModelProtocol {
     /// `defaults write <bundle id> call.rotateKeysOnLeave -bool YES`.
     static var rotatesKeysWhenMembersLeave: Bool {
         UserDefaults.standard.bool(forKey: "call.rotateKeysOnLeave")
+    }
+
+    /// Whether the key is replaced when someone who has it leaves the room or
+    /// is put out of it. Off for the same reason; turned on for testing with
+    /// `defaults write <bundle id> call.rotateKeysOnRemoval -bool YES`.
+    static var rotatesKeysOnRemoval: Bool {
+        UserDefaults.standard.bool(forKey: "call.rotateKeysOnRemoval")
     }
 
     /// How long the members still here get to install a new key before the
@@ -1554,10 +1595,12 @@ final class CallViewModel: CallViewModelProtocol {
             retryRotation(call: call)
             return
         }
-        pendingRotation = (key, index)
+        let covered = removals
+        pendingRotation = (key, index, covered)
         let before = Self.deviceSet(callMembers)
         do {
-            try await bridge.sendEncryptionKey(key, keyIndex: index, toMembers: targets)
+            // With nobody left it only has to be the one the next to come gets.
+            if !targets.isEmpty { try await bridge.sendEncryptionKey(key, keyIndex: index, toMembers: targets) }
         } catch {
             // A newer rotation, or a hang-up, has taken over: nothing to retry.
             guard hangUps == call, pendingRotation?.index == index else { return }
@@ -1621,6 +1664,7 @@ final class CallViewModel: CallViewModelProtocol {
         }
         pendingRotation = nil
         needsRotation = false
+        settledRemovals = covered
         rotationRetries = 0
         localEncryptionKey = key
         localKeyIndex = index
