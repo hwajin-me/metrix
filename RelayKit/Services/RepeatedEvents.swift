@@ -8,14 +8,16 @@ import RelayInterface
 nonisolated enum RepeatedEvents {
     /// Leaves out all but the last of the rows with one event ID.
     ///
+    /// - Parameter note: Told of each event left out.
     /// - Returns: Whether there were any.
-    static func drop(from messages: inout [TimelineMessage]) -> Bool {
+    static func drop(from messages: inout [TimelineMessage], note: (String) -> Void = { _ in }) -> Bool {
         var seen = Set<String>(minimumCapacity: messages.count)
         var repeated = IndexSet()
         for index in messages.indices.reversed() where messages[index].eventID.hasPrefix("$") {
             if !seen.insert(messages[index].eventID).inserted { repeated.insert(index) }
         }
         guard !repeated.isEmpty else { return false }
+        for index in repeated { note(messages[index].eventID) }
         messages = messages.indices.filter { !repeated.contains($0) }.map { messages[$0] }
         return true
     }

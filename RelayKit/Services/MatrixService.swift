@@ -87,6 +87,9 @@ public final class MatrixService: MatrixServiceProtocol {
     public internal(set) var authState: AuthState = .unknown
     public var lastSyncedAt: Date? { syncManager.lastSyncedAt }
     public var syncDiagnostics: SyncDiagnostics { syncManager.diagnostics }
+    /// Messages the SDK has not yet sent, those it tries again included.
+    public var messagesWaiting: Int { pendingQueueItems.count }
+    public var liveChatsConnected: Int { liveChats.values.count { $0.isConnected } }
     /// The last connection does not end, so none can follow.
     public var isSyncStopOverdue: Bool { syncManager.isStopOverdue }
 
@@ -198,9 +201,10 @@ public final class MatrixService: MatrixServiceProtocol {
                 observeClientSending()
                 if client != nil { updateLiveChats() }
                 if let client {
-                    ApiLink.shared.connect { [weak client] in client.flatMap(Self.chatCredentials) }
+                    ApiLink.shared.connect(log: _activityLog) { [weak client] in client.flatMap(Self.chatCredentials) }
                 } else {
                     ApiLink.shared.disconnect()
+                    SessionFigures.shared.reset()
                 }
             }
             indexRebuildRequested = false
@@ -290,6 +294,7 @@ public final class MatrixService: MatrixServiceProtocol {
     struct QueueItems {
         private var rooms: [String: Set<String>] = [:]
         var isEmpty: Bool { rooms.isEmpty }
+        var count: Int { rooms.values.reduce(0) { $0 + $1.count } }
         func contains(room: String) -> Bool { rooms[room] != nil }
         mutating func insert(room: String, id: String) { rooms[room, default: []].insert(id) }
         mutating func remove(room: String, id: String) {
@@ -347,6 +352,7 @@ public final class MatrixService: MatrixServiceProtocol {
                 default: break
                 }
                 self.replyWaits.note(update, roomId: roomId)
+                SessionFigures.shared.note(update)
                 defer {
                     if !self.pendingQueueItems.contains(room: roomId) {
                         self.queueRecoveryTasks.removeValue(forKey: roomId)?.cancel()
@@ -3402,7 +3408,7 @@ public final class MatrixService: MatrixServiceProtocol {
                     return self.chatKeyring(id, room: room, owner: owner)
                 }
             )
-            liveChats[id] = RealtimeChat(roomID: id, sender: owner.userID, device: owner.deviceID, access: access) { [weak owner] member in
+            liveChats[id] = RealtimeChat(roomID: id, sender: owner.userID, device: owner.deviceID, access: access, log: _activityLog) { [weak owner] member in
                 guard let owner, let credentials = Self.chatCredentials(owner) else { throw LiveKitCredentialError.serverError }
                 return try await credentials.nativeCredentials(roomID: id, member: member)
             } receive: { [weak self, weak owner] packet in

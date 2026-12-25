@@ -480,6 +480,7 @@ struct ApiTunnelTests {
         #expect(await asked.all.first.map { String(decoding: $0, as: UTF8.self).contains("us.myong.metrix.rtc_api/session") } == true)
         try await Task.sleep(for: .milliseconds(300))
         #expect(!link.isUp)
+        #expect(link.route.way == .https && link.route.reason == .unreachable && link.route.changedAt == nil)
         let (connection, answer) = try await dial(link.proxy, "127.0.0.1:\(port)", password: try #require(URLComponents(string: link.proxy.url)?.password))
         defer { connection.cancel() }
         #expect(answer.contains("200"))

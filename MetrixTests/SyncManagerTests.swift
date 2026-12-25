@@ -72,12 +72,14 @@ struct SyncManagerTests {
         items.insert(room: "!a", id: "b/c")
         items.insert(room: "!a/b", id: "c")
         items.insert(room: "!a/b", id: "second")
+        items.insert(room: "!a/b", id: "second")
+        #expect(items.count == 3)
         items.remove(room: "!a", id: "b/c")
         #expect(!items.contains(room: "!a"))
         items.remove(room: "!a/b", id: "c")
         #expect(items.contains(room: "!a/b"))
         items.remove(room: "!a/b", id: "second")
-        #expect(items.isEmpty)
+        #expect(items.isEmpty && items.count == 0)
     }
 
     @Test func transientRouteChangesDoNotRestartLiveSync() {

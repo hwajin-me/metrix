@@ -223,6 +223,19 @@ struct SyncRecoveryTests {
         await bench.end()
     }
 
+    @Test("The log tells the lines of one try from those of the next", .timeLimit(.minutes(1)))
+    func eachTryHasItsOwnID() async throws {
+        let bench = try await Bench()
+        try await bench.start()
+        bench.manager.sleep()
+        bench.manager.wake()
+        func id(of line: String) -> String? { bench.log.events.last { $0.summary.hasPrefix(line) }?.metadata[AttemptLog.key] }
+        #expect(await Self.reaches { id(of: "Phase: rebuilding → active") != nil } != nil)
+        let first = try #require(id(of: "Starting sync")), second = try #require(id(of: "System wake"))
+        #expect(first != second && id(of: "Phase: rebuilding → active") == second)
+        await bench.end()
+    }
+
     @Test("A route that changes as a rebuild succeeds restarts it once", .timeLimit(.minutes(1)))
     func routeChangeRestartsOnce() async throws {
         let bench = try await Bench()

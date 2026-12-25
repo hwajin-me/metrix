@@ -70,6 +70,7 @@ struct MetrixMacApp: App {
         DispatchQueue.main.async {
             keeper.begin(service: service, calls: calls, actions: actions, startsSession: !Self.showsSampleData)
             MacUpdates.shared.begin()
+            SystemReport.watch()
         }
     }
 

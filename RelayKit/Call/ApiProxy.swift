@@ -214,6 +214,9 @@ nonisolated final class ApiProxy: Sendable {
     /// For tests: as when the time to avoid it is over.
     func forgive() { state.withLock { $0.avoidUntil = .now } }
 
+    /// There is a tunnel, and requests go around it for now.
+    var isAvoiding: Bool { state.withLock { $0.tunnel != nil && $0.avoidUntil > .now } }
+
     /// It answers pings and is of no use.
     func isUseless(_ tunnel: ApiTunnel) -> Bool {
         state.withLock { $0.tunnel?.tunnel === tunnel && $0.failures >= 3 }
