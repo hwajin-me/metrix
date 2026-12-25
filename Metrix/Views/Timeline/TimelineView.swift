@@ -240,7 +240,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @Environment(\.controlActiveState) private var windowActivity
     private var canReadInWindow: Bool { windowActivity == .key && ScreenAttendance.shared.isAttended }
     #else
-    private var canReadInWindow: Bool { true }
+    /// Behind the app lock nobody reads.
+    private var canReadInWindow: Bool { !InAppBanners.shared.isCovered }
     #endif
     @AppStorage("safety.manualRead") private var manualRead = false
     @AppStorage("safety.sendTypingNotifications") private var sendTypingNotifications = true
@@ -748,15 +749,13 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             if phase != .active, !readOnly, threadRootEventId == nil {
                 compose.persistDraft(roomId: roomId, matrixService: matrixService)
             }
-            if phase == .active { sendPendingFullyRead() }
+            // Face ID may unlock before the app is active again.
+            if phase == .active { catchUpReading() }
+        }
+        .onChange(of: canReadInWindow) { _, canRead in
+            if canRead { catchUpReading() }
         }
         #if os(macOS)
-        .onChange(of: canReadInWindow) { _, active in
-            guard active else { return }
-            // What came into view while nobody looked is seen now.
-            sendPendingFullyRead()
-            markAsReadIfNeeded()
-        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             if !readOnly, threadRootEventId == nil {
                 compose.persistDraft(roomId: roomId, matrixService: matrixService)
@@ -1729,17 +1728,20 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     }
     private var isWatched: Bool { canReadInWindow && typingScenePhase == .active && PlatformActions.isAppActive }
 
+    /// What came into view while nobody looked is seen now.
+    private func catchUpReading() {
+        sendPendingFullyRead()
+        markAsReadIfNeeded()
+    }
+
     private func sendPendingFullyRead() {
         if let pending = fullyRead.pending { advanceFullyReadMarker(to: pending) }
     }
 
     private func advanceFullyReadMarker(to eventId: String) {
         guard mayAdvanceFullyRead else { return }
-        // Searched from the end, where the marker nearly always is: this runs
-        // for every row that scrolls into view.
-        guard fullyRead.sees(eventId, isWatched: isWatched, canSend: matrixService.canSendReadMarkers, later: { one, other in
-            viewModel.messages.last { $0.eventID == one || $0.eventID == other }?.eventID
-        }) else { return }
+        guard fullyRead.sees(eventId, in: viewModel.messages.lazy.map(\.eventID), isLive: viewModel.timelineFocus == .live,
+                             isWatched: isWatched, canSend: matrixService.canSendReadMarkers) else { return }
         fullyReadDebounceTask?.cancel()
         fullyReadDebounceTask = Task {
             try? await Task.sleep(for: .seconds(1))

@@ -232,6 +232,8 @@ final class InAppBanners {
     @ObservationIgnored private var queue: [InAppMessage] = []
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var isHeld = false
+    /// The pointer or a finger was on the one that shows: somebody saw it.
+    @ObservationIgnored private var isSeen = false
     @ObservationIgnored private var lastAnnouncement = Date.distantPast
     func eligible(_ message: InAppMessage) -> Bool {
         guard let activeHost, let host = hosts[activeHost] else { return false }
@@ -391,6 +393,7 @@ final class InAppBanners {
         if let current, current.belongsToSameConversation(as: message) {
             let next = current.merging(message)
             self.current = next
+            isSeen = false
             if message.isMention || MessageBursts.window == 0 { playSound(message) }
             announce(next)
             // A stream in one room must not starve another waiting room.
@@ -416,6 +419,7 @@ final class InAppBanners {
     private func showNext() {
         updatePresentation(style: .current, preview: .current)
         isHeld = false
+        isSeen = false
         queue.removeAll { !$0.isSample && (!eligible($0) || !allowsFocus($0)) }
         guard !queue.isEmpty else {
             withAnimation(.smooth) { current = nil }
@@ -450,6 +454,7 @@ final class InAppBanners {
     /// Kept while the pointer rests on it, or a finger holds it.
     func hold(_ held: Bool) {
         isHeld = held
+        if held { isSeen = true }
         if !held { restartTimer() }
     }
 
@@ -521,11 +526,13 @@ final class InAppBanners {
         return true
     }
 
-    /// Nowhere left to show them: the ones not shown yet become the
-    /// system's notifications, so none is lost.
+    /// Nowhere left to show them: they become the system's notifications, so
+    /// none is lost. The one that shows too, unless somebody was on it: it may
+    /// have shown to an empty room. Heard once, it only waits in the list.
     private func handToSystem() {
+        let shown = isSeen ? nil : current
         let waiting = InAppNotificationStyle.current == .off ? [] :
-            queue.filter { !$0.isSample && eligible($0) && allowsFocus($0) }
+            ([shown].compactMap(\.self) + queue).filter { !$0.isSample && eligible($0) && allowsFocus($0) }
         queue.removeAll()
         timer?.cancel()
         current = nil
@@ -534,7 +541,7 @@ final class InAppBanners {
             let content = UNMutableNotificationContent()
             content.title = message.title
             content.body = message.body
-            content.sound = message.playsSound && InAppNotificationStyle.playsSound
+            content.sound = message.playsSound && InAppNotificationStyle.playsSound && pending.id != shown?.id
                 ? AlertStore.shared.choices.sound(room: message.roomId, sender: message.senderId) : nil
             content.threadIdentifier = message.roomId
             content.userInfo = ["roomId": message.roomId, "userId": message.owner ?? "",
@@ -544,6 +551,7 @@ final class InAppBanners {
             MessageAlert(direct: message.isDirect, mention: message.isMention)
                 .apply(to: content, filter: .current(in: NotificationIcon.defaults))
             content.categoryIdentifier = "ROOM_MESSAGE"
+            if pending.id == shown?.id { content.interruptionLevel = .passive }
             post(UNNotificationRequest(
                 identifier: "room-\(message.roomId)-\(Date.now.timeIntervalSince1970)", content: content, trigger: nil))
         }

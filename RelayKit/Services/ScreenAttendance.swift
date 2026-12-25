@@ -27,10 +27,16 @@ public final class ScreenAttendance: NSObject {
     nonisolated static let unlocked = Notification.Name("com.apple.screenIsUnlocked")
 
     private var isLocked = false {
-        didSet { if isLocked != oldValue { announce() } }
+        didSet {
+            if isLocked { left = now() }
+            if isLocked != oldValue { announce() }
+        }
     }
     private var isSwitchedAway = false {
-        didSet { if isSwitchedAway != oldValue { announce() } }
+        didSet {
+            if isSwitchedAway { left = now() }
+            if isSwitchedAway != oldValue { announce() }
+        }
     }
     public var isAttended: Bool { !isLocked && !isSwitchedAway }
 
@@ -38,17 +44,22 @@ public final class ScreenAttendance: NSObject {
     /// Clicks and keys in this app, listened to only while nobody seems there.
     @ObservationIgnored private let input: (@escaping () -> Void) -> () -> Void
     @ObservationIgnored private var stopListening: (() -> Void)?
+    /// When the screen was last said to be locked, or the session left.
+    @ObservationIgnored private var left: ContinuousClock.Instant?
+    @ObservationIgnored private let now: () -> ContinuousClock.Instant
 
-    /// The centers, the window server's word and the input are others in tests.
+    /// The centers, the window server's word, the input and the clock are others in tests.
     init(screen: NotificationCenter, workspace: NotificationCenter, app: NotificationCenter,
-         session: @escaping () -> [String: Any]?, input: @escaping (@escaping () -> Void) -> () -> Void = { _ in {} }) {
+         session: @escaping () -> [String: Any]?, input: @escaping (@escaping () -> Void) -> () -> Void = { _ in {} },
+         now: @escaping () -> ContinuousClock.Instant = { .now }) {
         self.session = session
         self.input = input
+        self.now = now
         super.init()
         // Opened at login the app may start behind a lock.
-        let now = session()
-        isLocked = Self.isLocked(now)
-        isSwitchedAway = Self.isSwitchedAway(now)
+        let words = session()
+        isLocked = Self.isLocked(words)
+        isSwitchedAway = Self.isSwitchedAway(words)
         for (name, action) in [(Self.locked, #selector(lock)), (Self.unlocked, #selector(unlock))] {
             // Otherwise held back while the app is not active.
             if let distributed = screen as? DistributedNotificationCenter {
@@ -70,11 +81,13 @@ public final class ScreenAttendance: NSObject {
     @objc private func comeBack() { isSwitchedAway = false }
 
     /// A missed word of the unlocking must not leave everything unread. Only
-    /// that way: the window server may still say locked just after it.
+    /// that way: the window server may still say locked just after it. As it
+    /// may say unlocked just after the locking, it is not asked then.
     @objc private func check() {
-        guard !isAttended, let now = session() else { return }
-        if !Self.isLocked(now) { isLocked = false }
-        if !Self.isSwitchedAway(now) { isSwitchedAway = false }
+        if let left, now() - left < .seconds(3) { return }
+        guard !isAttended, let words = session() else { return }
+        if !Self.isLocked(words) { isLocked = false }
+        if !Self.isSwitchedAway(words) { isSwitchedAway = false }
     }
 
     private static func isLocked(_ session: [String: Any]?) -> Bool { session?["CGSSessionScreenIsLocked"] as? Bool == true }

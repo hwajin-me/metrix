@@ -17,22 +17,34 @@ import Foundation
 /// How far a conversation was read, and what of it the server still has to be
 /// told: messages may come into view offline, behind a locked screen or in a
 /// window that is not in front.
-struct FullyReadProgress {
+struct FullyReadProgress: Equatable {
     private(set) var sent: String?
     /// The furthest that came into view, sent once it may be.
     var pending: String?
 
     /// Whether `event`, which came into view, is to be sent now.
-    /// - Parameter later: The later of two events in the conversation, nil when
-    ///   neither is loaded.
-    mutating func sees(_ event: String, isWatched: Bool, canSend: Bool, later: (String, String) -> String?) -> Bool {
-        guard event.hasPrefix("$"), event != sent else { return false }
-        // Only ever forward.
-        for known in [sent, pending].compactMap(\.self) where known != event {
-            if later(known, event) == known { return false }
-        }
+    /// - Parameters:
+    ///   - rows: The events loaded, oldest first. After a jump they may be a
+    ///     piece of the conversation without what was read before.
+    ///   - isLive: Whether the rows reach to the end of the conversation.
+    mutating func sees(_ event: String, in rows: some BidirectionalCollection<String>, isLive: Bool,
+                       isWatched: Bool, canSend: Bool) -> Bool {
+        guard event.hasPrefix("$"), event != sent, event == pending || isFurther(event, in: rows, isLive: isLive)
+        else { return false }
         pending = event
         return isWatched && canSend
+    }
+
+    /// Only ever forward: where the order cannot be told, only the newest
+    /// message of all is surely further.
+    private func isFurther(_ event: String, in rows: some BidirectionalCollection<String>, isLive: Bool) -> Bool {
+        let known = [sent, pending].compactMap(\.self)
+        guard !known.isEmpty else { return isLive }
+        if isLive, rows.last(where: { $0.hasPrefix("$") }) == event { return true }
+        // Searched from the end, where the marker nearly always is: this runs
+        // for every row that scrolls into view.
+        guard let place = rows.lastIndex(where: { $0 == event || known.contains($0) }), rows[place] == event else { return false }
+        return known.allSatisfy(rows[..<place].reversed().contains)
     }
 
     mutating func wasSent(_ event: String) {

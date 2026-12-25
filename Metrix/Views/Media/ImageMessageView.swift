@@ -317,6 +317,13 @@ struct MediaNeighbours {
         var eventID: String?
         var thumbnail: (@MainActor () async -> NSImage?)?
 
+        /// A neighbour is loaded ahead; in Low Data Mode only one that is here.
+        func load(isSelected: Bool, conditions: SystemConditions = .shared) async -> Data? {
+            await MediaTransfer.$viewingPreview.withValue(isSelected) {
+                await conditions.load(asked: isSelected) { await load() }
+            }
+        }
+
         var title: String {
             "\(filename) — \(sender), \(date.formatted(date: .abbreviated, time: .shortened))"
         }
@@ -644,9 +651,7 @@ struct MediaPagingViewer: View {
                 // Open large originals directly from disk. A truncated in-memory
                 // copy must also pass through the size-checked file path.
                 let fromDisk = (item.size ?? 0) > 8_000_000 && item.loadFile != nil
-                let data = fromDisk ? nil : await MediaTransfer.$viewingPreview.withValue(target == selected) {
-                    await item.load()
-                }
+                let data = fromDisk ? nil : await item.load(isSelected: target == selected)
                 guard !Task.isCancelled else { return }
                 if let data, item.size == nil || item.size == 0 || item.size == UInt64(data.count),
                    let image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: Self.maximumPixels) {

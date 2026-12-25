@@ -2257,6 +2257,8 @@ public final class MatrixService: MatrixServiceProtocol {
         /// Nobody pressed a button for it.
         @ObservationIgnored private var isUnasked = false
         @ObservationIgnored private var wasInterrupted = false
+        /// Asked for while one that was stopped still ends.
+        @ObservationIgnored private var next: (() -> Void)?
 
         @discardableResult
         func begin(
@@ -2280,6 +2282,9 @@ public final class MatrixService: MatrixServiceProtocol {
                     self.task = nil
                     self.isBackground = false
                     self.status = nil
+                    let next = self.next
+                    self.next = nil
+                    next?()
                 }
                 return finished
             }
@@ -2296,17 +2301,23 @@ public final class MatrixService: MatrixServiceProtocol {
         }
 
         func cancel() {
+            next = nil
             task?.cancel()
         }
 
         /// Somebody asks for what already runs by itself: it is theirs now.
-        func ask() { isUnasked = false }
+        /// One that was stopped ends first, and `start` begins another.
+        func ask(orStart start: @escaping () -> Void) {
+            if task?.isCancelled == true { next = start } else { isUnasked = false }
+        }
 
         /// Stops it for the background, Low Data Mode or heat: not a failure.
         func interrupt(onlyUnasked: Bool = false) {
             guard task != nil, isUnasked || !onlyUnasked else { return }
             wasInterrupted = true
-            cancel()
+            // What somebody asked for meanwhile still comes in Low Data Mode or heat.
+            if !onlyUnasked { next = nil }
+            task?.cancel()
         }
 
         func takeInterruption() -> Bool {
@@ -2317,6 +2328,7 @@ public final class MatrixService: MatrixServiceProtocol {
         func reset() {
             generation &+= 1
             wasInterrupted = false
+            next = nil
             task?.cancel()
             task = nil
             isBackground = false
@@ -2389,7 +2401,9 @@ public final class MatrixService: MatrixServiceProtocol {
         background: Bool = false,
         unasked: Bool = false
     ) {
-        if managedFetch != nil, !unasked { managedFetchSlot.ask() }
+        if managedFetch != nil, !unasked {
+            managedFetchSlot.ask { [weak self] in self?.startManagedFetch(restart: restart, until: deadline, background: background) }
+        }
         guard managedFetch == nil, historyMedia == nil, case .loggedIn = authState,
               !errorReporter.needsSignIn, !awaitingSessionConfirmation, let owner = currentClient else { return }
         guard let passID = beginHistoryMedia(restart: restart) else { return }
@@ -2476,7 +2490,9 @@ public final class MatrixService: MatrixServiceProtocol {
         guard !Task.isCancelled, let owner = currentClient else { return false }
         startManagedFetch()
         guard let work = managedFetch else { return false }
-        let result = await work.value
+        var result = await work.value
+        // One that was stopped still ended; this is the one asked for.
+        if !result, client === owner, let next = managedFetch, next != work { result = await next.value }
         return result && client === owner && !Task.isCancelled
     }
 

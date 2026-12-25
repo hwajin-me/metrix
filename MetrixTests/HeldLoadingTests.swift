@@ -58,6 +58,18 @@ struct HeldLoadingTests {
         #expect(!service.held.isEmpty && !service.held.contains(true))
     }
 
+    @Test func theViewerLoadsNoNeighbourAhead() async {
+        var held: [Bool] = []
+        let item = MediaNeighbours.Item(id: "a", kind: .image, filename: "a.png", sender: "A", date: .now, mimeType: nil, load: {
+            held.append(MediaTransfer.localOnly)
+            return nil
+        })
+        for low in [true, false] {
+            for isSelected in [true, false] { _ = await item.load(isSelected: isSelected, conditions: conditions(low: low)) }
+        }
+        #expect(held == [false, true, false, false])
+    }
+
     @Test func theLittlePictureOfAReplyIsHeldBack() async {
         let service = Probe()
         let reply = TimelineMessage.ReplyDetail(eventID: "$1", senderID: "@a:x", body: "a.png", imageURL: "mxc://example.org/a")
