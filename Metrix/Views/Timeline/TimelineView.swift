@@ -1160,11 +1160,13 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         #endif
         // A live row's ID means nothing later or on another device. Those rows
         // are always last, so the event before them stands for the place.
-        let event = anchor.eventId.hasPrefix(TimelineMessage.livePrefix)
+        let isLive = anchor.eventId.hasPrefix(TimelineMessage.livePrefix)
+        let event = isLive
             ? viewModel.messages.last { !$0.isLive }?.eventID : anchor.eventId
         guard let event else { return }
         scrollAnchorStore.save(account: owner, roomId: roomId, anchor: ScrollAnchor(
-            eventId: event, isNearBottom: anchor.isNearBottom, updated: anchor.updated))
+            eventId: event, isNearBottom: anchor.isNearBottom, updated: anchor.updated, offset: isLive ? nil : anchor.offset,
+            fallbackEventIds: anchor.fallbackEventIds.filter { !$0.hasPrefix(TimelineMessage.livePrefix) }))
         guard persistToArchive else { return }
         let atBottom = anchor.isNearBottom
         Task(priority: .utility) { [roomId] in

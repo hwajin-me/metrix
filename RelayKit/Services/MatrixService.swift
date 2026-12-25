@@ -3087,6 +3087,11 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     @ObservationIgnored private var liveChats: [String: RealtimeChat] = [:]
+    private struct ThreadTimeline {
+        let room: String
+        weak var model: TimelineViewModel?
+    }
+    @ObservationIgnored private var threadTimelines: [ThreadTimeline] = []
     @ObservationIgnored private var chatKeyBridges: [String: ChatKeyBridge] = [:]
     @ObservationIgnored private weak var chatKeyBridgeOwner: ClientProxy?
     @ObservationIgnored private var identityPins: (account: String, pins: IdentityPins)?
@@ -3104,9 +3109,34 @@ public final class MatrixService: MatrixServiceProtocol {
             serverName: owner.userID.split(separator: ":").dropFirst().joined(separator: ":"), activityLog: nil)
     }
 
+    private static func mayPost(_ message: LiveMessage, _ user: String, _ levels: RoomPowerLevels) -> Bool {
+        let type: MessageLikeEventType? = switch message.kind {
+        case .reaction: .reaction
+        case .sticker: .sticker
+        case .poll: .unstablePollStart
+        case .vote: .unstablePollResponse
+        case .endPoll: .unstablePollEnd
+        case .receipt: nil
+        case .redaction: .roomRedaction
+        default: .roomMessage
+        }
+        return type.map { (try? levels.canUserSendMessage(userId: user, message: $0)) == true } ?? true
+    }
+
+    /// The room's timeline and those of its threads that are open.
+    private func liveTimelines(_ id: String) -> [TimelineViewModel] {
+        threadTimelines.removeAll { $0.model == nil }
+        return (timelineViewModels[id].map { [$0] } ?? []) + threadTimelines.filter { $0.room == id }.compactMap(\.model)
+    }
+
+    private func publishLive(_ message: LiveMessage, _ data: Data?, in roomId: String, owner: ClientProxy?) {
+        guard let owner, client === owner else { return }
+        liveChats[roomId]?.publish(message, picture: data)
+    }
+
     /// Live pictures are held in memory only, by the timeline showing them.
     private func livePicture(_ url: String) -> Data? {
-        for model in timelineViewModels.values {
+        for model in Array(timelineViewModels.values) + threadTimelines.compactMap(\.model) {
             if let data = model.livePicture(url) { return data }
         }
         return nil
@@ -3121,9 +3151,9 @@ public final class MatrixService: MatrixServiceProtocol {
                                               member: { [weak self, weak owner] user in
             guard let self, let owner, self.client === owner, let member = try? await room.member(userId: user) else { return nil }
             return await self.keyHolder(user, isPresent: member.membership == .join, in: id, owner: owner)
-        }, isTrusted: { [weak owner] user, device in
+        }, areTrusted: { [weak owner] devices in
             guard let owner, let credentials = Self.chatCredentials(owner) else { return nil }
-            return await credentials.isTrusted(user: user, device: device, encryption: owner.encryption())
+            return await credentials.areTrusted(devices, encryption: owner.encryption())
         }) else { return nil }
         bridge.keyring.changed = { [weak self] user in self?.liveChats[id]?.keysChanged(user) }
         bridge.start()
@@ -3141,6 +3171,8 @@ public final class MatrixService: MatrixServiceProtocol {
 
     /// Nil if the user's identity changed without being accepted.
     private func keyHolder(_ user: String, isPresent: Bool, in id: String, owner: ClientProxy) async -> ChatKeyring.Member? {
+        // Someone who left needs no identity, and gets no warning about one.
+        guard isPresent else { return .init(isPresent: false, identity: nil) }
         let pins = pins(owner)
         guard let found = try? await owner.encryption().userIdentity(userId: user, fallbackToServer: true),
               let key = found.masterKey() else { return nil }
@@ -3176,7 +3208,7 @@ public final class MatrixService: MatrixServiceProtocol {
                     default: nil
                     }
                 },
-                introduces: { UserDefaults.standard.object(forKey: "safety.sendReadReceipts") as? Bool ?? true },
+                introduces: { [weak self] in self?.maySendPublicly(roomId: id) == true },
                 isMember: { [weak owner] user in
                     guard let ignored = try? await owner?.ignoredUsers() else { return nil }
                     guard !ignored.contains(user) else { return false }
@@ -3202,11 +3234,13 @@ public final class MatrixService: MatrixServiceProtocol {
             } receiveMessage: { [weak self, weak owner] sender, message, picture in
                 guard let self, let owner, self.client === owner, let chat = self.liveChats[id] else { return }
                 // The homeserver would refuse the event itself.
-                guard let levels = try? await room.getPowerLevels(),
-                      (try? levels.canUserSendMessage(userId: sender, message: .roomMessage)) == true,
+                guard let levels = try? await room.getPowerLevels(), Self.mayPost(message, sender, levels),
                       let ignored = try? await owner.ignoredUsers(), !ignored.contains(sender),
                       self.liveChats[id] === chat else { return }
-                self.timelineViewModels[id]?.receiveLiveMessage(message, picture: picture, from: sender)
+                let moderates = (try? levels.canUserRedactOther(userId: sender)) == true
+                for model in self.liveTimelines(id) {
+                    model.receiveLiveMessage(message, picture: picture, from: sender, moderates: moderates)
+                }
             }
         }
     }
@@ -3279,8 +3313,7 @@ public final class MatrixService: MatrixServiceProtocol {
         )
         let owner = client
         vm.publishLive = { [weak self, weak owner] message, picture in
-            guard let self, let owner, self.client === owner else { return }
-            self.liveChats[roomId]?.publish(message, picture: picture)
+            self?.publishLive(message, picture, in: roomId, owner: owner)
         }
         vm.onIdentityChange = { [weak self, weak owner] in
             guard let self, let owner, self.client === owner else { return }
@@ -3525,13 +3558,19 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func makeThreadTimelineViewModel(roomId: String) -> (any TimelineViewModelProtocol)? {
         guard let room = room(id: roomId) else { return nil }
-        return TimelineViewModel(
+        let vm = TimelineViewModel(
             room: room,
             currentUserId: userId(),
             errorReporter: errorReporter,
             activityLog: _activityLog,
             encryption: client?.encryption()
         )
+        let owner = client
+        vm.publishLive = { [weak self, weak owner] message, data in
+            self?.publishLive(message, data, in: roomId, owner: owner)
+        }
+        threadTimelines.append(.init(room: roomId, model: vm))
+        return vm
     }
 
     /// Suspends the timeline view model for a room to free background resources.
@@ -4079,6 +4118,7 @@ public final class MatrixService: MatrixServiceProtocol {
                         // Asked for only now: the setting may have changed meanwhile.
                         try await timeline.sendReadReceipt(
                             receiptType: self.maySendPublicly(roomId: roomId) ? .read : .readPrivate, eventId: eventID)
+                        self.publishReceipt(eventID, in: roomId)
                         if self.client === owner, self.receiptTokens[roomId] == token,
                            self.pendingReadReceipts[roomId] != nil, self.receiptEvents[roomId] == eventID,
                            self.publishedRoom(roomId)?.isMarkedUnread == true {
@@ -4098,6 +4138,11 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func markAsRead(roomId: String, sendPublicReceipt: Bool) async {
         await markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: sendPublicReceipt)
+    }
+
+    private func publishReceipt(_ event: String?, in roomId: String) {
+        guard maySendPublicly(roomId: roomId) else { return }
+        timelineViewModels[roomId]?.publishChange(.receipt, to: event)
     }
 
     private func maySendPublicly(roomId: String) -> Bool {
@@ -4164,6 +4209,7 @@ public final class MatrixService: MatrixServiceProtocol {
         let receiptType: ReceiptType = isPublic ? .read : .readPrivate
         do {
             try await room.markAsRead(receiptType: receiptType)
+            if isPublic { publishReceipt(timelineViewModels[roomId]?.messages.last { $0.eventID.hasPrefix("$") }?.eventID, in: roomId) }
             guard owner === client, receiptTokens[roomId] == token else { return false }
             clearReadReceipt(roomId: roomId)
             return canSendReadMarkers && !Task.isCancelled

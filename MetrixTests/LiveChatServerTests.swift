@@ -17,6 +17,10 @@ struct LiveChatServerTests {
         var signed = true
         var checksFail = false
         var given = 0
+        /// Read receipts are on.
+        var isSeen = true
+        /// Moves the keyring's clock on.
+        var later = Duration.zero
         var keyring: ChatKeyring?
         /// Members whose new identity has not been accepted here.
         var changed: Set<String> = [] { didSet { stretch = UUID(); chat?.identityChanged() } }
@@ -74,14 +78,15 @@ struct LiveChatServerTests {
             return true
         }, member: { [weak client] user in
             client.map { .init(isPresent: $0.members.contains(user), identity: user) }
-        }, isTrusted: { [weak client] user, _ in
-            client?.checksFail == true ? nil : board.clients[user]?.signed ?? true
-        }, trust: { [weak client] in client.flatMap { $0.changed.isEmpty ? $0.stretch : nil } })
+        }, areTrusted: { [weak client] devices in
+            client?.checksFail == true ? nil : devices.keys.allSatisfy { board.clients[$0]?.signed ?? true }
+        }, trust: { [weak client] in client.flatMap { $0.changed.isEmpty ? $0.stretch : nil } },
+        clock: { [weak client] in .now.advanced(by: client?.later ?? .zero) })
         keyring.changed = { [weak client] in client?.chat?.keysChanged($0) }
         client.keyring = keyring
         board.clients[user] = client
         let access = RealtimeChat.Access(
-            isEncrypted: mode ?? { encrypted }, isMember: { client.members.contains($0) },
+            isEncrypted: mode ?? { encrypted }, introduces: { client.isSeen }, isMember: { client.members.contains($0) },
             identitiesHold: { client.changed.isEmpty }, keyring: { keyring })
         client.chat = RealtimeChat(roomID: room, sender: user, device: "D" + user, access: access, credentials: { member in
             (url, try Self.token(room: room, identity: #require(ChatPacket.identity(user, member))))
@@ -118,7 +123,7 @@ struct LiveChatServerTests {
 
         let bytes = Data((0..<3_000_000).map { _ in UInt8.random(in: 0...255) })
         let start = ContinuousClock.now
-        b.chat?.publish(LiveMessage(body: "", picture: .init(name: "p.jpg", mimetype: "image/jpeg", width: 9, height: 9)),
+        b.chat?.publish(LiveMessage(kind: .image, body: "", media: .init(name: "p.jpg", mimetype: "image/jpeg", width: 9, height: 9)),
                         picture: bytes)
         try #require(await wait(25) { a.got.count == 1 }, "ready: a \(a.chat?.readyPeers ?? -1), b \(b.chat?.readyPeers ?? -1)")
         #expect(a.got[0].2 == bytes)
@@ -246,6 +251,31 @@ struct LiveChatServerTests {
         #expect(given <= people.count * (count - 1) * 3)
     }
 
+    /// Everything a room can hold goes across, sealed or not, in order.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) func everyKind(encrypted: Bool) async throws {
+        let a = Client(), b = Client(), room = "!" + UUID().uuidString, board = Board()
+        try connect(a, user: "@a:x", room: room, encrypted: encrypted, board: board)
+        try connect(b, user: "@b:x", room: room, encrypted: encrypted, board: board)
+        defer { a.chat?.stop(); b.chat?.stop() }
+        try #require(await wait { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
+        let sound = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 / 3) })
+        let sent: [LiveMessage] = [
+            .init(body: "b", formattedBody: "<b>b</b>", replyTo: "$r", thread: "$t"), .init(kind: .emote, body: "waves"),
+            .init(kind: .notice, body: "n"), .init(kind: .video, media: .init(name: "v.mp4", mimetype: "video/mp4")),
+            .init(kind: .file, media: .init(name: "f", mimetype: nil)),
+            .init(kind: .sticker, media: .init(name: "s", mimetype: nil, url: "mxc://x/s")), .init(kind: .location, geoURI: "geo:1,2"),
+            .init(kind: .poll, body: "Q", poll: .init(answers: [.init(id: "1", text: "A")], maxSelections: 1, isDisclosed: true)),
+            .init(kind: .edit, body: "new", target: "$1"), .init(kind: .reaction, target: "$1", values: ["👍"]),
+            .init(kind: .redaction, target: "$1"), .init(kind: .vote, target: "$1", values: ["1"]),
+            .init(kind: .endPoll, target: "$1"), .init(kind: .receipt, target: "$1"),
+        ]
+        for message in sent { a.chat?.publish(message) }
+        a.chat?.publish(.init(kind: .audio, media: .init(name: "v.ogg", mimetype: "audio/ogg", duration: 1, isVoice: true)), picture: sound)
+        try #require(await wait { b.got.count == sent.count + 1 })
+        #expect(b.got.dropLast().map(\.1) == sent)
+        #expect(b.got.last?.2 == sound)
+    }
+
     /// Each arrival gets everyone a new key; earlier members keep reading.
     @Test(.timeLimit(.minutes(1))) func thirdPersonJoinsAndLeaves() async throws {
         let people = ["@a:x": Client(), "@b:x": Client(), "@c:x": Client()], room = "!" + UUID().uuidString
@@ -295,6 +325,50 @@ struct LiveChatServerTests {
 
     /// An unsigned device, such as one a homeserver made up, gets nothing even
     /// though it gives its own half to everyone.
+    /// A device removed from its account keeps its connection and all it was
+    /// given, and still gets nothing more.
+    @Test(.timeLimit(.minutes(1))) func signedOutDeviceGetsNothingMore() async throws {
+        let a = Client(), b = Client(), room = "!" + UUID().uuidString, board = Board()
+        try connect(a, user: "@a:x", room: room, encrypted: true, board: board)
+        try connect(b, user: "@b:x", room: room, encrypted: true, board: board)
+        defer { a.chat?.stop(); b.chat?.stop() }
+        try #require(await wait { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
+        a.chat?.publish(LiveMessage(body: "before"))
+        try #require(await wait { b.got.count == 1 })
+        b.signed = false
+        a.later = .seconds(100)
+        for index in 0..<5 {
+            a.chat?.publish(LiveMessage(body: "after \(index)"))
+            try await Task.sleep(for: .seconds(1))
+        }
+        #expect(b.got.count == 1)
+        #expect(a.chat?.readyPeers == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true]) func unseenUserTakesNoPart(encrypted: Bool) async throws {
+        let a = Client(), b = Client(), room = "!" + UUID().uuidString, board = Board()
+        a.isSeen = false
+        try connect(a, user: "@a:x", room: room, encrypted: encrypted, board: board)
+        try connect(b, user: "@b:x", room: room, encrypted: encrypted, board: board)
+        defer { a.chat?.stop(); b.chat?.stop() }
+        try await Task.sleep(for: .seconds(4))
+        a.chat?.publish(LiveMessage(body: "hidden"))
+        try await Task.sleep(for: .seconds(1))
+        #expect(a.given == 0 && b.got.isEmpty)
+        #expect(a.chat?.readyPeers == 0 && b.chat?.readyPeers == 0)
+        a.isSeen = true
+        a.chat?.publish(LiveMessage(body: "now seen"))
+        try #require(await wait { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
+        a.chat?.publish(LiveMessage(body: "seen"))
+        try #require(await wait { b.got.last?.1.body == "seen" })
+        // Turned off again while connected.
+        let count = b.got.count
+        a.isSeen = false
+        a.chat?.publish(LiveMessage(body: "hidden"))
+        try await Task.sleep(for: .seconds(1))
+        #expect(b.got.count == count)
+    }
+
     @Test(.timeLimit(.minutes(1))) func untrustedDeviceGetsNothing() async throws {
         let a = Client(), b = Client(), room = "!" + UUID().uuidString, board = Board()
         b.signed = false

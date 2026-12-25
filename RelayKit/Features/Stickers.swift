@@ -43,6 +43,9 @@ extension TimelineViewModel: StickerSending {
         let json = try JSONSerialization.data(withJSONObject: content)
         // Encrypted by the SDK in an encrypted room.
         try await room.sendRaw(eventType: "m.sticker", content: String(decoding: json, as: UTF8.self))
+        publishLive?(LiveMessage(kind: .sticker, thread: threadRootEventId, media: .init(
+            name: sticker.body, mimetype: sticker.mimeType, width: sticker.width.map { UInt64($0) },
+            height: sticker.height.map { UInt64($0) }, size: sticker.size.map { UInt64($0) }, url: sticker.url)), nil)
     }
 }
 

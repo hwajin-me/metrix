@@ -65,16 +65,26 @@ struct LiveChatEndToEndTests {
                 guard let member = try? await room.member(userId: user) else { return nil }
                 let identity = try? await client.encryption().userIdentity(userId: user, fallbackToServer: true)
                 return .init(isPresent: member.membership == .join, identity: identity?.masterKey())
-            }, isTrusted: { [client, credentials] in
-                await credentials.isTrusted(user: $0, device: $1, encryption: client.encryption())
+            }, areTrusted: { [client, credentials] in
+                await credentials.areTrusted($0, encryption: client.encryption())
             })
             bridge.keyring.changed = { [weak self] in self?.chat?.keysChanged($0) }
             bridge.start()
             self.bridge = bridge
             let credentials = credentials
             let access = RealtimeChat.Access(
-                isEncrypted: { room.encryptionState() == .encrypted ? true : room.encryptionState() == .notEncrypted ? false : nil },
-                isMember: { (try? await room.member(userId: $0)).map { $0.membership == .join } },
+                isEncrypted: {
+                    let state = room.encryptionState()
+                    if state == .unknown { print("LIVE e2e encryption unknown") }
+                    return state == .encrypted ? true : state == .notEncrypted ? false : nil
+                },
+                isMember: {
+                    do {
+                        let member = try await room.member(userId: $0)
+                        if member.membership != .join { print("LIVE e2e member is", member.membership) }
+                        return member.membership == .join
+                    } catch { print("LIVE e2e member unknown:", error); return nil }
+                },
                 identitiesHold: { true }, keyring: { [weak bridge] in bridge?.keyring })
             chat = RealtimeChat(roomID: room.id(), sender: user, device: device, access: access, credentials: { member in
                 (url, try await Self.token(credentials, room: room.id(), member: member, url: url))
@@ -158,10 +168,12 @@ struct LiveChatEndToEndTests {
 
         a.chat?.publish(LiveMessage(body: "from a"))
         let picture = Data((0..<200_000).map { UInt8(truncatingIfNeeded: $0 / 7) })
-        b.chat?.publish(LiveMessage(body: "", picture: .init(name: "p.png", mimetype: "image/png", width: 1, height: 1)),
+        b.chat?.publish(LiveMessage(kind: .image, body: "", media: .init(name: "p.png", mimetype: "image/png", width: 1, height: 1)),
                         picture: picture)
         if crossSigned {
-            #expect(try await wait(5) { b.got.count == 1 && a.got.count == 1 })
+            let start = ContinuousClock.now
+            #expect(try await wait(20) { b.got.count == 1 && a.got.count == 1 })
+            print("LIVE e2e arrived after \(ContinuousClock.now - start) a=\(a.got.count) b=\(b.got.count)")
             #expect(b.got.first?.0 == a.user && b.got.first?.1.body == "from a")
             #expect(a.got.first?.0 == b.user && a.got.first?.2 == picture)
         } else {

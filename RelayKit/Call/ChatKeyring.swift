@@ -9,7 +9,8 @@ import Foundation
 /// pairs and both secrets, so each proves that it received the other's half.
 ///
 /// Nothing is given or used while any member's identity is unsettled, and all
-/// starts over once someone who was given the secret leaves or changes identity.
+/// starts over once someone who was given the secret leaves or changes identity,
+/// or a device that was given it is signed out.
 @MainActor
 final class ChatKeyring {
     struct Member {
@@ -21,15 +22,21 @@ final class ChatKeyring {
 
     private static let maximumKeysPerUser = 16
     private static let maximumKeys = 1024
+    private static let maximumDevicesPerUser = 16
+    /// Devices are looked at again in the background after the first, and
+    /// before the secret is used after the second.
+    private static let recheck = (soon: Duration.seconds(30), now: Duration.seconds(90))
+    /// How long the last answer counts while the homeserver gives none.
+    private static let unanswered = Duration.seconds(300)
 
     private let room: String
     /// Sends it to one device, encrypted by Olm.
     private let give: (_ content: [String: String], _ user: String, _ device: String) async -> Bool
     /// Nil when it cannot be told, or the user's identity is not settled.
     private let member: (_ user: String) async -> Member?
-    /// Whether the device is signed by its owner's identity. Nil when it cannot
-    /// be told.
-    private let isTrusted: (_ user: String, _ device: String) async -> Bool?
+    /// Whether every one of these devices still exists and is signed by its
+    /// owner's identity. Nil when it cannot be told.
+    private let areTrusted: (_ devices: [String: Set<String>]) async -> Bool?
     /// Names one unbroken stretch in which no member's identity changed. Nil
     /// while a change is not accepted, or changes are not being watched.
     private let trust: () -> UUID?
@@ -40,6 +47,11 @@ final class ChatKeyring {
     private var generation = 0
     /// Everyone given the present secret, with their identity key then.
     private var holders: [String: Member] = [:]
+    /// Their devices that were given it.
+    private var devices: [String: Set<String>] = [:]
+    /// When those were last found in order, and the look at them under way.
+    private var devicesChecked: ContinuousClock.Instant?
+    private var checkingDevices: Task<Void, Never>?
     private var stretch: UUID?
     private var checked: ContinuousClock.Instant?
     /// When each device may be given the present secret again, and how often it was.
@@ -51,12 +63,12 @@ final class ChatKeyring {
     var changed: ((_ user: String) -> Void)?
 
     init(room: String, give: @escaping ([String: String], String, String) async -> Bool,
-         member: @escaping (String) async -> Member?, isTrusted: @escaping (String, String) async -> Bool?,
+         member: @escaping (String) async -> Member?, areTrusted: @escaping ([String: Set<String>]) async -> Bool?,
          trust: @escaping () -> UUID?, clock: @escaping () -> ContinuousClock.Instant = { .now }) {
         self.room = room
         self.give = give
         self.member = member
-        self.isTrusted = isTrusted
+        self.areTrusted = areTrusted
         self.trust = trust
         self.clock = clock
     }
@@ -74,6 +86,9 @@ final class ChatKeyring {
         privateKey = .init()
         secret = Self.random()
         holders = [:]
+        devices = [:]
+        devicesChecked = nil
+        checkingDevices = nil
         given = [:]
         checked = nil
         stretch = trust()
@@ -93,8 +108,40 @@ final class ChatKeyring {
                 return ready
             }
         }
+        let hold = await devicesHold()
+        guard mine == generation else { return ready }
+        guard hold else { return nil }
         checked = clock()
         return ready
+    }
+
+    /// False if it cannot be told whether every device given the secret is
+    /// still its owner's. Starts over if one is not.
+    private func devicesHold() async -> Bool {
+        guard let last = devicesChecked else { return true }
+        let age = last.duration(to: clock())
+        guard age >= Self.recheck.soon else { return true }
+        let look = checkDevices()
+        guard age >= Self.recheck.now else { return true }
+        await look.value
+        return devicesChecked.map { $0.duration(to: clock()) < Self.unanswered } ?? true
+    }
+
+    /// Looks at all devices given the secret. For one just met, this is asked
+    /// for at once: it may name another device than its own.
+    func checkDevices() -> Task<Void, Never> {
+        if let checkingDevices { return checkingDevices }
+        // Many can arrive together.
+        if let devicesChecked, devicesChecked.duration(to: clock()) < .seconds(5) { return Task {} }
+        let asked = devices, mine = generation, start = clock()
+        let task = Task {
+            let answer = asked.isEmpty ? true : await areTrusted(asked)
+            guard mine == generation else { return }
+            checkingDevices = nil
+            if answer == false { renew() } else if answer == true, !asked.isEmpty { devicesChecked = start }
+        }
+        checkingDevices = task
+        return task
     }
 
     /// The same, looking at members every two seconds at most.
@@ -109,14 +156,17 @@ final class ChatKeyring {
     func share(with user: String, device: String) async -> Bool {
         let name = user + "|" + device, now = clock()
         let before = given[name]
-        guard let stretch, ready != nil, before.map({ $0.next <= now }) ?? true else { return false }
+        guard let stretch, ready != nil, before.map({ $0.next <= now }) ?? true,
+              before != nil || given.keys.count(where: { $0.hasPrefix(user + "|") }) < Self.maximumDevicesPerUser else { return false }
         let times = (before?.times ?? 0) + 1
         given[name] = (now.advanced(by: .seconds(min(3 << min(times - 1, 7), 300))), times)
         let mine = generation
-        guard let member = await member(user), member.isPresent, await isTrusted(user, device) == true,
+        guard let member = await member(user), member.isPresent, await areTrusted([user: [device]]) == true,
               mine == generation, trust() == stretch else { return false }
         if let known = holders[user], known.identity != member.identity { renew(); return false }
         holders[user] = member
+        devices[user, default: []].insert(device)
+        if devicesChecked == nil { devicesChecked = now }
         let sent = await give(["key": publicKey, "secret": secret.base64EncodedString()], user, device)
         // Sending may have shown that an identity changed.
         let after = await self.member(user)

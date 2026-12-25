@@ -4,32 +4,98 @@ import Foundation
 /// A message or picture sent over the chat data channel. Matrix still delivers
 /// and stores the real event, which replaces this one when it arrives.
 nonisolated struct LiveMessage: Codable, Sendable, Equatable {
-    struct Picture: Codable, Sendable, Equatable {
+    enum Kind: String, Codable, Sendable {
+        // New rows.
+        case text, emote, notice, image, video, audio, file, sticker, location, poll
+        // Changes to an event that is already there.
+        case edit, reaction, redaction, vote, endPoll, receipt
+
+        var isChange: Bool {
+            switch self {
+            case .edit, .reaction, .redaction, .vote, .endPoll, .receipt: true
+            default: false
+            }
+        }
+
+        /// The rest are described only: what they hold arrives through Matrix.
+        var carriesData: Bool { self == .image || self == .audio }
+    }
+
+    struct Media: Codable, Sendable, Equatable {
         let name: String
         let mimetype: String?
-        let width: UInt64?
-        let height: UInt64?
+        var width: UInt64?
+        var height: UInt64?
+        var size: UInt64?
+        var duration: TimeInterval?
+        var isVoice: Bool?
+        var waveform: [UInt16]?
+        /// A sticker's address: it is already on a server.
+        var url: String?
+        var source: String?
+    }
+
+    struct Poll: Codable, Sendable, Equatable {
+        struct Answer: Codable, Sendable, Equatable {
+            let id: String
+            let text: String
+        }
+
+        let answers: [Answer]
+        let maxSelections: Int
+        let isDisclosed: Bool
     }
 
     static let maximumBody = 64 * 1024
     static let maximumPicture = 10 * 1024 * 1024
 
     var id = UUID().uuidString
-    let body: String
+    var kind = Kind.text
+    /// The text, caption, poll question, or place name.
+    var body = ""
+    var formattedBody: String?
     var replyTo: String?
-    var picture: Picture?
+    var thread: String?
+    var media: Media?
+    var poll: Poll?
+    var geoURI: String?
+    /// The event a change applies to.
+    var target: String?
+    /// The reaction, or the chosen answers.
+    var values: [String]?
+    /// The reaction is taken back.
+    var isRemoved: Bool?
     /// By the sender's clock, in seconds. It only helps to find the event this
     /// message became, when that arrived first.
     var sent = Date.now.timeIntervalSince1970
-    /// The sender discarded the message with this text, or picture of this name.
+    /// The sender discarded the message with this text, or media of this name.
     var withdrawn: Bool?
 
     var isValid: Bool {
-        UUID(uuidString: id) != nil && body.utf8.count <= Self.maximumBody
-            && (picture != nil || !body.isEmpty)
-            && (replyTo.map { $0.hasPrefix("$") && $0.utf8.count <= 255 } ?? true)
-            && (picture.map { !$0.name.isEmpty && $0.name.utf8.count <= 512 } ?? true)
+        guard UUID(uuidString: id) != nil, body.utf8.count <= Self.maximumBody, (formattedBody?.utf8.count ?? 0) <= Self.maximumBody,
+              Self.isEvent(replyTo), Self.isEvent(thread), Self.isEvent(target), kind.isChange == (target != nil),
+              (values ?? []).count <= 20, (values ?? []).allSatisfy({ $0.utf8.count <= 512 }) else { return false }
+        if withdrawn == true { return !body.isEmpty }
+        if let media {
+            guard !media.name.isEmpty, media.name.utf8.count <= 512, (media.mimetype?.utf8.count ?? 0) <= 255,
+                  (media.waveform?.count ?? 0) <= 1024, (media.url?.utf8.count ?? 0) <= 1024,
+                  (media.source?.utf8.count ?? 0) <= 4096, media.duration.map({ $0.isFinite && $0 >= 0 }) ?? true else { return false }
+        }
+        switch kind {
+        case .text, .emote, .notice, .edit: return !body.isEmpty
+        case .image, .video, .audio, .file: return media != nil && media?.url == nil && media?.source == nil
+        case .sticker: return media?.url?.hasPrefix("mxc://") == true
+        case .location: return geoURI?.hasPrefix("geo:") == true && (geoURI?.utf8.count ?? 0) <= 512
+        case .poll:
+            guard !body.isEmpty, let poll, (1...20).contains(poll.answers.count), (1...20).contains(poll.maxSelections) else { return false }
+            return poll.answers.allSatisfy { !$0.id.isEmpty && $0.id.utf8.count <= 255 && $0.text.utf8.count <= 1024 }
+        case .reaction: return values?.count == 1 && values?.first?.isEmpty == false
+        case .vote: return values != nil
+        case .redaction, .endPoll, .receipt: return true
+        }
     }
+
+    private static func isEvent(_ id: String?) -> Bool { id.map { $0.hasPrefix("$") && $0.utf8.count <= 255 } ?? true }
 }
 
 /// Wire format: a big-endian UInt32 header length, a JSON header, then the
@@ -57,7 +123,7 @@ nonisolated struct LiveFrame: Sendable {
     static let topic = "us.myong.metrix.chat.v2"
     /// LiveKit advises at most 15 KiB in one packet. Longer frames are streamed.
     static let maximumPacket = 14 * 1024
-    static let maximumSize = LiveMessage.maximumPicture + LiveMessage.maximumBody * 2 + 8192
+    static let maximumSize = LiveMessage.maximumPicture + LiveMessage.maximumBody * 12 + 65536
 
     let header: Header
     let payload: Data
@@ -97,9 +163,9 @@ nonisolated struct LiveFrame: Sendable {
 
     static func unpack(_ payload: Data) -> (LiveMessage, Data)? {
         // JSON can escape one byte of text as six.
-        guard let (head, picture) = split(payload, limit: LiveMessage.maximumBody * 6 + 8192),
+        guard let (head, picture) = split(payload, limit: LiveMessage.maximumBody * 12 + 65536),
               let message = try? JSONDecoder().decode(LiveMessage.self, from: head), message.isValid,
-              (message.picture != nil) == !picture.isEmpty, picture.count <= LiveMessage.maximumPicture
+              (message.kind.carriesData && message.withdrawn != true) == !picture.isEmpty, picture.count <= LiveMessage.maximumPicture
         else { return nil }
         return (message, picture)
     }

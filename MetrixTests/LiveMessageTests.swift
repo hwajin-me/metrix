@@ -6,7 +6,7 @@ import Testing
 
 struct LiveMessageTests {
     private let room = "!r:example.com"
-    private let picture = LiveMessage.Picture(name: "a.png", mimetype: "image/png", width: 1, height: 1)
+    private let picture = LiveMessage.Media(name: "a.png", mimetype: "image/png", width: 1, height: 1)
 
     private func pair() -> (LiveSealer, LiveOpener) {
         let sealer = LiveSealer()
@@ -18,7 +18,7 @@ struct LiveMessageTests {
     @Test func sealedRoundTrip() throws {
         var (sealer, opener) = pair()
         let bytes = Data((0..<40_000).map { UInt8(truncatingIfNeeded: $0) })
-        let message = LiveMessage(body: "안녕 \"hi\"", replyTo: "$e", picture: picture)
+        let message = LiveMessage(kind: .image, body: "안녕 \"hi\"", replyTo: "$e", media: picture)
         let wire = try sealer.seal(LiveFrame.pack(message, picture: bytes), room: room, sender: "@a:x", member: "m").encoded()
         #expect(wire.range(of: Data("안녕".utf8)) == nil)
         let frame = try #require(LiveFrame(wire))
@@ -86,7 +86,7 @@ struct LiveMessageTests {
         #expect(LiveFrame(Data([255, 255, 255, 255, 1])) == nil)
         #expect(LiveFrame(Data([0, 0, 0, 9, 1])) == nil)
         // A picture without bytes, and bytes without a picture.
-        #expect(LiveFrame.unpack(try LiveFrame.pack(.init(body: "", picture: picture), picture: nil)) == nil)
+        #expect(LiveFrame.unpack(try LiveFrame.pack(.init(kind: .image, body: "", media: picture), picture: nil)) == nil)
         #expect(LiveFrame.unpack(try LiveFrame.pack(.init(body: "x"), picture: Data([1]))) == nil)
         #expect(LiveFrame.unpack(try LiveFrame.pack(.init(body: ""), picture: nil)) == nil)
     }
@@ -140,11 +140,47 @@ struct LiveMessageTests {
                                                      "@c:x": .init(isPresent: true, identity: "c")]
         var stretch: UUID? = UUID(), signed: Bool? = true, now = ContinuousClock.now
         var onGive: (() -> Void)?
+        var asked: [[String: Set<String>]] = []
     }
 
     private func keyring(_ room: Room) -> ChatKeyring {
         ChatKeyring(room: "!r", give: { room.given.append(($0, $1, $2)); room.onGive?(); return true },
-                    member: { room.members[$0] }, isTrusted: { _, _ in room.signed }, trust: { room.stretch }, clock: { room.now })
+                    member: { room.members[$0] }, areTrusted: { room.asked.append($0); return room.signed }, trust: { room.stretch }, clock: { room.now })
+    }
+
+    @Test func signedOutDeviceEndsTheKey() async throws {
+        let room = Room(), a = keyring(room)
+        let first = try #require(await a.current())
+        #expect(await a.share(with: "@b:x", device: "B"))
+        #expect(await a.share(with: "@b:x", device: "B2"))
+        room.now = room.now.advanced(by: .seconds(100))
+        #expect(await a.current() == first)
+        #expect(room.asked.last == ["@b:x": ["B", "B2"]])
+        // No answer: the last one counts for a while only.
+        room.signed = nil
+        room.now = room.now.advanced(by: .seconds(200))
+        #expect(await a.current() == first)
+        room.now = room.now.advanced(by: .seconds(150))
+        #expect(await a.current() == nil)
+        // One is gone: everyone starts over.
+        room.signed = false
+        let next = await a.current()
+        #expect(next != first)
+        #expect(await a.share(with: "@b:x", device: "B2") == false)
+    }
+
+    @Test func oneUserCannotAskForManyDevices() async throws {
+        let room = Room(), a = keyring(room)
+        _ = await a.current()
+        for index in 0..<40 { _ = await a.share(with: "@b:x", device: "D\(index)") }
+        #expect(room.given.count == 16)
+        #expect(await a.share(with: "@c:x", device: "C"))
+    }
+
+    @Test func unreachableServerIsNoAnswer() {
+        let failed = Data(#"{"failures":{"x":{}},"device_keys":{}}"#.utf8)
+        #expect(DeviceTrust.areSigned(["@b:x": ["B"]], masterKeys: ["@b:x": "k"], response: failed) == nil)
+        #expect(DeviceTrust.areSigned(["@b:y": ["B"]], masterKeys: ["@b:y": "k"], response: failed) == false)
     }
 
     @Test func bothSidesPair() async throws {
@@ -264,7 +300,7 @@ struct LiveMessageTests {
 
     @Test func sendersCannotShareAnID() {
         var rows = LiveRows()
-        let one = LiveMessage(body: "", picture: picture)
+        let one = LiveMessage(kind: .image, body: "", media: picture)
         _ = rows.add(one, picture: Data([1]), from: "@a:x", after: [])
         _ = rows.add(one, picture: Data([2]), from: "@b:x", after: [])
         let shown = rows.merge(into: [])
@@ -298,16 +334,118 @@ struct LiveMessageTests {
 
     @Test func discardedMessageIsWithdrawn() {
         var rows = LiveRows()
-        _ = rows.add(LiveMessage(body: "", picture: picture), picture: Data([1]), from: "@a:x", after: [])
+        _ = rows.add(LiveMessage(kind: .image, body: "", media: picture), picture: Data([1]), from: "@a:x", after: [])
         let name = picture.name
         let byAnother = rows.withdraw(name, from: "@b:x"), bySender = rows.withdraw(name, from: "@a:x")
         #expect(!byAnother && bySender)
         #expect(rows.isEmpty && rows.pictures.isEmpty)
     }
 
+    // MARK: Every kind of event
+
+    private func row(_ id: String, _ body: String, by sender: String = "@a:x", kind: TimelineMessage.Kind = .text) -> TimelineMessage {
+        TimelineMessage(id: id, senderID: sender, body: body, timestamp: .now, isOutgoing: false, kind: kind)
+    }
+
+    @Test func everyKindBecomesARowAndGivesWay() throws {
+        let all: [(LiveMessage, TimelineMessage.Kind)] = [
+            (.init(body: "**b**", formattedBody: "<b>b</b>"), .text), (.init(kind: .emote, body: "waves"), .emote),
+            (.init(kind: .notice, body: "n"), .notice), (.init(kind: .image, media: picture), .image),
+            (.init(kind: .audio, media: .init(name: "v.ogg", mimetype: "audio/ogg", duration: 2, isVoice: true, waveform: [1, 2])), .audio),
+            (.init(kind: .video, media: .init(name: "v.mp4", mimetype: "video/mp4")), .video),
+            (.init(kind: .file, media: .init(name: "f.pdf", mimetype: nil)), .file),
+            (.init(kind: .sticker, media: .init(name: "s", mimetype: nil, url: "mxc://x/s")), .sticker),
+            (.init(kind: .location, body: "Here", geoURI: "geo:1,2"), .location),
+            (.init(kind: .poll, body: "Q", poll: .init(answers: [.init(id: "1", text: "A")], maxSelections: 1, isDisclosed: true)), .poll),
+        ]
+        for (message, kind) in all {
+            let data = message.kind.carriesData ? Data([1]) : nil
+            let (back, bytes) = try #require(LiveFrame.unpack(try LiveFrame.pack(message, picture: data)))
+            #expect(back == message && bytes == data ?? Data())
+            var rows = LiveRows()
+            let isNew = rows.add(back, picture: bytes, from: "@a:x", after: [])
+            let shown = rows.merge(into: [])
+            #expect(isNew && shown.count == 1 && shown.first?.kind == kind && shown.first?.isLive == true)
+            // The event itself takes its place.
+            var event = row("$1", shown[0].body, kind: kind)
+            event.mediaInfo = shown[0].mediaInfo
+            event.location = shown[0].location
+            event.poll = shown[0].poll
+            let after = rows.merge(into: [event])
+            #expect(after == [event] && rows.isEmpty)
+        }
+    }
+
+    @Test func changesShowAndAreConfirmedOrUndone() throws {
+        var poll = row("$p", "Q", kind: .poll)
+        poll.poll = .init(question: "Q", answers: [.init(id: "1", text: "A", voterIDs: []), .init(id: "2", text: "B", voterIDs: ["@b:x"])],
+                          maxSelections: 1, isDisclosed: true, endedAt: nil)
+        let base = [row("$1", "old"), poll]
+        func shown(_ message: LiveMessage, by sender: String, moderates: Bool = false) -> [TimelineMessage] {
+            var rows = LiveRows()
+            _ = rows.add(message, picture: Data(), from: sender, moderates: moderates, after: base)
+            let result = rows.merge(into: base)
+            // Undone if the event never comes.
+            #expect(rows.matrix(from: result) == base)
+            _ = rows.expire(clock: .now.advanced(by: .seconds(31)))
+            let later = rows.merge(into: rows.matrix(from: result))
+            #expect(later == base)
+            return result
+        }
+        let edit = LiveMessage(kind: .edit, body: "new", target: "$1")
+        #expect(shown(edit, by: "@a:x")[0].body == "new" && shown(edit, by: "@a:x")[0].isEdited)
+        #expect(shown(edit, by: "@b:x") == base)
+        let like = LiveMessage(kind: .reaction, target: "$1", values: ["👍"])
+        #expect(shown(like, by: "@b:x")[0].reactions.first?.senderIDs == ["@b:x"])
+        let delete = LiveMessage(kind: .redaction, target: "$1")
+        #expect(shown(delete, by: "@a:x")[0].kind == .redacted)
+        #expect(shown(delete, by: "@b:x") == base)
+        #expect(shown(delete, by: "@b:x", moderates: true)[0].kind == .redacted)
+        let vote = shown(.init(kind: .vote, target: "$p", values: ["1"]), by: "@b:x")[1].poll
+        #expect(vote?.answers.map(\.voterIDs) == [["@b:x"], []])
+        #expect(shown(.init(kind: .vote, target: "$p", values: ["1", "2"]), by: "@b:x") == base)
+        #expect(shown(.init(kind: .endPoll, target: "$p"), by: "@a:x")[1].poll?.hasEnded == true)
+        #expect(shown(.init(kind: .endPoll, target: "$p"), by: "@b:x") == base)
+        #expect(shown(.init(kind: .receipt, target: "$p"), by: "@b:x")[1].readByUserIds == ["@b:x"])
+
+        // Once Matrix shows the same, nothing is left on top.
+        var rows = LiveRows()
+        _ = rows.add(edit, picture: Data(), from: "@a:x", after: base)
+        var edited = base
+        edited[0].body = "new"
+        edited[0].isEdited = true
+        let confirmed = rows.merge(into: edited)
+        #expect(confirmed == edited && rows.isEmpty)
+    }
+
+    @Test func malformedEventsAreRefused() {
+        let bad: [LiveMessage] = [
+            .init(kind: .edit, body: "x"), .init(body: "x", target: "$1"), .init(kind: .reaction, target: "$1"),
+            .init(kind: .edit, body: "x", target: "1"), .init(kind: .sticker, media: .init(name: "s", mimetype: nil, url: "https://x")),
+            .init(kind: .image, media: .init(name: "s", mimetype: nil, url: "mxc://x/y")), .init(kind: .location, geoURI: "http://x"),
+            .init(kind: .poll, body: "Q", poll: .init(answers: [], maxSelections: 1, isDisclosed: true)), .init(body: "x", thread: "t"),
+            .init(kind: .audio, media: .init(name: "a", mimetype: nil, duration: -1)),
+        ]
+        for message in bad { #expect(!message.isValid) }
+    }
+
+    @Test func ownRowsAreCopied() throws {
+        var poll = row("t", "Q", kind: .poll)
+        poll.poll = .init(question: "Q", answers: [.init(id: "1", text: "A", voterIDs: [])], maxSelections: 1, isDisclosed: false, endedAt: nil)
+        var file = row("t", "f.pdf", kind: .file)
+        file.mediaInfo = .init(mxcURL: "", filename: "f.pdf", size: 5, caption: "c")
+        var place = row("t", "geo", kind: .location)
+        place.location = .init(geoURI: "geo:1,2", description: nil)
+        for source in [row("t", "x"), row("t", "x", kind: .emote), poll, file, place] {
+            let copy = try #require(TimelineViewModel.liveCopy(source, thread: "$t"))
+            #expect(copy.isValid && copy.thread == "$t")
+        }
+        #expect(TimelineViewModel.liveCopy(row("t", "a.png", kind: .image), thread: nil) == nil)
+    }
+
     @Test func picturesAndExpiry() throws {
         var rows = LiveRows()
-        let message = LiveMessage(body: "", picture: picture)
+        let message = LiveMessage(kind: .image, body: "", media: picture)
         let r17 = rows.add(message, picture: Data([1, 2]), from: "@a:x", after: [])
         #expect(r17)
         let shown = rows.merge(into: [])

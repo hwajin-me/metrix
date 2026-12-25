@@ -661,6 +661,14 @@ extension MatrixService {
     public func attachmentFile(mxcURL: String, mediaSourceJSON: String?, filename: String, mimeType: String?,
                                expectedSize: UInt64? = nil) async throws -> DownloadedMediaFile {
         guard let client = currentClient else { throw URLError(.userAuthenticationRequired) }
+        if mxcURL.hasPrefix(TimelineViewModel.livePicturePrefix) {
+            // Held in memory until the event comes. The copy goes when it is let go.
+            guard let data = await mediaContent(mxcURL: mxcURL, mediaSourceJSON: nil) else { throw URLError(.resourceUnavailable) }
+            let type = (filename as NSString).pathExtension.filter { $0.isLetter || $0.isNumber }.prefix(8)
+            let url = URL.temporaryDirectory.appending(path: UUID().uuidString + (type.isEmpty ? "" : "." + type))
+            try data.write(to: url, options: .completeFileProtectionUnlessOpen)
+            return DownloadedMediaFile(archived: url)
+        }
         let key = MediaService.mediaKey(mxcURL, mediaSourceJSON)
         let account = client.userID
         if let url = await ContentArchive.shared.preview(key, account: account, filename: filename,

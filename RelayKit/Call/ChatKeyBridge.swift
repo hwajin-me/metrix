@@ -25,7 +25,7 @@ final class ChatKeyBridge {
     private(set) var keyring: ChatKeyring!
 
     init(room: MatrixRustSDK.Room, trust: @escaping () -> UUID?, member: @escaping (String) async -> ChatKeyring.Member?,
-         isTrusted: @escaping (String, String) async -> Bool?) throws {
+         areTrusted: @escaping ([String: Set<String>]) async -> Bool?) throws {
         self.room = room
         let pair = try makeWidgetDriver(settings: WidgetSettings(
             widgetId: id, initAfterContentLoad: false, rawUrl: "https://metrix.invalid/chat"))
@@ -33,7 +33,7 @@ final class ChatKeyBridge {
         handle = pair.handle
         keyring = ChatKeyring(room: room.id(), give: { [weak self] content, user, device in
             await self?.give(content, user, device) ?? false
-        }, member: member, isTrusted: isTrusted, trust: trust)
+        }, member: member, areTrusted: areTrusted, trust: trust)
     }
 
     func start() {
@@ -119,6 +119,8 @@ final class ChatKeyBridge {
         } else if action == "send_to_device", !tasks.isEmpty, data["type"] as? String == Self.eventType,
                   let sender = data["sender"] as? String, let content = data["content"] as? [String: Any],
                   content["room_id"] as? String == room.id() {
+            // Others could otherwise crowd out the members' halves.
+            guard (try? await room.member(userId: sender))?.membership == .join else { return }
             keyring.receive(from: sender, content: content)
         }
     }

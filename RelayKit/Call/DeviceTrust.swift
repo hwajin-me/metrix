@@ -27,6 +27,22 @@ nonisolated enum DeviceTrust {
         return verify(keys, user: user, key: signingKey)
     }
 
+    /// Nil if nothing is wrong but a user's homeserver could not be asked.
+    static func areSigned(_ devices: [String: Set<String>], masterKeys: [String: String], response: Data) -> Bool? {
+        let root = try? JSONSerialization.jsonObject(with: response) as? [String: Any]
+        let failures = root?["failures"] as? [String: Any] ?? [:]
+        var unanswered = false
+        for (user, names) in devices {
+            if let server = user.firstIndex(of: ":").map({ String(user[user.index(after: $0)...]) }), failures[server] != nil {
+                unanswered = true
+                continue
+            }
+            guard let master = masterKeys[user] else { return false }
+            for name in names where !isSigned(user: user, device: name, masterKey: master, response: response) { return false }
+        }
+        return unanswered ? nil : true
+    }
+
     private static func verify(_ object: [String: Any], user: String, key: String) -> Bool {
         guard let signatures = (object["signatures"] as? [String: Any])?[user] as? [String: String],
               let signature = signatures["ed25519:" + key].flatMap(base64),
@@ -83,19 +99,23 @@ nonisolated enum DeviceTrust {
 extension LiveKitCredentialService {
     /// Fails closed: without a pinned identity or an answer, no key is shared
     /// and messages go through Matrix alone.
-    /// Nil when there was no answer.
-    func isTrusted(user: String, device: String, encryption: Encryption) async -> Bool? {
-        guard let identity = try? await encryption.userIdentity(userId: user, fallbackToServer: true),
-              !identity.hasVerificationViolation(), let master = identity.masterKey(),
-              let base = URL(string: homeserver) else { return false }
+    /// Whether all of them are. Nil when there was no answer.
+    func areTrusted(_ devices: [String: Set<String>], encryption: Encryption) async -> Bool? {
+        guard let base = URL(string: homeserver) else { return false }
+        var masters: [String: String] = [:]
+        for user in devices.keys {
+            guard let found = try? await encryption.userIdentity(userId: user, fallbackToServer: true) else { return nil }
+            guard !found.hasVerificationViolation(), let master = found.masterKey() else { return false }
+            masters[user] = master
+        }
         var request = URLRequest(url: base.appendingPathComponent("_matrix/client/v3/keys/query"))
         request.httpMethod = "POST"
         request.timeoutInterval = 10
         request.setValue("Bearer " + accessToken, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONEncoder().encode(["device_keys": [user: [device]]])
-        guard let (data, response) = try? await URLSession.withoutRedirects.boundedData(for: request, maximumBytes: 1 << 20),
+        request.httpBody = try? JSONEncoder().encode(["device_keys": devices.mapValues { Array($0) }])
+        guard let (data, response) = try? await URLSession.withoutRedirects.boundedData(for: request, maximumBytes: 4 << 20),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return DeviceTrust.isSigned(user: user, device: device, masterKey: master, response: data)
+        return DeviceTrust.areSigned(devices, masterKeys: masters, response: data)
     }
 }

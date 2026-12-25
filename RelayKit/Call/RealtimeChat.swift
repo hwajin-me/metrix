@@ -142,6 +142,11 @@ final class RealtimeChat: NSObject, RoomDelegate {
     private var handingOut: Task<Void, Never>?
     /// Each participant's packets are handled in the order they came.
     private var lanes: [String: Task<Void, Never>] = [:]
+    /// Bytes waiting there.
+    private var backlog: [String: Int] = [:]
+    private static let maximumBacklog = 2 << 20
+    /// When each that named no key may be answered again.
+    private var vague: [String: ContinuousClock.Instant] = [:]
     private var peers: [String: Peer] = [:]
     /// The sender of each participant being checked.
     private var checking: [String: String] = [:]
@@ -230,7 +235,8 @@ final class RealtimeChat: NSObject, RoomDelegate {
     /// Peers let in under one setting were not checked for the other, and a
     /// key made for one must not serve the other, so a change starts over.
     private func currentMode() -> Bool? {
-        let now = access.isEncrypted()
+        // Someone who does not want to be seen here takes no part at all.
+        let now = access.introduces() ? access.isEncrypted() : nil
         if now != mode {
             forgetPeers()
             mode = now
@@ -267,7 +273,7 @@ final class RealtimeChat: NSObject, RoomDelegate {
 
     /// `asks` wants a hello back.
     private func hello(to identities: [String], asks: Bool, missing: Bool = false) async {
-        guard socket.connectionState == .connected, access.introduces(), let encrypted = currentMode() else { return }
+        guard socket.connectionState == .connected, let encrypted = currentMode() else { return }
         let key = encrypted ? access.keyring()?.ready : nil
         let header = LiveFrame.Header(kind: .hello, sender: sender, member: member, device: encrypted ? device : nil, key: key,
                                       missing: missing ? true : nil, asks: asks)
@@ -334,6 +340,10 @@ final class RealtimeChat: NSObject, RoomDelegate {
 
     private func handleHello(_ header: LiveFrame.Header, identity: String) async {
         guard let encrypted = currentMode() else { return }
+        if encrypted, header.key == nil {
+            guard (vague[identity] ?? .now) <= .now else { return }
+            vague[identity] = .now.advanced(by: .milliseconds(500))
+        }
         // It may have missed ours: its data channel can open after we stop
         // introducing ourselves. It may also have reconnected without our
         // seeing it leave, and need our challenge again.
@@ -355,8 +365,10 @@ final class RealtimeChat: NSObject, RoomDelegate {
         var allowed = await access.isMember(header.sender)
         var pair: ChatPair?
         if allowed == true, encrypted {
-            guard access.identitiesHold(), let keyring = access.keyring(),
-                  let mine = await keyring.current() else { return refuse(identity, seconds: 2) }
+            guard access.identitiesHold(), let keyring = access.keyring() else { return refuse(identity, seconds: 2) }
+            // One that was signed out may come back with the secret it has.
+            await keyring.checkDevices().value
+            guard let mine = await keyring.current() else { return refuse(identity, seconds: 2) }
             guard receive != nil, currentMode() == true else { return }
             adopt(mine)
             if let device = header.device, device.utf8.count <= 255 {
@@ -637,6 +649,7 @@ final class RealtimeChat: NSObject, RoomDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             lanes[identity] = nil
+            vague[identity] = nil
             asked[identity] = nil
             early[identity] = nil
             unseen[identity] = nil
@@ -654,10 +667,14 @@ final class RealtimeChat: NSObject, RoomDelegate {
             guard data.count <= LiveFrame.maximumPacket + 1024 else { return }
             Task { @MainActor [weak self] in
                 guard let self, allowPacket(from: identity) else { return }
+                guard backlog[identity, default: 0] + data.count <= Self.maximumBacklog else { return }
+                backlog[identity, default: 0] += data.count
                 let previous = lanes[identity]
                 lanes[identity] = Task { [weak self] in
                     await previous?.value
                     await self?.handleFrame(data, identity: identity)
+                    guard let self, let left = backlog[identity] else { return }
+                    backlog[identity] = left > data.count ? left - data.count : nil
                 }
             }
             return

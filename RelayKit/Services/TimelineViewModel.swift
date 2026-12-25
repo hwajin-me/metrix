@@ -79,16 +79,19 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     func livePicture(_ url: String) -> Data? { liveRows.pictures[url] }
 
     /// Shows a message from the data channel until the event itself arrives.
-    func receiveLiveMessage(_ message: LiveMessage, picture: Data, from sender: String) {
-        guard trackingLiveTimeline, !isSuspended, threadRootEventId == nil, sdkTimeline != nil else { return }
+    func receiveLiveMessage(_ message: LiveMessage, picture: Data, from sender: String, moderates: Bool = false) {
+        guard trackingLiveTimeline || threadRootEventId != nil, !isSuspended, sdkTimeline != nil,
+              message.kind.isChange || message.withdrawn == true || message.thread == threadRootEventId else { return }
         if message.withdrawn == true {
             if liveRows.withdraw(message.body, from: sender) { showLiveRows() }
             return
         }
-        let durable = messages.filter { !LiveRows.isLive($0) }
-        guard liveRows.add(message, picture: picture, from: sender, after: durable) else { return }
-        liveTyping[sender] = nil
-        typingExpiry.removeValue(forKey: sender)?.cancel()
+        let durable = liveRows.matrix(from: messages)
+        guard liveRows.add(message, picture: picture, from: sender, moderates: moderates, after: durable) else { return }
+        if !message.kind.isChange {
+            liveTyping[sender] = nil
+            typingExpiry.removeValue(forKey: sender)?.cancel()
+        }
         showLiveRows()
         guard liveExpiry == nil else { return }
         liveExpiry = Task { [weak self] in
@@ -101,7 +104,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     private func showLiveRows() {
-        let merged = liveRows.merge(into: messages.filter { !LiveRows.isLive($0) })
+        let merged = liveRows.merge(into: liveRows.matrix(from: messages))
         guard merged != messages else { return }
         messages = merged
         lastChangedMessageIDs = nil
@@ -141,7 +144,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
               let row = messageMapper.mapEventItem(item, uniqueId: id), row.eventID == id,
               !messages.contains(where: { $0.eventID == id }) else { return }
         // A temporary row only. The next SDK projection replaces it atomically.
-        messages = liveRows.merge(into: messages.filter { !LiveRows.isLive($0) } + [row])
+        messages = liveRows.merge(into: liveRows.matrix(from: messages) + [row])
         lastChangedMessageIDs = nil
         messagesVersion &+= 1
     }
@@ -664,10 +667,6 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             } else {
                 _ = try await sdkTimeline.send(msg: msg)
             }
-            // Not commands or thread replies: they are not plain rows here.
-            if threadRootEventId == nil, !text.hasPrefix("/") {
-                publishLive?(LiveMessage(body: body, replyTo: eventId), nil)
-            }
             return true
         } catch {
             activityLog?.log(
@@ -696,6 +695,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             .withMentions(mentions: Mentions(userIds: mentionedUserIds, room: false))
         let editedContent = EditedContent.roomMessage(content: content)
         do {
+            let before = messages.last { $0.id == messageId || $0.eventID == messageId }
+            if let before, before.eventID.hasPrefix("$") { liveEdits[before.eventID] = before.body }
             try await sdkTimeline.edit(eventOrTransactionId: itemId, newContent: editedContent)
             return true
         } catch {
@@ -716,7 +717,13 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
         let itemId = eventOrTransactionId(from: messageId)
         do {
+            let before = messages.last { $0.id == messageId || $0.eventID == messageId }
+            let had = before?.reactions.contains { $0.key == key && $0.highlightedByCurrentUser } ?? false
             _ = try await sdkTimeline.toggleReaction(itemId: itemId, key: key)
+            publishChange(.reaction, to: before?.eventID) {
+                $0.values = [key]
+                $0.isRemoved = had
+            }
         } catch {
             activityLog?.log(
                 category: .timeline, severity: .error, source: "TimelineViewModel",
@@ -734,7 +741,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
         let itemId = eventOrTransactionId(from: messageId)
         do {
+            let target = messages.last { $0.id == messageId || $0.eventID == messageId }?.eventID
             try await sdkTimeline.redactEvent(eventOrTransactionId: itemId, reason: reason)
+            publishChange(.redaction, to: target)
         } catch {
             activityLog?.log(
                 category: .timeline, severity: .error, source: "TimelineViewModel",
@@ -743,6 +752,78 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             )
             errorReporter.report(.redactFailed(error.localizedDescription))
         }
+    }
+
+    // MARK: - Live copies
+
+    /// The text of each message being edited, until the new one shows here.
+    @ObservationIgnored private var liveEdits: [String: String] = [:]
+    @ObservationIgnored private var publishedEchoes = Set<String>()
+
+    func publishChange(_ kind: LiveMessage.Kind, to event: String?, _ fill: (inout LiveMessage) -> Void = { _ in }) {
+        guard let event, event.hasPrefix("$") else { return }
+        var message = LiveMessage(kind: kind, target: event)
+        fill(&message)
+        publishLive?(message, nil)
+    }
+
+    /// Publishes what this device has just sent, from the row it made of it:
+    /// commands, formatting and mentions have been applied by then.
+    private func publishEchoes(_ rows: [TimelineMessage]) {
+        guard publishLive != nil else { return }
+        for (event, old) in liveEdits {
+            guard let row = rows.last(where: { $0.eventID == event }) else { continue }
+            guard row.body != old else { continue }
+            liveEdits[event] = nil
+            publishChange(.edit, to: event) {
+                $0.body = row.body
+                $0.formattedBody = row.formattedBody
+            }
+        }
+        for row in rows.suffix(12) where row.isOutgoing && !row.eventID.hasPrefix("$") && row.sendState == .notSentYet {
+            // One left over from an earlier session is not news.
+            guard abs(row.timestamp.timeIntervalSinceNow) < 10, let message = Self.liveCopy(row, thread: threadRootEventId),
+                  publishedEchoes.insert(row.eventID).inserted else { continue }
+            publishLive?(message, nil)
+        }
+    }
+
+    /// Nil for pictures and sound, which are published with their data.
+    static func liveCopy(_ row: TimelineMessage, thread: String?) -> LiveMessage? {
+        var message = LiveMessage(body: row.body, formattedBody: row.formattedBody, thread: thread)
+        if let reply = row.replyDetail?.eventID, reply.hasPrefix("$"), reply != thread { message.replyTo = reply }
+        switch row.kind {
+        case .text: message.kind = .text
+        case .emote: message.kind = .emote
+        case .notice: message.kind = .notice
+        case .video, .file:
+            guard let info = row.mediaInfo else { return nil }
+            message.kind = row.kind == .video ? .video : .file
+            message.body = info.caption ?? ""
+            message.media = .init(name: info.filename, mimetype: info.mimetype, width: info.width, height: info.height,
+                                  size: info.size, duration: info.duration)
+        case .location:
+            guard let location = row.location else { return nil }
+            message.kind = .location
+            message.body = location.description ?? ""
+            message.geoURI = location.geoURI
+        case .poll:
+            guard let poll = row.poll else { return nil }
+            message.kind = .poll
+            message.body = poll.question
+            message.poll = .init(answers: poll.answers.map { .init(id: $0.id, text: $0.text) },
+                                 maxSelections: poll.maxSelections, isDisclosed: poll.isDisclosed)
+        default: return nil
+        }
+        return message
+    }
+
+    private func publishSound(_ url: URL, name: String, mimetype: String?, duration: TimeInterval, waveform: [UInt16]?,
+                              caption: String?, replyTo: String?) {
+        guard publishLive != nil, let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size > 0, size <= LiveMessage.maximumPicture, let data = try? Data(contentsOf: url) else { return }
+        publishLive?(LiveMessage(kind: .audio, body: caption ?? "", replyTo: replyTo, thread: threadRootEventId, media: .init(
+            name: name, mimetype: mimetype, size: UInt64(size), duration: duration, isVoice: waveform != nil, waveform: waveform)), data)
     }
 
     private var uploadProgressByTransaction: [String: Double] = [:]
@@ -873,7 +954,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             return
         }
         do {
-            let body = messages.first { $0.id == messageId }?.body
+            let row = messages.first { $0.id == messageId }, body = row?.mediaInfo?.filename ?? row?.body
             let aborted = try await handle.abort()
             if aborted, let body, !body.isEmpty {
                 var message = LiveMessage(body: body)
@@ -969,6 +1050,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 // integers on a 0–1024 scale, so hand it the same numbers.
                 waveform: waveform.map(Float.init)
             )
+            publishSound(url, name: url.lastPathComponent, mimetype: mimeType, duration: duration, waveform: waveform,
+                         caption: nil, replyTo: inReplyTo)
             try await handle.join()
             // The recording is a plaintext file: gone once it is sent.
             try? FileManager.default.removeItem(at: url)
@@ -1098,10 +1181,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                     )
                 )
                 // The same bytes Matrix uploads: location already removed.
-                if threadRootEventId == nil {
-                    publishLive?(LiveMessage(body: caption ?? "", replyTo: inReplyTo, picture: .init(
-                        name: imageName, mimetype: convert ? "image/png" : mime, width: width, height: height)), data)
-                }
+                publishLive?(LiveMessage(kind: .image, body: caption ?? "", replyTo: inReplyTo, thread: threadRootEventId, media: .init(
+                    name: imageName, mimetype: convert ? "image/png" : mime, width: width, height: height)), data)
             } else if utType.conforms(to: .movie) || utType.conforms(to: .video) {
                 try FileManager.default.createDirectory(at: uploadFolder, withIntermediateDirectories: true)
                 let videoURL = uploadFolder.appending(path: filename)
@@ -1189,6 +1270,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                         duration: duration, size: fileSize, mimetype: mime
                     )
                 )
+                publishSound(audioURL, name: filename, mimetype: mime, duration: duration, waveform: nil,
+                             caption: caption, replyTo: inReplyTo)
             } else {
                 // From the file, as video and audio: a large one read into
                 // memory would freeze the app, or end it.
@@ -1822,6 +1905,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         guard let sdkTimeline else { return }
         do {
             try await sdkTimeline.sendPollResponse(pollStartEventId: pollStartEventId, answers: answerIds)
+            publishChange(.vote, to: pollStartEventId) { $0.values = answerIds }
         } catch {
             errorReporter.report(.messageSendFailed(error.localizedDescription))
         }
@@ -1847,6 +1931,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         guard let sdkTimeline else { return }
         do {
             try await sdkTimeline.endPoll(pollStartEventId: pollStartEventId, text: "The poll has ended.")
+            publishChange(.endPoll, to: pollStartEventId)
         } catch {
             errorReporter.report(.messageSendFailed(error.localizedDescription))
         }
@@ -2457,6 +2542,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                     await ContentArchive.shared.record(rows, room: roomId, account: account, observed: observed)
                 }
             }
+            publishEchoes(projected)
             if !liveRows.isEmpty {
                 projected = liveRows.merge(into: projected)
                 lastChangedMessageIDs = nil
