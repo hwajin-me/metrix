@@ -193,7 +193,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
 
     private func post(_ event: RoomNotificationEvent, ticket: UUID) async {
         if let placeholder = event.removesID {
-            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [placeholder])
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: DeliveredNotifications.names(of: placeholder))
         }
         if let eventId = event.callEventId, let expiry = event.callExpiresAt,
            let room = matrixService?.publishedRoom(event.roomId) {

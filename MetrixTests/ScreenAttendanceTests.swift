@@ -208,6 +208,8 @@ struct ScreenAttendanceTests {
             + [.init(id: "room-!read:x-1", date: .distantPast, content: plain)]
         #expect(DeliveredNotifications.read(delivered, before: .now, owner: me) { _, _ in true } == ["room-!read:x-1"])
         #expect(DeliveredNotifications.placeholder("private-utd-!a:x") == "utd-!a:x")
+        // Once it is readable, both the placeholder and its shorter copy go.
+        #expect(DeliveredNotifications.names(of: "utd-!a:x") == ["utd-!a:x", "private-utd-!a:x"])
         #expect(DeliveredNotifications.placeholder("room-!a:x-1") == nil)
     }
 

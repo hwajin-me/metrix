@@ -61,6 +61,10 @@ enum DeliveredNotifications {
         id.hasPrefix("private-") ? String(id.dropFirst("private-".count)) : id
     }
 
+    /// The names a notification may stand under: its own, and that of the copy
+    /// with less of the message in it.
+    nonisolated static func names(of id: String) -> [String] { [id, "private-" + id] }
+
     /// The identifier, if it is that of a message not decrypted yet.
     nonisolated static func placeholder(_ id: String) -> String? {
         plain(id).hasPrefix("utd-") ? plain(id) : nil

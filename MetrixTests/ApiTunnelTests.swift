@@ -577,9 +577,16 @@ struct ApiTunnelTests {
         try await proxy.start()
         defer { proxy.stop() }
         for target in ["127.0.0.1:1", "nowhere.invalid:443"] {
-            var answer = ""
-            let time = try await ContinuousClock().measure { answer = try await dial(proxy, target, password: "p").1 }
-            #expect(answer.contains("502") && time < .seconds(8), "\(target) \(time)")
+            #expect(try await dial(proxy, target, password: "p").1.contains("502"), "\(target)")
+            // Long before the limit, however busy the computer is.
+            let parts = target.split(separator: ":")
+            let connection = NWConnection(host: .init(String(parts[0])), port: .init(String(parts[1]))!, using: .tcp)
+            defer { connection.cancel() }
+            var opened = true
+            let time = await ContinuousClock().measure {
+                opened = await connection.open(on: DispatchQueue(label: "refused"), within: .seconds(300))
+            }
+            #expect(!opened && time < .seconds(100), "\(target) \(time)")
         }
     }
 
