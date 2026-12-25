@@ -205,7 +205,7 @@ struct MetrixApp: App {
                 .onChange(of: matrixService.authState) { old, state in
                     // A session that ended without a sign-out (revoked elsewhere).
                     if case let .loggedIn(userId: account) = old, old != state {
-                        TimelineControllerPool.shared.clearAll()
+                        TimelineHeightCache.shared.clearAll()
                         if state == .loggedOut {
                             ScheduledMessages.shared.removeAccount(account)
                             CallRecents.shared.remove(account: account)
@@ -326,6 +326,7 @@ struct MetrixApp: App {
                 // Joining a call, or opening its room, answers the ring.
                 .onChange(of: callManager.hasActiveCall) { _, active in
                     if active { CallRinger.shared.stop() }
+                    else { matrixService.noteKeepStoresOpenEnded() }
                 }
                 .onChange(of: conversationFocus.roomId) {
                     CallRinger.shared.stop()

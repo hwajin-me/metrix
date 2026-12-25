@@ -42,7 +42,80 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     private(set) var hasReachedStart = false
     private(set) var hasReachedEnd = true
     var firstUnreadMessageId: String?
-    private(set) var typingUsers: [TypingUser] = []
+    @ObservationIgnored var publishLivePreview: ((String) -> Void)?
+    @ObservationIgnored private var previewExpiry: Task<Void, Never>?
+    private(set) var livePreview: (sender: String, body: String)?
+
+    private var liveTyping: [String: TypingUser] = [:]
+    @ObservationIgnored private var typingExpiry: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var pendingLiveEvents = Set<String>()
+    @ObservationIgnored private var liveGeneration = 0
+    var typingUsers: [TypingUser] {
+        guard !liveTyping.isEmpty else { return syncedTypingUsers }
+        let known = Set(syncedTypingUsers.map(\.id))
+        return syncedTypingUsers + liveTyping.values.filter { !known.contains($0.id) }.sorted { $0.id < $1.id }
+    }
+
+    func clearLiveHints() {
+        previewExpiry?.cancel()
+        livePreview = nil
+        liveGeneration &+= 1
+        for task in typingExpiry.values { task.cancel() }
+        typingExpiry.removeAll()
+        liveTyping.removeAll()
+        pendingLiveEvents.removeAll()
+    }
+
+    func receiveLiveHint(_ packet: ChatPacket) async {
+        guard trackingLiveTimeline, !isSuspended, let sdkTimeline else { return }
+        let sender = packet.sender
+        if let body = packet.preview {
+            guard room.encryptionState() == .notEncrypted, threadRootEventId == nil else { return }
+            previewExpiry?.cancel()
+            livePreview = (sender, body)
+            previewExpiry = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(4))
+                if !Task.isCancelled { self?.livePreview = nil }
+            }
+            return
+        }
+        typingExpiry.removeValue(forKey: sender)?.cancel()
+        liveTyping[sender] = nil
+        if packet.typing == true {
+            liveTyping[sender] = TypingUser(id: sender, displayName: sender)
+            typingExpiry[sender] = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(6))
+                guard !Task.isCancelled else { return }
+                self?.liveTyping[sender] = nil
+                self?.typingExpiry[sender] = nil
+            }
+        }
+        // Event hints carry IDs only. Warm the SDK event cache,
+        // including decryption, and let native sync own order, relations and receipts.
+        guard let id = packet.event, pendingLiveEvents.count < 6,
+              !messages.suffix(64).contains(where: { $0.eventID == id }),
+              pendingLiveEvents.insert(id).inserted else { return }
+        let generation = liveGeneration
+        defer { if generation == liveGeneration { pendingLiveEvents.remove(id) } }
+        guard let event = try? await room.loadOrFetchEvent(eventId: id),
+              generation == liveGeneration, event.senderId() == sender, event.eventId() == id,
+              abs(Date.now.timeIntervalSince1970 - Double(event.timestamp()) / 1000) < 30,
+              self.sdkTimeline === sdkTimeline, trackingLiveTimeline, !isSuspended,
+              !messages.contains(where: { $0.eventID == id }),
+              let item = try? await sdkTimeline.getEventTimelineItemByEventId(eventId: id),
+              generation == liveGeneration, self.sdkTimeline === sdkTimeline,
+              case .msgLike(let content) = item.content, content.threadRoot == nil,
+              case .message = content.kind, !item.isOwn, item.sender == sender,
+              let row = messageMapper.mapEventItem(item, uniqueId: id), row.eventID == id,
+              !messages.contains(where: { $0.eventID == id }) else { return }
+        // A temporary row only. The next SDK projection replaces it atomically.
+        if livePreview?.sender == sender, livePreview?.body == row.body { livePreview = nil }
+        messages.append(row)
+        lastChangedMessageIDs = nil
+        messagesVersion &+= 1
+    }
+
+    private(set) var syncedTypingUsers: [TypingUser] = []
     private(set) var timelineFocus: TimelineFocusState = .live
 
     let room: Room
@@ -308,7 +381,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             if !reportsStatus, generation == setupGeneration { isLoadingMore = false }
         }
         do {
-            let hitStart = try await sdkTimeline.paginateBackwards(numEvents: 100)
+            let hitStart = try await sdkTimeline.paginateBackwards(numEvents: 50)
             guard generation == setupGeneration else { return }
             paginationPermanentlyFailed = false
             historyPageVersion &+= 1
@@ -559,6 +632,11 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 try await sdkTimeline.sendReply(msg: msg, eventId: eventId)
             } else {
                 _ = try await sdkTimeline.send(msg: msg)
+                // Never project command arguments, threaded replies or encrypted text.
+                if threadRootEventId == nil, !text.hasPrefix("/"), room.encryptionState() == .notEncrypted,
+                   ChatPacket.permitsPreview(body) {
+                    publishLivePreview?(body)
+                }
             }
             return true
         } catch {
@@ -1132,7 +1210,24 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// live timeline observation.
     @ObservationIgnored private var pendingSetups = 0
 
+    /// Cancels an in-flight `openingTimeline` task before store suspension so
+    /// the caller can boundedly drain it while preserving live resume on wake.
+    func cancelOpeningForSuspension() -> Task<Void, Never>? {
+        guard let opening = openingTimeline else { return nil }
+        openingTimeline = nil
+        opening.cancel()
+        let keepLive = shouldBeLive && timelineFocus == .live
+        setupGeneration &+= 1
+        isLoading = false
+        if keepLive {
+            isSuspended = true
+            needsResume = true
+        }
+        return opening
+    }
+
     func suspend() {
+        clearLiveHints()
         paginationPermanentlyFailed = false
         isLoading = false
         // Put away on purpose: a resume that failed tries no more.
@@ -1184,7 +1279,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         initialDiffsContinuation?.finish()
         initialDiffsContinuation = nil
         initialDiffsStream = nil
-        typingUsers = []
+        syncedTypingUsers = []
     }
 
     /// Resumes live timeline observation after a ``suspend()``.
@@ -1284,6 +1379,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// and clears the in-memory timeline items. When `preserveMessages` is true, already
     /// loaded rows stay visible until the replacement timeline delivers its diffs.
     private func teardownTimeline(preserveMessages: Bool = false) {
+        clearLiveHints()
         isLoadingFuture = false
         // A load cut short leaves no spinner; the next one shows its own.
         isLoading = false
@@ -1817,19 +1913,19 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                     resolveTask = Task {
                         try? await Task.sleep(for: .milliseconds(250))
                         if !Task.isCancelled {
-                            self.typingUsers = []
+                            self.syncedTypingUsers = []
                         }
                     }
                     continue
                 }
 
                 let room = self.room
-                let known = self.typingUsers
+                let known = self.syncedTypingUsers
                 // Show activity immediately, even when profile resolution is slow.
                 let initial = filtered.map { id in
                     known.first { $0.id == id } ?? TypingUser(id: id, displayName: id, avatarURL: nil)
                 }
-                if initial != known { self.typingUsers = initial }
+                if initial != known { self.syncedTypingUsers = initial }
                 resolveTask = Task { [weak self] in
                     var users = initial
                     for (index, userId) in filtered.prefix(3).enumerated() {
@@ -1845,8 +1941,8 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                         if Task.isCancelled { return }
                         users[index] = TypingUser(id: userId, displayName: name, avatarURL: avatarURL)
                     }
-                    guard !Task.isCancelled, let self, self.typingUsers == initial, users != initial else { return }
-                    self.typingUsers = users
+                    guard !Task.isCancelled, let self, self.syncedTypingUsers == initial, users != initial else { return }
+                    self.syncedTypingUsers = users
                 }
             }
 
@@ -2180,6 +2276,23 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// Who may say that a message did not reach the other network: the room's
     /// service members, and a bot of the user's own server that runs the room.
     private func trustedBridgeSenders(in patches: [TimelineMessageMapper.ItemPatch]) async -> Set<String> {
+        var needsLookup = false
+        for patch in patches {
+            let items: [TimelineItem] = switch patch {
+            case .append(let values), .reset(let values): values
+            case .insert(_, let item), .set(_, let item): [item]
+            case .remove: []
+            }
+            if items.contains(where: { item in
+                guard let event = item.asEvent() else { return false }
+                return event.eventTypeRaw == BridgeDeliveryStatus.eventType
+                    || BridgeDeliveryStatus.mayBeBridgeBot(event.sender, user: currentUserId)
+            }) {
+                needsLookup = true
+                break
+            }
+        }
+        guard needsLookup else { return [] }
         var trusted = Set((try? await room.roomInfo())?.serviceMembers ?? [])
         var asked: Set<String> = []
         for patch in patches {
@@ -2261,6 +2374,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                     await ContentArchive.shared.record(rows, room: roomId, account: account, observed: observed)
                 }
             }
+            if let preview = livePreview, projected.suffix(8).contains(where: {
+                $0.senderID == preview.sender && $0.body == preview.body
+            }) { livePreview = nil }
             messages = projected
             messagesVersion &+= 1
             // Progress-only changes cannot introduce a failed send.

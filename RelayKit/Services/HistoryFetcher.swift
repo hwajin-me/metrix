@@ -287,6 +287,11 @@ public final class HistoryFetcher {
         loop = Task { [weak self] in await self?.run(generation: current) }
     }
 
+    /// Stops fetching immediately before encrypted stores are paused.
+    func pauseForSuspension() {
+        pause()
+    }
+
     /// Only an explicit restart clears a user pause.
     public func pauseManualFetch() {
         guard account != nil else { return }

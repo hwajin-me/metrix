@@ -27,6 +27,7 @@ import SwiftUI
 final class CallManager {
     @ObservationIgnored var onBeginCall: ((_ roomId: String, _ video: Bool) -> Void)?
     @ObservationIgnored var onEndCall: (() -> Void)?
+    @ObservationIgnored var onDidEndCall: (() -> Void)?
     let internalRTC = InternalRTC()
     var activeCallViewModel: (any CallViewModelProtocol)?
     var isRinging = false
@@ -118,6 +119,7 @@ final class CallManager {
             self.activeCallViewModel = nil
             self.callRoomId = nil
             self.endingCall = nil
+            self.onDidEndCall?()
         }
         endingCall = task
         await task.value

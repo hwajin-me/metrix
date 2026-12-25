@@ -1061,7 +1061,7 @@ extension Flow {
         XCTAssertFalse(app.buttons["Call in Phone"].isEnabled)
         hit(app.buttons["Contacts"], "contacts")
         XCTAssertTrue(element("No Linked Contacts").waitForExistence(timeout: 5))
-        hit(app.buttons["New Chat"], "newChatTab")
+        hit(app.buttons["Messages"], "messagesTab")
         XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.navigationBars["New Message"].exists)
         hit(app.buttons["calls.open"], "callsAgain")

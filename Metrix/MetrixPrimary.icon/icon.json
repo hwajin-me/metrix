@@ -17,6 +17,12 @@
               "value": {
                 "solid": "display-p3:1,1,1,1"
               }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "display-p3:1,1,1,1"
+              }
             }
           ]
         }
@@ -45,6 +51,12 @@
     },
     {
       "appearance": "dark",
+      "value": {
+        "solid": "display-p3:0,0,0,1"
+      }
+    },
+    {
+      "appearance": "tinted",
       "value": {
         "solid": "display-p3:0,0,0,1"
       }

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Metrix
+@testable import RelayKit
 
 @MainActor
 struct CallKitTests {
@@ -210,6 +211,116 @@ struct CallKitTests {
         #expect(reporter.mutes == [false])
         state.end()
         #expect(!state.systemMute(id, muted: true))
+    }
+
+    private final class CallStoreClient: StorePausableClient, @unchecked Sendable {
+        var pauseCount = 0
+        func pause() async throws { pauseCount += 1 }
+        func resume() async throws {}
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func endingBackgroundedCallReevaluatesStoreClosureAfterManagerClearsCall() async {
+        var inBackground = true
+        var nextTaskID = 1
+        var activeTasks: Set<Int> = []
+        let suspension = StoreSuspension(environment: StoreSuspension.Environment(
+            isInBackground: { inBackground },
+            backgroundTimeRemaining: { 30 },
+            syncAfterLeaving: { 0 },
+            beginBackgroundTask: { _, _ in
+                let id = nextTaskID
+                nextTaskID += 1
+                activeTasks.insert(id)
+                return id
+            },
+            endBackgroundTask: { id in activeTasks.remove(id) },
+            tickInterval: .milliseconds(10),
+            retryDelay: .milliseconds(10),
+            urgentQueueWait: .milliseconds(100),
+            sendGrace: .zero,
+            observeNotifications: false
+        ))
+        let client = CallStoreClient()
+        let manager = CallManager()
+        var systemCallActive = true
+        suspension.client = { client }
+        suspension.keepsRunning = { manager.hasActiveCall || systemCallActive }
+
+        let service = PreviewMatrixService()
+        let vm = await service.makeCallViewModel(roomId: "!call:example.org")
+        let firstAttempt = try! #require(manager.begin(roomId: "!call:example.org"))
+        manager.activeCallViewModel = vm
+        manager.onDidEndCall = { suspension.noteKeepOpenEnded() }
+
+        // Backgrounded call runs past initial expiration: stores remain open while active.
+        suspension.handleDidEnterBackground()
+        suspension.handleBackgroundTaskExpiration()
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(!suspension.isPaused)
+        #expect(client.pauseCount == 0)
+
+        // System call ends before CallManager clears activeCallViewModel (matching CallCenter.finish).
+        systemCallActive = false
+        suspension.noteKeepOpenEnded()
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(!suspension.isPaused)
+
+        // Once CallManager clears the matching call, onDidEndCall triggers store closure.
+        await manager.endCall(ifCurrent: firstAttempt)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !suspension.isPaused, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(suspension.isPaused)
+        #expect(client.pauseCount == 1)
+        #expect(activeTasks.isEmpty)
+        inBackground = false
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func staleEndCallDoesNotCloseStoresForNewCall() async {
+        let manager = CallManager()
+        let client = CallStoreClient()
+        let suspension = StoreSuspension(environment: StoreSuspension.Environment(
+            isInBackground: { true },
+            backgroundTimeRemaining: { 30 },
+            syncAfterLeaving: { 0 },
+            beginBackgroundTask: { _, _ in 1 },
+            endBackgroundTask: { _ in },
+            tickInterval: .milliseconds(10),
+            retryDelay: .milliseconds(10),
+            urgentQueueWait: .milliseconds(100),
+            sendGrace: .zero,
+            observeNotifications: false
+        ))
+        suspension.client = { client }
+        suspension.keepsRunning = { manager.hasActiveCall }
+        manager.onDidEndCall = { suspension.noteKeepOpenEnded() }
+
+        let service = PreviewMatrixService()
+        let firstAttempt = try! #require(manager.begin(roomId: "!one:example.org"))
+        manager.activeCallViewModel = await service.makeCallViewModel(roomId: "!one:example.org")
+        await manager.endCall(ifCurrent: firstAttempt)
+
+        // Start a newer call and verify a stale endCall(ifCurrent:) leaves it and its stores open.
+        suspension.handleWillEnterForeground()
+        let secondAttempt = try! #require(manager.begin(roomId: "!two:example.org"))
+        manager.activeCallViewModel = await service.makeCallViewModel(roomId: "!two:example.org")
+        suspension.handleDidEnterBackground()
+
+        await manager.endCall(ifCurrent: firstAttempt)
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(manager.hasActiveCall)
+        #expect(manager.callRoomId == "!two:example.org")
+        #expect(!suspension.isPaused)
+
+        await manager.endCall(ifCurrent: secondAttempt)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !suspension.isPaused, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(suspension.isPaused)
     }
 }
 

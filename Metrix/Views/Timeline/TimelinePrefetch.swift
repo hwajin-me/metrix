@@ -41,8 +41,8 @@ final class TimelineHistoryPrefetcher {
         let count: Int
     }
 
-    static let maxBurstPages = 2
-    static let maxNoProgress = 2
+    static let maxBurstPages = 3
+    static let maxNoProgress = 3
     static let rowLeadThreshold = 25
     static let initialBufferRows = 45
 

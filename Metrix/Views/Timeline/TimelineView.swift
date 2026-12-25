@@ -135,7 +135,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var reachedEndAt = Date.distantPast
     @State private var composeBarHeight: CGFloat = 0
     @State private var identityBannerHeight: CGFloat = 0
-    private var isTypingRevealed: Bool { !viewModel.typingUsers.isEmpty }
+    private var isTypingRevealed: Bool { viewModel.livePreview != nil || !viewModel.typingUsers.isEmpty }
     @State private var pendingScrollToBottom = false
     @State private var showUnreadMarker = true
     @State private var unreadMarkerDismissTask: Task<Void, Never>?
@@ -194,7 +194,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         _viewModel = State(wrappedValue: viewModel)
         // The rows made the last time this timeline was shown: going back
         // to a conversation shows them without grouping it all again.
-        _rowCache = State(wrappedValue: TimelineViewRowCache())
+        _rowCache = State(wrappedValue: TimelineViewRowCache(cache: TimelineRowCache.shared(for: viewModel)))
         _focusedMessageId = focusedMessageId
         _searchJump = searchJump
         self.onUserTap = onUserTap
@@ -524,7 +524,19 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             }
             .overlay(alignment: .bottom) {
                 ZStack {
-                    if isTypingRevealed {
+                    if let preview = viewModel.livePreview, isNearBottom {
+                        HStack(spacing: 6) {
+                            Label("Live preview", systemImage: "bolt.horizontal.fill")
+                                .foregroundStyle(.secondary)
+                            Text(verbatim: preview.sender).bold().lineLimit(1)
+                            Text(verbatim: preview.body).lineLimit(1).layoutPriority(-1)
+                        }
+                        .font(.caption)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(.regularMaterial, in: Capsule())
+                        .transition(.opacity)
+                    } else if !viewModel.typingUsers.isEmpty {
                         TypingIndicatorRowView(users: viewModel.typingUsers,
                                                isAnimating: isActive && !reduceMotion && canReadInWindow && typingScenePhase == .active)
                             .transition(.opacity)
@@ -1218,7 +1230,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         return (id: row.id, offset: target.offset)
     }
 
-    private var poolKey: (account: String, roomId: String)? {
+    private var heightCacheKey: (account: String, roomId: String)? {
         guard threadRootEventId == nil, !readOnly, let owner = matrixService.userId() else { return nil }
         return (account: owner, roomId: roomId)
     }
@@ -1305,7 +1317,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             TimelineTableViewRepresentable(
                 changedIDs: rowSnapshot.changedIDs,
                 messagesVersion: rowSnapshot.revision,
-                poolKey: poolKey,
+                heightCacheKey: heightCacheKey,
                 isActive: isActive,
                 initialRestoreAnchor: initialRestoreAnchor,
                 rows: cachedMessageRows,
@@ -1868,8 +1880,12 @@ private extension View {
 /// Hints describe one published version; skipped versions require a full rebuild.
 @MainActor
 private final class TimelineViewRowCache {
-    private let cache = TimelineRowCache()
+    private let cache: TimelineRowCache
     private var version: UInt?
+
+    init(cache: TimelineRowCache = TimelineRowCache()) {
+        self.cache = cache
+    }
 
     func snapshot(_ key: TimelineRowCache.Key, changedIDs: Set<String>?,
                   messages: @autoclosure () -> [TimelineMessage]) -> TimelineRowCache.Snapshot {

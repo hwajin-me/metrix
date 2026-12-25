@@ -311,12 +311,19 @@ final class RoomListManager {
         entriesHandle = handle
         pagesAsked = 1
 
+        #if !os(iOS)
+        hasLoadedRooms = true
+        #endif
+
         entriesTask = Task { [weak self] in
             for await _ in entries.wakeups {
                 guard let self, !Task.isCancelled, session == self.resets else { break }
                 let batches = entries.take()
                 guard let first = batches.first else { continue }
                 self.applyEntryUpdates(batches.count == 1 ? first : batches.flatMap { $0 })
+                #if os(iOS)
+                self.hasLoadedRooms = true
+                #endif
             }
         }
 

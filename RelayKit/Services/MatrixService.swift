@@ -166,7 +166,11 @@ public final class MatrixService: MatrixServiceProtocol {
 
     var client: ClientProxy? {
         didSet {
-            if client !== oldValue { observeClientSending() }
+            if client !== oldValue {
+                stopLiveChats()
+                observeClientSending()
+                if client != nil { updateLiveChats() }
+            }
             indexRebuildRequested = false
             if client !== oldValue {
                 incomingMedia?.stop()
@@ -236,9 +240,9 @@ public final class MatrixService: MatrixServiceProtocol {
                 refreshCursor = nil
                 directoryRefreshID = nil
                 fetchAllSummary = nil
-                managedFetch?.cancel()
-                managedFetch = nil
-                managedStatus = nil
+                managedFetchSlot.reset()
+                suspendedManagedFetchForBackground = false
+                needsInitialSyncSetup = false
                 retryHistoryAfter = nil
                 // By device too: a new sign-in starts with an empty store.
                 historyFetcher.begin(account: client == nil ? nil : userId().map { $0 + "/" + (deviceId() ?? "") })
@@ -300,7 +304,9 @@ public final class MatrixService: MatrixServiceProtocol {
                 switch update {
                 case .mediaUpload(let id, _, _, let progress):
                     UploadTracker.shared.media(room: roomId, transaction: id, current: progress.current, total: progress.total)
-                case .sentEvent(let id, _): UploadTracker.shared.setState(uploadKey + id, .done)
+                case .sentEvent(let id, let eventID):
+                    self.liveChats[roomId]?.publish(event: eventID)
+                    UploadTracker.shared.setState(uploadKey + id, .done)
                 case .cancelledLocalEvent(let id): UploadTracker.shared.setState(uploadKey + id, .cancelled)
                 case .sendError(let id, _, let recoverable):
                     UploadTracker.shared.setState(uploadKey + id, recoverable ? .waiting : .failed)
@@ -494,6 +500,7 @@ public final class MatrixService: MatrixServiceProtocol {
                 MainActor.assumeIsolated { () -> Void in
                     self?.auth.saveUnsavedSession()
                     self?.historyFetcher.isForeground = name == activeName
+                    self?.updateLiveChats()
                     if name == activeName {
                         self?.resumeOnActivation()
                     } else if let account = self?.currentClient?.userID {
@@ -506,22 +513,59 @@ public final class MatrixService: MatrixServiceProtocol {
             }
         }
         #if os(iOS)
+        syncManager.managedByStoreSuspension = true
         storeSuspension.client = { [weak self] in self?.client }
         storeSuspension.hasPendingSends = { [weak self] in !(self?.pendingQueueItems.isEmpty ?? true) }
         syncManager.hasBackgroundWork = { [weak self] in self?.storeSuspension.hasBackgroundWork == true }
-        storeSuspension.stopSync = { [weak self] in self?.syncManager.sleep() }
-        storeSuspension.willPause = { [weak self] in
+        storeSuspension.onEnterBackground = { [weak self] in
             guard let self else { return }
-            // No history fetched into a store being paused.
             historyFetcher.isForeground = false
-            pausedUnderSync = syncManager.mayBeSyncing
+            cancelPrewarming()
+            stopLiveChats()
+            if let work = managedFetch, !managedFetchIsBackground {
+                suspendedManagedFetchForBackground = true
+                work.cancel()
+            }
+        }
+        storeSuspension.prepareToPause = { [weak self] urgent in
+            guard let self else { return }
+            historyFetcher.isForeground = false
+            stopLiveChats()
+            historyFetcher.pauseForSuspension()
+            var drainTasks: [Task<Void, Never>] = []
+            if let preparation { drainTasks.append(preparation) }
+            for entry in preparingTasks.values { drainTasks.append(entry.task) }
+            for vm in timelineViewModels.values {
+                if let opening = vm.cancelOpeningForSuspension() {
+                    drainTasks.append(opening)
+                }
+            }
+            cancelPrewarming()
+            for entry in preparingTasks.values {
+                entry.task.cancel()
+                drainTasks.append(entry.task)
+            }
+            preparingTasks.removeAll()
+            preparingIDs.removeAll()
+            let managedWork = managedFetch
+            if let managedWork {
+                if !managedFetchIsBackground {
+                    suspendedManagedFetchForBackground = true
+                }
+                managedWork.cancel()
+            }
+            let workBudget: Duration = urgent ? .milliseconds(350) : .seconds(1)
+            let syncBudget: Duration = urgent ? .milliseconds(800) : .seconds(1.5)
+            // `async let` runs both drains at once; a task group of main-actor
+            // closures is rejected by the region isolation checker.
+            async let drained: Void = Self.drainBeforePause(tasks: drainTasks, managed: managedWork, timeout: workBudget)
+            async let stopped: Void = syncManager.stopForSuspension(timeout: syncBudget)
+            _ = await (drained, stopped)
+            auth.saveUnsavedSession()
         }
         storeSuspension.didResume = { [weak self] isForeground in
             guard let self else { return }
-            if pausedUnderSync {
-                pausedUnderSync = false
-                syncManager.rebuildFromSleep()
-            } else if isForeground {
+            if isForeground {
                 // A sync left stopped, as after a failed start in the
                 // background, is started again; a sleeping one woken.
                 if syncManager.syncState == .idle, syncTask == nil, client != nil {
@@ -556,8 +600,6 @@ public final class MatrixService: MatrixServiceProtocol {
 
     #if os(iOS)
     @ObservationIgnored private let storeSuspension = StoreSuspension()
-    /// The databases were closed while the sync service still ran.
-    @ObservationIgnored private var pausedUnderSync = false
 
     /// Says whether a call is on, which keeps the app and its databases
     /// going in the background.
@@ -565,9 +607,25 @@ public final class MatrixService: MatrixServiceProtocol {
         storeSuspension.keepsRunning = isNeeded
     }
 
+    /// Registers whether an active system `BGTask` owns its own expiration handler.
+    public func setExternalBackgroundAssertion(_ isActive: @escaping () -> Bool) {
+        storeSuspension.hasExternalBackgroundAssertion = isActive
+    }
+
     /// Runs `body` with the databases open, in the background too.
-    public func withStores<Value>(_ body: () async throws -> Value) async rethrows -> Value {
-        try await storeSuspension.withStores(body)
+    public func withStores<Value>(hold: Bool = true, _ body: () async throws -> Value) async rethrows -> Value {
+        guard hold else { return try await body() }
+        return try await storeSuspension.withStores(body)
+    }
+
+    /// Forces store pause when iOS expires a background task.
+    public func pauseStoresForExpiration(timeout: Duration = .seconds(3.5)) async {
+        await storeSuspension.pauseForExpiration(timeout: timeout)
+    }
+
+    /// Closes stores if the app is backgrounded once a keep-open call ends.
+    public func noteKeepStoresOpenEnded() {
+        storeSuspension.noteKeepOpenEnded()
     }
 
     /// Counts the background fetches in which the sync really ran.
@@ -579,57 +637,69 @@ public final class MatrixService: MatrixServiceProtocol {
     @discardableResult
     public func fetchInBackground(
         until deadline: ContinuousClock.Instant, history: Bool,
+        holdStores: Bool = true,
         report: @escaping (HistoryFetcher.Progress) -> Void = { _ in }
+    ) async -> Bool {
+        guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+        if holdStores {
+            return await withStores {
+                await performBackgroundFetch(until: deadline, history: history, report: report)
+            }
+        }
+        return await performBackgroundFetch(until: deadline, history: history, report: report)
+    }
+
+    private func performBackgroundFetch(
+        until deadline: ContinuousClock.Instant, history: Bool,
+        report: @escaping (HistoryFetcher.Progress) -> Void
     ) async -> Bool {
         let rebuild = syncManager.completedRebuildGeneration
         let wasAsleep = syncManager.isSleeping || syncManager.suspended || syncManager.isRebuilding
         guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
-        return await withStores {
-            guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
-            // The SDK refreshes MAS credentials during normal sync. Retry
-            // persistence before suspension, including on timeout or cancellation.
-            defer { auth.saveUnsavedSession() }
-            guard let account = await prepareBackgroundSession(until: deadline) else { return false }
-            let generation = sessionGeneration
-            @MainActor func stillSignedIn() -> Bool {
-                generation == sessionGeneration && authState == .loggedIn(userId: account)
-                    && !errorReporter.needsSignIn && logoutInFlight == nil && !isTearingDown
-            }
-            // Asked again: it may have been put to sleep while waiting.
-            let needsWake = syncManager.isSleeping || syncManager.suspended
-            let needsRebuild = wasAsleep || needsWake || syncManager.isRebuilding
-            if needsWake { syncManager.wake() }
-            startSyncIfNeeded()
-            // Not for ever: offline, iOS would see a task that does nothing.
-            let syncDeadline = min(deadline, ContinuousClock.now + .seconds(30))
-            // A disconnected radio can become usable after the initial wake.
-            // Retry inside the original budget, leaving the SDK time to settle.
-            let retryAfter = ContinuousClock.now + .seconds(3)
-            var retried = false
-            while stillSignedIn(), !Task.isCancelled, ContinuousClock.now < syncDeadline, (syncState != .running || (needsRebuild && syncManager.completedRebuildGeneration == rebuild)) {
-                if !retried, syncState == .offline, !syncManager.isRebuilding,
-                   ContinuousClock.now >= retryAfter, ContinuousClock.now + .seconds(3) < syncDeadline,
-                   reconnectAllowedAt == nil {
-                    retried = true
-                    syncManager.retryNow()
-                }
-                try? await Task.sleep(for: .milliseconds(350))
-            }
-            guard stillSignedIn(), syncState == .running, !Task.isCancelled,
-                  !needsRebuild || syncManager.completedRebuildGeneration != rebuild,
-                  ContinuousClock.now < deadline else { return false }
-            if history {
-                await historyFetcher.fetchBoosted(until: deadline, report: report)
-            } else {
-                // What came while away arrives with the first answers: a few
-                // seconds once running, not the whole time iOS allows.
-                let settled = min(deadline, ContinuousClock.now + .seconds(5))
-                while stillSignedIn(), !Task.isCancelled, ContinuousClock.now < settled { try? await Task.sleep(for: .seconds(1)) }
-            }
-            guard !Task.isCancelled, stillSignedIn(), syncState == .running else { return false }
-            backgroundFetchGeneration &+= 1
-            return true
+        // The SDK refreshes MAS credentials during normal sync. Retry
+        // persistence before suspension, including on timeout or cancellation.
+        defer { auth.saveUnsavedSession() }
+        guard let account = await prepareBackgroundSession(until: deadline) else { return false }
+        let generation = sessionGeneration
+        @MainActor func stillSignedIn() -> Bool {
+            generation == sessionGeneration && authState == .loggedIn(userId: account)
+                && !errorReporter.needsSignIn && logoutInFlight == nil && !isTearingDown
         }
+        // Asked again: it may have been put to sleep while waiting.
+        guard !Task.isCancelled else { return false }
+        let needsWake = syncManager.isSleeping || syncManager.suspended
+        let needsRebuild = wasAsleep || needsWake || syncManager.isRebuilding
+        if needsWake { syncManager.wake() }
+        startSyncIfNeeded()
+        // Not for ever: offline, iOS would see a task that does nothing.
+        let syncDeadline = min(deadline, ContinuousClock.now + .seconds(30))
+        // A disconnected radio can become usable after the initial wake.
+        // Retry inside the original budget, leaving the SDK time to settle.
+        let retryAfter = ContinuousClock.now + .seconds(3)
+        var retried = false
+        while stillSignedIn(), !Task.isCancelled, ContinuousClock.now < syncDeadline, (syncState != .running || (needsRebuild && syncManager.completedRebuildGeneration == rebuild)) {
+            if !retried, syncState == .offline, !syncManager.isRebuilding,
+               ContinuousClock.now >= retryAfter, ContinuousClock.now + .seconds(3) < syncDeadline,
+               reconnectAllowedAt == nil {
+                retried = true
+                syncManager.retryNow()
+            }
+            try? await Task.sleep(for: .milliseconds(350))
+        }
+        guard stillSignedIn(), syncState == .running, !Task.isCancelled,
+              !needsRebuild || syncManager.completedRebuildGeneration != rebuild,
+              ContinuousClock.now < deadline else { return false }
+        if history {
+            await historyFetcher.fetchBoosted(until: deadline, report: report)
+        } else {
+            // What came while away arrives with the first answers: a few
+            // seconds once running, not the whole time iOS allows.
+            let settled = min(deadline, ContinuousClock.now + .seconds(5))
+            while stillSignedIn(), !Task.isCancelled, ContinuousClock.now < settled { try? await Task.sleep(for: .seconds(1)) }
+        }
+        guard !Task.isCancelled, stillSignedIn(), syncState == .running else { return false }
+        backgroundFetchGeneration &+= 1
+        return true
     }
     #endif
 
@@ -1359,6 +1429,7 @@ public final class MatrixService: MatrixServiceProtocol {
         syncTask?.cancel()
         syncTask = nil
         syncFailures = 0
+        needsInitialSyncSetup = false
         verificationObservationTask?.cancel()
         verificationObservationTask = nil
         verificationWakeUp?.resume(false)
@@ -1483,8 +1554,99 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func trimAvatarCache() async { await media.maintainAvatars() }
 
+    @ObservationIgnored private var needsInitialSyncSetup = false
+
+    static func drainBeforePause(
+        tasks: [Task<Void, Never>],
+        managed: Task<Bool, Never>?,
+        timeout: Duration
+    ) async {
+        guard !tasks.isEmpty || managed != nil else { return }
+        await Task { @MainActor in
+            let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
+            let waiter = Task { @MainActor in
+                for task in tasks { _ = await task.value }
+                if let managed { _ = await managed.value }
+                continuation.yield(())
+                continuation.finish()
+            }
+            let timer = Task {
+                do { try await Task.sleep(for: timeout) } catch { return }
+                continuation.finish()
+            }
+            var iterator = stream.makeAsyncIterator()
+            _ = await iterator.next()
+            timer.cancel()
+            waiter.cancel()
+            continuation.finish()
+        }.value
+    }
+
+    private func completeInitialSyncSetup(
+        client: ClientProxy,
+        syncService: SyncService?,
+        callsAreNews: Bool = false
+    ) async throws {
+        func checkReady() throws {
+            guard self.client === client, !Task.isCancelled, !self.syncManager.suspended else {
+                throw CancellationError()
+            }
+        }
+        try checkReady()
+        _activityLog.log(
+            category: .sync, severity: .info, source: "MatrixService",
+            summary: "Sync manager started, starting client observation"
+        )
+        try await client.startObserving()
+        try checkReady()
+        roomListManager.currentUserId = client.userID
+        observeSpaceDescendants()
+        async let initialSpaces: Void = spaceListManager.start(client: client)
+        let sdkController = try? await client.getSessionVerificationController()
+        try checkReady()
+        if let sdkController {
+            verificationController = SessionVerificationControllerProxy(controller: sdkController)
+            observeVerificationController()
+        }
+        observeVerificationState(client: client)
+        if let syncService {
+            // Shown from disk after an earlier attempt: moved over.
+            if roomListManager.roomListService != nil {
+                try await roomListManager.restart(syncService: syncService, callsAreNews: callsAreNews)
+            } else {
+                try await roomListManager.start(syncService: syncService)
+            }
+            try checkReady()
+            _activityLog.log(
+                category: .sync, severity: .info, source: "MatrixService",
+                summary: "Room list manager started"
+            )
+        }
+        await initialSpaces
+        guard self.client === client, !Task.isCancelled, !self.syncManager.suspended else {
+            if self.client == nil { spaceListManager.reset() }
+            throw CancellationError()
+        }
+        _activityLog.log(
+            category: .sync, severity: .info, source: "MatrixService",
+            summary: "Space list manager started — sync pipeline complete"
+        )
+        let keywords = (try? await getNotificationKeywords()) ?? []
+        try checkReady()
+        cachedNotificationKeywords = keywords
+        roomListManager.notificationKeywords = keywords
+        await refreshDefaultNotificationModes()
+        try checkReady()
+        if roomListManager.roomListService != nil {
+            needsInitialSyncSetup = false
+        }
+        // Fully started: the next failure waits the shortest time again.
+        syncFailures = 0
+    }
+
     private func performSync(generation: UInt) async {
         guard let client = currentClient else { return }
+        needsInitialSyncSetup = true
         startArchiveMaintenance(client.userID)
 
         _activityLog.log(
@@ -1513,10 +1675,23 @@ public final class MatrixService: MatrixServiceProtocol {
             // RoomListManager re-subscribes to the new service's room list,
             // preserving existing room state and receiving incremental diffs.
             syncManager.onSyncServiceRestarted = { [weak self] syncService in
-                guard let self else { return }
+                guard let self, let current = self.currentClient,
+                      !Task.isCancelled, !self.syncManager.suspended else {
+                    throw CancellationError()
+                }
                 // Away for long, a call found running is not a new one.
                 let away = self.syncManager.lastSyncedAt.map { Date.now.timeIntervalSince($0) > 180 } ?? true
-                try await self.roomListManager.restart(syncService: syncService, callsAreNews: !away)
+                if self.needsInitialSyncSetup {
+                    try await self.completeInitialSyncSetup(client: current, syncService: syncService, callsAreNews: !away)
+                } else if self.roomListManager.roomListService == nil {
+                    try await self.roomListManager.start(syncService: syncService)
+                } else {
+                    try await self.roomListManager.restart(syncService: syncService, callsAreNews: !away)
+                }
+
+                guard self.client === current, !Task.isCancelled, !self.syncManager.suspended else {
+                    throw CancellationError()
+                }
 
                 // Cycle active timelines through suspend/resume so they
                 // rebuild their SDK Timeline objects under the new sync
@@ -1525,6 +1700,9 @@ public final class MatrixService: MatrixServiceProtocol {
                 // events.
                 var activeRoomIds: [String] = []
                 for (roomId, vm) in self.timelineViewModels where vm.shouldBeLive {
+                    guard self.client === current, !Task.isCancelled, !self.syncManager.suspended else {
+                        throw CancellationError()
+                    }
                     // Dropped from the cache during an earlier resume: left alone.
                     guard self.timelineViewModels[roomId] === vm else { continue }
                     // One opened at an older message stays there: resuming
@@ -1532,6 +1710,9 @@ public final class MatrixService: MatrixServiceProtocol {
                     if vm.timelineFocus == .live {
                         vm.suspend()
                         await vm.resume()
+                    }
+                    guard self.client === current, !Task.isCancelled, !self.syncManager.suspended else {
+                        throw CancellationError()
                     }
                     guard self.timelineViewModels[roomId] === vm else { continue }
                     if !self.preparedRooms.contains(roomId) { activeRoomIds.append(roomId) }
@@ -1543,6 +1724,9 @@ public final class MatrixService: MatrixServiceProtocol {
                 // sync service and are no longer valid.
                 if !activeRoomIds.isEmpty {
                     for roomId in activeRoomIds {
+                        guard self.client === current, !Task.isCancelled, !self.syncManager.suspended else {
+                            throw CancellationError()
+                        }
                         self.subscribeToRoom(roomId)
                     }
                 }
@@ -1570,55 +1754,13 @@ public final class MatrixService: MatrixServiceProtocol {
             // sync waiting for a client that is gone.
             try checkStillSignedIn()
             guard syncGeneration == generation else { throw CancellationError() }
-            try await syncManager.startSync(client: client)
+            let outcome = try await syncManager.startSync(client: client)
             try checkStillSignedIn()
-            _activityLog.log(
-                category: .sync, severity: .info, source: "MatrixService",
-                summary: "Sync manager started, starting client observation"
-            )
-            try await client.startObserving()
+            guard outcome == .started, !syncManager.suspended else { return }
+            let syncService = await syncManager.roomListSource(client: client)
             try checkStillSignedIn()
-            roomListManager.currentUserId = client.userID
-            observeSpaceDescendants()
-            async let initialSpaces: Void = spaceListManager.start(client: client)
-            let sdkController = try? await client.getSessionVerificationController()
-            try checkStillSignedIn()
-            if let sdkController {
-                verificationController = SessionVerificationControllerProxy(controller: sdkController)
-                observeVerificationController()
-            }
-            observeVerificationState(client: client)
-            // Offline, the rooms kept on disk.
-            if let syncService = await syncManager.roomListSource(client: client) {
-                // Shown from disk after an earlier attempt: moved over.
-                if roomListManager.roomListService != nil {
-                    try await roomListManager.restart(syncService: syncService)
-                } else {
-                    try await roomListManager.start(syncService: syncService)
-                }
-                try checkStillSignedIn()
-                _activityLog.log(
-                    category: .sync, severity: .info, source: "MatrixService",
-                    summary: "Room list manager started"
-                )
-            }
-            await initialSpaces
-            guard self.client === client else {
-                if self.client == nil { spaceListManager.reset() }
-                throw CancellationError()
-            }
-            _activityLog.log(
-                category: .sync, severity: .info, source: "MatrixService",
-                summary: "Space list manager started — sync pipeline complete"
-            )
-            let keywords = (try? await getNotificationKeywords()) ?? []
-            try checkStillSignedIn()
-            cachedNotificationKeywords = keywords
-            roomListManager.notificationKeywords = keywords
-            await refreshDefaultNotificationModes()
-            try checkStillSignedIn()
-            // Fully started: the next failure waits the shortest time again.
-            syncFailures = 0
+            guard !syncManager.suspended else { return }
+            try await completeInitialSyncSetup(client: client, syncService: syncService)
         } catch is CancellationError {
             // Logout cancelled the sync — don't overwrite state
         } catch {
@@ -1908,8 +2050,68 @@ public final class MatrixService: MatrixServiceProtocol {
     private var historyChildren: [String: [SpaceChild]] = [:]
     public private(set) var fetchAllSummary: String?
     public var canResumeHistory: Bool { pendingHistory || historyFetcher.isPaused }
-    public private(set) var managedStatus: String?
-    @ObservationIgnored private var managedFetch: Task<Bool, Never>?
+    /// Generation-scoped slot so a stale fetch winding down after a session
+    /// change or reset can never clobber a newer fetch's task, status, or mode.
+    @Observable
+    @MainActor
+    final class ManagedFetchSlot {
+        private(set) var generation: UInt = 0
+        @ObservationIgnored private(set) var task: Task<Bool, Never>?
+        @ObservationIgnored private(set) var isBackground = false
+        private(set) var status: String?
+
+        @discardableResult
+        func begin(
+            status initialStatus: String,
+            background: Bool,
+            operation: @escaping @MainActor (UInt) async -> Bool,
+            onComplete: @escaping @MainActor (Bool) -> Bool
+        ) -> UInt {
+            generation &+= 1
+            let token = generation
+            status = initialStatus
+            isBackground = background
+            task = Task { @MainActor [weak self] in
+                let success = await operation(token)
+                guard let self, self.generation == token else { return false }
+                let finished = onComplete(success && !Task.isCancelled)
+                if self.generation == token {
+                    self.task = nil
+                    self.isBackground = false
+                    self.status = nil
+                }
+                return finished
+            }
+            return token
+        }
+
+        func isCurrent(_ token: UInt) -> Bool {
+            generation == token && task != nil
+        }
+
+        func updateStatus(_ value: String, for token: UInt) {
+            guard generation == token else { return }
+            status = value
+        }
+
+        func cancel() {
+            task?.cancel()
+        }
+
+        func reset() {
+            generation &+= 1
+            task?.cancel()
+            task = nil
+            isBackground = false
+            status = nil
+        }
+    }
+
+    public var managedStatus: String? { managedFetchSlot.status }
+    @ObservationIgnored private let managedFetchSlot = ManagedFetchSlot()
+    private var managedFetch: Task<Bool, Never>? { managedFetchSlot.task }
+    private var managedFetchIsBackground: Bool { managedFetchSlot.isBackground }
+    @ObservationIgnored private var suspendedManagedFetchForBackground = false
     private var retryHistoryAfter: ContinuousClock.Instant?
 
     public var shouldStartInitialHistory: Bool {
@@ -1933,7 +2135,7 @@ public final class MatrixService: MatrixServiceProtocol {
     #if os(iOS)
     public func runScheduledHistory(until deadline: ContinuousClock.Instant) async -> Bool {
         guard shouldStartInitialHistory, managedFetch == nil else { return false }
-        startManagedFetch(until: deadline)
+        startManagedFetch(until: deadline, background: true)
         guard let work = managedFetch else { return false }
         return await withTaskCancellationHandler {
             await work.value
@@ -1941,35 +2143,40 @@ public final class MatrixService: MatrixServiceProtocol {
     }
     #endif
 
-    public func startManagedFetch(restart: Bool = false, until deadline: ContinuousClock.Instant = .now + .seconds(30 * 60)) {
+    public func startManagedFetch(
+        restart: Bool = false,
+        until deadline: ContinuousClock.Instant = .now + .seconds(30 * 60),
+        background: Bool = false
+    ) {
         guard managedFetch == nil, historyMedia == nil, case .loggedIn = authState,
               !errorReporter.needsSignIn, !awaitingSessionConfirmation, let owner = currentClient else { return }
-        managedStatus = "Checking rooms and spaces…"
-        guard let passID = beginHistoryMedia(restart: restart) else { managedStatus = nil; return }
-        managedFetch = Task { @MainActor in
-            #if os(iOS)
-            let success = await self.withStores { await self.runManagedFetch(owner, until: deadline) }
-            #else
-            let success = await self.runManagedFetch(owner, until: deadline)
-            #endif
-            guard self.client === owner, self.historyMedia?.id == passID else { return false }
-            let finished = success && !Task.isCancelled
-            self.finishHistoryMedia(passID, success: finished)
-            self.managedFetch = nil
-            self.managedStatus = nil
-            return finished
-        }
+        guard let passID = beginHistoryMedia(restart: restart) else { return }
+        managedFetchSlot.begin(
+            status: "Checking rooms and spaces…",
+            background: background,
+            operation: { [weak self] token in
+                guard let self else { return false }
+                return await self.runManagedFetch(owner, fetchGeneration: token, until: deadline, background: background)
+            },
+            onComplete: { [weak self] success in
+                guard let self, self.client === owner, self.historyMedia?.id == passID else {
+                    return false
+                }
+                self.finishHistoryMedia(passID, success: success)
+                return success
+            }
+        )
     }
 
     public func stopManagedFetch() {
-        guard let managedFetch else { return }
+        guard managedFetch != nil else { return }
         historyFetcher.pauseManualFetch()
-        managedFetch.cancel()
+        managedFetchSlot.cancel()
     }
 
     public func cancelCurrentManagedFetch() -> Task<Bool, Never>? {
         let work = managedFetch
-        work?.cancel()
+        managedFetchSlot.cancel()
         return work
     }
 
@@ -1977,32 +2184,47 @@ public final class MatrixService: MatrixServiceProtocol {
         _ = await cancelCurrentManagedFetch()?.value
     }
 
-    private func runManagedFetch(_ owner: ClientProxy, until deadline: ContinuousClock.Instant) async -> Bool {
+    private func runManagedFetch(
+        _ owner: ClientProxy,
+        fetchGeneration: UInt,
+        until deadline: ContinuousClock.Instant,
+        background: Bool
+    ) async -> Bool {
         func valid() -> Bool {
             guard case .loggedIn = authState else { return false }
-            return !Task.isCancelled && client === owner && !errorReporter.needsSignIn && !historyFetcher.isPaused
-                && ContinuousClock.now < deadline
+            return !Task.isCancelled && client === owner && managedFetchSlot.isCurrent(fetchGeneration)
+                && !errorReporter.needsSignIn && !historyFetcher.isPaused && ContinuousClock.now < deadline
         }
         guard valid() else { return false }
         let progress: @MainActor (HistoryFetcher.Progress) -> Void = { [weak self] state in
             guard let self, self.client === owner else { return }
-            self.managedStatus = "History · \(state.roomsComplete)/\(state.rooms) rooms and spaces"
+            self.managedFetchSlot.updateStatus(
+                "History · \(state.roomsComplete)/\(state.rooms) rooms and spaces",
+                for: fetchGeneration
+            )
         }
         #if os(iOS)
-        guard await fetchInBackground(until: deadline, history: true, report: progress) else { return false }
+        if background {
+            guard await fetchInBackground(until: deadline, history: true, holdStores: false, report: progress) else { return false }
+        } else {
+            await historyFetcher.fetchBoosted(until: deadline, report: progress)
+        }
         #else
         await historyFetcher.fetchBoosted(until: deadline, report: progress)
         #endif
         guard valid() else { return false }
         let directory = await fetchHistoryDirectory(until: deadline) { _, _, index, total in
-            self.managedStatus = "Members & spaces · \(index + 1)/\(total)"
+            self.managedFetchSlot.updateStatus("Members & spaces · \(index + 1)/\(total)", for: fetchGeneration)
         }
         guard valid() else { return false }
         var next = ContinuousClock.now
         let media = await downloadHistoryMedia(until: deadline) { done, total, failed, _, file in
             guard file == nil || ContinuousClock.now >= next else { return }
             next = .now + .milliseconds(300)
-            self.managedStatus = "Files · \(done)/\(total) · \(failed) failed"
+            self.managedFetchSlot.updateStatus(
+                "Files · \(done)/\(total) · \(failed) failed",
+                for: fetchGeneration
+            )
         }
         return valid() && directory && media.covered && media.unreadable == 0 && media.failed == 0
     }
@@ -2039,7 +2261,12 @@ public final class MatrixService: MatrixServiceProtocol {
         historyMedia = nil
         let pendingCount = pass.sources.count
         pendingHistory = !success
-        retryHistoryAfter = success ? nil : .now + .seconds(pass.hierarchyChanged ? 5 : 300)
+        if suspendedManagedFetchForBackground {
+            suspendedManagedFetchForBackground = false
+            retryHistoryAfter = nil
+        } else {
+            retryHistoryAfter = success ? nil : .now + .seconds(pass.hierarchyChanged ? 5 : 300)
+        }
         historyFetcher.recordFullFetch(success: success, joined: pass.membersLoaded)
         if success { nextDirectoryRefresh = .now + .seconds(1800) }
         let counts = "\(pass.users.count) users · \(pass.hierarchies.count) spaces · \(pass.downloaded) files"
@@ -2858,6 +3085,40 @@ public final class MatrixService: MatrixServiceProtocol {
         client?.deviceID
     }
 
+    @ObservationIgnored private var liveChats: [String: RealtimeChat] = [:]
+
+    private func stopLiveChat(_ id: String) {
+        liveChats.removeValue(forKey: id)?.stop()
+        timelineViewModels[id]?.clearLiveHints()
+    }
+
+    private func stopLiveChats() {
+        for id in Array(liveChats.keys) { stopLiveChat(id) }
+    }
+
+    private func updateLiveChats() {
+        guard historyFetcher.isForeground, let owner = client else { stopLiveChats(); return }
+        let visible = Set(visibleTimelines.values)
+        for id in Set(liveChats.keys).subtracting(visible) { stopLiveChat(id) }
+        for id in visible where liveChats[id] == nil {
+            guard let session = try? owner.session() else { continue }
+            let credentials = LiveKitCredentialService(
+                homeserver: owner.homeserver, accessToken: session.accessToken,
+                userID: owner.userID, deviceID: owner.deviceID,
+                serverName: owner.userID.split(separator: ":").dropFirst().joined(separator: ":"),
+                activityLog: nil
+            )
+            liveChats[id] = RealtimeChat(roomID: id, credentials: credentials) { [weak self, weak owner] packet in
+                guard let self, let owner, self.client === owner, let chat = self.liveChats[id] else { return }
+                Task { [weak self, weak chat] in
+                    guard let ignored = try? await owner.ignoredUsers(), !ignored.contains(packet.sender),
+                          let self, let chat, self.liveChats[id] === chat else { return }
+                    await self.timelineViewModels[id]?.receiveLiveHint(packet)
+                }
+            }
+        }
+    }
+
     public func trackTimeline(_ token: UUID, roomId: String?) {
         let previous = visibleTimelines[token]
         visibleTimelines[token] = roomId
@@ -2866,6 +3127,7 @@ public final class MatrixService: MatrixServiceProtocol {
             preparingTasks[roomId]?.claimed = true
         }
         #endif
+        updateLiveChats()
         #if os(macOS)
         if let previous, previous != roomId, !visibleTimelines.values.contains(previous) {
             suspendTimeline(roomId: previous)
@@ -2924,6 +3186,10 @@ public final class MatrixService: MatrixServiceProtocol {
             allowsColdLiveSubmission: true
         )
         let owner = client
+        vm.publishLivePreview = { [weak self, weak owner] body in
+            guard let self, let owner, self.client === owner else { return }
+            self.liveChats[roomId]?.publish(preview: body)
+        }
         vm.onIncomingMedia = { [weak self, weak owner, weak queue = incomingMedia] event, replacing in
             if let self, let owner, self.client === owner, event.isRemote, event.origin == .sync {
                 self.historyMedia?.noteChange(roomId)
@@ -3032,6 +3298,7 @@ public final class MatrixService: MatrixServiceProtocol {
         // Dedupe against already-running tasks so unchanged candidates keep
         // making progress instead of cancelling and restarting on every pass.
         guard !Task.isCancelled, !errorReporter.needsSignIn, isNetworkConnected,
+              !storeSuspension.isPaused,
               let session = client else { return }
         let generation = sessionGeneration
         let wanted = Set(roomIds)
@@ -3068,7 +3335,7 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     private func prepareVisibleRooms(_ ids: [String], session: ClientProxy, generation: UUID) async {
-        guard !errorReporter.needsSignIn, isNetworkConnected,
+        guard !errorReporter.needsSignIn, isNetworkConnected, !storeSuspension.isPaused,
               isCurrentSession(client: session, generation: generation) else { return }
         let visible = Set(visibleTimelines.values)
         let plan = Self.preparationPlan(visible: ids, cached: timelineAccessOrder,
@@ -3096,7 +3363,8 @@ public final class MatrixService: MatrixServiceProtocol {
             guard !Task.isCancelled,
                   isCurrentSession(client: session, generation: generation),
                   !errorReporter.needsSignIn,
-                  isNetworkConnected else { break }
+                  isNetworkConnected,
+                  !storeSuspension.isPaused else { break }
             if preparingTasks[roomId] != nil { continue }
             if preparingTasks.count >= maxConcurrent { break }
 
@@ -3135,6 +3403,7 @@ public final class MatrixService: MatrixServiceProtocol {
               isCurrentSession(client: session, generation: generation),
               !errorReporter.needsSignIn,
               isNetworkConnected,
+              !storeSuspension.isPaused,
               timelineViewModels[roomId] === vm else { return }
         if vm.sdkTimeline == nil {
             await vm.loadTimeline()
@@ -3143,6 +3412,7 @@ public final class MatrixService: MatrixServiceProtocol {
               isCurrentSession(client: session, generation: generation),
               !errorReporter.needsSignIn,
               isNetworkConnected,
+              !storeSuspension.isPaused,
               timelineViewModels[roomId] === vm,
               vm.timelineFocus == .live,
               !vm.hasReachedStart,
@@ -3237,6 +3507,7 @@ public final class MatrixService: MatrixServiceProtocol {
         var removedAny = false
         for id in ids {
             preparedRooms.remove(id)
+            stopLiveChat(id)
             visibleTimelines = visibleTimelines.filter { $0.value != id }
             #if os(iOS)
             preparingTasks.removeValue(forKey: id)?.task.cancel()
@@ -3854,6 +4125,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func sendTypingNotice(roomId: String, isTyping: Bool) async {
         guard let session = client else { return }
+        liveChats[roomId]?.publish(typing: isTyping)
         if typingRequests[roomId] != nil {
             typingRequests[roomId] = isTyping
             return

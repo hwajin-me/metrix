@@ -20,6 +20,12 @@ Sign in with an account on your Matrix homeserver, or open the demo from the sig
 - Organize rooms into lists and customize the interface with appearance profiles.
 - Use the split view on iPad and Mac to keep your room list beside the conversation.
 
+## Live chat
+
+Metrix uses native Sliding Sync (MSC4186). On homeservers with native MatrixRTC LiveKit token support, opening a conversation also connects to a separate data channel while the app is active. No microphone or camera is required. Matrix still delivers and stores messages if the channel is unavailable.
+
+The LiveKit service can see typing activity, participant identifiers and event IDs. In unencrypted rooms it can also see short text previews as soon as Matrix queues them, even if delivery later fails. These previews expire after four seconds. In encrypted rooms Metrix retrieves message content through the Matrix SDK and sends no message body over the live channel.
+
 ## Support and license
 
 [Support](https://metrix.myong.us/support/) · [Privacy policy](https://metrix.myong.us/privacy/)

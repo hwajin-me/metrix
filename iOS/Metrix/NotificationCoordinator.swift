@@ -518,29 +518,31 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         let content = response.notification.request.content
         let category = content.categoryIdentifier
         guard let matrixService else { return }
-        if matrixService.authState == .unknown || matrixService.authState == .keychainUnavailable {
-            await matrixService.restoreSession()
-        }
-        guard case .loggedIn = matrixService.authState else { return }
-        // A banner left from an account signed out since opens nothing here.
-        let owner = content.userInfo["userId"] as? String ?? ""
-        let isOwnAccount = NotificationOwnerPolicy.matches(owner, currentUser: matrixService.userId())
-        let roomId = isOwnAccount ? content.userInfo["roomId"] as? String : nil
-        let replyText = (response as? UNTextInputNotificationResponse)
-            .flatMap { response.actionIdentifier == Self.replyAction ? $0.userText : nil }?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        await matrixService.withStores {
+            if matrixService.authState == .unknown || matrixService.authState == .keychainUnavailable {
+                await matrixService.restoreSession()
+            }
+            guard case .loggedIn = matrixService.authState else { return }
+            // A banner left from an account signed out since opens nothing here.
+            let owner = content.userInfo["userId"] as? String ?? ""
+            let isOwnAccount = NotificationOwnerPolicy.matches(owner, currentUser: matrixService.userId())
+            let roomId = isOwnAccount ? content.userInfo["roomId"] as? String : nil
+            let replyText = (response as? UNTextInputNotificationResponse)
+                .flatMap { response.actionIdentifier == Self.replyAction ? $0.userText : nil }?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if response.actionIdentifier == Self.markReadAction {
-            if let roomId { await markRead(roomId, expectedOwner: owner) }
-            return
+            if response.actionIdentifier == Self.markReadAction {
+                if let roomId { await markRead(roomId, expectedOwner: owner) }
+                return
+            }
+            if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+               category == Self.roomMessageCategory, let roomId,
+               let uri = InAppMessage.destination(room: roomId, event: content.userInfo["event_id"] as? String) {
+                matrixService.pendingDeepLink = uri
+                return
+            }
+            await respond(category: category, roomId: roomId, replyText: replyText, expectedOwner: owner)
         }
-        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-           category == Self.roomMessageCategory, let roomId,
-           let uri = InAppMessage.destination(room: roomId, event: content.userInfo["event_id"] as? String) {
-            matrixService.pendingDeepLink = uri
-            return
-        }
-        await respond(category: category, roomId: roomId, replyText: replyText, expectedOwner: owner)
     }
 
     /// Marks the conversation read from its banner, without opening the app,

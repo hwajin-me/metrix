@@ -83,6 +83,7 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         }
         manager.onBeginCall = { [weak self] room, video in self?.outgoing(room, video: video) }
         manager.onEndCall = { [weak self] in self?.finish() }
+        manager.onDidEndCall = { [weak self] in self?.service?.noteKeepStoresOpenEnded() }
     }
 
     /// Attach only after the one-time LAN pairing has completed. No room,
@@ -410,6 +411,7 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         activatedCall = nil
         endReason = reason
         state.end(report: report)
+        service?.noteKeepStoresOpenEnded()
         monitor?.cancel()
         restoringAnswer?.cancel()
         restoringAnswer = nil
@@ -439,6 +441,7 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
             guard let self else { return }
             if let attempt { await manager?.endCall(ifCurrent: attempt) }
             if state.id == nil, manager?.isBusy != true { try? SystemCallAudio.restore() }
+            service?.noteKeepStoresOpenEnded()
         }
     }
 

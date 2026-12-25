@@ -129,13 +129,31 @@ public enum BackgroundFetchPolicy {
         return false
     }
 
+    public struct SyncOutcome: Sendable {
+        public let succeeded: Bool
+        public let workerUnwound: Bool
+        public let lingeringWorker: Task<Void, Never>?
+    }
+
     /// A structured task group would wait for a shared restore even after cancellation.
     /// Cancel only this fetch's waiter. The app may still need the restore.
-    @MainActor public static func syncBefore(_ deadline: ContinuousClock.Instant,
-                                            operation: @escaping @MainActor () async -> Bool) async -> Bool {
-        guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+    /// When `drain > .zero`, timeout or caller cancellation cancels the worker and
+    /// waits up to `drain` in an unstructured task so cleanup is not skipped.
+    @MainActor public static func runBefore(_ deadline: ContinuousClock.Instant,
+                                            drain: Duration = .zero,
+                                            operation: @escaping @MainActor () async -> Bool) async -> SyncOutcome {
+        guard !Task.isCancelled, ContinuousClock.now < deadline else {
+            return SyncOutcome(succeeded: false, workerUnwound: true, lingeringWorker: nil)
+        }
         let (stream, result) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let (doneStream, doneCont) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        var workerFinished = false
         let worker = Task { @MainActor in
+            defer {
+                workerFinished = true
+                doneCont.yield(())
+                doneCont.finish()
+            }
             guard !Task.isCancelled else { return }
             let success = await operation()
             if !Task.isCancelled { result.yield(success) }
@@ -145,13 +163,73 @@ public enum BackgroundFetchPolicy {
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             result.finish()
         }
-        defer {
-            worker.cancel()
-            timer.cancel()
-            result.finish()
-        }
         var iterator = stream.makeAsyncIterator()
         let success = await iterator.next()
-        return success == true && !Task.isCancelled && ContinuousClock.now < deadline
+        worker.cancel()
+        timer.cancel()
+        result.finish()
+        if !workerFinished, drain > .zero {
+            await Task { @MainActor in
+                guard !workerFinished else { return }
+                let drainTimer = Task {
+                    do { try await Task.sleep(for: drain) } catch { return }
+                    doneCont.finish()
+                }
+                var doneIterator = doneStream.makeAsyncIterator()
+                _ = await doneIterator.next()
+                drainTimer.cancel()
+            }.value
+        }
+        doneCont.finish()
+        let unwound = workerFinished
+        return SyncOutcome(
+            succeeded: success == true && !Task.isCancelled && ContinuousClock.now < deadline,
+            workerUnwound: unwound,
+            lingeringWorker: unwound ? nil : worker
+        )
+    }
+
+    @MainActor public static func syncBefore(_ deadline: ContinuousClock.Instant,
+                                            drain: Duration = .zero,
+                                            operation: @escaping @MainActor () async -> Bool) async -> Bool {
+        await runBefore(deadline, drain: drain, operation: operation).succeeded
+    }
+}
+
+/// Generation-safe watcher for queued continued background processing tasks.
+/// Clears its task reference when exiting (timeout or cancellation) so future
+/// background entries can arm cleanly.
+@MainActor
+public final class ContinuedBackgroundWatch {
+    private var generation: UInt = 0
+    private var task: Task<Void, Never>?
+
+    public init() {}
+
+    public var isArmed: Bool { task != nil }
+
+    public func arm(
+        delay: Duration = .seconds(5),
+        shouldCancel: @escaping @MainActor () -> Bool,
+        onTimeout: @escaping @MainActor () -> Void
+    ) {
+        cancel()
+        let token = generation
+        task = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.generation == token {
+                    self.task = nil
+                }
+            }
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, self.generation == token, shouldCancel() else { return }
+            onTimeout()
+        }
+    }
+
+    public func cancel() {
+        generation &+= 1
+        task?.cancel()
+        task = nil
     }
 }

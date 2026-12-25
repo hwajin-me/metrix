@@ -146,6 +146,8 @@ struct InAppMessage: Identifiable, Equatable {
     var senderId: String?
     var focusRevision: String?
     var eventId: String?
+    var receivedAt: Date = .now
+    var isContentRedacted = false
 
     static func destination(room: String, event: String?) -> MatrixURI? {
         guard room.hasPrefix("!"), let event, event.hasPrefix("$"), event.count > 1,
@@ -164,6 +166,7 @@ struct InAppMessage: Identifiable, Equatable {
         var copy = self
         copy.body = "New message"
         copy.receivedPhoto = nil
+        copy.isContentRedacted = true
         if preview == .nothing {
             copy.title = "Metrix"
             copy.pictureName = "Metrix"
@@ -262,7 +265,9 @@ final class InAppBanners {
             receivedPhoto: preview == .nameAndMessage && icon == .photo ? event.photo : nil,
             isMention: event.isMention, playsSound: event.playsSound, isDirect: event.isDirect, owner: owner,
             senderId: event.senderId, focusRevision: NotificationIcon.defaults?.string(forKey: FocusAudience.revisionKey),
-            eventId: event.messageEventId))
+            eventId: event.messageEventId,
+            receivedAt: .now,
+            isContentRedacted: preview != .nameAndMessage))
         return true
     }
 
@@ -276,7 +281,9 @@ final class InAppBanners {
         case .banner: break
         }
         let icon = NotificationIcon.stored(in: NotificationIcon.defaults)
-        let hidden = content.userInfo[NotificationPreview.limitKey] as? String == NotificationPreview.nothing.rawValue
+        let limitRaw = content.userInfo[NotificationPreview.limitKey] as? String
+        let hidden = limitRaw == NotificationPreview.nothing.rawValue
+        let isRedacted = limitRaw != nil && limitRaw != NotificationPreview.nameAndMessage.rawValue
         let spaceURL = icon == .space && !hidden ? NotificationIcon.defaults?.dictionary(forKey: NotificationIcon.spacePicturesKey)?[room] as? String : nil
         enqueue(InAppMessage(roomId: room, title: content.title, body: content.body,
                              pictureName: content.title, pictureURL: spaceURL, pictureID: hidden ? nil : room,
@@ -285,7 +292,9 @@ final class InAppBanners {
                              isDirect: kind == .direct, owner: owner,
                              senderId: content.userInfo["metrixSender"] as? String,
                              focusRevision: content.userInfo[FocusAudience.matchedKey] as? String,
-                             eventId: content.userInfo["event_id"] as? String))
+                             eventId: content.userInfo["event_id"] as? String,
+                             receivedAt: .now,
+                             isContentRedacted: isRedacted))
         return true
     }
 
@@ -565,19 +574,46 @@ struct InAppBannerView: View {
     let onTap: () -> Void
     let onDismiss: () -> Void
     let onHold: (Bool) -> Void
+    var onDetailChanged: ((Bool) -> Void)? = nil
 
     @AppStorage(BannerPlacement.pictureKey) private var showPicture = true
     @AppStorage(BannerPlacement.timeKey) private var showTime = true
     @AppStorage(BannerPlacement.countKey) private var showCount = true
-    @State private var expanded = false
+    @State private var showingDetail = false
+    @State private var showReplyField = false
+    @State private var replyText = ""
+    @State private var isSendingReply = false
+    @State private var copiedFeedback = false
+    @State private var replyError: String?
+    @FocusState private var replyFocused: Bool
     @AppStorage("notifications.inApp.expand") private var canExpand = true
     @AppStorage("notifications.inApp.space") private var showSpace = true
     @State private var drag: CGFloat = 0
 
+    private var isAppLockEnabled: Bool {
+        #if os(iOS)
+        UserDefaults.standard.bool(forKey: AppLock.key)
+        #else
+        false
+        #endif
+    }
+
+    private var canCopy: Bool {
+        !message.isContentRedacted && !message.isDigest && !message.body.isEmpty
+    }
+
+    private var canReply: Bool {
+        !message.isSample && !message.isDigest && !isAppLockEnabled && !message.roomId.isEmpty
+    }
+
+    private var canMarkRead: Bool {
+        !message.isSample && !message.isDigest && !message.roomId.isEmpty
+    }
+
     private var previewText: some View {
         Text(message.body)
             .font(.subheadline)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(showingDetail ? .primary : .secondary)
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -591,126 +627,323 @@ struct InAppBannerView: View {
     @AppStorage(InAppBannerSize.key) private var size = InAppBannerSize.standard
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        HStack(spacing: UIArea.banners.gap(12)) {
-            if showPicture {
-                Group {
-                    if message.pictureSymbol == "app-icon" {
-                        AppIconPreview(choice: .current, size: size.picture)
-                    } else if let image = photoImage, image.id == message.id, message.receivedPhoto != nil {
-                        AvatarPhoto(image: image.value, size: size.picture).clipShape(Circle())
-                    } else if message.pictureURL == nil, !message.isSample, let room = message.pictureID,
-                              let summary = service.rooms.first(where: { $0.id == room }) {
-                        ContactAvatarView(room: summary, size: size.picture)
-                    } else {
-                        AvatarView(name: message.pictureName, mxcURL: message.pictureURL, size: size.picture,
-                                   colorID: message.pictureID, symbol: message.pictureSymbol)
-                    }
-                }
-                .task(id: message.receivedPhoto == nil ? nil : message.id) {
-                    photoImage = nil
-                    guard let photo = message.receivedPhoto, let owner = message.owner, owner == service.userId() else { return }
-                    let info = TimelineMessage.MediaInfo(mxcURL: photo.url, mediaSourceJSON: photo.sourceJSON, filename: "photo", size: photo.size)
-                    guard let image = await info.previewImage(using: service, pixels: 160, allowOriginal: true),
-                          !Task.isCancelled, service.userId() == owner else { return }
-                    photoImage = (message.id, image)
-                }
-                    .overlay(alignment: .bottomTrailing) {
-                        if message.isMention {
-                            Image(systemName: "at.circle.fill")
-                                .font(.system(size: UIArea.banners.size(15)))
-                                .symbolRenderingMode(.palette)
-                                .foregroundStyle(.white, .tint)
-                                .offset(x: 3, y: 3)
+    private func setShowingDetail(_ shown: Bool) {
+        guard showingDetail != shown else { return }
+        withAnimation(reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.12)) {
+            showingDetail = shown
+            if !shown {
+                showReplyField = false
+                replyError = nil
+            }
+        }
+        onHold(shown)
+        onDetailChanged?(shown)
+    }
+
+    private func copyMessage() {
+        PlatformActions.copy(message.body)
+        #if os(iOS)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        #endif
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
+            copiedFeedback = true
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
+                copiedFeedback = false
+            }
+        }
+    }
+
+    private func markRoomRead() {
+        let roomId = message.roomId
+        let owner = message.owner
+        let sendPublic = ConversationPreferences.publicReceipts(account: owner, room: roomId)
+        Task { @MainActor in
+            let ok = await service.markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: sendPublic)
+            if ok {
+                DeliveredNotifications.remove(forRoom: roomId)
+            }
+            setShowingDetail(false)
+            onDismiss()
+        }
+    }
+
+    private func sendQuickReply() {
+        let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSendingReply, canReply else { return }
+        isSendingReply = true
+        replyError = nil
+        let roomId = message.roomId
+        let expectedOwner = message.owner
+        Task { @MainActor in
+            defer { isSendingReply = false }
+            guard let matrixService = service as? MatrixService else {
+                replyError = String(localized: "Quick reply unavailable.")
+                return
+            }
+            let result = await matrixService.sendTextNow(roomId: roomId, text: trimmed, expectedOwner: expectedOwner)
+            switch result {
+            case .sent, .queued:
+                replyText = ""
+                showReplyField = false
+                #if os(iOS)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                #endif
+                setShowingDetail(false)
+                onDismiss()
+            case .failed(let reason):
+                replyError = reason
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var avatarContent: some View {
+        if message.pictureSymbol == "app-icon" {
+            AppIconPreview(choice: .current, size: size.picture)
+        } else if let image = photoImage, image.id == message.id, message.receivedPhoto != nil {
+            AvatarPhoto(image: image.value, size: size.picture).clipShape(Circle())
+        } else if message.pictureURL == nil, !message.isSample, let room = message.pictureID,
+                  let summary = service.rooms.first(where: { $0.id == room }) {
+            ContactAvatarView(room: summary, size: size.picture)
+        } else {
+            AvatarView(name: message.pictureName, mxcURL: message.pictureURL, size: size.picture,
+                       colorID: message.pictureID, symbol: message.pictureSymbol)
+        }
+    }
+
+    @ViewBuilder
+    private var detailActions: some View {
+        VStack(spacing: 10) {
+            if showReplyField && canReply {
+                HStack(spacing: 8) {
+                    TextField("Reply…", text: $replyText)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($replyFocused)
+                        .submitLabel(.send)
+                        .onSubmit(sendQuickReply)
+                        .disabled(isSendingReply)
+                    Button {
+                        sendQuickReply()
+                    } label: {
+                        if isSendingReply {
+                            ProgressView().controlSize(.small)
+                                .frame(width: 30, height: 30)
+                        } else {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.title2)
                         }
                     }
-                    .accessibilityHidden(true)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.secondary : Color.accentColor)
+                    .disabled(replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSendingReply)
+                    .accessibilityLabel("Send Reply")
+                }
+                if let replyError {
+                    Text(replyError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: UIArea.banners.gap(6)) {
-                    Text(message.title)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if showCount && message.count > 1 {
-                        Text("+\(message.count - 1)")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .padding(.horizontal, UIArea.banners.gap(6))
-                            .padding(.vertical, 1)
-                            .background(.tint.opacity(0.2), in: .capsule)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    if canCopy {
+                        Button(copiedFeedback ? "Copied" : "Copy",
+                               systemImage: copiedFeedback ? "checkmark" : "doc.on.doc",
+                               action: copyMessage)
+                            .buttonStyle(.glass)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
                     }
-                    if showTime {
-                        Text("now")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    if canReply {
+                        Button("Reply", systemImage: "arrowshape.turn.up.left") {
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+                                showReplyField.toggle()
+                            }
+                            if showReplyField { replyFocused = true }
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
                     }
-                }
-                if let space = bannerSpace {
-                    HStack(spacing: 4) {
-                        SpaceAvatar(space: space, size: 14)
-                        Text(space.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    if canMarkRead {
+                        Button("Mark Read", systemImage: "checkmark.message", action: markRoomRead)
+                            .buttonStyle(.glass)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
                     }
-                }
-                if message.isMention {
-                    Label("Mentioned you", systemImage: "at")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.orange)
-                }
-                if expanded && canExpand {
-                    if message.body.count > 300 || message.body.split(separator: "\n").count > 6 {
-                        ScrollView { previewText }
-                            .frame(height: 144)
-                    } else {
-                        previewText.fixedSize(horizontal: false, vertical: true)
+                    if !message.isSample && !message.isDigest {
+                        Button("Open", systemImage: "bubble.left.and.bubble.right") {
+                            setShowingDetail(false)
+                            onTap()
+                        }
+                        .buttonStyle(.glassProminent)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
                     }
-                } else {
-                    previewText.lineLimit(size.lines)
+                    Button("Close", systemImage: "xmark") {
+                        setShowingDetail(false)
+                        onDismiss()
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .controlSize(.small)
+                    .accessibilityLabel("Dismiss")
                 }
             }
         }
+        .padding(.top, 4)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: showingDetail ? 10 : 0) {
+            HStack(alignment: showingDetail ? .top : .center, spacing: UIArea.banners.gap(12)) {
+                if showPicture {
+                    avatarContent
+                        .task(id: message.receivedPhoto == nil ? nil : message.id) {
+                            photoImage = nil
+                            guard let photo = message.receivedPhoto, let owner = message.owner, owner == service.userId() else { return }
+                            let info = TimelineMessage.MediaInfo(mxcURL: photo.url, mediaSourceJSON: photo.sourceJSON, filename: "photo", size: photo.size)
+                            guard let image = await info.previewImage(using: service, pixels: 160, allowOriginal: true),
+                                  !Task.isCancelled, service.userId() == owner else { return }
+                            photoImage = (message.id, image)
+                        }
+                        .overlay(alignment: .bottomTrailing) {
+                            if message.isMention {
+                                Image(systemName: "at.circle.fill")
+                                    .font(.system(size: UIArea.banners.size(15)))
+                                    .symbolRenderingMode(.palette)
+                                    .foregroundStyle(.white, .tint)
+                                    .offset(x: 3, y: 3)
+                            }
+                        }
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: UIArea.banners.gap(6)) {
+                        Text(message.title)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(showingDetail ? nil : 1)
+                        Spacer(minLength: 4)
+                        if showCount && message.count > 1 {
+                            Text("+\(message.count - 1)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .padding(.horizontal, UIArea.banners.gap(6))
+                                .padding(.vertical, 1)
+                                .background(.tint.opacity(0.2), in: .capsule)
+                        }
+                        if showTime {
+                            if showingDetail {
+                                Text(message.receivedAt, format: .dateTime.hour().minute())
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            } else {
+                                Text("now")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if let space = bannerSpace {
+                        HStack(spacing: 4) {
+                            SpaceAvatar(space: space, size: 14)
+                            Text(space.name).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    if message.isMention {
+                        Label("Mentioned you", systemImage: "at")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    }
+                    if showingDetail && canExpand {
+                        ScrollView {
+                            previewText
+                                .textSelection(.enabled)
+                        }
+                        .frame(maxHeight: 240)
+                        .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        previewText.lineLimit(size.lines)
+                    }
+                }
+            }
+            if showingDetail && canExpand {
+                if let image = photoImage, image.id == message.id, message.receivedPhoto != nil {
+                    AvatarPhoto(image: image.value, size: 160)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Divider()
+                detailActions
+            }
+        }
         .padding(.horizontal, UIArea.banners.gap(14))
-        .padding(.vertical, UIArea.banners.gap(10))
+        .padding(.vertical, UIArea.banners.gap(showingDetail ? 12 : 10))
         #if os(iOS)
         .frame(minHeight: 54)
         #endif
         .frame(maxWidth: 520, alignment: .leading)
         .background(.regularMaterial, in: .rect(cornerRadius: Radius.scaled(22)))
         .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Radius.scaled(22)))
-        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
+        .shadow(color: .black.opacity(showingDetail ? 0.22 : 0.12), radius: showingDetail ? 20 : 12, y: showingDetail ? 8 : 4)
         .contentShape(.rect(cornerRadius: Radius.scaled(22)))
         .offset(y: min(drag, 8))
         .opacity(drag < 0 ? max(0.3, 1 + drag / 120) : 1)
-        .onChange(of: message.id) { expanded = false }
-        .onTapGesture(perform: onTap)
-        .onLongPressGesture(minimumDuration: 0.42, pressing: { pressing in
-            if canExpand { onHold(pressing) }
+        .onChange(of: message.id) {
+            showingDetail = false
+            showReplyField = false
+            replyText = ""
+            copiedFeedback = false
+            replyError = nil
+            onDetailChanged?(false)
+        }
+        .onTapGesture {
+            if !showingDetail { onTap() }
+        }
+        .onLongPressGesture(minimumDuration: 0.35, pressing: { pressing in
+            if canExpand && !showingDetail { onHold(pressing) }
         }) {
             guard canExpand else { return }
-            withAnimation(reduceMotion ? nil : .smooth(duration: 0.18)) { expanded.toggle() }
+            #if os(iOS)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            #endif
+            setShowingDetail(!showingDetail)
         }
-        .accessibilityAction(named: "Expand Preview") { if canExpand { expanded.toggle() } }
+        .accessibilityAction(named: "Show Details") { if canExpand { setShowingDetail(true) } }
+        .accessibilityAction(named: "Copy Message") { if canCopy { copyMessage() } }
         .simultaneousGesture(
             DragGesture(minimumDistance: 16)
                 .onChanged { value in
+                    guard !showReplyField else { return }
                     onHold(true)
                     drag = value.translation.height
                 }
                 .onEnded { value in
+                    guard !showReplyField else { return }
                     if value.translation.height < -30 || value.predictedEndTranslation.height < -60 {
+                        setShowingDetail(false)
                         onDismiss()
-                    } else {
+                    } else if !showingDetail {
                         onHold(false)
                     }
                     withAnimation(.smooth) { drag = 0 }
                 }
         )
         #if os(macOS)
-        .onHover { onHold($0) }
+        .onHover { if !showingDetail { onHold($0) } }
         #endif
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityHint(message.isSample || message.isDigest ? "" : (canExpand ? String(localized: "Opens the conversation. Press and hold to expand the preview.") : String(localized: "Opens the conversation")))
-        .accessibilityAction(named: "Dismiss", onDismiss)
+        .accessibilityElement(children: showingDetail ? .contain : .combine)
+        .accessibilityAddTraits(showingDetail ? [] : .isButton)
+        .accessibilityHint(message.isSample || message.isDigest ? "" : (canExpand ? String(localized: "Opens the conversation. Press and hold for details and actions.") : String(localized: "Opens the conversation")))
+        .accessibilityAction(named: "Dismiss") {
+            setShowingDetail(false)
+            onDismiss()
+        }
         .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
     }
 }
@@ -726,6 +959,7 @@ private struct InAppBannerHost: ViewModifier {
     let open: (String) -> Void
     private var banners = InAppBanners.shared
     @State private var id = UUID()
+    @State private var detailOpen = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.matrixService) private var service
     #if os(iOS)
@@ -755,25 +989,48 @@ private struct InAppBannerHost: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .overlay {
+                if style == .banner, banners.activeHost == id, banners.current != nil, detailOpen {
+                    Color.black.opacity(0.22)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            detailOpen = false
+                            banners.hold(false)
+                            banners.dismiss()
+                        }
+                        .transition(.opacity)
+                }
+            }
             .overlay(alignment: placement.alignment) {
                 if style == .banner, banners.activeHost == id, let message = banners.current {
                     InAppBannerView(
                         message: message.limited(to: preview),
-                        onTap: { banners.tap() },
-                        onDismiss: { banners.dismiss() },
-                        onHold: { banners.hold($0) })
-                        .id(message.id)
-                        #if os(iOS)
-                        // Match the navigation bar footprint and cover the
-                        // title and controls while the banner is visible.
-                        .frame(minHeight: 54)
-                        .padding(.horizontal, 12)
-                        .padding(.top, 2)
-                        #else
-                        .padding(.horizontal, 16)
-                        .padding(.top, 10)
-                        #endif
+                        onTap: {
+                            detailOpen = false
+                            banners.tap()
+                        },
+                        onDismiss: {
+                            detailOpen = false
+                            banners.dismiss()
+                        },
+                        onHold: { banners.hold($0) },
+                        onDetailChanged: { detailOpen = $0 }
+                    )
+                    .id(message.id)
+                    #if os(iOS)
+                    // Match the navigation bar footprint and cover the
+                    // title and controls while the banner is visible.
+                    .frame(minHeight: 54)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 2)
+                    #else
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    #endif
                 }
+            }
+            .onChange(of: banners.current?.id) { _, newValue in
+                if newValue == nil { detailOpen = false }
             }
             .onAppear {
                 updateEligibility()

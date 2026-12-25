@@ -37,8 +37,7 @@ struct MainView: View {
 
     @State private var selectedRoomId: String?
     @State private var checkedRoom: String?
-    @State private var mountedPool = MountedConversationPool(capacity: 4)
-    @State private var mountedModels: [String: any TimelineViewModelProtocol] = [:]
+    @State private var activeTimelineModel: (roomId: String, model: any TimelineViewModelProtocol)?
     @Bindable private var uploads = UploadsRequest.shared
     @State private var showingSpaces = false
     /// Opened by the grabber, the Spaces rise out of it.
@@ -131,7 +130,26 @@ struct MainView: View {
     }
 
     private var primaryPresentations: some View {
-        splitView
+        ZStack {
+            splitView
+                .opacity(showingCalls ? 0 : 1)
+                .allowsHitTesting(!showingCalls)
+                .accessibilityHidden(showingCalls)
+            if showingCalls {
+                CallsWorkspace(openConversation: { room in
+                    setShowingCalls(false)
+                    compactColumn = .detail
+                    selectedRoomId = room
+                }, returnToChatList: {
+                    setShowingCalls(false)
+                    compactColumn = .sidebar
+                    if sizeClass == .compact { selectedRoomId = nil }
+                })
+                .transition(.opacity)
+                .zIndex(1)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showingCalls)
             .task {
                 UploadCancellationHook.cancel = { [weak service = matrixService as? MatrixService] in
                     guard let service, !UploadTracker.shared.running.isEmpty else {
@@ -159,18 +177,6 @@ struct MainView: View {
                 .presentationDragIndicator(.visible)
                 .modifier(RisesFromGrabber(isOn: spacesFromGrabber, namespace: transition))
             }
-            .fullScreenCover(isPresented: $showingCalls) {
-                CallsWorkspace(openConversation: { room in
-                    setShowingCalls(false)
-                    compactColumn = .detail
-                    selectedRoomId = room
-                }, returnToChatList: {
-                    setShowingCalls(false)
-                    compactColumn = .sidebar
-                    if sizeClass == .compact { selectedRoomId = nil }
-                })
-                .modifier(ZoomsFromCalls(isOn: !reduceMotion, namespace: transition))
-            }
             .callPresentation(callManager, isEnabled: !showingCalls)
     }
 
@@ -184,17 +190,14 @@ struct MainView: View {
             }
             .onChange(of: selectedSpaceId) {
                 setShowingCalls(false)
-                syncMountedConversations()
+                refreshActiveTimelineModel()
             }
-            .onChange(of: separateRoomId) { syncMountedConversations() }
+            .onChange(of: separateRoomId) { refreshActiveTimelineModel() }
             .onChange(of: CombinedSpaces.shared.groups) { leaveCombinedIfGone() }
             .onChange(of: matrixService.spaces.map(\.id)) { leaveCombinedIfGone() }
-            .onChange(of: matrixService.rooms.map(\.id)) { syncMountedConversations() }
-            .onChange(of: matrixService.userId()) { syncMountedConversations() }
-            .onChange(of: (matrixService as? MatrixService)?.timelineCacheRevision) { syncMountedConversations() }
-            .onChange(of: showingCalls) { _, visible in
-                if !visible { syncMountedConversations() }
-            }
+            .onChange(of: matrixService.rooms.map(\.id)) { refreshActiveTimelineModel() }
+            .onChange(of: matrixService.userId()) { refreshActiveTimelineModel() }
+            .onChange(of: (matrixService as? MatrixService)?.timelineCacheRevision) { refreshActiveTimelineModel() }
     }
 
     private var sessionAndSelectionObservers: some View {
@@ -206,7 +209,7 @@ struct MainView: View {
                 checkedRoom = nil
                 if searchJump?.roomID != roomId { searchJump = nil }
                 conversationFocus.roomId = roomId
-                syncMountedConversations()
+                refreshActiveTimelineModel()
             }
             // A room left stays loaded, within the timeline cache, so it opens
             // again at once.
@@ -305,12 +308,11 @@ struct MainView: View {
     private func handleAuthStateChange(_ state: AuthState) {
         if state == .loggedOut {
             showingCalls = false
-            mountedPool.syncAccount(nil)
-            mountedModels.removeAll()
+            activeTimelineModel = nil
             scrollAnchorStore.removeAll()
-            TimelineControllerPool.shared.clearAll()
+            TimelineHeightCache.shared.clearAll()
         } else {
-            syncMountedConversations()
+            refreshActiveTimelineModel()
         }
     }
 
@@ -355,16 +357,12 @@ struct MainView: View {
             DefaultToolbarItem(kind: .search, placement: .bottomBar)
             ToolbarSpacer(.fixed, placement: .bottomBar)
             ToolbarItem(placement: .bottomBar) { callsButton }
-                .matchedTransitionSource(id: Self.callsTransitionID, in: transition)
             ToolbarItem(placement: .bottomBar) { composeButton }
         } else {
             ToolbarItem(placement: .topBarTrailing) { callsButton }
-                .matchedTransitionSource(id: Self.callsTransitionID, in: transition)
             ToolbarItem(placement: .topBarTrailing) { composeButton }
         }
     }
-
-    static let callsTransitionID = "calls"
 
     private var callsButton: some View {
         Button("Calls", systemImage: callManager.internalRTC.isBusy ? "phone.fill" : "phone") {
@@ -376,71 +374,33 @@ struct MainView: View {
     private func setShowingCalls(_ visible: Bool) {
         guard showingCalls != visible else { return }
         if visible { isSearching = false }
-        showingCalls = visible
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
+            showingCalls = visible
+        }
     }
 
-    private func syncMountedConversations() {
+    private func refreshActiveTimelineModel() {
         let account = matrixService.userId()
-        let accountEvicted = mountedPool.syncAccount(account)
-        if !accountEvicted.isEmpty {
-            mountedModels.removeAll()
-            TimelineControllerPool.shared.clearAll()
+        guard combinedConversations == nil,
+              let roomId = selectedRoomId,
+              let summary = matrixService.rooms.first(where: { $0.id == roomId }),
+              summary.membership == .joined,
+              !summary.isInvited,
+              !summary.isSpace else {
+            activeTimelineModel = nil
+            return
         }
-        let service = matrixService as? MatrixService
-        var staleRooms = Set<String>()
-        if let service {
-            for id in mountedPool.mountedIDs {
-                guard let mounted = mountedModels[id],
-                      service.cachedTimelineViewModel(roomId: id) === mounted else {
-                    staleRooms.insert(id)
-                    continue
-                }
-            }
+        RecentRooms.note(roomId, account: account)
+        if let current = activeTimelineModel, current.roomId == roomId {
+            // The service can evict a cached timeline; a stale model is rebuilt.
+            guard let service = matrixService as? MatrixService,
+                  service.cachedTimelineViewModel(roomId: roomId) !== current.model else { return }
         }
-        let validRooms = Set(
-            matrixService.rooms.lazy
-                .filter { $0.membership == .joined && !$0.isInvited && !$0.isSpace }
-                .map(\.id)
-        )
-        let activeSingleRoomId = combinedConversations == nil ? selectedRoomId : nil
-        let hasMountedActive = activeSingleRoomId.flatMap { mountedModels[$0] } != nil
-        let result = mountedPool.reconcile(
-            activeRoomId: activeSingleRoomId,
-            validRooms: validRooms,
-            staleRooms: staleRooms,
-            hasMountedModel: hasMountedActive
-        )
-        for id in result.evicted {
-            mountedModels.removeValue(forKey: id)
-            if let account {
-                TimelineControllerPool.shared.evict(account: account, roomId: id)
-            }
+        if let model = matrixService.makeTimelineViewModel(roomId: roomId) {
+            activeTimelineModel = (roomId: roomId, model: model)
+        } else {
+            activeTimelineModel = nil
         }
-        if let activeSingleRoomId, validRooms.contains(activeSingleRoomId) {
-            RecentRooms.note(activeSingleRoomId, account: account)
-            if result.needsModelAccess,
-               let model = matrixService.makeTimelineViewModel(roomId: activeSingleRoomId) {
-                mountedModels[activeSingleRoomId] = model
-            }
-        }
-        let retainedIDs = Set(mountedPool.mountedIDs)
-        mountedModels = mountedModels.filter { retainedIDs.contains($0.key) }
-    }
-
-    private func resolvedActiveModel(for roomId: String) -> (any TimelineViewModelProtocol)? {
-        if let mounted = mountedModels[roomId] {
-            if let service = matrixService as? MatrixService {
-                if service.cachedTimelineViewModel(roomId: roomId) === mounted {
-                    return mounted
-                }
-            } else {
-                return mounted
-            }
-        }
-        if let cached = (matrixService as? MatrixService)?.cachedTimelineViewModel(roomId: roomId) {
-            return cached
-        }
-        return matrixService.makeTimelineViewModel(roomId: roomId)
     }
 
     private func openDashboardSettings() {
@@ -478,8 +438,11 @@ struct MainView: View {
             // Another person's is another view: no draft carries over.
             .id(Set(together.map(\.id)))
         } else if let selectedRoomId, let summary = currentRoom, !summary.isInvited,
-                  let activeModel = resolvedActiveModel(for: selectedRoomId) {
-            activeConversationView(selectedRoomId: selectedRoomId, summary: summary, activeModel: activeModel)
+                  let active = activeTimelineModel, active.roomId == selectedRoomId {
+            activeConversationView(selectedRoomId: selectedRoomId, summary: summary, activeModel: active.model)
+        } else if let selectedRoomId, let summary = currentRoom, !summary.isInvited {
+            ProgressView("Loading conversation…")
+                .task(id: selectedRoomId) { refreshActiveTimelineModel() }
         } else if let summary = currentRoom, summary.isInvited {
             RoomPreviewView(
                 room: DirectoryRoom(roomId: summary.id, name: summary.name, avatarURL: summary.conversationPicture),
@@ -524,7 +487,24 @@ struct MainView: View {
         summary: RoomSummary,
         activeModel: any TimelineViewModelProtocol
     ) -> some View {
-        mountedTimelineStack(selectedRoomId: selectedRoomId, activeModel: activeModel)
+        TimelineView(
+            roomId: selectedRoomId,
+            roomName: summary.name,
+            roomAvatarURL: summary.conversationPicture,
+            viewModel: activeModel,
+            focusedMessageId: $focusedMessageId,
+            searchJump: $searchJump,
+            onUserTap: { profile in
+                roomInfo = RoomInfoSelection(roomId: selectedRoomId, profile: profile)
+            },
+            onRoomTap: { link in handleRoomTap(link) },
+            isOneToOne: summary.isOneToOne,
+            onOpenThread: { rootEventId in
+                openThread = ThreadSelection(roomId: selectedRoomId, rootEventId: rootEventId)
+            },
+            isActive: !showingCalls && !showingSpaces && !showingSettings
+        )
+        .id(selectedRoomId)
             .conversationHeader(for: summary, onAvatar: {
                 let peer = summary.isOneToOne ? summary.directUserId.map {
                     UserProfile(userId: $0, displayName: summary.name, avatarURL: summary.conversationPicture)
@@ -563,64 +543,6 @@ struct MainView: View {
                     onLeave: { if self.selectedRoomId == info.roomId { self.selectedRoomId = nil } }
                 )
             }
-    }
-
-    private func mountedTimelineStack(
-        selectedRoomId: String,
-        activeModel: any TimelineViewModelProtocol
-    ) -> some View {
-        let displayedIDs: [String] = mountedPool.mountedIDs.contains(selectedRoomId)
-            ? mountedPool.mountedIDs
-            : mountedPool.mountedIDs + [selectedRoomId]
-        return ZStack {
-            ForEach(displayedIDs, id: \.self) { roomId in
-                mountedTimelineRow(roomId: roomId, selectedRoomId: selectedRoomId, activeModel: activeModel)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func mountedTimelineRow(
-        roomId: String,
-        selectedRoomId: String,
-        activeModel: any TimelineViewModelProtocol
-    ) -> some View {
-        let isSelected = roomId == selectedRoomId
-        let vm: (any TimelineViewModelProtocol)? = {
-            if isSelected { return activeModel }
-            guard let mounted = mountedModels[roomId] else { return nil }
-            if let service = matrixService as? MatrixService,
-               service.cachedTimelineViewModel(roomId: roomId) !== mounted {
-                return nil
-            }
-            return mounted
-        }()
-        if let roomSummary = matrixService.rooms.first(where: { $0.id == roomId }),
-           !roomSummary.isInvited,
-           let vm {
-            TimelineView(
-                roomId: roomId,
-                roomName: roomSummary.name,
-                roomAvatarURL: roomSummary.conversationPicture,
-                viewModel: vm,
-                focusedMessageId: isSelected ? $focusedMessageId : .constant(nil),
-                searchJump: isSelected ? $searchJump : .constant(nil),
-                onUserTap: { profile in
-                    roomInfo = RoomInfoSelection(roomId: roomId, profile: profile)
-                },
-                onRoomTap: { link in handleRoomTap(link) },
-                isOneToOne: roomSummary.isOneToOne,
-                onOpenThread: { rootEventId in
-                    openThread = ThreadSelection(roomId: roomId, rootEventId: rootEventId)
-                },
-                isActive: isSelected && !showingCalls && !showingSpaces && !showingSettings
-            )
-            .id(MountedTimelineIdentity(roomId: roomId, modelID: ObjectIdentifier(vm)))
-            .opacity(isSelected ? 1 : 0)
-            .allowsHitTesting(isSelected)
-            .accessibilityHidden(!isSelected)
-            .zIndex(isSelected ? 1 : 0)
-        }
     }
 
     // MARK: - Actions
@@ -1024,19 +946,6 @@ private struct SpaceDashboardSheet: View {
                         .accessibilityIdentifier("dashboard.close")
                 }
             }
-        }
-    }
-}
-
-private struct ZoomsFromCalls: ViewModifier {
-    let isOn: Bool
-    let namespace: Namespace.ID
-
-    func body(content: Content) -> some View {
-        if isOn {
-            content.navigationTransition(.zoom(sourceID: MainView.callsTransitionID, in: namespace))
-        } else {
-            content
         }
     }
 }

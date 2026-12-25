@@ -16,21 +16,21 @@ import RelayInterface
 import SwiftUI
 import UIKit
 
-/// Bounded LRU pool of detached `TimelineTableViewController` instances so
-/// evicted or reopened conversations keep measured row heights and exact scroll
-/// offsets without unbounded memory growth.
+/// Bounded LRU cache of measured row heights per conversation so reopening a
+/// room seeds accurate height estimates without pooling live UIKit view
+/// controllers across SwiftUI representable lifecycles.
 @MainActor
-final class TimelineControllerPool {
-    static let shared = TimelineControllerPool(capacity: 4)
+final class TimelineHeightCache {
+    static let shared = TimelineHeightCache(capacity: 8)
 
     struct Key: Hashable {
         let account: String
         let roomId: String
     }
 
-    private struct Entry {
-        let controller: TimelineTableViewController
-        var checkedOut: Bool
+    struct Entry {
+        let width: CGFloat
+        let heights: [String: CGFloat]
     }
 
     let capacity: Int
@@ -38,14 +38,14 @@ final class TimelineControllerPool {
     private var accessOrder: [Key] = []
     private nonisolated(unsafe) var memoryObserver: (any NSObjectProtocol)?
 
-    init(capacity: Int = 4) {
+    init(capacity: Int = 8) {
         self.capacity = max(1, capacity)
         memoryObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.trimInactive() }
+            Task { @MainActor in self?.clearAll() }
         }
     }
 
@@ -55,55 +55,25 @@ final class TimelineControllerPool {
         }
     }
 
-    func acquire(account: String, roomId: String) -> (controller: TimelineTableViewController, reused: Bool) {
+    func heights(account: String, roomId: String, width: CGFloat) -> [String: CGFloat]? {
         let key = Key(account: account, roomId: roomId)
-        if var existing = entries[key], !existing.checkedOut, existing.controller.parent == nil {
-            existing.checkedOut = true
-            entries[key] = existing
-            touch(key)
-            return (existing.controller, true)
-        }
-        let controller = TimelineTableViewController()
-        if entries[key] == nil {
-            entries[key] = Entry(controller: controller, checkedOut: true)
-            touch(key)
-            evictIfNeeded()
-        }
-        return (controller, false)
-    }
-
-    func release(account: String, roomId: String, controller: TimelineTableViewController) {
-        controller.setActive(false)
-        let key = Key(account: account, roomId: roomId)
-        guard var existing = entries[key], existing.controller === controller else { return }
-        existing.checkedOut = false
-        entries[key] = existing
+        guard let entry = entries[key], abs(entry.width - width) < 0.5 else { return nil }
         touch(key)
-        evictIfNeeded()
+        return entry.heights
     }
 
-    func evict(account: String, roomId: String) {
+    func save(account: String, roomId: String, width: CGFloat, heights: [String: CGFloat]) {
+        guard width > 0, !heights.isEmpty else { return }
         let key = Key(account: account, roomId: roomId)
-        if let existing = entries[key], !existing.checkedOut {
-            existing.controller.setActive(false)
-            entries.removeValue(forKey: key)
-            accessOrder.removeAll { $0 == key }
-        }
-    }
-
-    func trimInactive() {
-        let inactive = accessOrder.filter { entries[$0]?.checkedOut == false }
-        for key in inactive {
-            entries[key]?.controller.setActive(false)
-            entries.removeValue(forKey: key)
-            accessOrder.removeAll { $0 == key }
+        entries[key] = Entry(width: width, heights: heights)
+        touch(key)
+        while entries.count > capacity, let victim = accessOrder.first {
+            accessOrder.removeFirst()
+            entries.removeValue(forKey: victim)
         }
     }
 
     func clearAll() {
-        for entry in entries.values {
-            entry.controller.setActive(false)
-        }
         entries.removeAll()
         accessOrder.removeAll()
     }
@@ -111,15 +81,6 @@ final class TimelineControllerPool {
     private func touch(_ key: Key) {
         accessOrder.removeAll { $0 == key }
         accessOrder.append(key)
-    }
-
-    private func evictIfNeeded() {
-        while entries.count > capacity {
-            guard let victim = accessOrder.first(where: { entries[$0]?.checkedOut == false }) else { break }
-            entries[victim]?.controller.setActive(false)
-            entries.removeValue(forKey: victim)
-            accessOrder.removeAll { $0 == victim }
-        }
     }
 }
 
@@ -279,7 +240,6 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     private var checkingInteraction = false
     private var deferSnapshot: Bool {
         if !isActive || jumpingToLatest { return true }
-        if animatingTailInsertion { return true }
         if scrolling { return true }
         // Reapplying the reading anchor mid-jump stops the animation at an
         // intermediate offset when a receipt or a new message arrives.
@@ -303,15 +263,51 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     private var pendingAppearanceRefresh = false
     private var measured: [String: CGFloat] = [:]
     private var measuredWidth: CGFloat = 0
+    var heightCacheKey: (account: String, roomId: String)?
+    private var didSeedHeightCache = false
+    private var lastPrefetchCheckTime: CFTimeInterval = 0
+    private var wasInPrefetchZone = false
     private var restoringAnchor = false
-    private var animatingTailInsertion = false
     private var followsLatest = true
     private var latestOffset: CGFloat {
         max(-tableView.contentInset.top, tableView.contentSize.height - tableView.bounds.height + tableView.contentInset.bottom)
     }
 
+    private static let bottomPinTolerance: CGFloat = 24
+
     var pinnedToLatest: Bool {
-        !scrolling && !tableView.isTracking && (followsLatest || latestOffset - tableView.contentOffset.y <= 4)
+        !scrolling && !tableView.isTracking && (followsLatest || latestOffset - tableView.contentOffset.y <= Self.bottomPinTolerance)
+    }
+
+    private func isValidIndexPath(_ indexPath: IndexPath) -> Bool {
+        indexPath.section >= 0
+            && indexPath.section < tableView.numberOfSections
+            && indexPath.row >= 0
+            && indexPath.row < tableView.numberOfRows(inSection: indexPath.section)
+    }
+
+    func saveMeasuredHeights() {
+        guard let heightCacheKey, measuredWidth > 0, !measured.isEmpty else { return }
+        TimelineHeightCache.shared.save(
+            account: heightCacheKey.account,
+            roomId: heightCacheKey.roomId,
+            width: measuredWidth,
+            heights: measured
+        )
+    }
+
+    private func seedMeasuredHeightsIfNeeded(width: CGFloat) {
+        guard !didSeedHeightCache, width > 0, let heightCacheKey else { return }
+        didSeedHeightCache = true
+        if let cached = TimelineHeightCache.shared.heights(
+            account: heightCacheKey.account,
+            roomId: heightCacheKey.roomId,
+            width: width
+        ) {
+            for (id, height) in cached where measured[id] == nil {
+                measured[id] = height
+            }
+        }
     }
 
 
@@ -427,7 +423,9 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             }
             measuredWidth = size.width
             measured.removeAll()
+            didSeedHeightCache = false
         }
+        seedMeasuredHeightsIfNeeded(width: size.width)
         let center = CGPoint(x: insets.left + size.width / 2, y: size.height / 2)
         let overlap = max(0, view.bounds.maxY - keyboardMarker.frame.maxY)
         if tableView.bounds.size != size || tableView.center != center || overlap != keyboardOverlap {
@@ -558,7 +556,9 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         if unchangedOrder, let dataSource, dataSource.snapshot().numberOfItems == ids.count {
             guard !changed.isEmpty else { return }
             var snapshot = dataSource.snapshot()
-            snapshot.reconfigureItems(changed)
+            let validChanged = changed.filter { snapshot.indexOfItem($0) != nil }
+            guard !validChanged.isEmpty else { return }
+            snapshot.reconfigureItems(validChanged)
             apply(snapshot, anchor: anchor)
             return
         }
@@ -566,7 +566,8 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         snapshot.appendSections([0])
         snapshot.appendItems(ids)
         // A small edit or receipt does not need a second copy of every ID.
-        snapshot.reconfigureItems(changed.filter { dataSource?.indexPath(for: $0) != nil })
+        let validChanged = changed.filter { snapshot.indexOfItem($0) != nil && dataSource?.indexPath(for: $0) != nil }
+        if !validChanged.isEmpty { snapshot.reconfigureItems(validChanged) }
         apply(snapshot, anchor: anchor, appended: appended)
     }
 
@@ -576,8 +577,10 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     /// to end, as before.
     private func prependWhileScrolling(_ incoming: [MessageRow], typingIndicatorShown: Bool,
                                        presentation nextPresentation: Presentation) -> Bool {
-        // Only a moving list: a menu or a held finger keeps its rows still.
-        guard !menuPresented, !tableView.isTracking, tableView.isDragging || tableView.isDecelerating,
+        // Keep a menu still, but insert older pages seamlessly while dragging
+        // or decelerating so scrolling up never stalls waiting for finger lift.
+        guard !menuPresented, tableView.window != nil,
+              tableView.isDragging || tableView.isDecelerating || tableView.isTracking,
               nextPresentation == presentation, typingIndicatorShown == self.typingIndicatorShown,
               let dataSource, let firstOld = rows.ids.first, let lastOld = rows.ids.last,
               let paths = tableView.indexPathsForVisibleRows, let top = paths.min(),
@@ -589,6 +592,8 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         let next = TimelineRowOrder(hasNewTail ? Array(incoming[...end]) : incoming)
         let added = next.ids.count - rows.ids.count
         guard added > 0, next.ids[added...].elementsEqual(rows.ids) else { return false }
+        var snapshot = dataSource.snapshot()
+        guard snapshot.indexOfItem(firstOld) != nil else { return false }
         let changed = rows.indices.compactMap { i in
             rows[i] == next[i + added] ? nil : rows.ids[i]
         }
@@ -597,9 +602,11 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         heldAnchor = nil
         rows = next
         pendingUpdate = hasNewTail ? (incoming, typingIndicatorShown, nextPresentation, nil) : nil
-        var snapshot = dataSource.snapshot()
-        snapshot.insertItems(Array(next.ids.prefix(added)), beforeItem: firstOld)
-        if !changed.isEmpty { snapshot.reconfigureItems(changed) }
+        let newPrefix = next.ids.prefix(added).filter { snapshot.indexOfItem($0) == nil }
+        guard !newPrefix.isEmpty else { return false }
+        snapshot.insertItems(Array(newPrefix), beforeItem: firstOld)
+        let validChanged = changed.filter { snapshot.indexOfItem($0) != nil }
+        if !validChanged.isEmpty { snapshot.reconfigureItems(validChanged) }
         restoringAnchor = true
         defer { restoringAnchor = false }
         UIView.performWithoutAnimation {
@@ -607,10 +614,12 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             // Rows on screen that changed, as the one the older page now
             // joins, take their new heights before the offset is set.
             tableView.layoutIfNeeded()
-            if !tableView.isTracking, let path = dataSource.indexPath(for: anchorID) {
+            if let path = dataSource.indexPath(for: anchorID), isValidIndexPath(path) {
                 let shift = tableView.rectForRow(at: path).minY - before
                 // UIKit may already have moved the offset during the apply.
-                if abs(tableView.contentOffset.y - (offset + shift)) > 0.5 { tableView.contentOffset.y = offset + shift }
+                if abs(tableView.contentOffset.y - (offset + shift)) > 0.5 {
+                    tableView.contentOffset.y = offset + shift
+                }
             }
         }
         return true
@@ -693,8 +702,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
                 dataSource.apply(snapshot, animatingDifferences: false)
                 tableView.layoutIfNeeded()
                 guard let indexPath = dataSource.indexPath(for: restore.id),
-                      indexPath.section < tableView.numberOfSections,
-                      indexPath.row < tableView.numberOfRows(inSection: indexPath.section) else { return }
+                      isValidIndexPath(indexPath) else { return }
                 tableView.scrollToRow(at: indexPath, at: .top, animated: false)
                 tableView.layoutIfNeeded()
                 if let offset = restore.offset, offset > 0, offset.isFinite {
@@ -719,34 +727,9 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             return
         }
         heldAnchor = anchor
-        if appendsAtLatest, !firstPage, !latestJumpPending,
-           UIView.areAnimationsEnabled, !UIAccessibility.isReduceMotionEnabled,
-           !UIAccessibility.isVoiceOverRunning, tableView.window != nil {
-            followsLatest = true
-            animatingTailInsertion = true
-            restoringAnchor = true
-            dataSource.apply(snapshot, animatingDifferences: true) { [weak self] in
-                guard let self else { return }
-                DispatchQueue.main.async {
-                    guard self.animatingTailInsertion else { return }
-                    self.restoringAnchor = false
-                    self.animatingTailInsertion = false
-                    // A drag or an explicit jump wins over the pending follow.
-                    guard self.followsLatest, self.isLive, !self.scrolling, !self.tableView.isTracking else {
-                        self.scrollViewDidScroll(self.tableView)
-                        self.flushUpdates()
-                        return
-                    }
-                    self.scrollToBottom(animated: true)
-                    if !self.isNearBottom {
-                        self.isNearBottom = true
-                        self.callbacks.onNearBottomChanged(true)
-                    }
-                    self.flushUpdates()
-                }
-            }
-            return
-        }
+        let animateOffset = appendsAtLatest && !firstPage && !latestJumpPending
+            && UIView.areAnimationsEnabled && !UIAccessibility.isReduceMotionEnabled
+            && !UIAccessibility.isVoiceOverRunning && tableView.window != nil
         UIView.performWithoutAnimation {
             restoringAnchor = true
             dataSource.apply(snapshot, animatingDifferences: false)
@@ -756,16 +739,37 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
                 restoreReadingPosition(explicit: true)
                 heldAnchor?.preservesOverscroll = false
             } else {
-                if firstPage && pinned && !tableView.bounds.isEmpty && !latestJumpPending {
+                let lastIndexPath = IndexPath(row: snapshot.numberOfItems - 1, section: 0)
+                if firstPage && pinned && !tableView.bounds.isEmpty && !latestJumpPending,
+                   isValidIndexPath(lastIndexPath) {
                     // Resolve the tail's estimated heights before presenting the
                     // first batch. Do not show the oldest rows for one frame.
-                    tableView.scrollToRow(at: IndexPath(row: snapshot.numberOfItems - 1, section: 0),
-                                          at: .bottom, animated: false)
+                    tableView.scrollToRow(at: lastIndexPath, at: .bottom, animated: false)
+                    tableView.layoutIfNeeded()
+                } else if pinned && !tableView.bounds.isEmpty && !latestJumpPending {
                     tableView.layoutIfNeeded()
                 }
                 restoringAnchor = false
                 if pinned && !tableView.bounds.isEmpty && !latestJumpPending {
-                    scrollToBottom(animated: false)
+                    followsLatest = true
+                    let target = latestOffset
+                    if !isNearBottom {
+                        isNearBottom = true
+                        callbacks.onNearBottomChanged(true)
+                    }
+                    if animateOffset && target - tableView.contentOffset.y > 1 {
+                        UIView.animate(
+                            withDuration: 0.18,
+                            delay: 0,
+                            options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+                        ) {
+                            self.tableView.contentOffset.y = target
+                        }
+                    } else if abs(tableView.contentOffset.y - target) > 0.5 {
+                        restoringAnchor = true
+                        tableView.contentOffset.y = target
+                        restoringAnchor = false
+                    }
                 }
             }
         }
@@ -777,7 +781,6 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     // Self-sizing can replace an estimate several layouts after apply().
     // Restore against the same row until the reader chooses another position.
     private func restoreReadingPosition(explicit: Bool = false) {
-        guard !animatingTailInsertion else { return }
         guard !restoringAnchor,
               explicit || (!scrolling && !tableView.isTracking && !UIAccessibility.isVoiceOverRunning) else { return }
         guard let anchor = heldAnchor else {
@@ -788,7 +791,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             return
         }
         guard let path = dataSource?.indexPath(for: anchor.id),
-              path.row < tableView.numberOfRows(inSection: path.section) else {
+              isValidIndexPath(path) else {
             heldAnchor = nil
             return
         }
@@ -845,7 +848,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             guard let self else { return }
             finishQueued = false
             guard !deferSnapshot else { return }
-            let nearBottom = latestOffset - tableView.contentOffset.y <= 4
+            let nearBottom = latestOffset - tableView.contentOffset.y <= Self.bottomPinTolerance
             followsLatest = nearBottom
             if nearBottom != isNearBottom {
                 isNearBottom = nearBottom
@@ -854,25 +857,8 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
             flushUpdates()
             if let anchor = readingAnchor() {
                 heldAnchor = anchor
-                // Only rows shown at a height other than their measured one are
-                // sized again: resizing every visible row after each scroll moved
-                // the reading position when the finger lifted.
-                let stale = tableView.indexPathsForVisibleRows?.contains { path in
-                    guard let id = dataSource?.itemIdentifier(for: path),
-                          let cell = tableView.cellForRow(at: path) else { return false }
-                    let fitting = cell.contentView.systemLayoutSizeFitting(
-                        CGSize(width: tableView.bounds.width, height: UIView.layoutFittingCompressedSize.height),
-                        withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
-                    return abs(fitting - cell.bounds.height) > 1 || measured[id] == nil
-                } ?? false
-                if stale {
-                    UIView.performWithoutAnimation {
-                        tableView.performBatchUpdates(nil)
-                        tableView.layoutIfNeeded()
-                        restoreReadingPosition()
-                    }
-                }
             }
+            saveMeasuredHeights()
             callbacks.onScrollSettled()
             callbacks.onViewportChanged()
         }
@@ -884,18 +870,31 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         return rows[id].map(Self.estimate) ?? 60
     }
 
-    /// Close to what a row will measure, before it has been: pictures and
-    /// videos are far taller than a line of text.
+    /// O(1) heuristic close to a row's true height so prepending older pages
+    /// does not jump when rows enter the viewport.
     private static func estimate(_ row: MessageRow) -> CGFloat {
-        var height: CGFloat = switch row.message.kind {
+        let message = row.message
+        var height: CGFloat = switch message.kind {
         case .image, .video, .sticker: 260
         case .location: 200
         case .poll: 180
         case .file, .audio: 76
+        case .text, .notice, .emote:
+            {
+                let text = message.body
+                if text.isEmpty { return 48 }
+                let newlines = text.utf8.reduce(0) { $0 + ($1 == 10 ? 1 : 0) }
+                let wrappedLines = max(1, (text.count + 33) / 34) + newlines
+                return min(460, 28 + CGFloat(wrappedLines) * 20)
+            }()
         default: 52
         }
+        if message.replyDetail != nil && !row.info.replyIsAdjacentAbove { height += 44 }
+        if !message.reactions.isEmpty { height += 28 }
+        if message.body.contains("http://") || message.body.contains("https://") { height += 120 }
         if row.info.showDateHeader { height += 36 }
         if row.info.showSenderName { height += 20 }
+        if row.info.showGroupSpacer { height += 10 }
         return height
     }
 
@@ -1032,7 +1031,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         latestJumpPending = true
         tableView.setContentOffset(tableView.contentOffset, animated: false)
         tableView.stopScrollingAndZooming()
-        if !tableView.isTracking, !animatingTailInsertion, !menuPresented,
+        if !tableView.isTracking, !menuPresented,
            !rows.isEmpty, !tableView.bounds.isEmpty {
             performFastAnimatedJumpToLatest()
         }
@@ -1049,7 +1048,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         followsLatest = true
 
         let lastIndexPath = IndexPath(row: rows.count - 1, section: 0)
-        guard lastIndexPath.row < tableView.numberOfRows(inSection: 0) else {
+        guard isValidIndexPath(lastIndexPath) else {
             latestJumpPending = true
             return
         }
@@ -1132,7 +1131,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     }
 
     func scrollToBottom(animated: Bool) {
-        guard !tableView.isTracking, !scrolling, !animatingTailInsertion else { return }
+        guard !tableView.isTracking, !scrolling else { return }
         animatedRestore = nil
         heldAnchor = nil
         followsLatest = true
@@ -1146,8 +1145,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     @discardableResult
     func scrollToRow(id: String, animated: Bool) -> Bool {
         guard !scrolling, !tableView.isTracking, let indexPath = dataSource?.indexPath(for: id),
-              indexPath.section < tableView.numberOfSections,
-              indexPath.row < tableView.numberOfRows(inSection: indexPath.section) else { return false }
+              isValidIndexPath(indexPath) else { return false }
         heldAnchor = nil
         followsLatest = false
         animatedRestore = nil
@@ -1157,8 +1155,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
 
     func restoreTopAnchor(id: String, offset: CGFloat? = nil, animated: Bool = false) -> Bool {
         guard !scrolling, !tableView.isTracking, let indexPath = dataSource?.indexPath(for: id),
-              indexPath.section < tableView.numberOfSections,
-              indexPath.row < tableView.numberOfRows(inSection: indexPath.section) else { return false }
+              isValidIndexPath(indexPath) else { return false }
         pendingInitialRestore = nil
         heldAnchor = nil
         followsLatest = false
@@ -1387,12 +1384,12 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
     // Let UIKit decelerate and bounce against the actual content edge.
     // Estimated row heights can still change after the finger lifts.
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard isActive, !animatingTailInsertion, !jumpingToLatest else { return }
+        guard isActive, !jumpingToLatest else { return }
         let fromLatest = latestOffset - scrollView.contentOffset.y
         guard !restoringAnchor, !scrollView.bounds.isEmpty else { return }
         // Estimated heights change before afterLayout restores the pinned
         // offset. That transient distance is not a scroll into history.
-        let nearBottom = fromLatest <= 4 || (isLive && followsLatest && !scrollView.isScrollAnimating
+        let nearBottom = fromLatest <= Self.bottomPinTolerance || (isLive && followsLatest && !scrollView.isScrollAnimating
             && !scrollView.isTracking && !scrolling && !UIAccessibility.isVoiceOverRunning)
         if nearBottom != isNearBottom {
             isNearBottom = nearBottom
@@ -1416,8 +1413,13 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
         }
         // Three screens ahead, so a fling finds the next page already there.
         let ahead = max(1_500, scrollView.bounds.height * 3)
-        if !rows.isEmpty, toHistoryEnd < ahead, !followsLatest || latestOffset < ahead {
-            notifyViewportChanged(deferDelivery: isInRepresentableUpdate)
+        let inPrefetchZone = !rows.isEmpty && toHistoryEnd < ahead && (!followsLatest || latestOffset < ahead)
+        if inPrefetchZone {
+            let now = CACurrentMediaTime()
+            if !wasInPrefetchZone || now - lastPrefetchCheckTime >= 0.10 {
+                lastPrefetchCheckTime = now
+                notifyViewportChanged(deferDelivery: isInRepresentableUpdate)
+            }
         }
         if !rows.isEmpty, nearTop, !wasNearTop, scrolling || scrollView.isTracking {
             if isInRepresentableUpdate {
@@ -1428,6 +1430,7 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
                 callbacks.onPaginateBackward()
             }
         }
+        wasInPrefetchZone = inPrefetchZone
     }
 }
 
@@ -1436,14 +1439,13 @@ final class TimelineTableViewController: UIViewController, UITableViewDelegate, 
 struct TimelineTableViewRepresentable: UIViewControllerRepresentable {
     var changedIDs: Set<String>? = nil
     var messagesVersion: UInt = 0
-    var poolKey: (account: String, roomId: String)? = nil
+    var heightCacheKey: (account: String, roomId: String)? = nil
     var isActive: Bool = true
     var initialRestoreAnchor: (id: String, offset: CGFloat?)? = nil
     final class Coordinator {
         let ownerToken = UUID()
         var version: UInt?
-        var poolKey: (account: String, roomId: String)?
-        var reused = false
+        var heightCacheKey: (account: String, roomId: String)?
         var didSetInitialAnchor = false
         weak var scrollProxy: TimelineTableProxy?
     }
@@ -1468,49 +1470,30 @@ struct TimelineTableViewRepresentable: UIViewControllerRepresentable {
     var scrollProxy: TimelineTableProxy
 
     func makeUIViewController(context: Context) -> TimelineTableViewController {
-        let vc: TimelineTableViewController
-        let reused: Bool
-        if let poolKey {
-            let acquired = TimelineControllerPool.shared.acquire(account: poolKey.account, roomId: poolKey.roomId)
-            vc = acquired.controller
-            reused = acquired.reused
-            context.coordinator.poolKey = poolKey
-            context.coordinator.reused = reused
-        } else {
-            vc = TimelineTableViewController()
-            reused = false
+        let vc = TimelineTableViewController()
+        vc.heightCacheKey = heightCacheKey
+        context.coordinator.heightCacheKey = heightCacheKey
+        if let initialRestoreAnchor {
+            vc.setInitialRestoreAnchor(id: initialRestoreAnchor.id, offset: initialRestoreAnchor.offset)
+            context.coordinator.didSetInitialAnchor = true
+        } else if !rows.isEmpty {
+            context.coordinator.didSetInitialAnchor = true
         }
-        vc.attach(owner: context.coordinator.ownerToken)
-        context.coordinator.scrollProxy = scrollProxy
-        vc.performRepresentableUpdate {
-            if !reused, let initialRestoreAnchor {
-                vc.setInitialRestoreAnchor(id: initialRestoreAnchor.id, offset: initialRestoreAnchor.offset)
-                context.coordinator.didSetInitialAnchor = true
-            } else if !rows.isEmpty {
-                context.coordinator.didSetInitialAnchor = true
-            }
-            update(vc, context: context)
-            vc.setActive(isActive)
-        }
+        update(vc, context: context)
+        vc.setActive(isActive)
         return vc
     }
 
     func updateUIViewController(_ vc: TimelineTableViewController, context: Context) {
-        context.coordinator.scrollProxy = scrollProxy
-        vc.performRepresentableUpdate {
-            update(vc, context: context)
-            vc.setActive(isActive)
-        }
+        vc.heightCacheKey = heightCacheKey
+        context.coordinator.heightCacheKey = heightCacheKey
+        update(vc, context: context)
+        vc.setActive(isActive)
     }
 
     static func dismantleUIViewController(_ vc: TimelineTableViewController, coordinator: Coordinator) {
-        vc.detach(owner: coordinator.ownerToken)
-        if coordinator.scrollProxy?.controller === vc {
-            coordinator.scrollProxy?.controller = nil
-        }
-        if let poolKey = coordinator.poolKey {
-            TimelineControllerPool.shared.release(account: poolKey.account, roomId: poolKey.roomId, controller: vc)
-        }
+        vc.saveMeasuredHeights()
+        vc.setActive(false)
     }
 
     @Environment(\.matrixService) private var service
@@ -1554,7 +1537,7 @@ struct TimelineTableViewRepresentable: UIViewControllerRepresentable {
                 )
             }
         )
-        if !context.coordinator.reused, !context.coordinator.didSetInitialAnchor {
+        if !context.coordinator.didSetInitialAnchor {
             if let initialRestoreAnchor {
                 vc.setInitialRestoreAnchorIfNeeded(id: initialRestoreAnchor.id, offset: initialRestoreAnchor.offset)
                 context.coordinator.didSetInitialAnchor = true

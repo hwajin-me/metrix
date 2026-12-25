@@ -43,6 +43,7 @@ final class BackgroundFetch {
             } else {
                 cancelScheduled()
                 pushWork?.cancel()
+                for worker in lingeringPushWorkers.values { worker.cancel() }
                 for task in backgroundWork.values { task.cancel() }
             }
         }
@@ -58,6 +59,7 @@ final class BackgroundFetch {
     @ObservationIgnored private weak var service: MatrixService?
     @ObservationIgnored private var isRegistered = false
     @ObservationIgnored private var observer: (any NSObjectProtocol)?
+    @ObservationIgnored private var foregroundObserver: (any NSObjectProtocol)?
     /// The continued task iOS is running now, once it has started it.
     @ObservationIgnored private var running: String?
     @ObservationIgnored private var work: Task<Bool, Never>?
@@ -87,9 +89,12 @@ final class BackgroundFetch {
         lastRun = defaults.object(forKey: Self.lastRunKey) as? Date
     }
 
+    var hasActiveSystemTask: Bool { !backgroundWork.isEmpty || continuedTask != nil }
+
     /// At launch, before it finishes: iOS asks for every handler by then.
     func register(service: MatrixService) {
         self.service = service
+        service.setExternalBackgroundAssertion { [weak self] in self?.hasActiveSystemTask ?? false }
         guard !isRegistered else { return }
         isRegistered = true
         UploadActivity.shared.start()
@@ -122,8 +127,50 @@ final class BackgroundFetch {
         observer = NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
         ) { _ in
-            MainActor.assumeIsolated { BackgroundFetch.shared.schedule() }
+            MainActor.assumeIsolated {
+                let fetch = BackgroundFetch.shared
+                fetch.schedule()
+                fetch.handleDidEnterBackground()
+            }
         }
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                BackgroundFetch.shared.handleWillEnterForeground()
+            }
+        }
+    }
+
+    @ObservationIgnored private var continuedRequested = false
+    @ObservationIgnored private let continuedBackgroundWatch = ContinuedBackgroundWatch()
+
+    private func handleWillEnterForeground() {
+        continuedBackgroundWatch.cancel()
+    }
+
+    private func handleDidEnterBackground() {
+        guard isContinuing, let work else { return }
+        if !continuedRequested {
+            // Submission failed; keep this as foreground-only so suspension closes stores.
+            continuedBackgroundWatch.cancel()
+            work.cancel()
+            return
+        }
+        guard continuedTask == nil, !continuedBackgroundWatch.isArmed else { return }
+        // Allow a brief window for iOS to launch the queued continued task;
+        // if it never starts, cancel so the hold cannot block store suspension.
+        continuedBackgroundWatch.arm(
+            delay: .seconds(5),
+            shouldCancel: { [weak self] in
+                guard let self else { return false }
+                return UIApplication.shared.applicationState == .background &&
+                    self.isContinuing && self.continuedTask == nil
+            },
+            onTimeout: { [weak self] in
+                self?.work?.cancel()
+            }
+        )
     }
 
     // MARK: - Scheduling
@@ -174,9 +221,19 @@ final class BackgroundFetch {
     // MARK: - Running
 
     @ObservationIgnored private var pushWork: Task<UIBackgroundFetchResult, Never>?
+    @ObservationIgnored private var lingeringPushWorkers: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var pushPending = false
     @ObservationIgnored private var pushDeadline: ContinuousClock.Instant?
     var refreshingFromPush: Bool { pushWork != nil }
+
+    private func trackLingeringPushWorker(_ worker: Task<Void, Never>) {
+        let id = UUID()
+        lingeringPushWorkers[id] = worker
+        Task { @MainActor [weak self] in
+            _ = await worker.value
+            self?.lingeringPushWorkers[id] = nil
+        }
+    }
 
     func receivePush(_ payload: [AnyHashable: Any], active: Bool) async -> UIBackgroundFetchResult {
         guard isOn, defaults.object(forKey: PushServer.enabledKey) as? Bool != false,
@@ -230,24 +287,39 @@ final class BackgroundFetch {
                 self.pushPending = false
             }
             // The SDK settle loop sleeps in one-second steps. Leave time for
-            // its last step and store cleanup before the hard wake deadline.
-            let syncDeadline = deadline - .seconds(2)
+            // its last step, worker drain, and store cleanup before the wake deadline.
+            let syncDeadline = deadline - .seconds(5)
             let before = service.syncedEventIDs
             var synced = false
-            repeat {
-                self.pushPending = false
-                guard current(), ContinuousClock.now < syncDeadline else { break }
-                let success = await BackgroundFetchPolicy.syncBefore(deadline) {
-                    await service.withStores {
-                        let success = await service.fetchInBackground(until: syncDeadline, history: false)
-                        if success, current(), ContinuousClock.now + .seconds(3) < syncDeadline {
-                            await ScheduledMessages.shared.sendDue(service: service)
+            var needsForcedPause = false
+            await service.withStores {
+                repeat {
+                    self.pushPending = false
+                    guard current(), ContinuousClock.now < syncDeadline else { break }
+                    let outcome = await BackgroundFetchPolicy.runBefore(syncDeadline, drain: .seconds(2)) {
+                        await service.withStores {
+                            let success = await service.fetchInBackground(until: syncDeadline, history: false, holdStores: false)
+                            if success, current(), ContinuousClock.now + .seconds(3) < syncDeadline {
+                                await ScheduledMessages.shared.sendDue(service: service)
+                            }
+                            return success
                         }
-                        return success
                     }
-                }
-                if success { synced = true }
-            } while self.pushPending && ContinuousClock.now < syncDeadline
+                    if !outcome.workerUnwound {
+                        needsForcedPause = true
+                        if let lingering = outcome.lingeringWorker {
+                            self.trackLingeringPushWorker(lingering)
+                        }
+                        break
+                    }
+                    if outcome.succeeded {
+                        synced = true
+                    }
+                } while self.pushPending && ContinuousClock.now < syncDeadline
+            }
+            if needsForcedPause || !self.lingeringPushWorkers.isEmpty {
+                await service.pauseStoresForExpiration(timeout: .seconds(3.5))
+            }
             guard synced, current() else { return .noData }
             self.noteRun()
             return BackgroundFetchPolicy.receivedEvents(before: before, after: service.syncedEventIDs) ? .newData : .noData
@@ -262,27 +334,32 @@ final class BackgroundFetch {
         guard isOn, let service else { return task.setTaskCompleted(success: false) }
         let id = UUID()
         let deadline = ContinuousClock.now + duration
+        let workDeadline = deadline - .seconds(3)
         let work = Task { @MainActor () -> Bool in
             await service.withStores {
                 // Only this task's sync can establish readiness for its scheduled sends.
-                let synced = await service.fetchInBackground(until: min(deadline, .now + .seconds(20)), history: false)
-                guard !Task.isCancelled, ContinuousClock.now < deadline else { return synced && !history }
+                let synced = await service.fetchInBackground(until: min(workDeadline, .now + .seconds(20)), history: false, holdStores: false)
+                guard !Task.isCancelled, ContinuousClock.now < workDeadline else { return synced && !history }
                 if synced { await ScheduledMessages.shared.sendDue(service: service) }
                 guard history else { return synced }
-                guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+                guard !Task.isCancelled, ContinuousClock.now < workDeadline else { return false }
                 guard !service.historyFetcher.isPaused else { return true }
                 if service.historyFetcher.needsFullFetch {
-                    return await service.runScheduledHistory(until: deadline)
+                    return await service.runScheduledHistory(until: workDeadline)
                 }
-                return await service.fetchInBackground(until: deadline, history: true)
+                return await service.fetchInBackground(until: workDeadline, history: true, holdStores: false)
             }
         }
         backgroundWork[id] = work
         let done = Completion(task)
-        // iOS wants it completed when time is up, not once the work notices.
+        // Close databases before reporting completion to iOS when time expires.
         task.expirationHandler = {
+            guard done.beginExpiration() else { return }
             work.cancel()
-            done.finish(success: false)
+            Task { @MainActor in
+                await service.pauseStoresForExpiration(timeout: .seconds(3.5))
+                done.finish(success: false, expired: true)
+            }
         }
         Task { @MainActor in
             let result = await work.value
@@ -300,15 +377,27 @@ final class BackgroundFetch {
     /// iOS taking the time back.
     private final class Completion: @unchecked Sendable {
         private let task: BGTask
-        private nonisolated enum Result: Sendable { case pending, finished, expired }
+        private nonisolated enum Result: Sendable { case pending, expiring, finished, expired }
         private let result = OSAllocatedUnfairLock<Result>(initialState: .pending)
-        var didExpire: Bool { result.withLock { $0 == .expired } }
+        var didExpire: Bool { result.withLock { $0 == .expiring || $0 == .expired } }
         init(_ task: BGTask) { self.task = task }
+        func beginExpiration() -> Bool {
+            result.withLock { value in
+                guard value == .pending else { return false }
+                value = .expiring
+                return true
+            }
+        }
         @discardableResult
         func finish(success: Bool, expired: Bool = false) -> Bool {
             guard result.withLock({ value in
+                if expired {
+                    guard value == .pending || value == .expiring else { return false }
+                    value = .expired
+                    return true
+                }
                 guard value == .pending else { return false }
-                value = expired ? .expired : .finished
+                value = .finished
                 return true
             }) else { return false }
             task.setTaskCompleted(success: success)
@@ -330,19 +419,43 @@ final class BackgroundFetch {
             return Task {}
         }
         if service?.authState == .loggedOut { cancelScheduled() }
+        continuedBackgroundWatch.cancel()
         clearRetry()
         let wake = pushWork
+        let lingeringBefore = Array(lingeringPushWorkers.values)
         let active = Array(backgroundWork.values)
         let continued = work
         let managed = service?.cancelCurrentManagedFetch()
         wake?.cancel()
+        lingeringBefore.forEach { $0.cancel() }
         active.forEach { $0.cancel() }
         continued?.cancel()
-        return Task {
+        return Task { @MainActor [weak self] in
             _ = await managed?.value
             _ = await continued?.value
             for task in active { _ = await task.value }
             _ = await wake?.value
+            let lingering = lingeringBefore + Array(self?.lingeringPushWorkers.values ?? [:].values)
+            if !lingering.isEmpty {
+                lingering.forEach { $0.cancel() }
+                await Task { @MainActor in
+                    let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
+                    let waiter = Task { @MainActor in
+                        for task in lingering { _ = await task.value }
+                        continuation.yield(())
+                        continuation.finish()
+                    }
+                    let timer = Task {
+                        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                        continuation.finish()
+                    }
+                    var iterator = stream.makeAsyncIterator()
+                    _ = await iterator.next()
+                    timer.cancel()
+                    waiter.cancel()
+                    continuation.finish()
+                }.value
+            }
         }
     }
 
@@ -377,6 +490,7 @@ final class BackgroundFetch {
             return
         }
         clearRetry()
+        continuedBackgroundWatch.cancel()
         guard let passID = service.beginHistoryMedia(restart: restart) else { return }
         isContinuing = true
         progressText = "Starting…"
@@ -388,10 +502,15 @@ final class BackgroundFetch {
         request.strategy = .queue
         let initial = FetchActivityAttributes.ContentState(roomsDone: 0, roomsTotal: 0, messages: 0, state: "Starting")
         // The system owns progress. ActivityKit supplies the room portrait and item.
-        do { try BGTaskScheduler.shared.submit(request) }
+        var submitted = false
+        do {
+            try BGTaskScheduler.shared.submit(request)
+            submitted = true
+        }
         catch {
             problem = "Background continuation unavailable: \(error.localizedDescription) Keep Metrix open."
         }
+        continuedRequested = submitted
         activity = try? startActivity("Current Item", initial)
         work = Task { @MainActor in
             let accountWatch = Task { @MainActor in
@@ -489,10 +608,10 @@ final class BackgroundFetch {
             var fetched = false
             var directoryComplete = false
             var media = (failed: 0, unreadable: 0, covered: false)
-            // Keep the SDK stores available across sync, reconnect and file transfers.
-            await service.withStores {
+            // Keep the SDK stores available only when a background continuation was queued.
+            await service.withStores(hold: submitted) {
                 guard !Task.isCancelled, service.authState == .loggedIn(userId: account) else { return }
-                fetched = await service.fetchInBackground(until: deadline, history: true, report: report)
+                fetched = await service.fetchInBackground(until: deadline, history: true, holdStores: false, report: report)
                 // One retry for transient sync loss, within the original time budget.
                 if !fetched, !Task.isCancelled, !service.errorReporter.needsSignIn,
                    service.authState == .loggedIn(userId: account), ContinuousClock.now + .seconds(10) < deadline {
@@ -501,7 +620,7 @@ final class BackgroundFetch {
                     try? await Task.sleep(for: .seconds(5))
                     if !Task.isCancelled, !service.errorReporter.needsSignIn,
                        service.authState == .loggedIn(userId: account) {
-                        fetched = await service.fetchInBackground(until: deadline, history: true, report: report)
+                        fetched = await service.fetchInBackground(until: deadline, history: true, holdStores: false, report: report)
                     }
                 }
                 if fetched, !Task.isCancelled, service.authState == .loggedIn(userId: account) {
@@ -621,15 +740,16 @@ final class BackgroundFetch {
                 latest.retryID = id
                 self.retryID = id
                 if self.activity == nil { self.activity = try? self.startActivity("Message History", latest) }
-                await self.activity?.update(ActivityContent(state: latest, staleDate: nil))
+                await self.updateActivity(ActivityContent(state: latest, staleDate: nil))
                 self.retryExpiry = Task { @MainActor in
                     try? await Task.sleep(for: .seconds(600))
                     if !Task.isCancelled, self.retryID == id { self.clearRetry() }
                 }
-            } else if let activity = self.activity {
-                await activity.end(ActivityContent(state: latest, staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(8)))
-                self.activity = nil
+            } else if self.activity != nil {
+                await self.endActivity(ActivityContent(state: latest, staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(8)))
             }
+            self.continuedBackgroundWatch.cancel()
+            self.continuedRequested = false
             self.work = nil
             self.isContinuing = false
             if succeeded {
@@ -677,6 +797,7 @@ final class BackgroundFetch {
 
     /// Ends the fetch the person started; what was fetched stays.
     func stopContinuedFetch() {
+        continuedBackgroundWatch.cancel()
         work?.cancel()
         if isContinuing { service?.historyFetcher.pauseManualFetch() }
     }
@@ -697,17 +818,40 @@ final class BackgroundFetch {
                                     content: ActivityContent(state: state, staleDate: .now.addingTimeInterval(60)))
     }
 
+    private func updateActivity(_ content: ActivityContent<FetchActivityAttributes.ContentState>) async {
+        guard let activity else { return }
+        await activity.update(content)
+    }
+
+    private func endActivity(
+        _ content: ActivityContent<FetchActivityAttributes.ContentState>,
+        dismissalPolicy: ActivityUIDismissalPolicy
+    ) async {
+        guard let activity else { return }
+        self.activity = nil
+        await activity.end(content, dismissalPolicy: dismissalPolicy)
+    }
+
     private func continueFetch(_ task: BGContinuedProcessingTask) {
         guard isContinuing, running == task.identifier, let work, continuedCompletion == nil else {
             task.setTaskCompleted(success: false)
             return
         }
+        continuedBackgroundWatch.cancel()
         continuedTask = task
         task.progress.totalUnitCount = 1
         let done = Completion(task)
         continuedCompletion = done
+        let service = self.service
         task.expirationHandler = {
-            if done.finish(success: false, expired: true) { work.cancel() }
+            guard done.beginExpiration() else { return }
+            work.cancel()
+            Task { @MainActor in
+                if let service {
+                    await service.pauseStoresForExpiration(timeout: .seconds(3.5))
+                }
+                done.finish(success: false, expired: true)
+            }
         }
     }
 }

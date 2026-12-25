@@ -86,6 +86,9 @@ final class SyncManager {
 
     private var rebuildGeneration: UInt = 0
     @ObservationIgnored private var rebuildTask: Task<Void, Never>?
+    private var initialStartGeneration: UInt = 0
+    @ObservationIgnored private var initialStartTask: Task<Void, Error>?
+    @ObservationIgnored private var awaitingStoresReady = false
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     @ObservationIgnored private var pathDebounce: Task<Void, Never>?
     // Compare the settled route with the one actually serving sync.
@@ -180,15 +183,28 @@ final class SyncManager {
     }
 
     private func launchRebuild(wake: Bool) {
-        guard rebuildTask == nil else { return }
-        rebuildGeneration &+= 1
-        let generation = rebuildGeneration
-        rebuildTask = Task { [weak self] in
+        runRebuildTask { [weak self] in
             guard let self else { return }
-            defer { if self.rebuildGeneration == generation { self.rebuildTask = nil } }
             if wake { await self.rebuildAfterWake() }
             else { await self.rebuildAfterOnline() }
         }
+    }
+
+    func runRebuildTask(_ body: @escaping @MainActor () async -> Void) {
+        guard rebuildTask == nil else { return }
+        rebuildGeneration &+= 1
+        let generation = rebuildGeneration
+        rebuildTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { if self.rebuildGeneration == generation { self.rebuildTask = nil } }
+            await body()
+        }
+    }
+
+    func awaitStoresReadyForRebuild() async -> Bool {
+        awaitingStoresReady = true
+        defer { awaitingStoresReady = false }
+        return await storesReady?() ?? true
     }
 
     // MARK: - Nested Types
@@ -326,13 +342,19 @@ final class SyncManager {
     /// that only reads what is kept on disk.
     func roomListSource(client: any ClientProxyProtocol) async -> SyncService? {
         if let syncService { return syncService }
+        guard !suspended else { return nil }
         if let standbyService, standbyClient === client { return standbyService }
+        if let storesReady {
+            guard await storesReady() else { return nil }
+        }
+        guard !suspended else { return nil }
         let session = stops
+        let suspendGen = suspensionGeneration
         guard let service = try? await client.syncService()
             .withRoomListTimelineLimit(limit: Self.messagesPerRoom)
             .withOfflineMode()
             .finish(),
-            session == stops else { return nil }
+            session == stops, !suspended, suspensionGeneration == suspendGen else { return nil }
         if let syncService { return syncService }
         // Built meanwhile by another caller for the same client: that one.
         if let standbyService, standbyClient === client { return standbyService }
@@ -356,6 +378,10 @@ final class SyncManager {
     var storesReady: (() async -> Bool)?
     #if os(iOS)
     var hasBackgroundWork: () -> Bool = { false }
+    /// When true, `StoreSuspension` owns background shutdown timing.
+    var managedByStoreSuspension = false
+    @ObservationIgnored private var pendingSleep: Task<Void, Never>?
+    @ObservationIgnored private var didSleepForBackground = false
     #endif
 
     /// Called when the sync service encounters an unrecoverable
@@ -376,6 +402,8 @@ final class SyncManager {
     @ObservationIgnored private var firstState: SyncServiceState?
     @ObservationIgnored private var retryGeneration: UInt = 0
     private(set) var suspended = false
+    private(set) var suspensionGeneration: UInt = 0
+    @ObservationIgnored private var pendingWake = false
     private(set) var completedRebuildGeneration = 0
     private var health = SyncHealth()
     private var healthTask: Task<Void, Never>?
@@ -456,6 +484,11 @@ final class SyncManager {
 
     // MARK: - Public API
 
+    enum InitialSyncOutcome: Equatable {
+        case started
+        case suspended
+    }
+
     /// Starts the sync service for the given client if not already running.
     ///
     /// Builds the SDK's `SyncService`, observes its state transitions,
@@ -464,12 +497,28 @@ final class SyncManager {
     /// observation.
     ///
     /// - Parameter client: The authenticated client proxy.
+    /// - Returns: `.started` if initial sync reached its normal active/offline
+    ///   state, or `.suspended` if paused before post-sync setup may run.
     /// - Throws: If sync fails to start or is cancelled.
-    func startSync(client: any ClientProxyProtocol) async throws {
-        guard phase == .idle || phase == .pendingRestore else { return }
+    func startSync(client: any ClientProxyProtocol) async throws -> InitialSyncOutcome {
+        guard phase == .idle || phase == .pendingRestore else {
+            return phase == .sleeping || suspended ? .suspended : .started
+        }
+        self.client = client
+        return try await startInitialSync { [weak self] in
+            guard let self else { throw CancellationError() }
+            try await self.buildAndStartSyncService(client: client)
+        }
+    }
+
+    func startInitialSync(
+        build: @escaping @MainActor () async throws -> Void
+    ) async throws -> InitialSyncOutcome {
+        guard phase == .idle || phase == .pendingRestore else {
+            return phase == .sleeping || suspended ? .suspended : .started
+        }
 
         let session = stops
-        self.client = client
         syncState = .syncing
         activityLog.log(
             category: .sync, severity: .info, source: "SyncManager",
@@ -478,11 +527,51 @@ final class SyncManager {
 
         cancelRetry()
         startPathObservation()
+
+        func suspendInitialSync() -> InitialSyncOutcome {
+            // Transition to sleeping before starting the event loop so
+            // any pendingWake is consumed cleanly by startEventLoop().
+            transitionPhase(to: .sleeping)
+            if inputContinuation == nil { startEventLoop() }
+            if pendingWake {
+                pendingWake = false
+                inputContinuation?.yield(.systemDidWake)
+            }
+            return .suspended
+        }
+
+        if suspended || pendingWake {
+            return suspendInitialSync()
+        }
+
+        initialStartGeneration &+= 1
+        let startGen = initialStartGeneration
+        let startTask = Task { @MainActor in
+            try await build()
+        }
+        initialStartTask = startTask
+
         do {
-            try await buildAndStartSyncService(client: client)
+            try await withTaskCancellationHandler {
+                try await startTask.value
+            } onCancel: {
+                startTask.cancel()
+            }
+            if initialStartGeneration == startGen { initialStartTask = nil }
             try Task.checkCancellation()
+        } catch is CancellationError {
+            if initialStartGeneration == startGen { initialStartTask = nil }
+            guard session == stops else { throw CancellationError() }
+            if suspended || pendingWake {
+                return suspendInitialSync()
+            }
+            throw CancellationError()
         } catch {
+            if initialStartGeneration == startGen { initialStartTask = nil }
             guard session == stops, !Task.isCancelled else { throw CancellationError() }
+            if suspended || pendingWake {
+                return suspendInitialSync()
+            }
             guard NetworkErrorClassifier.isOfflineShaped(error) else {
                 syncState = .error(error.readableDescription)
                 if NetworkErrorClassifier.isAuthenticationError(error) { await onAuthenticationFailure?() }
@@ -492,11 +581,18 @@ final class SyncManager {
             syncState = .offline
             if inputContinuation == nil { startEventLoop() }
             scheduleReconnect()
-            return
+            return .started
         }
 
         let reachedRunning = await waitForFirstSync()
         guard session == stops, !Task.isCancelled else { throw CancellationError() }
+        if suspended || pendingWake {
+            if let previous = syncService {
+                syncService = nil
+                await previous.stop()
+            }
+            return suspendInitialSync()
+        }
         reconnectAttempt = 0
         // Restoring a saved session can run inside the consumer itself.
         // Replacing that loop here would cancel the rest of MatrixService.performSync().
@@ -504,10 +600,15 @@ final class SyncManager {
         if reachedRunning && networkMonitor.isConnected {
             transitionPhase(to: .active)
             syncState = .running
+            return .started
         } else {
             await tearDownSyncForOffline()
             guard session == stops else { throw CancellationError() }
+            if suspended || pendingWake {
+                return suspendInitialSync()
+            }
             scheduleReconnect()
+            return .started
         }
     }
 
@@ -544,6 +645,9 @@ final class SyncManager {
     /// Stops the sync service, tears down the event loop, and resets all
     /// state. Called during logout to fully tear down the sync layer.
     func stop() async {
+        initialStartGeneration &+= 1
+        initialStartTask?.cancel()
+        initialStartTask = nil
         rebuildTask?.cancel()
         rebuildTask = nil
         pathDebounce?.cancel()
@@ -561,6 +665,8 @@ final class SyncManager {
         invalidateObserver()
         health = SyncHealth()
         suspended = false
+        pendingWake = false
+        suspensionGeneration &+= 1
         requiresSignIn = false
 
         if let syncService {
@@ -591,6 +697,10 @@ final class SyncManager {
 
         let (stream, continuation) = AsyncStream<ConnectivityInput>.makeStream()
         inputContinuation = continuation
+        if pendingWake, phase == .sleeping || phase == .offline || phase == .pendingRestore {
+            pendingWake = false
+            continuation.yield(.systemDidWake)
+        }
 
         // --- Producer 1: Network connectivity ---
         let monitor = networkMonitor
@@ -624,31 +734,35 @@ final class SyncManager {
         // Leaving the app, the sync goes on a while, as long as the person
         // chose and iOS allows, so what arrives just after still comes in.
         // Back before then, nothing was stopped and nothing is woken.
-        nonisolated(unsafe) var pendingSleep: Task<Void, Never>?
-        nonisolated(unsafe) var slept = false
         nonisolated(unsafe) let sleepObserver = workspace.addObserver(
             forName: sleepName, object: nil, queue: .main
         ) { [weak self] _ in
-            pendingSleep?.cancel()
-            let delay = Self.syncAfterLeaving
-            pendingSleep = Task { @MainActor [weak self] in
-                if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-                guard !Task.isCancelled, let self, UIApplication.shared.applicationState == .background else { return }
-                // A push or scheduled refresh already owns the live sync.
-                // Its last store hold will stop it once the work completes.
-                slept = true
-                if !self.hasBackgroundWork() { continuation.yield(.systemWillSleep) }
+            MainActor.assumeIsolated {
+                guard let self, !self.managedByStoreSuspension else { return }
+                self.pendingSleep?.cancel()
+                let delay = Self.syncAfterLeaving
+                self.pendingSleep = Task { @MainActor [weak self] in
+                    if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                    guard !Task.isCancelled, let self, UIApplication.shared.applicationState == .background else { return }
+                    // A push or scheduled refresh already owns the live sync.
+                    // Its last store hold will stop it once the work completes.
+                    self.didSleepForBackground = true
+                    if !self.hasBackgroundWork() { continuation.yield(.systemWillSleep) }
+                }
             }
         }
 
         nonisolated(unsafe) let wakeObserver = workspace.addObserver(
             forName: wakeName, object: nil, queue: .main
-        ) { _ in
-            pendingSleep?.cancel()
-            pendingSleep = nil
-            guard slept else { return }
-            slept = false
-            continuation.yield(.systemDidWake)
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.pendingSleep?.cancel()
+                self.pendingSleep = nil
+                guard self.didSleepForBackground || self.suspended || self.phase == .sleeping else { return }
+                self.didSleepForBackground = false
+                continuation.yield(.systemDidWake)
+            }
         }
         #else
         nonisolated(unsafe) let sleepObserver = workspace.addObserver(
@@ -665,8 +779,8 @@ final class SyncManager {
             defer {
                 networkTask.cancel()
                 #if os(iOS)
-                pendingSleep?.cancel()
-                pendingSleep = nil
+                self?.pendingSleep?.cancel()
+                self?.pendingSleep = nil
                 #endif
                 workspace.removeObserver(sleepObserver)
                 workspace.removeObserver(wakeObserver)
@@ -888,7 +1002,16 @@ final class SyncManager {
 
     /// Resume a sleeping service or recheck an offline server on foreground.
     func wake() {
-        inputContinuation?.yield(.systemDidWake)
+        suspended = false
+        #if os(iOS)
+        didSleepForBackground = false
+        #endif
+        if let inputContinuation {
+            pendingWake = false
+            inputContinuation.yield(.systemDidWake)
+        } else {
+            pendingWake = true
+        }
     }
 
     #if os(iOS)
@@ -910,6 +1033,88 @@ final class SyncManager {
 
     func sleep() {
         inputContinuation?.yield(.systemWillSleep)
+    }
+
+    /// Stops any active or rebuilding `SyncService` before the SDK pauses its
+    /// encrypted SQLite stores, and prevents in-flight starts from surviving.
+    func stopForSuspension(timeout: Duration = .seconds(1.5)) async {
+        let deadline = ContinuousClock.now + timeout
+        suspended = true
+        pendingWake = false
+        suspensionGeneration &+= 1
+        #if os(iOS)
+        pendingSleep?.cancel()
+        pendingSleep = nil
+        didSleepForBackground = true
+        #endif
+        initialStartGeneration &+= 1
+        let pendingInitialStart = initialStartTask
+        initialStartTask?.cancel()
+        initialStartTask = nil
+        let rebuildWaitingForStores = awaitingStoresReady
+        rebuildGeneration &+= 1
+        let pendingRebuild = rebuildTask
+        rebuildTask?.cancel()
+        rebuildTask = nil
+        cancelRetry()
+        invalidateObserver()
+        let previous = syncService
+        syncService = nil
+        standbyService = nil
+        standbyClient = nil
+        if phase == .active || phase == .rebuilding || (phase == .idle && syncState == .syncing) {
+            transitionPhase(to: .sleeping)
+        }
+        if let previous {
+            await awaitWithDeadline(deadline) {
+                await previous.stop()
+            }
+        }
+        if let pendingInitialStart {
+            await awaitWithDeadline(deadline) {
+                _ = try? await pendingInitialStart.value
+            }
+        }
+        // Avoid deadlocking when rebuildTask is blocked inside storesReady?(),
+        // which may be waiting on StoreSuspension's pause queue.
+        if let pendingRebuild, !rebuildWaitingForStores {
+            await awaitWithDeadline(deadline) {
+                await pendingRebuild.value
+            }
+        }
+        if let straggler = syncService {
+            syncService = nil
+            await awaitWithDeadline(deadline) {
+                await straggler.stop()
+            }
+        }
+    }
+
+    private func awaitWithDeadline(
+        _ deadline: ContinuousClock.Instant,
+        _ operation: @escaping @MainActor () async -> Void
+    ) async {
+        guard ContinuousClock.now < deadline else {
+            Task { @MainActor in await operation() }
+            return
+        }
+        await Task { @MainActor in
+            let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
+            let waiter = Task { @MainActor in
+                await operation()
+                continuation.yield(())
+                continuation.finish()
+            }
+            let timer = Task {
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                continuation.finish()
+            }
+            var iterator = stream.makeAsyncIterator()
+            _ = await iterator.next()
+            timer.cancel()
+            continuation.finish()
+            _ = waiter
+        }.value
     }
 
     // MARK: - Actions
@@ -946,6 +1151,7 @@ final class SyncManager {
     /// `.offline`, so the UI doesn't flash a banner during routine
     /// sleep/wake cycles.
     private func tearDownSyncForSleep(reason: String = "System sleep — tearing down sync service") async {
+        suspensionGeneration &+= 1
         rebuildGeneration &+= 1
         rebuildTask?.cancel()
         rebuildTask = nil
@@ -1013,8 +1219,8 @@ final class SyncManager {
         let session = stops
         // In the background with the databases closed: the wake that follows
         // rebuilds it.
-        let ready = await storesReady?() ?? true
-        guard session == stops, !Task.isCancelled else { return }
+        let ready = await awaitStoresReadyForRebuild()
+        guard session == stops, !Task.isCancelled, !suspended else { return }
         if !ready {
             transitionPhase(to: .sleeping)
             return
@@ -1064,17 +1270,18 @@ final class SyncManager {
                 return
             }
 
+            guard !Task.isCancelled, !suspended, session == stops else { return }
             if let syncService {
                 try await onSyncServiceRestarted?(syncService)
             }
-            guard session == stops, !Task.isCancelled else { return }
+            guard session == stops, !Task.isCancelled, !suspended else { return }
             guard firstState == .running, networkMonitor.isConnected else {
                 await tearDownSyncForOffline()
                 if session == stops { scheduleReconnect() }
                 return
             }
             await client.enableAllSendQueues(enable: true)
-            guard session == stops, !Task.isCancelled else { return }
+            guard session == stops, !Task.isCancelled, !suspended else { return }
             guard firstState == .running, networkMonitor.isConnected else {
                 await tearDownSyncForOffline()
                 if session == stops { scheduleReconnect() }
@@ -1149,13 +1356,13 @@ final class SyncManager {
         }
         let service = try await builder.finish()
         try Task.checkCancellation()
-        guard session == stops else { throw CancellationError() }
+        guard session == stops, !suspended else { throw CancellationError() }
 
         invalidateObserver()
         wireSdkStateObserver(for: service)
 
         await service.start()
-        guard session == stops else {
+        guard session == stops, !Task.isCancelled, !suspended else {
             // Stopped while this was starting, when `stop()` had no service
             // to stop yet.
             await service.stop()
@@ -1338,7 +1545,7 @@ final class SyncManager {
     private func waitForFirstSync() async -> Bool {
         let started = ContinuousClock.now
         while ContinuousClock.now - started < .seconds(15) {
-            guard !Task.isCancelled, networkMonitor.isConnected else { return false }
+            guard !Task.isCancelled, !suspended, networkMonitor.isConnected else { return false }
             switch firstState {
             case .running: return true
             case .error, .terminated: return false

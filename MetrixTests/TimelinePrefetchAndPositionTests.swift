@@ -89,7 +89,17 @@ struct TimelinePrefetchAndPositionTests {
         await Task.yield()
         #expect(fetches == 2)
 
-        // Third request in same burst is bounded until user scrolls.
+        // Third request succeeds; fourth request in same burst is bounded until user scrolls.
+        let third = prefetcher.requestIfNeeded(
+            snapshot: snapshot(distanceToTop: 500, rowCount: count),
+            focus: .live,
+            currentState: { (count, oldest, false) },
+            fetch: { fetches += 1 }
+        )
+        #expect(third)
+        await Task.yield()
+        await Task.yield()
+        #expect(fetches == 3)
         #expect(!prefetcher.shouldPrefetch(snapshot(distanceToTop: 500, rowCount: count)))
         prefetcher.noteUserScroll()
         #expect(prefetcher.shouldPrefetch(snapshot(distanceToTop: 500, rowCount: count)))
@@ -421,5 +431,20 @@ struct TimelinePrefetchAndPositionTests {
         #expect(store.anchor(account: "@b:test", roomId: "!r1:test") == bottomAnchor)
         store.removeAll()
         #expect(store.anchor(account: "@b:test", roomId: "!r1:test") == nil)
+    }
+
+    @Test func inAppMessageRedactionFlagTracksPreviewLimit() {
+        let original = InAppMessage(
+            roomId: "!r1:test",
+            title: "Alice",
+            body: "Secret message",
+            pictureName: "Alice",
+            isMention: false
+        )
+        #expect(!original.isContentRedacted)
+        #expect(!original.limited(to: .nameAndMessage).isContentRedacted)
+        #expect(original.limited(to: .nameOnly).isContentRedacted)
+        #expect(original.limited(to: .nothing).isContentRedacted)
+        #expect(original.limited(to: .nameOnly).body == "New message")
     }
 }
