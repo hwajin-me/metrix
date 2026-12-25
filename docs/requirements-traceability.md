@@ -19,10 +19,10 @@ A name like `Suite.test` is the function `test` in `Suite.swift`; a file name wi
 
 | Status | Rows |
 |---|---|
-| met and tested | 99 |
-| met but untested | 94 |
-| partly | 76 |
-| missing | 45 |
+| met and tested | 101 |
+| met but untested | 95 |
+| partly | 81 |
+| missing | 37 |
 | needs a device | 27 |
 | not applicable | 7 |
 | all | 348 |
@@ -408,17 +408,17 @@ Calls and media (sections 27, 28, 34) have no IDs of their own in the audits bey
 
 | ID | Requirement | Contract | Code | Test | Status | Note |
 |---|---|---|---|---|---|---|
-| PERF-01 | Foreground Message Latency | - | - | - | missing |  |
-| PERF-02 | Matrix Persistence Latency | - | - | - | missing |  |
-| PERF-03 | RTC Fast Path Latency | - | - | - | missing |  |
+| PERF-01 | Foreground Message Latency | [performance-budgets](performance-budgets.md) | - | `ApiTunnelServerTests.budgets` | met and tested | p95 24 to 110 ms on one Mac; run by hand |
+| PERF-02 | Matrix Persistence Latency | [performance-budgets](performance-budgets.md) | - | `ApiTunnelServerTests.budgets` | met and tested | p95 10 to 21 ms on one Mac; run by hand |
+| PERF-03 | RTC Fast Path Latency | [performance-budgets](performance-budgets.md) | - | `LiveChatEndToEndTests.delivery` | partly | 55 ms measured; the budget is not asserted |
 | PERF-04 | Cold Launch Recovery Time | - | - | `Flow.testColdStart` | missing |  |
 | PERF-05 | Foreground Recovery Time | - | - | - | needs a device |  |
-| PERF-06 | RTC Reconnection Time | [RTC-CONNECTION-001](contracts/RTC-CONNECTION-001.md) | - | `LiveChatServerTests.theMediaServerRestarts` | missing | Measured, no target here |
-| PERF-07 | macOS Wake Recovery Time | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | - | `SyncRecoveryTests.recoveryTimes` | missing | Measured, no target here |
+| PERF-06 | RTC Reconnection Time | [performance-budgets](performance-budgets.md) | - | `LiveChatServerTests.theMediaServerRestarts` | partly | 11 to 26 s against 30 s; not asserted at the budget |
+| PERF-07 | macOS Wake Recovery Time | [performance-budgets](performance-budgets.md) | - | `SyncRecoveryTests` | partly | 0.07 s with a simulated wake; real sleep needs a person |
 | PERF-08 | Push-triggered Recovery Time | - | - | - | needs a device |  |
-| PERF-09 | Idle CPU Usage | - | - | - | missing |  |
+| PERF-09 | Idle CPU Usage | [performance-budgets](performance-budgets.md) | - | `ApiTunnelServerTests.budgets` | partly | SDK clients only, not the whole app |
 | PERF-10 | Idle Network Usage | - | - | - | missing |  |
-| PERF-11 | Memory Growth | - | - | - | missing |  |
+| PERF-11 | Memory Growth | [performance-budgets](performance-budgets.md) | - | `ApiTunnelServerTests.budgets` | partly | 200 room openings without windows |
 | PERF-12 | Battery Consumption | - | - | - | needs a device |  |
 | PERF-13 | Concurrent Session Capacity | - | - | - | not applicable | One account per app |
 
@@ -465,7 +465,7 @@ Calls and media (sections 27, 28, 34) have no IDs of their own in the audits bey
 | DOC-11 | quality-gates | - | `docs/quality-gates.md` | - | met but untested |  |
 | DOC-12 | requirements-traceability | - | `docs/requirements-traceability.md` | `scripts/check-traceability.py` | met but untested | The script checks names, not statuses |
 | DOC-13 | test-matrix | - | `docs/test-matrix.md` | - | met but untested |  |
-| DOC-14 | performance-budgets | - | - | - | missing | Written separately, not on this branch |
+| DOC-14 | performance-budgets | - | `docs/performance-budgets.md` | - | met but untested | Several metrics need a device or are not measured yet; the document lists them |
 | DOC-15 | known-issues | - | `docs/known-issues.md` | - | met but untested |  |
 | DOC-16 | contracts/ | - | `docs/contracts/RTC-CONNECTION-001.md`, `docs/contracts/SYNC-CONNECTION-001.md` | - | met but untested |  |
 | DOC-17 | reviews/ | - | - | - | missing | Reviews are kept outside the repository |
