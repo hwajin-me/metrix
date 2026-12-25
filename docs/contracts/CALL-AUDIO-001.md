@@ -95,6 +95,7 @@ After a call the engine may still be stopped and the receiver preferred, so that
 
 ## Concurrency, ownership
 
+- The call asks for the microphone before it connects, without blocking. WebRTC asks too, but on the thread that the main thread waits for, so the app would stand still until the person has answered. A refusal, or a hang-up meanwhile, ends the call before it connects. The check of rule 10 waits for the answer too. *Tested, except that the system's own question looks right.*
 - Everything runs on the main actor. Notifications may come on any thread and are passed on in order (one main queue), never waited for: LiveKit sets the category on its own thread while the main thread waits for it.
 - `CallAudio` lives as long as the app and listens from the first call on. It holds the call's closure until the call ends, and that closure holds the call weakly. *Tested.*
 - Starting the engine blocks the main thread, as `CallCenter` already does: usually a fraction of a second, but WebRTC tries ten times a tenth of a second apart, each try takes what the hardware takes, and Bluetooth can take seconds.

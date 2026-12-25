@@ -13,6 +13,28 @@ struct CallReconnectTests {
         return call
     }
 
+    /// Nothing listens there: a call that gets as far fails with another error.
+    private let nowhere = "ws://127.0.0.1:9"
+
+    @Test func aCallWithoutTheMicrophoneSaysSoBeforeConnecting() async {
+        let call = CallViewModel()
+        call.askForMicrophone = { false }
+        await #expect(throws: CallViewModelError.microphoneDenied) {
+            try await call.connect(url: nowhere, token: "", video: false)
+        }
+        guard case .failed(let message) = call.state else { Issue.record("\(call.state)"); return }
+        #expect(message.contains("Microphone access was denied"))
+    }
+
+    @Test func hangingUpWhileAskedForTheMicrophoneEndsTheCall() async {
+        let call = CallViewModel()
+        call.askForMicrophone = { [weak call] in await call?.disconnect(); return true }
+        await #expect(throws: CancellationError.self) {
+            try await call.connect(url: nowhere, token: "", video: false)
+        }
+        #expect(call.state == .disconnected)
+    }
+
     @Test func aHollowReconnectEndsTheCall() {
         let call = connected()
         call.connectionUp(hollow: true)

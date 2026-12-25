@@ -412,6 +412,10 @@ final class CallViewModel: CallViewModelProtocol {
                 dynacast: true,
                 encryptionOptions: encryptionOpts
             )
+            // Asked before anything can record: WebRTC would wait for the answer
+            // on the thread that the main thread waits for.
+            guard await askForMicrophone() else { throw CallViewModelError.microphoneDenied }
+            try checkStillWanted(attempt)
             try await room.connect(
                 url: url,
                 token: token,
@@ -721,6 +725,9 @@ final class CallViewModel: CallViewModelProtocol {
             throw error
         }
     }
+
+    /// Whether the call may use the microphone, asking the person if need be.
+    @ObservationIgnored var askForMicrophone: () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) }
 
     /// Hang-ups so far; ``connect(url:token:sfuServiceURL:video:)`` compares
     /// it after each wait, so that it stops once the user has hung up.
@@ -2221,6 +2228,7 @@ enum CallViewModelError: LocalizedError {
     case missingLocalParticipantIdentity
     case encryptionUnavailable
     case connectionLost
+    case microphoneDenied
 
     var errorDescription: String? {
         switch self {
@@ -2228,6 +2236,8 @@ enum CallViewModelError: LocalizedError {
             return "Call encryption could not be set up. Reconnect to try again."
         case .connectionLost:
             return "The connection was lost while joining the call. Try again."
+        case .microphoneDenied:
+            return "Microphone access was denied. Grant access in System Settings \u{203A} Privacy & Security."
         case .missingLocalParticipantIdentity:
             return "LiveKit didn't assign an identity to the local participant; "
                  + "the call can't be encrypted. Try reconnecting."
