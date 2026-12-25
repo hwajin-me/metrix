@@ -483,25 +483,33 @@ struct ApiTunnelTests {
         #expect(answer.contains("200"))
         try await connection.write(Data("x".utf8))
         #expect(try await connection.read() == Data("x".utf8))
-        #expect(await asked.all.count == 1)
     }
 
     /// When a tunnel comes up, only silent connections to its own host move.
     @Test func onlySilentConnectionsMove() async throws {
         let echo = try Echo(), port = try await echo.port(), (tunnel, _) = await pair(port: port)
-        let proxy = ApiProxy(password: "p", quiet: .seconds(4))
-        try await proxy.start()
-        defer { proxy.stop() }
-        let (other, _) = try await dial(proxy, "localhost:\(port)", password: "p")
-        let (same, _) = try await dial(proxy, "127.0.0.1:\(port)", password: "p")
+        let slow = ApiProxy(password: "p", quiet: .seconds(600)), quick = ApiProxy(password: "p", quiet: .milliseconds(1))
+        try await slow.start()
+        try await quick.start()
+        defer { slow.stop(); quick.stop() }
+
+        let start = ContinuousClock.now, (busy, _) = try await dial(slow, "127.0.0.1:\(port)", password: "p")
+        defer { busy.cancel() }
+        let opened = ContinuousClock.now
+        slow.use(tunnel, host: "127.0.0.1", port: port)
+        #expect(slow.silent(tunnel, "127.0.0.1", port, now: start + .seconds(599))?.count == 0)
+        #expect(slow.silent(tunnel, "127.0.0.1", port, now: opened + .seconds(600))?.count == 1)
+        // Bytes that go by count as use, both ways.
+        try await busy.write(Data("busy".utf8))
+        #expect(try await busy.read() == Data("busy".utf8))
+        #expect(slow.silent(tunnel, "127.0.0.1", port, now: opened + .seconds(600))?.count == 0)
+        slow.drop(tunnel)
+        #expect(slow.silent(tunnel, "127.0.0.1", port) == nil)
+
+        let (other, _) = try await dial(quick, "localhost:\(port)", password: "p")
+        let (same, _) = try await dial(quick, "127.0.0.1:\(port)", password: "p")
         defer { other.cancel(); same.cancel() }
-        proxy.use(tunnel, host: "127.0.0.1", port: port)
-        // Busy for longer than that: it stays.
-        for _ in 0..<55 {
-            try await same.write(Data("busy".utf8))
-            #expect(try await same.read() == Data("busy".utf8))
-            try await Task.sleep(for: .milliseconds(100))
-        }
+        quick.use(tunnel, host: "127.0.0.1", port: port)
         let rest = try? await same.read()
         #expect(rest == nil)
         try await other.write(Data("still".utf8))

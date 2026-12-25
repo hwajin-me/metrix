@@ -181,11 +181,11 @@ nonisolated final class ApiProxy: Sendable {
     }
 
     /// Nil once the tunnel is no longer in use.
-    private func silent(_ tunnel: ApiTunnel, _ host: String, _ port: UInt16) -> [NWConnection]? {
+    func silent(_ tunnel: ApiTunnel, _ host: String, _ port: UInt16, now: ContinuousClock.Instant = .now) -> [NWConnection]? {
         state.withLock { state in
             guard state.tunnel?.tunnel === tunnel else { return nil }
-            guard state.avoidUntil <= .now else { return [] }
-            return state.direct.values.filter { $0.host == host && $0.port == port && $0.used.duration(to: .now) >= quiet }
+            guard state.avoidUntil <= now else { return [] }
+            return state.direct.values.filter { $0.host == host && $0.port == port && $0.used.duration(to: now) >= quiet }
                 .map(\.connection)
         }
     }
