@@ -62,6 +62,8 @@ actor ApiTunnel {
         /// Taken by the reader and not yet given back as credit.
         var taken = 0
         var reader: CheckedContinuation<Data?, any Error>?
+        /// Until the gateway has reached the homeserver.
+        var opener: CheckedContinuation<Void, any Error>?
         var hasEnded = false
         var remoteEnded = false
     }
@@ -75,23 +77,64 @@ actor ApiTunnel {
     private var last = UInt32.random(in: 0 ..< 1 << 31)
     private var isClosed = false
     private var pong: Data?
+    /// When anything last came from the gateway.
+    private var heard = ContinuousClock.now
+    /// Packets given to LiveKit that it has not taken yet, and when it last
+    /// took one.
+    private var sending: [UInt64: CheckedContinuation<Void, any Error>] = [:]
+    private var number: UInt64 = 0
+    private var progress = ContinuousClock.now
 
     init(send: @escaping @Sendable (Data) async throws -> Void) { self.send = send }
+
+    /// Returns at the latest when the tunnel is closed: LiveKit can keep a
+    /// packet for minutes while it reconnects, or for good.
+    private func transmit(_ frame: TunnelFrame) async throws {
+        guard !isClosed else { throw TunnelError.closed }
+        number += 1
+        let key = number, data = frame.encoded
+        if sending.isEmpty { progress = .now }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            sending[key] = continuation
+            Task {
+                let result: Result<Void, any Error>
+                do { result = .success(try await send(data)) } catch { result = .failure(error) }
+                progress = .now
+                sending.removeValue(forKey: key)?.resume(with: result)
+            }
+        }
+    }
+
+    /// For answers, which nothing waits for.
+    private func post(_ frame: TunnelFrame) { Task { try? await transmit(frame) } }
+
+    /// Whether LiveKit has taken nothing for this long although it was asked.
+    func isStuck(for limit: Duration = .seconds(8)) -> Bool {
+        !sending.isEmpty && progress.duration(to: .now) > limit
+    }
 
     var count: Int { streams.count }
     /// How many connections it has carried.
     private(set) var opened = 0
 
-    func open() async throws -> UInt32 {
+    /// Returns once the gateway has reached the homeserver.
+    func open(within limit: Duration = .seconds(5)) async throws -> UInt32 {
         guard !isClosed, last < .max else { throw TunnelError.closed }
         guard streams.count < Self.maximumStreams else { throw TunnelError.tooManyStreams }
         last += 1
         opened += 1
         let id = last
         streams[id] = Stream()
-        do { try await send(TunnelFrame(.open, id).encoded) } catch {
-            fail(id, error)
-            throw error
+        let deadline = Task {
+            try await Task.sleep(for: limit)
+            guard streams[id]?.opener != nil else { return }
+            fail(id, TunnelError.closed)
+            post(.reset(id, .refused))
+        }
+        defer { deadline.cancel() }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            streams[id]?.opener = continuation
+            Task { do { try await transmit(TunnelFrame(.open, id)) } catch { fail(id, error) } }
         }
         return id
     }
@@ -108,7 +151,7 @@ actor ApiTunnel {
             let piece = rest.prefix(min(stream.credit, TunnelFrame.maximumPayload))
             rest = rest.dropFirst(piece.count)
             streams[id]?.credit -= piece.count
-            try await send(TunnelFrame(.data, id, Data(piece)).encoded)
+            try await transmit(TunnelFrame(.data, id, Data(piece)))
         }
     }
 
@@ -135,14 +178,14 @@ actor ApiTunnel {
             stream.allowance += due
         }
         streams[id] = stream
-        if due > 0 { try? await send(TunnelFrame.credit(id, due).encoded) }
+        if due > 0 { try? await transmit(TunnelFrame.credit(id, due)) }
     }
 
     /// Nothing more will be written.
     func end(_ id: UInt32) async {
         guard let stream = streams[id], !stream.hasEnded else { return }
         streams[id]?.hasEnded = true
-        try? await send(TunnelFrame(.end, id).encoded)
+        try? await transmit(TunnelFrame(.end, id))
     }
 
     /// The caller is done with the stream.
@@ -150,23 +193,25 @@ actor ApiTunnel {
         guard let stream = streams[id] else { return }
         let isWhole = stream.hasEnded && stream.remoteEnded
         fail(id, TunnelError.closed)
-        if !isWhole { try? await send(TunnelFrame.reset(id, .refused).encoded) }
+        if !isWhole { post(.reset(id, .refused)) }
     }
 
-    func receive(_ data: Data) async {
+    func receive(_ data: Data) {
         guard !isClosed else { return }
+        heard = .now
         guard let frame = TunnelFrame(data) else {
             // Too long to be a frame: the stream's bytes are no longer whole.
             guard data.count > TunnelFrame.maximumSize, data.first == TunnelFrame.Kind.data.rawValue else { return }
             let id = TunnelFrame.number(data.dropFirst().prefix(4))
             guard streams[id] != nil else { return }
             fail(id, TunnelError.reset(TunnelFrame.Reason.protocolError.rawValue))
-            try? await send(TunnelFrame.reset(id, .protocolError).encoded)
-            return
+            return post(.reset(id, .protocolError))
         }
         let id = frame.stream
         switch frame.kind {
-        case .ping: return await answer(frame)
+        case .ping:
+            if sending.count < 4 * Self.maximumStreams { post(TunnelFrame(.pong, 0, frame.payload)) }
+            return
         case .pong: return pong = frame.payload
         default: break
         }
@@ -176,8 +221,7 @@ actor ApiTunnel {
             guard !frame.payload.isEmpty else { return }
             guard !stream.remoteEnded, frame.payload.count <= stream.allowance else {
                 fail(id, TunnelError.reset(TunnelFrame.Reason.protocolError.rawValue))
-                try? await send(TunnelFrame.reset(id, .protocolError).encoded)
-                return
+                return post(.reset(id, .protocolError))
             }
             stream.allowance -= frame.payload.count
             let reader = stream.reader
@@ -198,22 +242,27 @@ actor ApiTunnel {
             streams[id] = stream
             reader?.resume(returning: nil)
         case .reset: fail(id, TunnelError.reset(frame.payload[frame.payload.startIndex]))
-        case .open, .opened, .ping, .pong: break
+        case .opened:
+            let opener = stream.opener
+            stream.opener = nil
+            streams[id] = stream
+            opener?.resume()
+        case .open, .ping, .pong: break
         }
     }
 
-    private func answer(_ frame: TunnelFrame) async { try? await send(TunnelFrame(.pong, 0, frame.payload).encoded) }
-
     /// Whether the gateway answers. Asks again each second: LiveKit can lose
-    /// what is sent right after joining.
-    func isAlive(within limit: Duration = .seconds(10)) async -> Bool {
+    /// what is sent right after joining. Once it is known to answer, anything
+    /// it sends will do: the question may stand behind a large upload.
+    func isAlive(within limit: Duration = .seconds(10), orSends: Bool = false) async -> Bool {
+        let began = ContinuousClock.now
         let mark = Data((0..<8).map { _ in UInt8.random(in: .min ... .max) }), end = ContinuousClock.now + limit
         var next = ContinuousClock.now
         while ContinuousClock.now < end, !isClosed, !Task.isCancelled {
-            if pong == mark { return true }
+            if pong == mark || (orSends && heard > began) { return true }
             if ContinuousClock.now >= next {
                 next = .now + .seconds(1)
-                try? await send(TunnelFrame(.ping, 0, mark).encoded)
+                post(TunnelFrame(.ping, 0, mark))
                 continue
             }
             try? await Task.sleep(for: .milliseconds(50))
@@ -225,11 +274,14 @@ actor ApiTunnel {
         guard let stream = streams.removeValue(forKey: id) else { return }
         stream.writer?.resume(throwing: error)
         stream.reader?.resume(throwing: error)
+        stream.opener?.resume(throwing: error)
     }
 
     /// The session is lost. Nothing is resumed: HTTP asks again.
     func close() {
         isClosed = true
         for id in Array(streams.keys) { fail(id, TunnelError.closed) }
+        for waiting in sending.values { waiting.resume(throwing: TunnelError.closed) }
+        sending = [:]
     }
 }

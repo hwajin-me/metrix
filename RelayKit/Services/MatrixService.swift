@@ -662,6 +662,7 @@ public final class MatrixService: MatrixServiceProtocol {
         let rebuild = syncManager.completedRebuildGeneration
         let wasAsleep = syncManager.isSleeping || syncManager.suspended || syncManager.isRebuilding
         guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+        await ApiLink.shared.ready()
         // The SDK refreshes MAS credentials during normal sync. Retry
         // persistence before suspension, including on timeout or cancellation.
         defer { auth.saveUnsavedSession() }

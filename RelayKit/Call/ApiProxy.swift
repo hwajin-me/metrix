@@ -12,11 +12,20 @@ nonisolated final class ApiProxy: Sendable {
     private struct State {
         var listener: NWListener?
         var port: UInt16 = 0
-        /// To the tunnel's host, not through it. Moved over when it comes up.
-        var direct: [UUID: NWConnection] = [:]
+        /// Made without the tunnel: where to, and when bytes last went by.
+        var direct: [UUID: Direct] = [:]
+        var starting: Task<Void, any Error>?
+        var isStopped = true
         var tunnel: (host: String, port: UInt16, tunnel: ApiTunnel)?
         /// The tunnel could not reach the homeserver.
         var avoidUntil = ContinuousClock.now
+    }
+
+    private struct Direct {
+        let host: String
+        let port: UInt16
+        let connection: NWConnection
+        var used = ContinuousClock.now
     }
 
     private static let maximumHead = 8192
@@ -24,7 +33,13 @@ nonisolated final class ApiProxy: Sendable {
     private let state = Mutex(State())
     private let queue = DispatchQueue(label: "us.myong.metrix.api-proxy")
 
-    init(password: String = UUID().uuidString) { self.password = password }
+    /// How long a direct connection must have been silent to be moved.
+    private let quiet: Duration
+
+    init(password: String = UUID().uuidString, quiet: Duration = .seconds(5)) {
+        self.password = password
+        self.quiet = quiet
+    }
 
     var port: UInt16 { state.withLock { $0.port } }
 
@@ -36,18 +51,62 @@ nonisolated final class ApiProxy: Sendable {
         guard let port = NWEndpoint.Port(rawValue: port), port != 0 else { return nil }
         var proxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: port))
         proxy.applyCredential(username: "metrix", password: password)
+        proxy.allowFailover = true
         return proxy
     }
 
     /// Listens, on the same port as before if there was one: the SDK keeps the
     /// address for as long as its client lives, and iOS closes the listener
     /// while the app is suspended.
+    ///
+    /// Only one start runs at a time; callers share it.
     func start() async throws {
-        let before = port
-        do { try await listen(on: before) } catch {
-            guard before != 0 else { throw error }
-            try await Task.sleep(for: .milliseconds(300))
-            try await listen(on: before)
+        let task = state.withLock { state in
+            state.isStopped = false
+            if let running = state.starting { return running }
+            let task = Task {
+                defer { self.state.withLock { $0.starting = nil } }
+                if self.isListening { return }
+                let before = self.port
+                for wait in [100, 200, 400, 800] where before != 0 {
+                    do { return try await self.listen(on: before) } catch { try await Task.sleep(for: .milliseconds(wait)) }
+                }
+                try await self.listen(on: before)
+            }
+            state.starting = task
+            return task
+        }
+        try await task.value
+    }
+
+    /// Makes sure that connections are accepted: after iOS suspended the app
+    /// the listener can still say that it is ready.
+    func ensure() async throws {
+        if isListening, let port = NWEndpoint.Port(rawValue: port) {
+            let probe = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+            defer { probe.cancel() }
+            if await probe.open(on: queue, within: .seconds(1)) { return }
+        }
+        state.withLock {
+            guard $0.starting == nil else { return }
+            $0.listener?.cancel()
+            $0.listener = nil
+        }
+        do { try await start() } catch {
+            restore()
+            throw error
+        }
+    }
+
+    /// The SDK has no other way to the homeserver, so this never gives up.
+    private func restore() {
+        Task { [weak self] in
+            var wait = 1
+            while let self, self.state.withLock({ !$0.isStopped }), !self.isListening {
+                if (try? await self.start()) != nil { return }
+                try? await Task.sleep(for: .seconds(wait))
+                wait = min(wait * 2, 30)
+            }
         }
     }
 
@@ -77,9 +136,11 @@ nonisolated final class ApiProxy: Sendable {
                     if let port = listener?.port?.rawValue { self?.state.withLock { $0.port = port } }
                     finish(.success(()))
                 case .failed(let error), .waiting(let error):
+                    let wasReady = once.withLock { $0 }
                     // It would wait for as long as the port is taken.
                     finish(.failure(error))
                     if case .waiting = status { listener?.cancel() }
+                    if wasReady, let self, self.state.withLock({ $0.listener === listener }) { self.restore() }
                 case .cancelled: finish(.failure(CancellationError()))
                 default: break
                 }
@@ -95,19 +156,42 @@ nonisolated final class ApiProxy: Sendable {
             $0.listener?.cancel()
             $0.listener = nil
             $0.tunnel = nil
+            $0.isStopped = true
         }
     }
 
-    /// Nil when there is none. Connections made straight to the host before are
-    /// closed once: HTTP clients open them again, now through the tunnel.
+    /// Nil when there is none. Direct connections to that host are closed when
+    /// they fall silent, so that no request is cut off half way: HTTP clients
+    /// open them again, now through the tunnel.
     func use(_ tunnel: ApiTunnel?, host: String = "", port: UInt16 = 443) {
-        let old = state.withLock { state -> [NWConnection] in
-            state.tunnel = tunnel.map { (host.lowercased(), port, $0) }
-            guard tunnel != nil else { return [] }
-            defer { state.direct = [:] }
-            return Array(state.direct.values)
+        let name = host.lowercased()
+        state.withLock { $0.tunnel = tunnel.map { (name, port, $0) } }
+        guard let tunnel else { return }
+        Task { [weak self, quiet] in
+            while let old = self?.silent(tunnel, name, port) {
+                for connection in old { connection.cancel() }
+                try? await Task.sleep(for: min(quiet, .seconds(1)))
+            }
         }
-        for connection in old { connection.cancel() }
+    }
+
+    /// Stops using this one, unless another has taken its place.
+    func drop(_ tunnel: ApiTunnel) {
+        state.withLock { if $0.tunnel?.tunnel === tunnel { $0.tunnel = nil } }
+    }
+
+    /// Nil once the tunnel is no longer in use.
+    private func silent(_ tunnel: ApiTunnel, _ host: String, _ port: UInt16) -> [NWConnection]? {
+        state.withLock { state in
+            guard state.tunnel?.tunnel === tunnel else { return nil }
+            guard state.avoidUntil <= .now else { return [] }
+            return state.direct.values.filter { $0.host == host && $0.port == port && $0.used.duration(to: .now) >= quiet }
+                .map(\.connection)
+        }
+    }
+
+    private func avoid(_ tunnel: ApiTunnel) {
+        state.withLock { if $0.tunnel?.tunnel === tunnel { $0.avoidUntil = .now + .seconds(30) } }
     }
 
     // MARK: - Connections
@@ -121,11 +205,13 @@ nonisolated final class ApiProxy: Sendable {
             guard let tunnel = state.tunnel, tunnel.host == host, tunnel.port == port, state.avoidUntil <= .now else { return nil }
             return tunnel.tunnel
         }
-        if let route, let stream = try? await route.open() {
-            await relay(client, route, stream, first: rest)
-        } else {
-            await relay(client, to: host, port, first: rest)
+        if let route {
+            do {
+                let stream = try await route.open()
+                return await relay(client, route, stream, first: rest)
+            } catch TunnelError.tooManyStreams { } catch { avoid(route) }
         }
+        await relay(client, to: host, port, first: rest)
     }
 
     /// Reads the request. Nil after refusing it.
@@ -179,9 +265,11 @@ nonisolated final class ApiProxy: Sendable {
             try? await client.finishWriting()
             await up.value
             return await tunnel.finish(stream)
-        } catch TunnelError.reset(let reason) where reason <= TunnelFrame.Reason.limit.rawValue {
+        } catch TunnelError.reset(let reason) where reason <= TunnelFrame.Reason.protocolError.rawValue {
+            // Not after the gateway lost its place in the room and came back:
+            // new streams work, and one that does not open goes around.
             // The caller tries again, and gets there without the tunnel.
-            state.withLock { $0.avoidUntil = .now + .seconds(30) }
+            avoid(tunnel)
         } catch { }
         client.cancel()
         await tunnel.finish(stream)
@@ -196,7 +284,8 @@ nonisolated final class ApiProxy: Sendable {
             try? await client.write(Data("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
             return
         }
-        state.withLock { $0.direct[id] = server }
+        state.withLock { $0.direct[id] = Direct(host: host, port: port, connection: server) }
+        @Sendable func touch() { state.withLock { $0.direct[id]?.used = .now } }
         defer { state.withLock { $0.direct[id] = nil } }
         do {
             try await client.write(Self.accepted)
@@ -204,12 +293,18 @@ nonisolated final class ApiProxy: Sendable {
         } catch { return }
         let up = Task {
             do {
-                while let data = try await client.read() { try await server.write(data) }
+                while let data = try await client.read() {
+                    touch()
+                    try await server.write(data)
+                }
                 try await server.finishWriting()
             } catch { server.cancel() }
         }
         do {
-            while let data = try await server.read() { try await client.write(data) }
+            while let data = try await server.read() {
+                touch()
+                try await client.write(data)
+            }
             try? await client.finishWriting()
         } catch { client.cancel() }
         await up.value
@@ -217,10 +312,10 @@ nonisolated final class ApiProxy: Sendable {
 }
 
 nonisolated extension NWConnection {
-    /// False if it fails or takes longer than 15 seconds.
-    func open(on queue: DispatchQueue) async -> Bool {
+    /// False if it fails or takes too long.
+    func open(on queue: DispatchQueue, within limit: Duration = .seconds(15)) async -> Bool {
         let once = Mutex(false)
-        let deadline = Task { try await Task.sleep(for: .seconds(15)); self.cancel() }
+        let deadline = Task { try await Task.sleep(for: limit); self.cancel() }
         defer { deadline.cancel() }
         return await withCheckedContinuation { continuation in
             @Sendable func finish(_ value: Bool) {
@@ -231,6 +326,9 @@ nonisolated extension NWConnection {
                 switch state {
                 case .ready: finish(true)
                 case .failed, .cancelled: finish(false)
+                // It would try again when the network changes.
+                case .waiting(.posix(.ECONNREFUSED)), .waiting(.dns): finish(false)
+                case .waiting: queue.asyncAfter(deadline: .now() + 2) { if self.state != .ready { finish(false) } }
                 default: break
                 }
             }

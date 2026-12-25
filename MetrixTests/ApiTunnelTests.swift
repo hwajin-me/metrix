@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Network
+import Synchronization
 import Testing
 @testable import RelayKit
 
@@ -10,6 +11,7 @@ private actor Gateway {
     private var servers: [UInt32: NWConnection] = [:]
     private var waiting: [UInt32: CheckedContinuation<Void, Never>] = [:]
     private(set) var opened = 0
+    private(set) var latest: UInt32 = 0
     let port: UInt16
     private var deliver: (@Sendable (Data) async -> Void)?
 
@@ -23,6 +25,7 @@ private actor Gateway {
         case .ping: await deliver?(TunnelFrame(.pong, 0, frame.payload).encoded)
         case .open:
             opened += 1
+            latest = id
             credit[id] = TunnelFrame.window
             let server = NWConnection(host: "127.0.0.1", port: .init(rawValue: port)!, using: .tcp)
             servers[id] = server
@@ -92,6 +95,19 @@ private final class Echo: Sendable {
 
 @Suite(.timeLimit(.minutes(1)))
 struct ApiTunnelTests {
+    /// The gateway opens every stream and does nothing else.
+    private func reachable(_ sent: @escaping @Sendable (TunnelFrame) async -> Void = { _ in }) -> ApiTunnel {
+        final class Box: Sendable { let tunnel = Mutex<ApiTunnel?>(nil) }
+        let box = Box()
+        let tunnel = ApiTunnel { data in
+            guard let frame = TunnelFrame(data) else { return }
+            await sent(frame)
+            if frame.kind == .open { await box.tunnel.withLock { $0 }?.receive(TunnelFrame(.opened, frame.stream).encoded) }
+        }
+        box.tunnel.withLock { $0 = tunnel }
+        return tunnel
+    }
+
     private func pair(port: UInt16) async -> (ApiTunnel, Gateway) {
         let gateway = Gateway(port: port)
         let (stream, feed) = AsyncStream.makeStream(of: Data.self)
@@ -201,7 +217,7 @@ struct ApiTunnelTests {
         try await withThrowingTaskGroup(of: Bool.self) { group in
             for index in 0..<4 {
                 group.addTask {
-                    let mine = sent + Data([UInt8(index)]), id = try await tunnel.open()
+                    let mine = sent + Data([UInt8(index)]), id = try await tunnel.open(within: .seconds(50))
                     async let writing: Void = { try await tunnel.write(mine, to: id); await tunnel.end(id) }()
                     var got = Data()
                     while let data = try await tunnel.read(from: id) { got.append(data) }
@@ -216,7 +232,7 @@ struct ApiTunnelTests {
     }
 
     @Test func aReaderThatStopsHoldsTheSender() async throws {
-        let sent = Counter(), tunnel = ApiTunnel { data in if TunnelFrame(data)?.kind == .data { await sent.add(data.count - 5) } }
+        let sent = Counter(), tunnel = reachable { if $0.kind == .data { await sent.add($0.payload.count) } }
         let id = try await tunnel.open()
         let writing = Task { try await tunnel.write(Data(count: 1_000_000), to: id) }
         /// Gets there, and then sends no more.
@@ -233,7 +249,8 @@ struct ApiTunnelTests {
     }
 
     @Test func moreThanAllowedEndsTheStream() async throws {
-        let tunnel = ApiTunnel { _ in }
+        let refused = Mailbox()
+        let tunnel = reachable { if $0.kind == .reset { await refused.add($0.payload) } }
         let id = try await tunnel.open()
         for _ in 0..<(TunnelFrame.window / TunnelFrame.maximumPayload + 1) {
             await tunnel.receive(TunnelFrame(.data, id, Data(count: TunnelFrame.maximumPayload)).encoded)
@@ -243,6 +260,8 @@ struct ApiTunnelTests {
         let header = TunnelFrame(.data, long, Data([0])).encoded.prefix(5)
         await tunnel.receive(header + Data(count: TunnelFrame.maximumPayload + 1))
         await #expect(throws: TunnelError.closed) { try await tunnel.read(from: long) }
+        for _ in 0..<500 where await refused.all.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await refused.all.map(\.first) == [4, 4])
         for _ in 0..<ApiTunnel.maximumStreams { _ = try await tunnel.open() }
         await #expect(throws: TunnelError.tooManyStreams) { try await tunnel.open() }
     }
@@ -262,7 +281,7 @@ struct ApiTunnelTests {
 
     /// The gateway may still remember the numbers of an earlier connection.
     @Test func startsAtAnotherNumberEachTime() async throws {
-        let first = ApiTunnel { _ in }, second = ApiTunnel { _ in }
+        let first = reachable(), second = reachable()
         let one = try await first.open()
         #expect(try await first.open() == one + 1)
         #expect(try await second.open() != one)
@@ -275,7 +294,7 @@ struct ApiTunnelTests {
 
     @Test func proxyRoutes() async throws {
         let echo = try Echo(), port = try await echo.port(), (tunnel, gateway) = await pair(port: port)
-        let proxy = ApiProxy(password: "right")
+        let proxy = ApiProxy(password: "right", quiet: .milliseconds(300))
         try await proxy.start()
         defer { proxy.stop() }
         func talk(_ target: String) async throws -> Bool {
@@ -324,15 +343,14 @@ struct ApiTunnelTests {
         try await proxy.start()
         defer { proxy.stop() }
         proxy.use(tunnel, host: "127.0.0.1", port: port)
-        let (first, _) = try await dial(proxy, "127.0.0.1:\(port)", password: "p")
-        _ = try? await first.read()
-        first.cancel()
-        try await Task.sleep(for: .milliseconds(200))
-        let (second, answer) = try await dial(proxy, "127.0.0.1:\(port)", password: "p")
-        try await second.write(Data("hello".utf8))
-        #expect(answer.contains("200"))
-        #expect(try await second.read() == Data("hello".utf8))
-        second.cancel()
+        // Even the first request gets there.
+        for _ in 0..<2 {
+            let (connection, answer) = try await dial(proxy, "127.0.0.1:\(port)", password: "p")
+            #expect(answer.contains("200"))
+            try await connection.write(Data("hello".utf8))
+            #expect(try await connection.read() == Data("hello".utf8))
+            connection.cancel()
+        }
         #expect(await gateway.opened == 1)
     }
 
@@ -343,6 +361,213 @@ struct ApiTunnelTests {
         try await proxy.start()
         #expect(proxy.isListening && proxy.port != port)
         proxy.stop()
+    }
+
+    /// LiveKit can keep a packet for as long as it reconnects, or for good.
+    @MainActor @Test func aStuckPacketHoldsNothingUp() async throws {
+        let tunnel = ApiTunnel { _ in while true { try await Task.sleep(for: .seconds(60)) } }
+        let clock = ContinuousClock()
+        var isAlive = true
+        #expect(await clock.measure { isAlive = await tunnel.isAlive(within: .milliseconds(500)) } < .seconds(40))
+        #expect(!isAlive)
+        #expect(await clock.measure { _ = try? await tunnel.open(within: .milliseconds(500)) } < .seconds(40))
+        #expect(await tunnel.count == 0)
+        #expect(await tunnel.isStuck(for: .milliseconds(100)))
+        let opening = Task { try await tunnel.open(within: .seconds(50)) }
+        try await Task.sleep(for: .milliseconds(100))
+        // Lost meanwhile: seen although nothing answers.
+        #expect(await clock.measure {
+            await ApiLink.watch(tunnel, every: .zero, limit: .seconds(50), isLost: { true })
+        } < .seconds(40))
+        await tunnel.close()
+        await #expect(throws: TunnelError.closed) { try await opening.value }
+    }
+
+    @MainActor @Test func aSilentGatewayIsNoticed() async throws {
+        let clock = ContinuousClock(), tunnel = ApiTunnel { _ in }
+        #expect(await clock.measure {
+            await ApiLink.watch(tunnel, every: .milliseconds(100), limit: .milliseconds(500), isLost: { false })
+        } < .seconds(40))
+        var isDoubtful = true
+        #expect(await clock.measure {
+            await ApiLink.watch(tunnel, isLost: { false }, isDoubtful: { defer { isDoubtful = false }; return isDoubtful })
+        } < .seconds(40))
+    }
+
+    /// It takes streams and never reaches the homeserver, though it may answer pings.
+    @Test func aStreamThatIsNeverOpenedGoesAround() async throws {
+        let echo = try Echo(), port = try await echo.port(), proxy = ApiProxy(password: "p"), asked = Mailbox()
+        try await proxy.start()
+        defer { proxy.stop() }
+        proxy.use(ApiTunnel { await asked.add($0) }, host: "127.0.0.1", port: port)
+        for _ in 0..<2 {
+            let (connection, answer) = try await dial(proxy, "127.0.0.1:\(port)", password: "p")
+            #expect(answer.contains("200"))
+            try await connection.write(Data("hello".utf8))
+            #expect(try await connection.read() == Data("hello".utf8))
+            connection.cancel()
+        }
+        #expect(await asked.all.filter { TunnelFrame($0)?.kind == .open }.count == 1)
+    }
+
+    /// The gateway sends no more than its credit, and needs the answer to know
+    /// that this side still reads.
+    @Test func pingsAreAnsweredWhileNobodyReads() async throws {
+        let answers = Mailbox(), tunnel = reachable { if $0.kind == .pong { await answers.add($0.payload) } }
+        for _ in 0..<8 {
+            let id = try await tunnel.open()
+            var left = TunnelFrame.window
+            while left > 0 {
+                let size = min(left, TunnelFrame.maximumPayload)
+                await tunnel.receive(TunnelFrame(.data, id, Data(count: size)).encoded)
+                left -= size
+            }
+        }
+        // All 2 MiB are unread here.
+        for index in UInt8(0)..<5 { await tunnel.receive(TunnelFrame(.ping, 0, Data(repeating: index, count: 8)).encoded) }
+        for _ in 0..<1000 where await answers.all.count < 5 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await Set(answers.all) == Set((UInt8(0)..<5).map { Data(repeating: $0, count: 8) }))
+        #expect(await tunnel.count == 8)
+    }
+
+    /// The gateway lost LiveKit and is back: the session goes on.
+    @Test func newStreamsAfterTheGatewayCameBack() async throws {
+        let echo = try Echo(), port = try await echo.port(), (tunnel, gateway) = await pair(port: port)
+        let proxy = ApiProxy(password: "p")
+        try await proxy.start()
+        defer { proxy.stop() }
+        proxy.use(tunnel, host: "127.0.0.1", port: port)
+        let (old, _) = try await dial(proxy, "127.0.0.1:\(port)", password: "p")
+        defer { old.cancel() }
+        try await old.write(Data("a".utf8))
+        #expect(try await old.read() == Data("a".utf8))
+        await tunnel.receive(TunnelFrame.reset(await gateway.latest, .sessionLost).encoded)
+        let rest = try? await old.read()
+        #expect(rest == nil)
+        let (new, _) = try await dial(proxy, "127.0.0.1:\(port)", password: "p")
+        defer { new.cancel() }
+        try await new.write(Data("b".utf8))
+        #expect(try await new.read() == Data("b".utf8))
+        #expect(await gateway.opened == 2)
+    }
+
+    /// 503: the gateway is away, or full.
+    @MainActor @Test func withoutASessionRequestsGoStraightThere() async throws {
+        let asked = Mailbox(), server = try NWListener(using: .tcp)
+        server.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            Task {
+                guard let head = try? await connection.read() else { return }
+                await asked.add(head)
+                try? await connection.write(Data("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".utf8))
+                connection.linger()
+            }
+        }
+        server.start(queue: .global())
+        defer { server.cancel() }
+        while server.port?.rawValue ?? 0 == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        let echo = try Echo(), port = try await echo.port(), link = ApiLink()
+        link.requiresTLS = false
+        link.sessionHome = "http://127.0.0.1:\(server.port!.rawValue)"
+        _ = try #require(await link.prepare(isEnabled: true))
+        let service = LiveKitCredentialService(homeserver: "http://127.0.0.1:\(port)", accessToken: "t", userID: "@a:x", deviceID: "D",
+                                               serverName: "x", activityLog: nil)
+        link.connect { service }
+        defer { link.disconnect(); link.proxy.stop() }
+        for _ in 0..<1000 where await asked.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await asked.all.first.map { String(decoding: $0, as: UTF8.self).contains("us.myong.metrix.rtc_api/session") } == true)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!link.isUp)
+        let (connection, answer) = try await dial(link.proxy, "127.0.0.1:\(port)", password: try #require(URLComponents(string: link.proxy.url)?.password))
+        defer { connection.cancel() }
+        #expect(answer.contains("200"))
+        try await connection.write(Data("x".utf8))
+        #expect(try await connection.read() == Data("x".utf8))
+        #expect(await asked.all.count == 1)
+    }
+
+    /// When a tunnel comes up, only silent connections to its own host move.
+    @Test func onlySilentConnectionsMove() async throws {
+        let echo = try Echo(), port = try await echo.port(), (tunnel, _) = await pair(port: port)
+        let proxy = ApiProxy(password: "p", quiet: .seconds(4))
+        try await proxy.start()
+        defer { proxy.stop() }
+        let (other, _) = try await dial(proxy, "localhost:\(port)", password: "p")
+        let (same, _) = try await dial(proxy, "127.0.0.1:\(port)", password: "p")
+        defer { other.cancel(); same.cancel() }
+        proxy.use(tunnel, host: "127.0.0.1", port: port)
+        // Busy for longer than that: it stays.
+        for _ in 0..<55 {
+            try await same.write(Data("busy".utf8))
+            #expect(try await same.read() == Data("busy".utf8))
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let rest = try? await same.read()
+        #expect(rest == nil)
+        try await other.write(Data("still".utf8))
+        #expect(try await other.read() == Data("still".utf8))
+    }
+
+    @Test func startsOnceAndComesBack() async throws {
+        let echo = try Echo(), port = try await echo.port(), proxy = ApiProxy(password: "p")
+        try await proxy.start()
+        let before = proxy.port
+        for _ in 0..<5 {
+            proxy.stop()
+            await withTaskGroup { group in
+                for _ in 0..<4 { group.addTask { #expect((try? await proxy.start()) != nil) } }
+                for _ in 0..<4 { group.addTask { #expect((try? await proxy.ensure()) != nil) } }
+            }
+            #expect(proxy.isListening && proxy.port == before)
+            let (connection, answer) = try await dial(proxy, "127.0.0.1:\(port)", password: "p")
+            #expect(answer.contains("200"))
+            connection.cancel()
+        }
+        proxy.stop()
+    }
+
+    @Test func aRefusedConnectionFailsAtOnce() async throws {
+        let proxy = ApiProxy(password: "p")
+        try await proxy.start()
+        defer { proxy.stop() }
+        for target in ["127.0.0.1:1", "nowhere.invalid:443"] {
+            var answer = ""
+            let time = try await ContinuousClock().measure { answer = try await dial(proxy, target, password: "p").1 }
+            #expect(answer.contains("502") && time < .seconds(8), "\(target) \(time)")
+        }
+    }
+
+    @Test func oneAtATimeInOrder() async throws {
+        let lane = PacketLane(), sent = Mailbox()
+        struct Lost: Error {}
+        var tasks: [Task<Void, any Error>] = []
+        for index in 0..<50 {
+            let queued = Mutex(false)
+            tasks.append(Task {
+                async let done: Void = lane.run {
+                    try await Task.sleep(for: .milliseconds(index.isMultiple(of: 3) ? 3 : 0))
+                    if index == 7 { throw Lost() }
+                    await sent.add(Data([UInt8(index)]))
+                }
+                queued.withLock { $0 = true }
+                try await done
+            })
+            while !queued.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        for (index, task) in tasks.enumerated() where index != 7 { try await task.value }
+        await #expect(throws: Lost.self) { try await tasks[7].value }
+        #expect(await sent.all.map { Int($0[0]) } == Array(0..<50).filter { $0 != 7 })
+    }
+
+    @MainActor @Test func oneCallOneMediaServer() {
+        #expect(LiveKitCredentialService.server(of: ["url": "wss://sfu.example.org"]) == "wss://sfu.example.org")
+        #expect(LiveKitCredentialService.server(of: ["url": "ws://sfu.example.org"]) == nil)
+        #expect(LiveKitCredentialService.server(of: ["url": "wss://127.0.0.1"]) == nil)
+        #expect(LiveKitCredentialService.server(of: ["livekit_service_url": "https://jwt.example.org", "url": "wss://a.example.org"])
+            == "https://jwt.example.org")
+        #expect(LiveKitCredentialService.isSameServer("wss://SFU.example.org/", "wss://sfu.example.org:443"))
+        #expect(!LiveKitCredentialService.isSameServer("wss://sfu.example.org", "wss://sfu.example.net"))
     }
 
     @MainActor @Test func callsOnTheHomeserversOwnTokens() {

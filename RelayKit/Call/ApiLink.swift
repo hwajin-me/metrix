@@ -36,8 +36,10 @@ public final class ApiLink {
     var requiresTLS = true
     /// For tests: `URLSession` uses no proxy for this computer's own address.
     var sessionHome: String?
-    private(set) var isUp = false
+    var isUp: Bool { tunnel != nil }
     private var tunnel: ApiTunnel?
+    /// The app was away: the tunnel may have died unnoticed.
+    private var isDoubtful = false
     var carried: Int { get async { await tunnel?.opened ?? 0 } }
 
     /// Starts the proxy if this is turned on. Nil means that clients connect
@@ -52,12 +54,15 @@ public final class ApiLink {
         return proxy.url
     }
 
-    /// iOS closes the proxy's port while the app is suspended, and the SDK
-    /// has no other way out.
-    func wake() {
-        guard isPrepared, !proxy.isListening else { return }
-        Task { _ = await prepare() }
+    /// Before a sync starts. iOS closes the proxy's port while the app is
+    /// suspended, and the SDK has no other way out.
+    func ready() async {
+        guard isPrepared else { return }
+        isDoubtful = true
+        try? await proxy.ensure()
     }
+
+    func wake() { if isPrepared { Task { await ready() } } }
 
     /// `credentials` are read each time: the access token can be refreshed.
     func connect(_ credentials: @escaping () -> LiveKitCredentialService?) {
@@ -66,12 +71,10 @@ public final class ApiLink {
         task = Task { [weak self] in
             var delay = 5
             while !Task.isCancelled {
-                guard let self, let service = credentials() else { return }
+                guard let self else { return }
                 let started = ContinuousClock.now
-                do { try await run(service) } catch Failure.notOffered { delay = 3600 } catch { }
-                isUp = false
-                tunnel = nil
-                proxy.use(nil)
+                do { if let service = credentials() { try await run(service) } }
+                catch Failure.notOffered { delay = 3600 } catch { }
                 if started.duration(to: .now) > .seconds(120) { delay = 5 }
                 try? await Task.sleep(for: .seconds(delay))
                 delay = min(delay * 2, 3600)
@@ -82,14 +85,13 @@ public final class ApiLink {
     func disconnect() {
         task?.cancel()
         task = nil
-        isUp = false
         tunnel = nil
         proxy.use(nil)
     }
 
     /// Returns or throws when the tunnel is gone.
     private func run(_ service: LiveKitCredentialService) async throws {
-        let session = try await Self.session(service, home: sessionHome ?? service.homeserver)
+        let session = try await self.session(service, home: sessionHome ?? service.homeserver)
         guard session.isAcceptable(for: service.homeserver, secure: requiresTLS) else { throw Failure.refused }
         let room = makeLiveKitRoom(), gateway = Participant.Identity(from: session.gateway)
         let lane = PacketLane()
@@ -104,45 +106,67 @@ public final class ApiLink {
         room.add(delegate: receiver)
         // One at a time: the order of the packets is the order of the bytes.
         let pump = Task { for await data in packets { await tunnel.receive(data) } }
-        func close() async {
+        // Requests go straight to the homeserver from here on. Only this
+        // session is ended: another may have taken its place.
+        defer {
+            proxy.drop(tunnel)
+            if self.tunnel === tunnel { self.tunnel = nil }
             feed.finish()
             pump.cancel()
-            await tunnel.close()
-            await room.disconnect()
+            Task {
+                await tunnel.close()
+                await room.disconnect()
+            }
         }
-        do {
-            try await withTaskCancellationHandler {
-                try await room.connect(url: session.url, token: session.jwt, connectOptions: ConnectOptions(autoSubscribe: false))
-                let end = ContinuousClock.now + .seconds(12)
-                while room.remoteParticipants[gateway] == nil {
-                    guard ContinuousClock.now < end else { throw Failure.refused }
-                    try await Task.sleep(for: .milliseconds(50))
-                }
-                guard await tunnel.isAlive() else { throw Failure.refused }
-                try Task.checkCancellation()
-                proxy.use(tunnel, host: session.host, port: session.port)
-                isUp = true
-                self.tunnel = tunnel
-                var checked = ContinuousClock.now
-                while !receiver.isLost {
-                    try await Task.sleep(for: .milliseconds(250))
-                    guard checked.duration(to: .now) > .seconds(15) else { continue }
-                    guard await tunnel.isAlive() else { break }
-                    checked = .now
-                }
-            } onCancel: { feed.finish() }
-        } catch {
-            proxy.use(nil)
-            await close()
-            throw error
+        try await room.connect(url: session.url, token: session.jwt, connectOptions: ConnectOptions(autoSubscribe: false))
+        let end = ContinuousClock.now + .seconds(12)
+        while room.remoteParticipants[gateway] == nil {
+            guard ContinuousClock.now < end else { throw Failure.refused }
+            try await Task.sleep(for: .milliseconds(50))
         }
-        proxy.use(nil)
-        await close()
+        guard await tunnel.isAlive() else { throw Failure.refused }
+        try Task.checkCancellation()
+        self.tunnel = tunnel
+        isDoubtful = false
+        proxy.use(tunnel, host: session.host, port: session.port)
+        await Self.watch(tunnel, isLost: { receiver.isLost }, isDoubtful: {
+            defer { self.isDoubtful = false }
+            return self.isDoubtful
+        })
     }
 
+    /// Returns when the tunnel is no longer good, or when cancelled. Never
+    /// waits for anything that LiveKit does.
+    static func watch(_ tunnel: ApiTunnel, every period: Duration = .seconds(15), limit: Duration = .seconds(10),
+                      isLost: () -> Bool, isDoubtful: () -> Bool = { false }) async {
+        var checked = ContinuousClock.now
+        var check: Task<Void, Never>?
+        let answer = Answer()
+        defer { check?.cancel() }
+        while !isLost(), !Task.isCancelled, !answer.isMissing {
+            if await tunnel.isStuck() { return }
+            let doubt = isDoubtful()
+            if doubt || (check == nil && checked.duration(to: .now) > period) {
+                check?.cancel()
+                checked = .now
+                answer.isAwaited = true
+                check = Task {
+                    let isAlive = await tunnel.isAlive(within: doubt ? .seconds(3) : limit, orSends: true)
+                    guard !Task.isCancelled else { return }
+                    answer.isAwaited = false
+                    answer.isMissing = !isAlive
+                }
+            }
+            if !answer.isAwaited { check = nil }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+
+    private final class Answer { var isAwaited = false; var isMissing = false }
+
     /// Always asked for straight from the homeserver.
-    private static func session(_ service: LiveKitCredentialService, home: String) async throws -> Session {
-        guard let base = URL(string: home) else { throw Failure.refused }
+    private func session(_ service: LiveKitCredentialService, home: String) async throws -> Session {
+        guard let base = URL(string: home), base.scheme == "https" || !requiresTLS else { throw Failure.refused }
         var request = URLRequest(url: base.appendingPathComponent("_matrix/client/unstable/us.myong.metrix.rtc_api/session"))
         request.httpMethod = "POST"
         request.timeoutInterval = 10
@@ -183,6 +207,9 @@ public final class ApiLink {
         func room(_ room: LiveKit.Room, didUpdateConnectionState state: ConnectionState, from old: ConnectionState) {
             if state == .reconnecting || state == .disconnected { lose() }
         }
+
+        /// A quick reconnect is told only here.
+        func room(_ room: LiveKit.Room, didStartReconnectWithMode mode: ReconnectMode) { lose() }
 
         private func lose() {
             lost.withLock { $0 = true }
