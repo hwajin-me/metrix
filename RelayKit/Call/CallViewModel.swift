@@ -56,7 +56,7 @@ final class CallViewModel: CallViewModelProtocol {
     private(set) var selectedAudioInputID: String?
 
     @ObservationIgnored
-    private let room = LiveKit.Room()
+    private let room = makeLiveKitRoom()
     @ObservationIgnored
     private var delegate: Delegate?
 

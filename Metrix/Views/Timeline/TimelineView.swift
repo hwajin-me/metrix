@@ -1058,6 +1058,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         actions.showHistory = { historyTarget = $0 }
         actions.showReaders = { readerTarget = $0 }
         actions.toggleReaction = { messageId, key in
+            guard !messageId.hasPrefix(TimelineMessage.livePrefix) else { return }
             guard !self.readOnly else { return }
             Task { await self.viewModel.toggleReaction(messageId: messageId, key: key) }
         }
@@ -1069,7 +1070,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         }
         actions.tapReply = { self.focusedMessageId = $0 }
         actions.reply = { message in
-            guard !self.readOnly else { return }
+            guard !self.readOnly, !message.isLive else { return }
             withAnimation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.15)) {
                 self.compose.replyingTo = message
             }
@@ -1752,6 +1753,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         }
         switch action {
         case .reply(let message):
+            guard !message.isLive else { return }
             withAnimation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.15)) {
                 compose.replyingTo = message
             }

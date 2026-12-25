@@ -3094,6 +3094,14 @@ public final class MatrixService: MatrixServiceProtocol {
         timelineViewModels[id]?.clearLiveHints()
     }
 
+    /// Read each time: the access token can be refreshed.
+    private static func chatCredentials(_ owner: ClientProxy) -> LiveKitCredentialService? {
+        guard let session = try? owner.session() else { return nil }
+        return LiveKitCredentialService(
+            homeserver: owner.homeserver, accessToken: session.accessToken, userID: owner.userID, deviceID: owner.deviceID,
+            serverName: owner.userID.split(separator: ":").dropFirst().joined(separator: ":"), activityLog: nil)
+    }
+
     /// Live pictures are held in memory only, by the timeline showing them.
     private func livePicture(_ url: String) -> Data? {
         for model in timelineViewModels.values {
@@ -3111,13 +3119,6 @@ public final class MatrixService: MatrixServiceProtocol {
         let visible = Set(visibleTimelines.values)
         for id in Set(liveChats.keys).subtracting(visible) { stopLiveChat(id) }
         for id in visible where liveChats[id] == nil {
-            guard let session = try? owner.session() else { continue }
-            let credentials = LiveKitCredentialService(
-                homeserver: owner.homeserver, accessToken: session.accessToken,
-                userID: owner.userID, deviceID: owner.deviceID,
-                serverName: owner.userID.split(separator: ":").dropFirst().joined(separator: ":"),
-                activityLog: nil
-            )
             guard let room = room(id: id) else { continue }
             let bridge = try? ChatKeyBridge(room: room) { [weak self] user, content in
                 self?.liveChats[id]?.receiveKey(from: user, content: content)
@@ -3125,22 +3126,29 @@ public final class MatrixService: MatrixServiceProtocol {
             bridge?.start()
             chatKeyBridges[id] = bridge
             let access = RealtimeChat.Access(
-                // Unknown counts as encrypted, so nothing leaves in clear.
-                isEncrypted: { room.encryptionState() != .notEncrypted },
-                isMember: { user in
-                    guard let member = try? await room.member(userId: user) else { return false }
-                    return member.membership == .join
+                isEncrypted: {
+                    switch room.encryptionState() {
+                    case .encrypted: true
+                    case .notEncrypted: false
+                    default: nil
+                    }
                 },
-                isTrusted: { [weak owner] user, device in
-                    guard let owner else { return false }
+                isMember: { user in (try? await room.member(userId: user)).map { $0.membership == .join } },
+                isTrusted: { [weak self, weak owner] user, device in
+                    // The SDK reports a replaced identity here before the user
+                    // has accepted it.
+                    guard let owner, let self, let credentials = Self.chatCredentials(owner),
+                          let timeline = self.timelineViewModels[id],
+                          !timeline.identityChanges.contains(where: { $0.userId == user }) else { return false }
                     return await credentials.isTrusted(user: user, device: device, encryption: owner.encryption())
                 },
                 sendKey: { [weak bridge] content, user, device in
                     await bridge?.send(content, user: user, device: device)
                 }
             )
-            liveChats[id] = RealtimeChat(roomID: id, sender: owner.userID, device: owner.deviceID, access: access) { member in
-                try await credentials.chatCredentials(roomID: id, member: member)
+            liveChats[id] = RealtimeChat(roomID: id, sender: owner.userID, device: owner.deviceID, access: access) { [weak owner] member in
+                guard let owner, let credentials = Self.chatCredentials(owner) else { throw LiveKitCredentialError.serverError }
+                return try await credentials.chatCredentials(roomID: id, member: member)
             } receive: { [weak self, weak owner] packet in
                 guard let self, let owner, self.client === owner, let chat = self.liveChats[id] else { return }
                 Task { [weak self, weak chat] in
@@ -4586,7 +4594,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func localMediaPreview(mxcURL: String, mediaSourceJSON: String?, expectedSize: UInt64?,
                                   pixels: UInt64) async -> PlatformImage? {
-        guard let account = userId() else { return nil }
+        guard !mxcURL.hasPrefix(TimelineViewModel.livePicturePrefix), let account = userId() else { return nil }
         let generation = sessionGeneration
         let image = await media.localMediaPreview(mxcURL: mxcURL, mediaSourceJSON: mediaSourceJSON,
                                                   expectedSize: expectedSize, pixels: pixels, account: account)
@@ -4632,6 +4640,8 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     public func mediaThumbnail(mxcURL: String, mediaSourceJSON: String?, width: UInt64, height: UInt64) async -> Data? {
+        // The server must never be asked for, or supply, a live picture.
+        if mxcURL.hasPrefix(TimelineViewModel.livePicturePrefix) { return livePicture(mxcURL) }
         guard let client = currentClient else { return nil }
         let data = await media.mediaThumbnail(mxcURL: mxcURL, mediaSourceJSON: mediaSourceJSON, width: width, height: height, client: client)
         return !Task.isCancelled && currentClient === client ? data : nil

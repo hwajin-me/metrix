@@ -67,8 +67,8 @@ struct LiveChatEndToEndTests {
             self.bridge = bridge
             let credentials = credentials, encryption = client.encryption()
             let access = RealtimeChat.Access(
-                isEncrypted: { room.encryptionState() != .notEncrypted },
-                isMember: { (try? await room.member(userId: $0))?.membership == .join },
+                isEncrypted: { room.encryptionState() == .encrypted ? true : room.encryptionState() == .notEncrypted ? false : nil },
+                isMember: { (try? await room.member(userId: $0)).map { $0.membership == .join } },
                 isTrusted: { await credentials.isTrusted(user: $0, device: $1, encryption: encryption) },
                 sendKey: { [weak bridge] in await bridge?.send($0, user: $1, device: $2) })
             chat = RealtimeChat(roomID: room.id(), sender: user, device: device, access: access, credentials: { member in
@@ -97,7 +97,12 @@ struct LiveChatEndToEndTests {
 
         func close() async {
             chat?.stop()
-            bridge?.stop()
+            // The SDK's driver must let go of the room, not wait for ever.
+            var ended = 0
+            let tasks = bridge?.stop() ?? []
+            for task in tasks { Task { await task.value; ended += 1 } }
+            for _ in 0..<100 where ended < tasks.count { try? await Task.sleep(for: .milliseconds(50)) }
+            #expect(ended == 2)
             await sync.stop()
         }
     }

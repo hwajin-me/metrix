@@ -40,10 +40,21 @@ final class ChatKeyBridge {
         ]
     }
 
-    func stop() {
-        for task in tasks { task.cancel() }
+    /// Cancelling does not wake the SDK's `recv`, and `recv` and `run` keep
+    /// each other alive. Asking anything that is always answered does.
+    /// The tasks returned end once the driver has let go of the room.
+    @discardableResult
+    func stop() -> [Task<Void, Never>] {
+        let ending = tasks
         tasks = []
         queued = []
+        guard !ending.isEmpty else { return [] }
+        for task in ending { task.cancel() }
+        if let json = Self.encode(["api": "fromWidget", "widgetId": id, "requestId": UUID().uuidString,
+                                   "action": "supported_api_versions", "data": [String: Any]()]) {
+            Task { [handle] in _ = await handle.send(msg: json) }
+        }
+        return ending
     }
 
     /// `content` holds a key: it must never be logged.

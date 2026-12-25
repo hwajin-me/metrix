@@ -551,6 +551,12 @@ public struct TimelineMessage: Identifiable, Sendable, Equatable {
 
     /// Whether this message is a non-text type that requires special rendering (media, redacted, encrypted, etc.).
     /// Whether this message can be sent again, as is, to another room.
+    nonisolated public static let livePrefix = "live:"
+
+    /// Shown from the live channel while its Matrix event is on the way. It
+    /// has no event ID yet, so nothing can refer to it.
+    nonisolated public var isLive: Bool { id.hasPrefix(Self.livePrefix) }
+
     nonisolated public var isForwardable: Bool {
         guard eventID.hasPrefix("$") else { return false }
         switch kind {

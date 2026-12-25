@@ -56,6 +56,7 @@ enum TimelineMessageContextMenu {
         if message.mediaInfo != nil {
             result.append(.saveMedia)
         }
+        if message.isLive { return result }
         // Only what the SDK can re-send as a message: text and media, not a
         // poll or a deleted message; and only once the server has it.
         if message.isForwardable {

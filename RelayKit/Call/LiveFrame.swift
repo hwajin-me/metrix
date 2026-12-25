@@ -109,7 +109,7 @@ nonisolated struct LiveFrame: Sendable {
 nonisolated struct LiveSealer: Sendable {
     private(set) var epoch: UInt32 = 0
     private(set) var key = SymmetricKey(size: .bits256)
-    private var counter: UInt64 = 0
+    private(set) var counter: UInt64 = 0
 
     mutating func rotate() {
         epoch += 1
@@ -131,23 +131,27 @@ nonisolated struct LiveOpener: Sendable {
     private static let window: UInt64 = 1024
     private var epoch: UInt32?
     private var key: SymmetricKey?
+    private var floor: UInt64 = 0
     private var highest: UInt64 = 0
     private var seen = Set<UInt64>()
 
     var isReady: Bool { key != nil }
 
-    mutating func install(_ key: SymmetricKey, epoch: UInt32) {
+    /// `counter` is the last frame sent before this key was shared. That one
+    /// and earlier ones are refused, so they cannot be replayed to a newcomer.
+    mutating func install(_ key: SymmetricKey, epoch: UInt32, after counter: UInt64) {
         // An older key arriving late must not bring back a retired epoch.
         if let current = self.epoch, epoch <= current { return }
         self.epoch = epoch
         self.key = key
-        highest = 0
+        floor = counter
+        highest = counter
         seen.removeAll()
     }
 
     mutating func open(_ frame: LiveFrame, room: String) -> Data? {
         guard let key, let counter = frame.header.counter, frame.header.epoch == epoch,
-              !seen.contains(counter), highest < Self.window || counter > highest - Self.window,
+              counter > floor, !seen.contains(counter), highest < Self.window || counter > highest - Self.window,
               let context = try? LiveFrame.context(room: room, header: frame.header),
               let box = try? AES.GCM.SealedBox(combined: frame.payload),
               let payload = try? AES.GCM.open(box, using: key, authenticating: context) else { return nil }

@@ -11,7 +11,7 @@ struct LiveMessageTests {
     private func pair() -> (LiveSealer, LiveOpener) {
         let sealer = LiveSealer()
         var opener = LiveOpener()
-        opener.install(sealer.key, epoch: sealer.epoch)
+        opener.install(sealer.key, epoch: sealer.epoch, after: 0)
         return (sealer, opener)
     }
 
@@ -64,10 +64,21 @@ struct LiveMessageTests {
         let frame = try sealer.seal(LiveFrame.pack(.init(body: "new"), picture: nil), room: room, sender: "@a:x", member: "m")
         let r8 = opener.open(frame, room: room)
         #expect(r8 == nil)
-        opener.install(sealer.key, epoch: sealer.epoch)
-        opener.install(old, epoch: 0)
+        opener.install(sealer.key, epoch: sealer.epoch, after: 0)
+        opener.install(old, epoch: 0, after: 0)
         let r9 = opener.open(frame, room: room)
         #expect(r9 != nil)
+    }
+
+    @Test func newcomerCannotOpenEarlierFrames() throws {
+        var sealer = LiveSealer()
+        let before = try sealer.seal(LiveFrame.pack(.init(body: "old"), picture: nil), room: room, sender: "@a:x", member: "m")
+        var opener = LiveOpener()
+        opener.install(sealer.key, epoch: sealer.epoch, after: sealer.counter)
+        let after = try sealer.seal(LiveFrame.pack(.init(body: "new"), picture: nil), room: room, sender: "@a:x", member: "m")
+        #expect(opener.open(before, room: room) == nil)
+        let opened = opener.open(after, room: room)
+        #expect(opened != nil)
     }
 
     @Test func malformedFrames() throws {
@@ -147,6 +158,24 @@ struct LiveMessageTests {
         let r16 = rows.merge(into: [old, first, event("$2", "ok")]).filter(LiveRows.isLive)
         #expect(r16.isEmpty)
         #expect(rows.isEmpty)
+    }
+
+    @Test func sendersCannotShareAnID() {
+        var rows = LiveRows()
+        let one = LiveMessage(body: "", picture: picture)
+        _ = rows.add(one, picture: Data([1]), from: "@a:x", after: [])
+        _ = rows.add(one, picture: Data([2]), from: "@b:x", after: [])
+        let shown = rows.merge(into: [])
+        #expect(Set(shown.map(\.id)).count == 2)
+        #expect(shown.map { rows.pictures[$0.mediaInfo?.mxcURL ?? ""] } == [Data([1]), Data([2])])
+        #expect(shown.allSatisfy { $0.isLive })
+    }
+
+    @Test func clockSkewStillMatchesANewEvent() {
+        var rows = LiveRows()
+        _ = rows.add(LiveMessage(body: "ok"), picture: Data(), from: "@a:x", after: [])
+        let late = rows.merge(into: [event("$1", "ok", at: .now.addingTimeInterval(-300))])
+        #expect(late.count == 1)
     }
 
     @Test func picturesAndExpiry() throws {
