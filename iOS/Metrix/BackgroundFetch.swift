@@ -529,9 +529,7 @@ final class BackgroundFetch {
                 }
             }
             defer { accountWatch.cancel() }
-            var lastUpdate = Date.distantPast
-            var latest = initial
-            var verifiedComplete = false
+            let pass = PassState(latest: initial)
             // Keep one pending snapshot even if ActivityKit is slow.
             let (snapshots, output) = AsyncStream<FetchActivityAttributes.ContentState>.makeStream(
                 bufferingPolicy: .bufferingNewest(1))
@@ -541,49 +539,43 @@ final class BackgroundFetch {
                     await activity.update(ActivityContent(state: state.boundedPreview, staleDate: .now.addingTimeInterval(60)))
                 }
             }
-            var lastPublished: FetchActivityAttributes.ContentState?
-            var lastPublishedAt = Date.distantPast
-            var delayedItem: Task<Void, Never>?
-            var portrait: Task<Void, Never>?
-            var portraitURL: String?
-            var portraitData: Data?
-            defer { portrait?.cancel(); delayedItem?.cancel() }
+            defer { pass.portrait?.cancel(); pass.delayedItem?.cancel() }
             @MainActor func publishItem() {
-                guard self.activity != nil, latest != lastPublished || Date.now.timeIntervalSince(lastPublishedAt) >= 30 else { return }
-                output.yield(latest)
-                lastPublished = latest
-                lastPublishedAt = .now
+                guard self.activity != nil, pass.latest != pass.lastPublished || Date.now.timeIntervalSince(pass.lastPublishedAt) >= 30 else { return }
+                output.yield(pass.latest)
+                pass.lastPublished = pass.latest
+                pass.lastPublishedAt = .now
             }
             @MainActor func displayItem(roomID: String?, name: String?, filename: String?) {
                 guard self.activity != nil else { return }
                 let room = roomID.flatMap { service.publishedRoom($0) }
                 let title = room?.name ?? name
-                latest.roomName = title == roomID ? nil : title.map(Self.previewLabel)
-                latest.itemName = filename.map(Self.previewLabel)
-                latest.detailOnly = self.continuedTask != nil
+                pass.latest.roomName = title == roomID ? nil : title.map(Self.previewLabel)
+                pass.latest.itemName = filename.map(Self.previewLabel)
+                pass.latest.detailOnly = self.continuedTask != nil
                 let url = room?.avatarURL
-                if url != portraitURL {
-                    portrait?.cancel()
-                    portraitURL = url
-                    portraitData = nil
+                if url != pass.portraitURL {
+                    pass.portrait?.cancel()
+                    pass.portraitURL = url
+                    pass.portraitData = nil
                     if let url {
-                        portrait = Task { @MainActor in
+                        pass.portrait = Task { @MainActor in
                             guard let image = await service.avatarThumbnail(mxcURL: url, size: 32),
-                                  !Task.isCancelled, portraitURL == url,
+                                  !Task.isCancelled, pass.portraitURL == url,
                                   service.authState == .loggedIn(userId: account) else { return }
-                            portraitData = Self.previewJPEG(image)
-                            latest.avatarJPEG = portraitData
+                            pass.portraitData = Self.previewJPEG(image)
+                            pass.latest.avatarJPEG = pass.portraitData
                             publishItem()
                         }
                     }
                 }
-                latest.avatarJPEG = portraitData
+                pass.latest.avatarJPEG = pass.portraitData
                 publishItem()
             }
             let deadline = ContinuousClock.now + Self.longestContinued
             let report: @MainActor (HistoryFetcher.Progress) -> Void = { state in
                 guard service.authState == .loggedIn(userId: account), !Task.isCancelled else { return }
-                verifiedComplete = state.isComplete
+                pass.verifiedComplete = state.isComplete
                 let events = service.historyEventsProcessed
                 let rooms = "\(state.roomsComplete)/\(state.rooms) rooms"
                 let checking = state.roomsRemaining == 0
@@ -594,18 +586,18 @@ final class BackgroundFetch {
                 } else {
                     self.progressText = "\(rooms) · \(events.formatted()) events processed"
                 }
-                latest.roomsDone = state.roomsComplete
-                latest.roomsTotal = state.rooms
-                latest.messages = events
-                latest.state = checking ? "Verifying" : "Fetching"
-                self.fraction = latest.fraction
+                pass.latest.roomsDone = state.roomsComplete
+                pass.latest.roomsTotal = state.rooms
+                pass.latest.messages = events
+                pass.latest.state = checking ? "Verifying" : "Fetching"
+                self.fraction = pass.latest.fraction
                 if let task = self.continuedTask {
-                    let units = latest.processingUnits
+                    let units = pass.latest.processingUnits
                     task.progress.totalUnitCount = units.total
                     task.progress.completedUnitCount = units.done
                 }
-                guard Date.now.timeIntervalSince(lastUpdate) >= 1 else { return }
-                lastUpdate = .now
+                guard Date.now.timeIntervalSince(pass.lastUpdate) >= 1 else { return }
+                pass.lastUpdate = .now
                 let title = self.activity == nil && self.showLiveActivity && state.current != state.currentRoomID ? state.current.map(Self.previewLabel) : nil
                 self.continuedTask?.updateTitle(title ?? "Message History", subtitle: self.progressText)
                 displayItem(roomID: state.currentRoomID, name: state.current, filename: nil)
@@ -629,39 +621,38 @@ final class BackgroundFetch {
                     }
                 }
                 if fetched, !Task.isCancelled, service.authState == .loggedIn(userId: account) {
-                    let historyUnits = latest.processingUnits.done
-                    var base = historyUnits
+                    let historyUnits = pass.latest.processingUnits.done
+                    pass.base = historyUnits
                     directoryComplete = await service.fetchHistoryDirectory(until: deadline) { id, name, index, count in
                         guard !Task.isCancelled, service.authState == .loggedIn(userId: account) else { return }
-                        base = historyUnits + Int64(count)
+                        pass.base = historyUnits + Int64(count)
                         if let task = self.continuedTask {
-                            task.progress.totalUnitCount = base + 1
+                            task.progress.totalUnitCount = pass.base + 1
                             task.progress.completedUnitCount = historyUnits + Int64(index)
                         }
-                        guard index == 0 || Date.now.timeIntervalSince(lastUpdate) >= 1 else { return }
-                        lastUpdate = .now
-                        latest.messages = service.historyEventsProcessed
-                        latest.state = "Members"
+                        guard index == 0 || Date.now.timeIntervalSince(pass.lastUpdate) >= 1 else { return }
+                        pass.lastUpdate = .now
+                        pass.latest.messages = service.historyEventsProcessed
+                        pass.latest.state = "Members"
                         self.progressText = "Members & spaces · \(index + 1)/\(count)"
                         self.fraction = Double(index) / Double(max(1, count))
                         self.continuedTask?.updateTitle("Members & Spaces", subtitle: self.progressText)
                         displayItem(roomID: id, name: name, filename: "Members & space hierarchy")
                     }
                     guard !Task.isCancelled, service.authState == .loggedIn(userId: account) else { return }
-                    latest.messages = service.historyEventsProcessed
-                    var pending: (done: Int, total: Int, failed: Int, room: String?, file: String?)?
+                    pass.latest.messages = service.historyEventsProcessed
                     @MainActor func flushFile() {
-                        guard let item = pending, service.authState == .loggedIn(userId: account) else { return }
-                        pending = nil
-                        lastUpdate = .now
-                        latest.filesDone = item.done
-                        latest.filesTotal = item.total
-                        latest.state = "Files"
-                        self.fraction = latest.fraction
+                        guard let item = pass.pending, service.authState == .loggedIn(userId: account) else { return }
+                        pass.pending = nil
+                        pass.lastUpdate = .now
+                        pass.latest.filesDone = item.done
+                        pass.latest.filesTotal = item.total
+                        pass.latest.state = "Files"
+                        self.fraction = pass.latest.fraction
                         self.progressText = "\(item.done)/\(item.total) files" + (item.failed > 0 ? " · \(item.failed) failed" : "")
                         if let task = self.continuedTask {
-                            task.progress.totalUnitCount = base + Int64(item.total) + 1
-                            task.progress.completedUnitCount = base + Int64(item.done)
+                            task.progress.totalUnitCount = pass.base + Int64(item.total) + 1
+                            task.progress.completedUnitCount = pass.base + Int64(item.done)
                             let title = self.activity == nil && self.showLiveActivity ? item.file.map(Self.previewLabel) : nil
                             task.updateTitle(title ?? "Media & Files", subtitle: self.progressText)
                         }
@@ -669,37 +660,37 @@ final class BackgroundFetch {
                     }
                     media = await service.downloadHistoryMedia(until: deadline) { done, total, failed, roomID, filename in
                         guard total > 0, !Task.isCancelled, service.authState == .loggedIn(userId: account) else { return }
-                        pending = (done, total, failed, roomID, filename)
-                        let remaining = 1 - Date.now.timeIntervalSince(lastUpdate)
+                        pass.pending = (done, total, failed, roomID, filename)
+                        let remaining = 1 - Date.now.timeIntervalSince(pass.lastUpdate)
                         if done + failed == 0 || roomID == nil || remaining <= 0 {
-                            delayedItem?.cancel()
-                            delayedItem = nil
+                            pass.delayedItem?.cancel()
+                            pass.delayedItem = nil
                             flushFile()
-                        } else if delayedItem == nil {
-                            delayedItem = Task { @MainActor in
+                        } else if pass.delayedItem == nil {
+                            pass.delayedItem = Task { @MainActor in
                                 try? await Task.sleep(for: .seconds(min(1, remaining)))
                                 guard !Task.isCancelled else { return }
-                                delayedItem = nil
+                                pass.delayedItem = nil
                                 flushFile()
                             }
                         }
                     }
                 }
             }
-            delayedItem?.cancel()
-            portrait?.cancel()
+            pass.delayedItem?.cancel()
+            pass.portrait?.cancel()
             output.finish()
             if Task.isCancelled { publisher.cancel() }
             await publisher.value
-            latest.detailOnly = nil
-            latest.avatarJPEG = nil
-            latest.roomName = nil
-            latest.itemName = nil
+            pass.latest.detailOnly = nil
+            pass.latest.avatarJPEG = nil
+            pass.latest.roomName = nil
+            pass.latest.itemName = nil
             let cancelled = Task.isCancelled || !service.ownsHistoryPass(passID) || service.authState != .loggedIn(userId: account)
             let mediaComplete = media.failed == 0 && media.unreadable == 0 && media.covered
-            let complete = fetched && verifiedComplete && service.historyFetcher.progress.isComplete && mediaComplete && directoryComplete
-            latest.state = cancelled ? "Stopped" : complete ? "Complete" : "Paused"
-            latest.outcome = complete && !cancelled ? .succeeded : .stopped
+            let complete = fetched && pass.verifiedComplete && service.historyFetcher.progress.isComplete && mediaComplete && directoryComplete
+            pass.latest.state = cancelled ? "Stopped" : complete ? "Complete" : "Paused"
+            pass.latest.outcome = complete && !cancelled ? .succeeded : .stopped
             if service.errorReporter.needsSignIn {
                 self.problem = "Your session has expired. Sign in again to fetch history."
             } else if self.continuedCompletion?.didExpire == true, service.authState == .loggedIn(userId: account) {
@@ -710,9 +701,9 @@ final class BackgroundFetch {
                 self.problem = "Message sync could not stay connected. Check your connection and use Fetch All to retry."
             } else if !complete && !cancelled, service.historyFetcher.progress.serverInventoryUnavailable {
                 self.problem = "Could not verify the server room list. Use Fetch All to retry."
-            } else if !cancelled && verifiedComplete && !directoryComplete {
+            } else if !cancelled && pass.verifiedComplete && !directoryComplete {
                 self.problem = "Some member lists or space hierarchies are incomplete. Resume to retry."
-            } else if !cancelled && verifiedComplete && !mediaComplete {
+            } else if !cancelled && pass.verifiedComplete && !mediaComplete {
                 self.problem = !media.covered
                     ? "Some rooms still need an attachment scan. Use Fetch All to retry."
                     : "Incomplete history: \(media.failed) files pending, \(media.unreadable) unreadable events. Use Fetch All to retry."
@@ -731,7 +722,7 @@ final class BackgroundFetch {
             service.finishHistoryMedia(passID, success: succeeded)
             if let task = self.continuedTask, self.continuedCompletion?.didExpire != true {
                 if succeeded { task.progress.completedUnitCount = task.progress.totalUnitCount }
-                task.updateTitle("Message History", subtitle: latest.state)
+                task.updateTitle("Message History", subtitle: pass.latest.state)
             }
             self.running = nil
             self.continuedCompletion?.finish(success: succeeded)
@@ -742,16 +733,16 @@ final class BackgroundFetch {
             if !succeeded, service.canResumeHistory, !service.errorReporter.needsSignIn, service.authState == .loggedIn(userId: account),
                !cancelled || expired {
                 let id = UUID().uuidString
-                latest.retryID = id
+                pass.latest.retryID = id
                 self.retryID = id
-                if self.activity == nil { self.activity = try? self.startActivity("Message History", latest) }
-                await self.updateActivity(ActivityContent(state: latest, staleDate: nil))
+                if self.activity == nil { self.activity = try? self.startActivity("Message History", pass.latest) }
+                await self.updateActivity(ActivityContent(state: pass.latest, staleDate: nil))
                 self.retryExpiry = Task { @MainActor in
                     try? await Task.sleep(for: .seconds(600))
                     if !Task.isCancelled, self.retryID == id { self.clearRetry() }
                 }
             } else if self.activity != nil {
-                await self.endActivity(ActivityContent(state: latest, staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(8)))
+                await self.endActivity(ActivityContent(state: pass.latest, staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(8)))
             }
             self.continuedBackgroundWatch.cancel()
             self.continuedRequested = false
@@ -909,4 +900,24 @@ struct BackgroundFetchSection: View {
             refreshStatus = UIApplication.shared.backgroundRefreshStatus
         }
     }
+}
+
+/// What one history pass shows and has yet to show. A class, for its closures
+/// share it: Xcode 26 lets no two main actor closures capture the same `var`.
+@MainActor
+private final class PassState {
+    var latest: FetchActivityAttributes.ContentState
+    var lastUpdate = Date.distantPast
+    var verifiedComplete = false
+    var lastPublished: FetchActivityAttributes.ContentState?
+    var lastPublishedAt = Date.distantPast
+    var delayedItem: Task<Void, Never>?
+    var portrait: Task<Void, Never>?
+    var portraitURL: String?
+    var portraitData: Data?
+    /// Units of progress done before the files.
+    var base: Int64 = 0
+    var pending: (done: Int, total: Int, failed: Int, room: String?, file: String?)?
+
+    init(latest: FetchActivityAttributes.ContentState) { self.latest = latest }
 }
