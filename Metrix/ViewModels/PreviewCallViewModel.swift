@@ -27,6 +27,7 @@ final class PreviewCallViewModel: CallViewModelProtocol {
     var participants: [CallParticipant] = []
     var isLocalCameraEnabled: Bool = false
     var isLocalMicrophoneEnabled: Bool = false
+    var isReconnecting: Bool = false
     var isAudioPaused: Bool = false
     var localParticipantID: String? = nil
     var videoTrackRevision: UInt = 0

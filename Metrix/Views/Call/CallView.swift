@@ -276,6 +276,9 @@ struct CallView: View {
             // Floating control bar at bottom (always visible).
             VStack {
                 Spacer()
+                if viewModel.isReconnecting {
+                    noticeBar { Label("Reconnecting…", systemImage: "wifi.exclamationmark") }
+                }
                 if viewModel.isAudioPaused { audioPausedBar }
                 controlBar
             }
@@ -422,17 +425,21 @@ struct CallView: View {
 
     /// The call goes on, but nobody hears anyone.
     private var audioPausedBar: some View {
-        HStack(spacing: UIArea.calls.gap(8)) {
+        noticeBar {
             Label("Audio paused", systemImage: "speaker.slash.fill")
             Button("Resume") { viewModel.resumeAudio() }
                 .fontWeight(.semibold)
                 .buttonStyle(.plain)
         }
-        .font(.callout)
-        .foregroundStyle(.white)
-        .padding(.horizontal, UIArea.calls.gap(12))
-        .padding(.vertical, UIArea.calls.gap(6))
-        .glassEffect(.regular, in: .capsule)
+    }
+
+    private func noticeBar(@ViewBuilder _ content: () -> some View) -> some View {
+        HStack(spacing: UIArea.calls.gap(8), content: content)
+            .font(.callout)
+            .foregroundStyle(.white)
+            .padding(.horizontal, UIArea.calls.gap(12))
+            .padding(.vertical, UIArea.calls.gap(6))
+            .glassEffect(.regular, in: .capsule)
     }
 
     // MARK: - Control Bar

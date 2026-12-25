@@ -1427,6 +1427,7 @@ public final class MatrixService: MatrixServiceProtocol {
         prefetchedHistoryRooms.removeAll()
         #endif
         sessionGeneration = UUID()
+        CallDepartures.shared.stopAll()
         profileTask?.cancel()
         profileTask = nil
         cancelTokenCheck()

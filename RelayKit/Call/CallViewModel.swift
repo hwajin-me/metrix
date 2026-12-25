@@ -30,7 +30,8 @@ import SwiftUI
 @Observable
 @MainActor
 final class CallViewModel: CallViewModelProtocol {
-    private(set) var state: CallState = .idle {
+    // Settable for tests.
+    var state: CallState = .idle {
         didSet { followAudio() }
     }
     private(set) var participants: [CallParticipant] = []
@@ -95,6 +96,11 @@ final class CallViewModel: CallViewModelProtocol {
     /// UserDefaults key for the last-used microphone, preferred on the next call.
     @ObservationIgnored
     private let selectedAudioInputDefaultsKey = "selectedAudioInputDeviceID"
+    /// Whether the others may have been told that this device is in the call.
+    @ObservationIgnored
+    private var isAnnounced = false
+    @ObservationIgnored
+    private var roomWatch: TaskHandle?
     /// This call's place in ``CallAudio`` while connected.
     @ObservationIgnored
     private var audioID: UUID?
@@ -541,6 +547,15 @@ final class CallViewModel: CallViewModelProtocol {
                 // mutate them at join time, matching Element Call.
                 let membershipId = bridge?.membershipId
                 connectingPhase = "Announcing presence to the room…"
+                watchRoomMembership()
+                // An earlier call's withdrawal must not undo this one.
+                let membership = encryptionService.roomID + encryptionService.stateKey
+                await Self.runWithTimeout(seconds: 3) { await CallDepartures.shared.stop(membership) }
+                try checkStillWanted(attempt)
+                isAnnounced = true
+                // Also after a hang-up meanwhile, whose withdrawal may have
+                // reached the server first.
+                defer { isAnnounced = true }
                 do {
                     try await encryptionService.sendCallMemberEvent(
                         sfuServiceURL: sfuServiceURL,
@@ -632,6 +647,7 @@ final class CallViewModel: CallViewModelProtocol {
             // is correct even when we defaulted.
             try checkStillWanted(attempt)
             if selectedCameraID == nil { selectedCameraID = currentCameraDeviceID() }
+            try requireConnection()
 
             isLocalCameraEnabled = video
             isLocalMicrophoneEnabled = true
@@ -713,6 +729,9 @@ final class CallViewModel: CallViewModelProtocol {
         // Update UI state immediately — SwiftUI re-renders to the
         // disconnected state while the awaited cleanup runs.
         state = .disconnected
+        isReconnecting = false
+        roomWatch?.cancel()
+        roomWatch = nil
         connectingPhase = nil
         participants = []
         isLocalCameraEnabled = false
@@ -755,13 +774,10 @@ final class CallViewModel: CallViewModelProtocol {
 
         // Proper cleanup: send the empty `m.call.member` content so peers
         // see us leave immediately (otherwise they wait up to `expires`
-        // ms — 4 hours — before treating us as gone). Best-effort, capped
-        // by a short timeout so the UI never beach-balls if the homeserver
-        // is slow to respond.
-        let service = encryptionService
-        await Self.runWithTimeout(seconds: 2) {
-            try? await service?.removeCallMemberEvent()
-        }
+        // ms — 4 hours — before treating us as gone). Waited for only
+        // briefly, so the UI never beach-balls if the homeserver is slow to
+        // respond.
+        await withdraw()
 
         await room.disconnect()
     }
@@ -968,6 +984,74 @@ final class CallViewModel: CallViewModelProtocol {
     var isAudioPaused: Bool { state == .connected && CallAudio.shared.isPaused }
 
     func resumeAudio() { CallAudio.shared.resume() }
+
+    /// Whether the connection is being restored. The call goes on meanwhile.
+    var isReconnecting = false
+
+    /// Before the call is shown as connected: LiveKit's loss of the
+    /// connection meanwhile was not acted upon.
+    func requireConnection() throws {
+        guard room.connectionState != .disconnected, !room.isHollow else { throw CallViewModelError.connectionLost }
+    }
+
+    /// LiveKit is connected, or connected again. Only connect() marks the
+    /// call ready: membership, encryption and tracks come after the transport.
+    func connectionUp(hollow: Bool) {
+        guard state == .connected else { return }
+        if hollow {
+            activityLog?.log(
+                category: .call, severity: .warning, source: "CallViewModel",
+                summary: "Reconnected without joining: ending the call", roomId: roomID
+            )
+            connectionLost()
+            return
+        }
+        // A reconnect makes new cryptors, on index 0.
+        applyOutboundKeyIndex()
+        // Joining again brings no event for those who came or left meanwhile.
+        syncParticipants(trackChanged: true)
+    }
+
+    /// Lost, not hung up: the same clean-up as a hang-up, or the heartbeat
+    /// would keep this device in the call for the others, holding the old key.
+    func connectionLost() {
+        guard state == .connected else { return }
+        state = .disconnected
+        Task { await disconnect() }
+    }
+
+    /// Someone removed this account from the room, or it left elsewhere.
+    func roomMembershipChanged(joined: Bool) {
+        guard !joined, state == .connected || state == .connecting else { return }
+        activityLog?.log(
+            category: .call, severity: .info, source: "CallViewModel",
+            summary: "No longer in the room: ending the call", roomId: roomID
+        )
+        state = .disconnected
+        Task { await disconnect() }
+    }
+
+    /// The widget driver stops without a word when this account leaves the
+    /// room, and runs only in encrypted ones.
+    private func watchRoomMembership() {
+        roomWatch?.cancel()
+        roomWatch = matrixRoom?.subscribeToRoomInfoUpdates(listener: SDKListener { [weak self] info in
+            let joined = info.membership == .joined
+            Task { @MainActor in self?.roomMembershipChanged(joined: joined) }
+        })
+    }
+
+    /// Withdraws this device from the call for the others. Goes on after the
+    /// call if the server cannot be reached.
+    private func withdraw() async {
+        guard let service = encryptionService else { return }
+        let membership = service.roomID + service.stateKey
+        if isAnnounced {
+            isAnnounced = false
+            CallDepartures.shared.leave(membership) { try await service.removeCallMemberEvent() }
+        }
+        await Self.runWithTimeout(seconds: 2) { await CallDepartures.shared.finished(membership) }
+    }
 
     /// Looks after the sound for as long as the call is connected, however it
     /// ends.
@@ -1746,19 +1830,9 @@ final class CallViewModel: CallViewModelProtocol {
                 guard let viewModel else { return }
                 switch connectionState {
                 case .connected:
-                    // The transport connects before membership, encryption and
-                    // tracks are ready. Only connect() marks the call ready.
-                    guard viewModel.state == .connected else { return }
-                    // A reconnect makes new cryptors, on index 0.
-                    viewModel.applyOutboundKeyIndex()
+                    viewModel.connectionUp(hollow: room.isHollow)
                 case .disconnected:
-                    if viewModel.state == .connected {
-                        // Lost, not hung up: the same clean-up as a hang-up,
-                        // or the heartbeat would keep this device in the call
-                        // for the others, holding the old key.
-                        viewModel.state = .disconnected
-                        Task { await viewModel.disconnect() }
-                    }
+                    viewModel.connectionLost()
                     viewModel.activityLog?.log(
                         category: .call, severity: .warning, source: "CallViewModel",
                         summary: "LiveKit connection disconnected",
@@ -1775,6 +1849,16 @@ final class CallViewModel: CallViewModelProtocol {
                     break
                 }
             }
+        }
+
+        /// For a quick reconnect these are the only sign.
+        func room(_ room: LiveKit.Room, didStartReconnectWithMode reconnectMode: ReconnectMode) {
+            Task { @MainActor [weak viewModel] in viewModel?.isReconnecting = true }
+        }
+
+        /// Also when LiveKit has given up.
+        func room(_ room: LiveKit.Room, didCompleteReconnectWithMode reconnectMode: ReconnectMode) {
+            Task { @MainActor [weak viewModel] in viewModel?.isReconnecting = false }
         }
 
         /// Fires when the SFU rejects the initial connection (auth, transport,
@@ -2058,11 +2142,14 @@ final class CallViewModel: CallViewModelProtocol {
 enum CallViewModelError: LocalizedError {
     case missingLocalParticipantIdentity
     case encryptionUnavailable
+    case connectionLost
 
     var errorDescription: String? {
         switch self {
         case .encryptionUnavailable:
             return "Call encryption could not be set up. Reconnect to try again."
+        case .connectionLost:
+            return "The connection was lost while joining the call. Try again."
         case .missingLocalParticipantIdentity:
             return "LiveKit didn't assign an identity to the local participant; "
                  + "the call can't be encrypted. Try reconnecting."

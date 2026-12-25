@@ -120,6 +120,9 @@ public protocol CallViewModelProtocol: AnyObject, Observable {
     /// Whether the local user's microphone is active.
     var isLocalMicrophoneEnabled: Bool { get }
 
+    /// Whether the connection to the call is being restored.
+    var isReconnecting: Bool { get }
+
     /// Whether the call goes on without sound, as while a phone call or Siri
     /// has it. The microphone's own setting is not affected.
     var isAudioPaused: Bool { get }
