@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import Foundation
+import os
 
 /// The devices currently in a call, as announced by their
 /// `org.matrix.msc3401.call.member` state events.
@@ -98,21 +99,59 @@ nonisolated struct CallMembershipTracker {
 
     func isOutside(_ user: String) -> Bool { outside.contains(user) }
 
+    /// Who, among the senders of `events`, announces a device in the call
+    /// although they are on record as outside the room. The widget driver may
+    /// not say that they came back, so they are looked up again.
+    func returning(in events: [[String: Any]]) -> Set<String> {
+        Set(events.compactMap { event in
+            guard let sender = event["sender"] as? String, outside.contains(sender),
+                  let key = event["state_key"] as? String, membersByStateKey[key] != nil else { return nil }
+            return sender
+        })
+    }
+
     /// Splits `targets` by whether each user is joined in the room. The widget
     /// driver starts with the memberships the store has, which for most rooms
     /// are those of recent senders only.
+    ///
+    /// The SDK may ask the server for the room's whole member list first, so
+    /// all look-ups run at once and share one `limit`. Those not answered by
+    /// then are `unknown`; `late` is given the answers that come after it.
     static func joined(
-        _ targets: [String: [String]], isJoined: (String) async throws -> Bool
+        _ targets: [String: [String]], within limit: Duration = .seconds(3),
+        isJoined: @escaping @Sendable (String) async throws -> Bool,
+        late: @escaping @Sendable (_ user: String, _ joined: Bool) -> Void = { _, _ in }
     ) async -> (targets: [String: [String]], outside: Set<String>, unknown: Set<String>) {
-        var result: (targets: [String: [String]], outside: Set<String>, unknown: Set<String>) = ([:], [], [])
-        for (user, devices) in targets {
-            switch try? await isJoined(user) {
-            case true?: result.targets[user] = devices
-            case false?: result.outside.insert(user)
-            case nil: result.unknown.insert(user)
+        struct Answers { var known: [String: Bool] = [:]; var waiting: Int; var closed = false }
+        let answers = OSAllocatedUnfairLock(initialState: Answers(waiting: targets.count))
+        let (finished, continuation) = AsyncStream.makeStream(of: Void.self)
+        if targets.isEmpty { continuation.finish() }
+        // Not a task group: it would wait for a look-up that never ends.
+        for user in targets.keys {
+            Task.detached {
+                let joined = try? await isJoined(user)
+                let (isLate, isLast) = answers.withLock { a in
+                    a.waiting -= 1
+                    if !a.closed { a.known[user] = joined }
+                    return (a.closed, a.waiting == 0)
+                }
+                if isLate, let joined { late(user, joined) }
+                if isLast { continuation.finish() }
             }
         }
-        return result
+        let timer = Task.detached {
+            try? await Task.sleep(for: limit)
+            continuation.finish()
+        }
+        for await _ in finished {}
+        timer.cancel()
+        let known = answers.withLock { a in
+            a.closed = true
+            return a.known
+        }
+        return (targets.filter { known[$0.key] == true },
+                Set(targets.keys.filter { known[$0] == false }),
+                Set(targets.keys.filter { known[$0] == nil }))
     }
 
     /// Applies a batch, as delivered by the widget driver's `update_state`.

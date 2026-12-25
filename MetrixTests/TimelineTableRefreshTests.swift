@@ -148,7 +148,13 @@ struct TimelineTableRefreshTests {
         #expect(!table.controller.scrollToRow(id: "$missing", animated: false))
         try await Task.sleep(for: .milliseconds(200))
         let index = try #require((0..<40).first { table.drawn($0)?.id == "$0" })
-        #expect(table.view.visibleRect.intersects(table.view.rect(ofRow: index)))
+        func isShown() -> Bool { table.view.visibleRect.intersects(table.view.rect(ofRow: index)) }
+        // Rows are still being measured on a busy machine: time to settle,
+        // and then it must stay.
+        for _ in 0..<100 where !isShown() { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(isShown(), "\(table.view.visibleRect) \(table.view.rect(ofRow: index))")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(isShown())
     }
 
     @Test func resizeReusesHostsAndSkipsHeightOnlyInvalidation() async throws {

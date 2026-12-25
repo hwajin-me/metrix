@@ -282,9 +282,8 @@ final class CallWidgetBridge: @unchecked Sendable {
         // message for ever, holding on to this bridge and the room. A question
         // it always answers ends that wait, as in `WidgetConnection.stop()`.
         // The ID is a UUID, safe to put in as it is.
-        let handle = handle
         let wake = #"{"api":"fromWidget","action":"supported_api_versions","requestId":"metrix-close","widgetId":"\#(widgetId)","data":{}}"#
-        Task { _ = await handle.send(msg: wake) }
+        if let handle { Task { _ = await handle.send(msg: wake) } }
 
         // Fail any pending outbound continuations so callers don't hang.
         let pending = state.withLock { s -> [CheckedContinuation<Void, Error>] in
@@ -350,8 +349,11 @@ final class CallWidgetBridge: @unchecked Sendable {
 
     /// Sends an encrypted `io.element.call.encryption_keys` to-device message
     /// to the specified user/device map via a fromWidget `send_to_device`
-    /// request. The SDK handles Olm encryption transparently. Those who are
-    /// not joined in the room are left out.
+    /// request. The SDK handles Olm encryption transparently. Those known
+    /// not to be joined in the room are left out. Those the SDK cannot tell
+    /// about in time are sent the key: withholding it would leave a call
+    /// silent whenever the member list is slow. Should the answer come later
+    /// and be no, it counts as a removal.
     ///
     /// - Parameters:
     ///   - key: Raw 16-byte AES-128-GCM key.
@@ -366,20 +368,32 @@ final class CallWidgetBridge: @unchecked Sendable {
     ) async throws {
         await awaitReady()
         let room = self.room
-        let known = await CallMembershipTracker.joined(toMembers) { try await room.member(userId: $0).membership == .join }
+        let known = await CallMembershipTracker.joined(toMembers) {
+            try await room.member(userId: $0).membership == .join
+        } late: { [weak self] user, joined in
+            if !joined { Task { @MainActor in self?.noteMembership(false, of: user) } }
+        }
         let (toMembers, holderRemoved) = state.withLock { s in
             for user in known.outside { s.membership.setJoined(false, user: user) }
             let holderRemoved = s.takeRemovedKeyHolders()
             // One removed while the others were looked up is left out as well.
-            let members = known.targets.filter { !s.membership.isOutside($0.key) }
+            let members = toMembers.filter { !s.membership.isOutside($0.key) }
             // On record before the send: it may arrive although it fails.
             s.keyHolders.formUnion(members.keys)
             return (members, holderRemoved)
         }
         if holderRemoved { reportMembership(holderRemoved: true) }
         if !toMembers.isEmpty { try await deliverEncryptionKey(key, keyIndex: keyIndex, toMembers: toMembers) }
-        // The others have it; the caller tries again for the rest.
-        if !known.unknown.isEmpty { throw CallWidgetBridgeError.membershipUnknown }
+    }
+
+    /// Takes in what the SDK said about `user` outside of a send.
+    private func noteMembership(_ joined: Bool, of user: String) {
+        let (changed, holderRemoved) = state.withLock { s in
+            guard !s.isShutdown else { return (false, false) }
+            return (s.membership.setJoined(joined, user: user), s.takeRemovedKeyHolders())
+        }
+        guard changed || holderRemoved else { return }
+        Task { @MainActor [weak self] in self?.reportMembership(holderRemoved: holderRemoved) }
     }
 
     @MainActor private func reportMembership(holderRemoved: Bool) {
@@ -616,8 +630,14 @@ final class CallWidgetBridge: @unchecked Sendable {
             let events = action == "update_state"
                 ? (data["state"] as? [[String: Any]] ?? [])
                 : [data]
-            let (membershipChanged, holderRemoved) = state.withLockUnchecked {
-                ($0.membership.apply(events: events), $0.takeRemovedKeyHolders())
+            let (membershipChanged, holderRemoved, returning) = state.withLockUnchecked {
+                ($0.membership.apply(events: events), $0.takeRemovedKeyHolders(), $0.membership.returning(in: events))
+            }
+            for user in returning {
+                Task { [weak self, room] in
+                    guard (try? await room.member(userId: user).membership) == .join else { return }
+                    self?.noteMembership(true, of: user)
+                }
             }
             let logAction = action
             let logTypes = Set(events.compactMap { $0["type"] as? String }).sorted().joined(separator: ", ")
@@ -885,7 +905,6 @@ enum CallWidgetBridgeError: LocalizedError {
     case sendFailed
     case shutdown
     case widgetError(String)
-    case membershipUnknown
 
     var errorDescription: String? {
         switch self {
@@ -897,8 +916,6 @@ enum CallWidgetBridgeError: LocalizedError {
             return "Widget bridge was shut down before the request completed."
         case .widgetError(let message):
             return "Widget protocol error: \(message)"
-        case .membershipUnknown:
-            return "Could not tell whether everyone in the call is still in the room."
         }
     }
 }
