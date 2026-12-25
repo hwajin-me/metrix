@@ -414,7 +414,7 @@ Calls and media (sections 27, 28, 34) have no IDs of their own in the audits bey
 | PERF-04 | Cold Launch Recovery Time | - | - | `Flow.testColdStart` | missing |  |
 | PERF-05 | Foreground Recovery Time | - | - | - | needs a device |  |
 | PERF-06 | RTC Reconnection Time | [performance-budgets](performance-budgets.md) | - | `LiveChatServerTests.theMediaServerRestarts` | partly | 11 to 26 s against 30 s; not asserted at the budget |
-| PERF-07 | macOS Wake Recovery Time | [performance-budgets](performance-budgets.md) | - | `SyncRecoveryTests` | partly | 0.07 s with a simulated wake; real sleep needs a person |
+| PERF-07 | macOS Wake Recovery Time | [performance-budgets](performance-budgets.md) | - | `SyncRecoveryTests.recoveryTimes` | partly | 0.07 s with a simulated wake; real sleep needs a person |
 | PERF-08 | Push-triggered Recovery Time | - | - | - | needs a device |  |
 | PERF-09 | Idle CPU Usage | [performance-budgets](performance-budgets.md) | - | `ApiTunnelServerTests.budgets` | partly | SDK clients only, not the whole app |
 | PERF-10 | Idle Network Usage | - | - | - | missing |  |
