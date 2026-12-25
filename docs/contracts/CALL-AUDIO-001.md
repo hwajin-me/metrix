@@ -59,21 +59,22 @@ Inputs are the events and outputs the actions of `CallAudioPolicy`. The call's s
 | 7 | Media services are lost | Paused | partly |
 | 8 | Media services are reset | Category, session and engine are set up again, once per reset. While CallKit has not given the session, only the category | partly |
 | 9 | A headset is lost, in a call without CallKit | Sound goes to the receiver, not the loudspeaker, until the next call begins: the room still plays for a moment after this one has ended. With CallKit the category never asks for the loudspeaker, so iOS does this | partly |
-| 10 | The route or the devices change, or the sound was started again in a call whose microphone is live | Two seconds later the engine must run. If not it is built again, recording included; if it still does not run, paused. Once it has run, it may be built again | partly: that a rebuild revives a dead engine is untested |
+| 10 | The route or the devices change, the microphone goes live, or the sound was started again in a call whose microphone is live | Two seconds later the engine must run. If not it is built again, recording included; if it still does not run, paused. Once it has run, it may be built again | partly: that a rebuild revives a dead engine is untested |
 | 11 | The chosen microphone disappears on macOS | WebRTC takes the default one; the list and its checkmark follow | partly: only that the list is read again |
 | 12 | Sound cannot be started again | Paused, the call stays joined | tested |
 | 13 | The person presses Resume | As 2, and looked at as in 10 | partly: tested as actions only |
 | 14 | A call begins to connect | The engine may run and the loudspeaker preference is LiveKit's own again, whatever the last call left | tested |
+| 15 | LiveKit does not take the session back after CallKit | A call that goes on is paused, and Resume tries again | tested |
 
 ## Invariants
 
 - The policy has no action for the microphone's mute: what the person chose is never touched. WebRTC mutes the new engine's input like the old one's (`audio_engine_device.mm`, "Run-time mute toggling"). *Partly tested: the type has no such action; that a rebuilt engine is muted needs a device.*
-- Between calls nothing acts, also no check that was waiting; events are only remembered (4). *Tested.*
+- Between calls nothing acts, also no check that was waiting. Only one thing is remembered: an interruption that has not ended, as WebRTC remembers it, so that the next call can be repaired when the app comes to the front (4). *Tested.*
 - An event that changes nothing causes nothing: a second beginning, a second pause, coming to the front when nothing was interrupted. *Tested.*
 - Each end of an interruption and each reset causes one rebuild. A repeated one causes another, because WebRTC switches the session off each time. *Tested.*
 - A call that has ended cannot end the sound of the one after it. *Tested.*
 
-- The microphone is never live by accident. Asking WebRTC to record again also unmutes, so it is asked only while the engine may not run, only once the call has published its microphone, and mute is put back before the engine may run. *Partly tested: the policy asks only in a joined call.*
+- The microphone is never live by accident. Asking WebRTC to record again also unmutes, so it is asked only while the engine may not run, only once the call has published its microphone, and it is muted as the call is now before the engine may run. LiveKit sets the same mute when the person toggles it (WebRTC `MuteStream`), so it is undone by unmuting. *Partly tested: when it is asked and with which mute, not that WebRTC obeys.*
 
 ## Postconditions
 
@@ -82,6 +83,9 @@ After a call the engine may still be stopped and the receiver preferred, so that
 ## Limits
 
 - An interruption that began before the app's first call, while something else in it already used WebRTC, is not known. Should the app then come to the front during that call, its sound may stop unnoticed.
+
+- iOS says to resume, but after CallKit has taken the session, and CallKit never gives it back: the call stays paused until the person presses Resume (5).
+- A headset lost during a CallKit call that then goes on without CallKit: the loss was CallKit's to handle and is not remembered, so LiveKit's session starts on the loudspeaker.
 
 ## Failure, timeout, retry
 
@@ -112,8 +116,10 @@ The simulator has neither CallKit calls nor interruptions worth the name. By han
 3. Call with a wired headset and with Bluetooth; take each away. Sound goes to the receiver.
 4. Settings, Developer, Reset Media Services during a call. Sound comes back.
 5. Another app's VoIP call answered during the call.
+6. Answer on the lock screen, then open the app. Sound goes on.
+7. An interruption without an end: Resume, send the app to the background, bring it back. Sound goes on.
 
-On a Mac: unplug the chosen microphone, then the headphones, during a call.
+On a Mac: unplug the chosen microphone, then the headphones, during a call. After a rebuild that failed, hang up and call again: the next call has sound.
 
 ## Acceptance
 
