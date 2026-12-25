@@ -346,6 +346,7 @@ public struct TimelineMessage: Identifiable, Sendable, Equatable {
 
     /// Whether this message has been edited since it was originally sent.
     public var isEdited: Bool
+    public var editTimestampMS: UInt64?
 
     /// The delivery state of this message, if it is an outgoing local echo.
     ///

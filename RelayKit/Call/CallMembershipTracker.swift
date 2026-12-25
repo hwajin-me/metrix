@@ -98,12 +98,20 @@ nonisolated struct CallMembershipTracker {
     /// state events can only be sent as oneself, so a member can only direct
     /// keys to their own devices.
     private static func members(sender: String, content: [String: Any], originTs: Double?) -> [Member] {
+        // This session publishes the default room call. Legacy entries may
+        // omit these fields, but explicit values must match this session.
+        func matches(_ fields: [String: Any]) -> Bool {
+            (fields["application"] == nil || fields["application"] as? String == "m.call") &&
+            (fields["scope"] == nil || fields["scope"] as? String == "m.room") &&
+            (fields["call_id"] == nil || fields["call_id"] as? String == "")
+        }
+        guard matches(content) else { return [] }
         if let deviceId = content["device_id"] as? String, !deviceId.isEmpty {
             return [member(sender: sender, deviceId: deviceId, fields: content, originTs: originTs)]
         }
         if let memberships = content["memberships"] as? [[String: Any]] {
             return memberships.compactMap { entry in
-                guard let deviceId = entry["device_id"] as? String, !deviceId.isEmpty else { return nil }
+                guard matches(entry), let deviceId = entry["device_id"] as? String, !deviceId.isEmpty else { return nil }
                 return member(sender: sender, deviceId: deviceId, fields: entry, originTs: originTs)
             }
         }

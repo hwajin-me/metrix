@@ -151,6 +151,29 @@ public actor ContentArchive {
         return file
     }
 
+    func hasHistoryFile(_ key: String, account: String, expectedSize: UInt64?) async -> Bool {
+        guard let file = await lookup(key, account: account),
+              let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return false }
+        return MatrixService.attachmentSizeMatches(actual: size, expected: expectedSize)
+    }
+
+    /// Finish a Fetch All copy before the SDK handle is released. Disabled
+    /// archives intentionally rely on the SDK cache only.
+    func retainHistoryFile(_ key: String, account: String, source: URL, expectedSize: UInt64?) throws {
+        try Task.checkCancellation()
+        let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        guard MatrixService.attachmentSizeMatches(actual: size, expected: expectedSize) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        guard enabled, rule(.media, account).enabled else { return }
+        save(key, account: account, source: source, replacingExisting: true)
+        let file = media(key, account)
+        guard failedWrites[account]?.contains(file) != true,
+              try file.resourceValues(forKeys: [.fileSizeKey]).fileSize == size else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+    }
+
     /// Quick Look and sharing require an extension and a disposable file.
     func preview(_ key: String, account: String, filename: String, waitForDrive: Bool = false,
                  expectedSize: UInt64? = nil) async -> URL? {
@@ -217,27 +240,90 @@ public actor ContentArchive {
         public let room, sender, body: String
         public let timestamp: Date
         let edited, redacted: Bool
-        let attachment: String?
+        var attachment: String?
+        public var galleryAttachments: [String]?
         // Missing in older archives. Keep unknown distinct from a verified zero.
         public var received: Bool?
         public var highlighted: Bool?
         // Older archives lack this field. An observed edit outranks an original,
         // and a redaction always wins regardless of clock skew or merge order.
         var observedAt: Date?
+        var editTimestampMS: UInt64?
+        var relationsObservedAt: Date?
+        public var reactionSenders: [String: [String]]?
+        public var readers: [String]?
+        public var replyTo: String?
+        public var threadRoot: String?
 
         func sameContent(as other: Entry) -> Bool {
             var copy = self
             copy.observedAt = other.observedAt
+            copy.relationsObservedAt = other.relationsObservedAt
             return copy == other
+        }
+
+        mutating func fillMedia(from other: Entry) {
+            guard !redacted, !other.redacted, room == other.room, sender == other.sender,
+                  body == other.body, edited == other.edited else { return }
+            if attachment == nil { attachment = other.attachment }
+            if galleryAttachments == nil { galleryAttachments = other.galleryAttachments }
         }
 
         static func preferred(_ a: Entry, _ b: Entry) -> Entry {
             if a.redacted != b.redacted { return a.redacted ? a : b }
-            if a.edited != b.edited { return a.edited ? a : b }
-            if a.observedAt != b.observedAt {
-                return (a.observedAt ?? .distantPast) > (b.observedAt ?? .distantPast) ? a : b
+            if a == b { return a }
+            // The server orders edits. Local observation time only orders snapshots.
+            // Equal clocks are common after restoring from a shared backup.
+            // Use a stable order only when the normal ordering cannot decide.
+            func tieBreak() -> Bool {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                let first = (try? encoder.encode(a)) ?? Data()
+                let second = (try? encoder.encode(b)) ?? Data()
+                return second.lexicographicallyPrecedes(first)
             }
-            return a.body >= b.body ? a : b
+            let newer: Bool
+            if a.edited != b.edited { newer = a.edited }
+            else if let left = a.editTimestampMS, let right = b.editTimestampMS, left != right {
+                newer = left > right
+            } else if a.observedAt != b.observedAt {
+                newer = (a.observedAt ?? .distantPast) > (b.observedAt ?? .distantPast)
+            } else { newer = a.body == b.body ? tieBreak() : a.body > b.body }
+            var winner = newer ? a : b
+            let other = newer ? b : a
+            guard !winner.redacted else { return winner }
+            winner.fillMedia(from: other)
+            if winner.body == other.body && winner.edited == other.edited {
+                winner.editTimestampMS = winner.editTimestampMS ?? other.editTimestampMS
+            }
+            winner.replyTo = winner.replyTo ?? other.replyTo
+            winner.threadRoot = winner.threadRoot ?? other.threadRoot
+            // Missing metadata on a hydrated reply is unknown. An explicit
+            // empty snapshot must clear removed reactions and moved receipts.
+            let left = a.relationsObservedAt ?? a.observedAt ?? .distantPast
+            let right = b.relationsObservedAt ?? b.observedAt ?? .distantPast
+            let first: Bool
+            if left != right { first = left > right }
+            else if a.readers == b.readers && a.reactionSenders == b.reactionSenders { first = true }
+            else {
+                // The body may have come from a third replica. Only compare
+                // relation snapshots here, so merge order cannot change the tie.
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                func key(_ entry: Entry) -> Data {
+                    var bytes = (try? encoder.encode(entry.readers)) ?? Data()
+                    bytes.append(0)
+                    bytes.append((try? encoder.encode(entry.reactionSenders)) ?? Data())
+                    return bytes
+                }
+                first = key(b).lexicographicallyPrecedes(key(a))
+            }
+            let latest = first ? a : b
+            let earlier = first ? b : a
+            winner.readers = latest.readers ?? earlier.readers
+            winner.reactionSenders = latest.reactionSenders ?? earlier.reactionSenders
+            winner.relationsObservedAt = latest.relationsObservedAt ?? earlier.relationsObservedAt
+            return winner
         }
     }
 
@@ -245,18 +331,25 @@ public actor ContentArchive {
         let decoder = JSONDecoder()
         var rows = try decoder.decode([String: Entry].self, from: local)
         let other = try decoder.decode([String: Entry].self, from: remote)
-        rows.merge(other, uniquingKeysWith: Entry.preferred)
-        return try JSONEncoder().encode(rows)
+        var changed = false
+        for (id, remoteRow) in other {
+            let merged = rows[id].map { Entry.preferred($0, remoteRow) } ?? remoteRow
+            if rows[id] != merged { rows[id] = merged; changed = true }
+        }
+        return changed ? try JSONEncoder().encode(rows) : local
     }
 
     /// Separate writers avoid overwriting another device's partial history.
     /// Merge by event ID so pagination never truncates an earlier snapshot.
-    func record(_ messages: [TimelineMessage], room: String, account: String) {
-        guard enabled, rule(.messages, account).enabled, !account.isEmpty, !messages.isEmpty else { return }
+    @discardableResult
+    func record(_ messages: [TimelineMessage], room: String, account: String, missingOnly: Bool = false, galleryKeys: [String: [String]] = [:], observed: Date = .now) -> Bool {
+        guard enabled, rule(.messages, account).enabled, !account.isEmpty, !messages.isEmpty else { return true }
+        var saved = true
         let days = Dictionary(grouping: messages.filter { $0.eventID.hasPrefix("$") && $0.kind != .encrypted }) {
             Int($0.timestamp.timeIntervalSince1970 / 86400)
         }
         let prefix = Self.hash(room) + "-" + writer
+        let replicated = drive && rule(.messages, account).drive
         for (day, rows) in days {
             let file = folder(account).appending(path: "\(prefix)-\(day).json")
             guard !rule(.messages, account).expired(file) else { continue }
@@ -270,19 +363,55 @@ public actor ContentArchive {
                 for row in rows {
                     let old = entries[row.eventID]
                     let deleted = row.kind == .redacted
-                    if old?.redacted == true || (!deleted && old?.edited == true && !row.isEdited) { continue }
+                    if old?.redacted == true { continue }
                     let name = row.mediaInfo.map { Self.hash(MediaService.mediaKey($0.mxcURL, $0.mediaSourceJSON)) + ".media" }
+                    let gallery = galleryKeys[row.eventID]?.map { Self.hash($0) + ".media" }
+                        ?? (old?.edited == row.isEdited && old?.body == row.body ? old?.galleryAttachments : nil)
                     var entry = Entry(room: room, sender: row.senderID, body: deleted ? "" : row.body,
                                       timestamp: row.timestamp, edited: row.isEdited, redacted: deleted,
-                                      attachment: deleted ? nil : name)
+                                      attachment: deleted ? nil : (name ?? gallery?.first),
+                                      galleryAttachments: deleted ? nil : gallery)
                     switch row.kind {
                     case .text, .emote, .notice, .image, .video, .audio, .file, .location, .sticker, .poll, .liveLocation:
                         entry.received = !row.isOutgoing && row.senderID != account
                     default: entry.received = false
                     }
+                    if missingOnly, var existing = old, !deleted {
+                        existing.fillMedia(from: entry)
+                        if existing != old {
+                            entries[row.eventID] = existing
+                            dirty = true
+                        }
+                        continue
+                    }
                     entry.highlighted = entry.received == true && row.isHighlighted
+                    if !deleted {
+                        entry.editTimestampMS = row.editTimestampMS
+                        if !missingOnly {
+                            entry.relationsObservedAt = observed
+                            entry.readers = row.readByUserIds.sorted()
+                            var reactions: [String: [String]] = [:]
+                            for group in row.reactions { reactions[group.key] = group.senderIDs.sorted() }
+                            entry.reactionSenders = reactions
+                        }
+                        entry.replyTo = row.replyDetail?.eventID
+                        entry.threadRoot = row.threadRootEventID
+                    }
+                    entry.observedAt = observed
+                    if let old {
+                        if entry.sameContent(as: old) {
+                            // A second device may have observed a reaction between
+                            // two identical local snapshots. Keep the newer clock.
+                            if replicated, !missingOnly, !deleted,
+                               observed > (old.relationsObservedAt ?? old.observedAt ?? .distantPast) {
+                                entries[row.eventID]?.relationsObservedAt = observed
+                                dirty = true
+                            }
+                            continue
+                        }
+                        entry = Entry.preferred(entry, old)
+                    }
                     if old.map({ !entry.sameContent(as: $0) }) ?? true {
-                        entry.observedAt = Date()
                         entries[row.eventID] = entry
                         dirty = true
                     }
@@ -292,12 +421,17 @@ public actor ContentArchive {
                     changed(file, account: account)
                 }
                 failedWrites[account]?.remove(file)
-            } catch { failedWrites[account, default: []].insert(file) }
+            } catch {
+                failedWrites[account, default: []].insert(file)
+                saved = false
+            }
         }
+        return saved
     }
 
     public struct History: Sendable {
         public let rows: [Entry]
+        public let deleted: [Entry]
         public let incomplete: Bool
     }
 
@@ -306,7 +440,7 @@ public actor ContentArchive {
     public func history(account: String, day: Date) async throws -> History {
         let policy = rule(.messages, account)
         guard enabled, policy.enabled, !account.isEmpty, let interval = Calendar.current.dateInterval(of: .day, for: day)
-        else { return History(rows: [], incomplete: false) }
+        else { return History(rows: [], deleted: [], incomplete: false) }
         let start = Int(interval.start.timeIntervalSince1970 / 86400)
         let end = Int((interval.end.timeIntervalSince1970 - 1) / 86400)
         let suffixes = (start...end).map { "-\($0).json" }
@@ -343,6 +477,7 @@ public actor ContentArchive {
         }
         try Task.checkCancellation()
         return History(rows: entries.values.filter { !$0.redacted }.sorted { $0.timestamp > $1.timestamp },
+                       deleted: entries.values.filter(\.redacted).sorted { $0.timestamp > $1.timestamp },
                        incomplete: incomplete)
     }
 
@@ -512,7 +647,9 @@ private actor DriveArchive {
     func readHistory(_ file: URL) async throws -> Data {
         guard let root = container(), file.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL.path == root.standardizedFileURL.path
         else { throw CocoaError(.fileReadNoPermission) }
-        if try file.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]).ubiquitousItemDownloadingStatus == .notDownloaded {
+        let state = try file.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey, .ubiquitousItemHasUnresolvedConflictsKey])
+        guard state.ubiquitousItemHasUnresolvedConflicts != true else { throw CocoaError(.fileReadUnknown) }
+        if let status = state.ubiquitousItemDownloadingStatus, status != .current {
             try manager.startDownloadingUbiquitousItem(at: file)
             // Queue all message shards promptly. A small profile or reading
             // position gets a short chance to arrive on the first visit.
@@ -593,6 +730,13 @@ private actor DriveArchive {
                         result = .incomplete
                         continue
                     }
+                    let remoteSize = try remote.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    let localSize = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    guard let localSize, remoteSize == localSize else {
+                        // Neither replica is authoritative without a verified length.
+                        result = .incomplete
+                        continue
+                    }
                     guard optimize, let modified, policy.canOffload(modified) else { continue }
                     try await evict(file, remote: remote, modified: modified)
                     continue
@@ -600,15 +744,16 @@ private actor DriveArchive {
                 if exists {
                     let state = try remote.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey,
                         .ubiquitousItemHasUnresolvedConflictsKey, .ubiquitousItemUploadingErrorKey, .contentModificationDateKey])
-                    if state.ubiquitousItemHasUnresolvedConflicts == true || state.ubiquitousItemUploadingError != nil {
+                    if (state.ubiquitousItemHasUnresolvedConflicts == true && file.pathExtension != "json")
+                        || state.ubiquitousItemUploadingError != nil {
                         result = .incomplete
                         continue
                     }
-                    if let modified, state.contentModificationDate == modified {
+                    if file.pathExtension != "json", let modified, state.contentModificationDate == modified {
                         if optimize, policy.canOffload(modified) { try await evict(file, remote: remote, modified: modified) }
                         continue
                     }
-                    if state.ubiquitousItemDownloadingStatus == .notDownloaded {
+                    if let status = state.ubiquitousItemDownloadingStatus, status != .current {
                         try manager.startDownloadingUbiquitousItem(at: remote)
                         result = .incomplete
                         continue
@@ -616,6 +761,7 @@ private actor DriveArchive {
                 }
                 var error: NSError?
                 var written = false
+                var identicalJSON = false
                 NSFileCoordinator().coordinate(writingItemAt: remote, options: [], error: &error) { url in
                     do {
                         if media { try ContentArchive.copy(file, to: url) }
@@ -627,9 +773,26 @@ private actor DriveArchive {
                             if exists || manager.fileExists(atPath: url.path) {
                                 let prior = try Data(contentsOf: url)
                                 if file.pathExtension == "json" {
-                                    let combined = try ContentArchive.merged(local: local, remote: prior)
-                                    let rows = try JSONDecoder().decode([String: ContentArchive.Entry].self, from: combined)
-                                    bytes = try JSONDecoder().decode([String: ContentArchive.Entry].self, from: local) == rows ? local : combined
+                                    let conflicted = try url.resourceValues(forKeys: [.ubiquitousItemHasUnresolvedConflictsKey])
+                                        .ubiquitousItemHasUnresolvedConflicts == true
+                                    if conflicted {
+                                        guard let versions = NSFileVersion.unresolvedConflictVersionsOfItem(at: url),
+                                              !versions.isEmpty else { return }
+                                        var merged = try ContentArchive.merged(local: local, remote: prior)
+                                        for version in versions {
+                                            let source = version.url
+                                            merged = try ContentArchive.merged(local: merged, remote: Data(contentsOf: source))
+                                        }
+                                        // Never resolve an unreadable or partially written replica.
+                                        guard !Task.isCancelled, identity.isEqual(manager.ubiquityIdentityToken) else { return }
+                                        try merged.write(to: url, options: .atomic)
+                                        for version in versions { version.isResolved = true }
+                                        written = true
+                                        return
+                                    }
+                                    if local == prior { written = true; identicalJSON = true; return }
+                                    bytes = try ContentArchive.merged(local: local, remote: prior)
+                                    if bytes == prior { written = true; return }
                                 } else {
                                     let old = try JSONDecoder().decode(ContentArchive.Snapshot.self, from: prior)
                                     let new = try JSONDecoder().decode(ContentArchive.Snapshot.self, from: local)
@@ -646,6 +809,9 @@ private actor DriveArchive {
                     } catch { return }
                 }
                 if !written || error != nil { result = .incomplete }
+                else if identicalJSON, optimize, let modified, policy.canOffload(modified) {
+                    try await evict(file, remote: remote, modified: modified)
+                }
             } catch { result = .incomplete }
         }
         return result

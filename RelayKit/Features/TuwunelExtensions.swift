@@ -126,7 +126,7 @@ extension MatrixService {
         }
     }
 
-    private func extAdmin(
+    func extAdmin(
         _ method: String, _ path: [String], query: [String: String] = [:], body: [String: Any]? = nil
     ) async throws -> [String: Any] {
         try await ext(method, ["admin", "v1"] + path, query: query, body: body)

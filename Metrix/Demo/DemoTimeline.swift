@@ -53,8 +53,11 @@ final class DemoTimeline: TimelineViewModelProtocol {
 
     func loadMoreHistory() async {}
     func loadMoreFuture() async {}
-    func focusOnEvent(eventId: String) async {}
-    func returnToLive() async {}
+    func focusOnEvent(eventId: String) async {
+        guard messages.contains(where: { $0.eventID == eventId || $0.id == eventId }) else { return }
+        timelineFocus = .focusedOnEvent(eventId)
+    }
+    func returnToLive() async { timelineFocus = .live }
     func sendFullyReadReceipt(upTo eventId: String) async {}
 
     func send(text: String, inReplyTo eventId: String?, mentionedUserIds: [String]) async -> Bool {

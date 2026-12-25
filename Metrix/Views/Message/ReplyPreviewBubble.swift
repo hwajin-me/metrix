@@ -35,6 +35,7 @@ struct ReplyPreviewBubble: View {
     /// The size of the thumbnail in the reply preview.
     private static let thumbnailSize: CGFloat = 36
 
+    @State private var viewport = MediaViewport()
     @State private var previewText: String?
     @State private var previewKey: String?
 
@@ -90,9 +91,10 @@ struct ReplyPreviewBubble: View {
                 previewText = Self.replyTextCache.value(forKey: key) { Self.boundedPreview(parsed) }
             }
         }
+        .background { MediaProbe(viewport: viewport).allowsHitTesting(false) }
         .task(id: reply) {
             thumbnailImage = nil
-            guard let mxcURL = reply.imageURL else { return }
+            guard let mxcURL = reply.imageURL, await viewport.waitForVisibility() else { return }
             let size = UInt64(Self.thumbnailSize * 2)
             if let data = await matrixService.mediaThumbnail(
                 mxcURL: mxcURL, mediaSourceJSON: reply.mediaSourceJSON,

@@ -169,7 +169,7 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
             // Offline or signed out: what this device keeps stays readable,
             // so only a space with nothing kept is worth telling about.
             // Keep pagination available for another attempt.
-            if !isJoined && children.isEmpty {
+            if children.isEmpty {
                 errorReporter.report(.spaceLoadFailed(error.localizedDescription))
             }
         }
@@ -189,6 +189,7 @@ final class SpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
             // Ignore
         } catch {
             logger.error("Failed to load more hierarchy results: \(error)")
+            errorReporter.report(.spaceLoadFailed(error.localizedDescription))
         }
 
         isLoading = false

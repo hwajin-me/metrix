@@ -57,7 +57,16 @@ struct MemberTrustSection: View {
                 Text("They have not set up encryption yet, so they cannot be verified.").foregroundStyle(
                     .secondary)
             case nil:
-                ProgressView().controlSize(.small)
+                if failure == nil {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text("Checking verification…").foregroundStyle(.secondary)
+                    }
+                } else {
+                    Button("Retry", systemImage: "arrow.clockwise") {
+                        Task { await load() }
+                    }
+                }
             }
             if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
         } header: {
@@ -87,8 +96,12 @@ struct MemberTrustSection: View {
     }
 
     private func load() async {
-        presence = await service?.presence(userId: userId)
-        do { trust = try await service?.trust(userId: userId) } catch {
+        failure = nil
+        do {
+            guard let service else { throw RoomToolError.unavailable }
+            presence = await service.presence(userId: userId)
+            trust = try await service.trust(userId: userId)
+        } catch {
             failure = error.readableDescription
         }
     }

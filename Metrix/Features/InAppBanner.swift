@@ -145,6 +145,13 @@ struct InAppMessage: Identifiable, Equatable {
     /// Whose sound it plays.
     var senderId: String?
     var focusRevision: String?
+    var eventId: String?
+
+    static func destination(room: String, event: String?) -> MatrixURI? {
+        guard room.hasPrefix("!"), let event, event.hasPrefix("$"), event.count > 1,
+              !event.contains(where: { $0.isWhitespace }) else { return nil }
+        return .event(roomId: room, eventId: event, via: [])
+    }
     /// Messages from the same conversation folded into this banner.
     var count = 1
     /// Not a real message: the settings' preview opens nothing.
@@ -194,7 +201,7 @@ final class InAppBanners {
         didSet { if isCovered, !oldValue { handToSystem() } }
     }
     private struct Host {
-        let open: (String) -> Void
+        let open: (InAppMessage) -> Void
         let spaces: (String) -> [String]
         var eligible: (InAppMessage) -> Bool
         var isActive: Bool
@@ -254,7 +261,8 @@ final class InAppBanners {
             pictureSymbol: showsWho ? picture.symbol : "app-icon",
             receivedPhoto: preview == .nameAndMessage && icon == .photo ? event.photo : nil,
             isMention: event.isMention, playsSound: event.playsSound, isDirect: event.isDirect, owner: owner,
-            senderId: event.senderId, focusRevision: NotificationIcon.defaults?.string(forKey: FocusAudience.revisionKey)))
+            senderId: event.senderId, focusRevision: NotificationIcon.defaults?.string(forKey: FocusAudience.revisionKey),
+            eventId: event.messageEventId))
         return true
     }
 
@@ -276,7 +284,8 @@ final class InAppBanners {
                              isMention: kind == .mention, playsSound: playsSound,
                              isDirect: kind == .direct, owner: owner,
                              senderId: content.userInfo["metrixSender"] as? String,
-                             focusRevision: content.userInfo[FocusAudience.matchedKey] as? String))
+                             focusRevision: content.userInfo[FocusAudience.matchedKey] as? String,
+                             eventId: content.userInfo["event_id"] as? String))
         return true
     }
 
@@ -425,15 +434,22 @@ final class InAppBanners {
         guard let current else { return }
         timer?.cancel()
         queue.removeAll { $0.belongsToSameConversation(as: current) }
-        if !current.isSample, !current.isDigest, eligible(current), allowsFocus(current), let activeHost, let host = hosts[activeHost] { host.open(current.roomId) }
+        if !current.isSample, !current.isDigest, eligible(current), allowsFocus(current), let activeHost, let host = hosts[activeHost] { host.open(current) }
         showNext()
     }
 
     // MARK: - Hosts
 
     func register(_ id: UUID, open: @escaping (String) -> Void, spaces: @escaping (String) -> [String] = { _ in [] },
+                  eventOpen: ((MatrixURI) -> Void)? = nil,
                   eligible: @escaping (InAppMessage) -> Bool) {
-        hosts[id] = Host(open: open, spaces: spaces, eligible: eligible, isActive: hosts[id]?.isActive ?? false)
+        hosts[id] = Host(open: { message in
+            if let eventOpen, let uri = InAppMessage.destination(room: message.roomId, event: message.eventId) {
+                eventOpen(uri)
+            } else {
+                open(message.roomId)
+            }
+        }, spaces: spaces, eligible: eligible, isActive: hosts[id]?.isActive ?? false)
         if activeHost == id { purgeIneligible() }
     }
 
@@ -495,6 +511,7 @@ final class InAppBanners {
             content.threadIdentifier = message.roomId
             content.userInfo = ["roomId": message.roomId, "userId": message.owner ?? "",
                                 NotificationPreview.limitKey: NotificationPreview.current.rawValue]
+            content.userInfo["event_id"] = message.eventId
             content.userInfo["metrixSender"] = message.senderId
             MessageAlert(direct: message.isDirect, mention: message.isMention)
                 .apply(to: content, filter: .current(in: NotificationIcon.defaults))
@@ -728,7 +745,7 @@ private struct InAppBannerHost: ViewModifier {
         let openRoom = openRoom
         banners.register(id, open: open, spaces: { room in
             Array(service.rooms.first { $0.id == room }?.parentSpaceIds ?? [])
-        }) { message in
+        }, eventOpen: { service.pendingDeepLink = $0 }) { message in
             guard message.owner == nil || message.owner == service.userId(), message.roomId != openRoom,
                   let room = service.rooms.first(where: { $0.id == message.roomId }) else { return false }
             return !room.isMuted && (room.notificationMode != .mentionsAndKeywordsOnly || message.isMention)

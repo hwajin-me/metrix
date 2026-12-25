@@ -518,6 +518,12 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
         event.readReceipts.keys.filter { $0 != currentUserId }.sorted()
     }
 
+    nonisolated private static func editTime(_ event: EventTimelineItem) -> UInt64? {
+        guard let json = event.lazyProvider.debugInfo().latestEditJson,
+              let fields = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else { return nil }
+        return fields["origin_server_ts"] as? UInt64
+    }
+
     // MARK: - Mapping Methods
 
     /// Maps an array of raw SDK timeline items into ``TimelineMessage`` models.
@@ -575,6 +581,7 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
                 sendFailureKind: Self.failureKind(event.localSendState),
                 isSendFailureRecoverable: Self.failureRecoverable(event.localSendState)
             ))
+            if content.isEdited { result[result.count - 1].editTimestampMS = Self.editTime(event) }
         }
 
         result = Self.deduplicateCallEvents(result)
@@ -587,6 +594,12 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
     /// This is the preferred entry point for surgical (per-item) mapping.
     nonisolated func mapItem(_ item: TimelineItem) -> SingleItemResult? {
         guard let event = item.asEvent() else { return nil }
+        return mapItem(item, event: event)
+    }
+
+    /// History scans already materialize the event to inspect its relations.
+    /// Reuse it so the SDK does not copy the full event across the FFI twice.
+    nonisolated func mapItem(_ item: TimelineItem, event: EventTimelineItem) -> SingleItemResult? {
         guard event.eventTypeRaw != BridgeDeliveryStatus.eventType else { return nil }
         guard let content = Self.extractContent(from: event) else { return nil }
 
@@ -624,6 +637,7 @@ struct TimelineMessageMapper: Sendable { // swiftlint:disable:this type_body_len
                 sendFailureKind: Self.failureKind(event.localSendState),
                 isSendFailureRecoverable: Self.failureRecoverable(event.localSendState)
         )
+        if content.isEdited { message.editTimestampMS = Self.editTime(event) }
         message.hasUnresolvedReply = context.hasUnresolvedReply
         return SingleItemResult(message: message, hasUnresolvedReply: context.hasUnresolvedReply)
     }

@@ -2,6 +2,7 @@ import ActivityKit
 import AppIntents
 import SwiftUI
 import WidgetKit
+import UIKit
 
 @main
 struct MetrixWidgets: WidgetBundle {
@@ -17,13 +18,17 @@ struct FetchProgressWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: FetchActivityAttributes.self) { context in
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    StateSymbol(state: context.state, isStale: context.isStale).font(.title3)
-                    Text(context.attributes.title).font(.headline)
-                    Spacer(minLength: 8)
-                    Text(context.isStale ? "No Update" : context.state.state).font(.subheadline).foregroundStyle(.secondary)
+                if context.state.roomName != nil || context.state.itemName != nil {
+                    HistoryItem(state: context.state, isStale: context.isStale)
+                } else {
+                    HStack(spacing: 8) {
+                        StateSymbol(state: context.state, isStale: context.isStale).font(.title3)
+                        Text(context.attributes.title).font(.headline)
+                        Spacer(minLength: 8)
+                        Text(context.isStale ? "No Update" : context.state.state).font(.subheadline).foregroundStyle(.secondary)
+                    }
                 }
-                ProgressRow(state: context.state)
+                if context.state.detailOnly != true { ProgressRow(state: context.state) }
             }
             .padding()
         } dynamicIsland: { context in
@@ -33,11 +38,17 @@ struct FetchProgressWidget: Widget {
                 DynamicIslandExpandedRegion(.trailing) {
                     Text(context.isStale ? "No Update" : context.state.state).font(.caption).foregroundStyle(.secondary)
                 }
-                DynamicIslandExpandedRegion(.bottom) { ProgressRow(state: context.state) }
+                DynamicIslandExpandedRegion(.bottom) {
+                    if context.state.roomName != nil || context.state.itemName != nil {
+                        HistoryItem(state: context.state, isStale: context.isStale)
+                    } else {
+                        ProgressRow(state: context.state)
+                    }
+                }
             } compactLeading: {
                 StateSymbol(state: context.state, isStale: context.isStale)
             } compactTrailing: {
-                if let fraction = context.state.fraction {
+                if let fraction = context.state.fraction, fraction > 0, context.state.outcome == nil {
                     ProgressView(value: fraction).progressViewStyle(.circular).frame(width: 18, height: 18)
                 } else {
                     let status = context.isStale ? "No Update" : context.state.state
@@ -59,6 +70,44 @@ struct FetchProgressWidget: Widget {
     }
 }
 
+private struct HistoryItem: View {
+    let state: FetchActivityAttributes.ContentState
+    let isStale: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Group {
+                if let data = state.avatarJPEG, let image = UIImage(data: data) {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    ZStack {
+                        Circle().fill(.teal.opacity(0.22))
+                        if let first = state.roomName?.first {
+                            Text(String(first)).font(.headline)
+                        } else {
+                            Image(systemName: "bubble.left.and.bubble.right.fill")
+                        }
+                    }
+                }
+            }
+            .frame(width: 42, height: 42).clipShape(Circle()).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(verbatim: state.roomName ?? "Media & Files").font(.headline).lineLimit(1)
+                Label {
+                    Text(verbatim: state.itemName ?? "Fetching message history")
+                        .lineLimit(1).truncationMode(.middle)
+                } icon: {
+                    Image(systemName: state.itemName == nil ? "clock.arrow.circlepath" : "paperclip")
+                }
+                .font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            StateSymbol(state: state, isStale: isStale)
+        }
+        .privacySensitive()
+    }
+}
+
 private struct StateSymbol: View {
     let state: FetchActivityAttributes.ContentState
     /// Nothing has been heard from the app for a while.
@@ -67,7 +116,7 @@ private struct StateSymbol: View {
     var body: some View {
         switch state.outcome {
         case .succeeded?: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        case .stopped?: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+        case .stopped?: Image(systemName: "pause.circle.fill").foregroundStyle(.orange)
         case nil where isStale: Image(systemName: "pause.circle.fill").foregroundStyle(.secondary)
         case nil: Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(.tint)
         }
@@ -79,11 +128,27 @@ private struct ProgressRow: View {
 
     var body: some View {
         if let fraction = state.fraction {
-            VStack(alignment: .leading, spacing: 4) {
-                ProgressView(value: fraction)
-                Text("\(state.roomsDone) of \(state.roomsTotal) rooms · \(state.messages) events requested")
-                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) {
+                if fraction > 0 {
+                    ProgressView(value: fraction).tint(state.outcome == .stopped ? .orange : .cyan)
+                }
+                HStack {
+                    if let done = state.filesDone, let total = state.filesTotal, total > 0 {
+                        Label("\(done)/\(total) files", systemImage: "paperclip")
+                    } else {
+                        Label("\(state.roomsDone)/\(state.roomsTotal) rooms", systemImage: "bubble.left.and.bubble.right")
+                    }
+                    Spacer(minLength: 4)
+                    Text("\(state.messages) events processed")
+                }
+                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
+        }
+        if let id = state.retryID {
+            Button(intent: RetryHistoryIntent(request: id)) {
+                Label("Retry Fetch All", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(.borderedProminent)
         }
     }
 }

@@ -9,6 +9,46 @@ struct HistoryFetcherTests {
         HistoryFetcher.Room(id: id, name: id)
     }
 
+    @Test("A previously archived left room requires refresh on rejoin after restart")
+    func rejoiningArchivedRoom() async throws {
+        let account = "@rejoin-\(UUID().uuidString):example.org"
+        let fetcher = HistoryFetcher(rooms: { [room("!left")] }, canFetch: { true }, paginate: { _, _ in true })
+        defer { fetcher.stop(); HistoryFetcher.forget(account: account) }
+        fetcher.begin(account: account)
+        fetcher.fetchNow()
+        for _ in 0..<100 where !fetcher.progress.isComplete {
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        fetcher.recordFullFetch(success: true, joined: [])
+        fetcher.stop()
+        fetcher.begin(account: account)
+        #expect(!fetcher.needsFullFetch)
+        fetcher.noteJoinedInventory(["!left"])
+        #expect(fetcher.needsFullFetch)
+    }
+
+    @Test("A server-only room left during pagination cannot strand the pass")
+    func leaveBeforeSDKDiscovery() async throws {
+        let account = "@churn-\(UUID().uuidString):example.org"
+        var joined: Set<String> = ["!gone"]
+        var visited = Set<String>()
+        let fetcher = HistoryFetcher(rooms: { [] }, joinedRoomIDs: { joined }, canFetch: { true },
+            paginate: { id, _ in
+                visited.insert(id)
+                if id == "!gone" { joined = ["!new-space"]; return nil }
+                return true
+            })
+        fetcher.begin(account: account)
+        defer { fetcher.stop(); HistoryFetcher.forget(account: account) }
+        fetcher.fetchNow()
+        for _ in 0..<150 where !fetcher.progress.isComplete {
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        #expect(visited == ["!gone", "!new-space"])
+        #expect(fetcher.verifiedRooms == ["!new-space"])
+        #expect(fetcher.progress.isComplete)
+    }
+
     @Test("A pass fetches each room until its start, and counts it complete")
     func passCompletesRooms() async throws {
         let account = "@test-\(UUID().uuidString):example.org"
@@ -312,5 +352,124 @@ struct HistoryFetcherTests {
         for _ in 0..<200 where next.progress.lastPass == nil { try await Task.sleep(for: .milliseconds(50)) }
         next.stop()
         #expect(Set(HistoryFetcher.stored(for: account).complete) == ["!a", "!b"])
+    }
+
+    @Test("Media coverage requires verified room IDs, not an equal count")
+    func mediaCoverage() async throws {
+        let account = "@coverage-\(UUID()):example.org"
+        let fetcher = HistoryFetcher(rooms: { [room("!a")] }, canFetch: { true }, paginate: { _, _ in true })
+        fetcher.begin(account: account)
+        defer { fetcher.stop(); HistoryFetcher.forget(account: account) }
+        for _ in 0..<100 where !fetcher.progress.isComplete { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(fetcher.coversVerifiedRooms(["!a"]))
+        #expect(!fetcher.coversVerifiedRooms(["!b"]))
+        fetcher.fetchNow()
+        #expect(!fetcher.coversVerifiedRooms(["!a"]))
+    }
+
+    @Test("An outstanding visit cannot block the same room in a new account")
+    func outstandingVisitIsAccountScoped() async throws {
+        let first = "@old-\(UUID()):example.org", second = "@new-\(UUID()):example.org"
+        var release: CheckedContinuation<Void, Never>?
+        var calls = 0
+        let fetcher = HistoryFetcher(rooms: { [room("!shared")] }, canFetch: { true }, paginate: { _, _ in
+            calls += 1
+            if calls == 1 { await withCheckedContinuation { release = $0 } }
+            return true
+        })
+        defer {
+            release?.resume()
+            fetcher.stop()
+            HistoryFetcher.forget(account: first)
+            HistoryFetcher.forget(account: second)
+        }
+        fetcher.begin(account: first)
+        for _ in 0..<100 where calls == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(calls == 1)
+        fetcher.begin(account: second)
+        for _ in 0..<75 where !fetcher.progress.isComplete { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(fetcher.progress.isComplete)
+        #expect(calls == 2)
+        release?.resume()
+        release = nil
+        await Task.yield()
+        #expect(fetcher.progress.roomsComplete == 1)
+    }
+
+    @Test("Boosted pagination reuses retained timelines beyond four visits")
+    func boostedPageReuse() async throws {
+        // Power-saving mode intentionally limits each visit to a single page.
+        guard !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+        let account = "@pages-\(UUID()):example.org"
+        var retained: [(id: String, depth: Int)] = []
+        var pages = 0
+        let fetcher = HistoryFetcher(
+            rooms: { (1...6).map { room("!room-\($0)") } },
+            canFetch: { true },
+            paginate: { id, depth in
+                // Mirror the two SDK timelines kept between visits.
+                let previous = retained.firstIndex { $0.id == id }.map { retained.remove(at: $0).depth } ?? 0
+                pages += (depth - previous) / 100
+                if depth >= 5_000 { return true }
+                retained.append((id, depth))
+                if retained.count > 2 { retained.removeFirst() }
+                return false
+            }
+        )
+        fetcher.begin(account: account)
+        defer { fetcher.stop(); HistoryFetcher.forget(account: account) }
+        await fetcher.fetchBoosted(until: .now + .seconds(20))
+        #expect(fetcher.progress.isComplete)
+        #expect(pages == 300)
+    }
+
+    @Test("Manual stop persists across restart and ignores a late SDK result")
+    func persistentPauseAndLateResult() async throws {
+        let account = "@paused-\(UUID()):example.org"
+        var release: CheckedContinuation<Void, Never>?
+        var calls = 0
+        let f = HistoryFetcher(rooms: { [room("!a")] }, canFetch: { true }, paginate: { _, _ in
+            calls += 1
+            if calls == 1 { await withCheckedContinuation { release = $0 } }
+            return true
+        })
+        defer { release?.resume(); f.stop(); HistoryFetcher.forget(account: account) }
+        f.begin(account: account)
+        for _ in 0..<100 where release == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(release != nil)
+        f.pauseManualFetch()
+        release?.resume()
+        release = nil
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(f.progress.roomsComplete == 0)
+        f.stop()
+        f.begin(account: account)
+        #expect(f.isPaused && f.needsFullFetch)
+        await f.fetchBoosted(until: .now + .seconds(1))
+        #expect(calls == 1)
+        f.fetchNow()
+        for _ in 0..<100 where !f.progress.isComplete { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(f.progress.isComplete && !f.isPaused)
+        #expect(calls == 2)
+    }
+
+    @Test("Only a verified full pass satisfies setup, and a new room reopens it")
+    func initialInventoryInvalidation() async throws {
+        let account = "@setup-\(UUID()):example.org"
+        let f = HistoryFetcher(rooms: { [room("!a")] }, canFetch: { true }, paginate: { _, _ in true })
+        defer { f.stop(); HistoryFetcher.forget(account: account) }
+        f.begin(account: account)
+        #expect(f.needsFullFetch)
+        for _ in 0..<100 where !f.progress.isComplete { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(f.needsFullFetch)
+        f.recordFullFetch(success: true)
+        f.stop()
+        f.begin(account: account)
+        #expect(!f.needsFullFetch)
+        f.noteJoinedInventory(["!a"])
+        #expect(!f.needsFullFetch)
+        f.noteJoinedInventory(["!b"])
+        #expect(f.needsFullFetch)
+        #expect(HistoryFetcher.stored(for: account).fullFetchComplete == false)
     }
 }

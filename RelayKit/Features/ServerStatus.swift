@@ -56,6 +56,18 @@ public nonisolated struct BridgeInfo: Sendable, Identifiable, Equatable {
 /// client: a bridge's accounts are of the user's own server and share a prefix
 /// (`@whatsapp_4915…`), and its conversations name it in a state event.
 nonisolated enum BridgeFinder {
+    static func merge(_ observed: [BridgeInfo], advertised: [String]) -> [BridgeInfo] {
+        var result = observed
+        var seen = Set(observed.map { $0.id.lowercased() })
+        for id in advertised {
+            let label = BridgeDeliveryStatus.safeLabel(id)
+            guard !label.isEmpty, seen.insert(id.lowercased()).inserted else { continue }
+            // A catalog entry alone never authorizes sending commands or changing room rules.
+            result.append(BridgeInfo(id: id, name: label, conversations: 0))
+        }
+        return result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
     /// The part of a bridge account's ID before its number or name.
     static func prefix(of userID: String?, ownServer: String) -> String? {
         guard let userID, userID.hasPrefix("@"), let colon = userID.firstIndex(of: ":"),
@@ -158,10 +170,22 @@ extension MatrixService {
         let ownServer = String(user[user.index(after: colon)...])
         let rooms = rooms
         let found = BridgeFinder.find(in: rooms, ownUser: user, ownServer: ownServer)
+        // Fetch identifiers independently of the push policy schema and device registration.
+        let advertised = try? await http { http -> [String] in
+            let json = try await http.call("GET", ["unstable", "us.myong.metrix", "push"])
+            return json["bridge_ids"] as? [String] ?? []
+        }
+        let protocols = try? await http { http -> [String] in
+            let json = try await http.call("GET", ["v3", "thirdparty", "protocols"])
+            return json.compactMap { $0.value is [String: Any] ? $0.key : nil }
+        }
+        guard userId() == user, !Task.isCancelled else { return [] }
+        let catalog = (advertised ?? []) + (protocols ?? [])
+        let known = Set(catalog.map { $0.lowercased() })
         var result: [BridgeInfo] = []
         // One after another, two rooms for each at most: a page to look at,
         // not a load on the server.
-        for entry in found.prefix(20) {
+        for entry in found {
             guard !Task.isCancelled else { break }
             var bridge = entry.bridge
             for room in entry.samples.prefix(2) {
@@ -188,12 +212,13 @@ extension MatrixService {
                         bridge.botMessageAt = room.lastMessageTimestamp
                     }
                 }
-            } else if bridge.conversations < 3 {
+            } else if bridge.conversations < 3 && !known.contains(bridge.id.lowercased()) {
                 continue
             }
             result.append(bridge)
         }
-        return result
+        guard userId() == user else { return [] }
+        return BridgeFinder.merge(result, advertised: catalog)
     }
 }
 

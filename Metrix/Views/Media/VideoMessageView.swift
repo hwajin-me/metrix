@@ -49,7 +49,8 @@ private struct VideoSurface: View {
     let inGallery: Bool
 
     @State private var thumbnail: NSImage?
-    @State private var isLoading = true
+    @State private var viewport = MediaViewport()
+    @State private var isLoading = false
     @State private var isHovering = false
     @State private var isLoadingMedia = false
     @State private var isRevealed = false
@@ -186,9 +187,11 @@ private struct VideoSurface: View {
         }
         .onHover { isHovering = $0 }
         .animation(.easeInOut(duration: 0.15), value: isHovering)
+        .background { MediaProbe(viewport: viewport).allowsHitTesting(false) }
         .task(id: shouldShow ? mediaInfo.mxcURL : nil) {
             guard shouldShow, thumbnail == nil else { return }
             guard !Task.isCancelled else { return }
+            guard await viewport.waitForVisibility() else { return }
             isLoading = true
 
             let decoded = await mediaInfo.previewImage(using: matrixService, pixels: max(size.width, size.height) * 2,
@@ -196,13 +199,33 @@ private struct VideoSurface: View {
             guard !Task.isCancelled else { return }
             thumbnail = decoded
 
-            // Missing thumbnails get a play affordance. Download the movie only on tap.
-            guard !Task.isCancelled else { return }
             isLoading = false
+            guard decoded == nil, await viewport.waitForVisibility(requireStill: true),
+                  let bytes = await matrixService.videoPrefix(mxcURL: mediaInfo.mxcURL,
+                                                             mediaSourceJSON: mediaInfo.mediaSourceJSON),
+                  !Task.isCancelled, let frame = await Self.firstFrame(bytes), !Task.isCancelled else { return }
+            #if os(macOS)
+            thumbnail = NSImage(cgImage: frame, size: .zero)
+            #else
+            thumbnail = UIImage(cgImage: frame)
+            #endif
         }
     }
 
-    /// Plays the video while retaining its temporary file.
+    // Only local bytes are available to AVFoundation, even when metadata is missing.
+    @concurrent
+    private static func firstFrame(_ bytes: Data) async -> CGImage? {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            try bytes.write(to: url)
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 720, height: 720)
+            return try await generator.image(at: .zero).image
+        } catch { return nil }
+    }
+
     private func openPlayer() async {
         if let neighbours = mediaNeighbours(message.id) {
             MediaViewer.show(.image(Data()), title: mediaInfo.filename, neighbours: neighbours)

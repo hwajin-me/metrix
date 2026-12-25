@@ -165,6 +165,9 @@ final class RoomListManager {
     /// The diagnostic activity log for capturing service-level events.
     var activityLog: ActivityLog?
 
+    var onMediaBurst: ((Room) -> Void)?
+    var onIncomingMedia: ((MessageType) -> Void)?
+
     /// Callback invoked when a room has new notification-worthy activity.
     ///
     /// The app layer uses this to post system notifications.
@@ -523,6 +526,8 @@ final class RoomListManager {
                 (userId: self?.currentUserId, keywords: self?.notificationKeywords ?? [])
             }
         )
+        entry.onMediaBurst = { [weak self] room in self?.onMediaBurst?(room) }
+        entry.onIncomingMedia = { [weak self] type in self?.onIncomingMedia?(type) }
         entry.onReturned = { [weak self] in self?.roomJoined(id: $0) }
         entry.onJoined = { [weak self] in self?.prepareNotifications(in: $0) }
         return entry
@@ -869,6 +874,8 @@ private final class RoomEntry: Identifiable {
 
     @ObservationIgnored private var onNotificationEvent: ((RoomNotificationEvent) -> Void)?
     @ObservationIgnored private var onCallStarted: ((String) -> Void)?
+    @ObservationIgnored var onMediaBurst: ((Room) -> Void)?
+    @ObservationIgnored var onIncomingMedia: ((MessageType) -> Void)?
     /// Told when a room that had been left has the user in it again.
     @ObservationIgnored var onReturned: ((String) -> Void)?
     /// Told when the user is in the room after not being in it, as after
@@ -889,6 +896,7 @@ private final class RoomEntry: Identifiable {
     @ObservationIgnored private var highlightContextProvider: (() -> (userId: String?, keywords: [String]))?
     /// The timestamp (ms) of the last event we fired a notification for.
     @ObservationIgnored private var lastNotifiedEventTimestamp: UInt64 = 0
+    @ObservationIgnored private var lastArchivedPreview: (UInt64, String?)?
     @ObservationIgnored private let sessionStarted: Date
     @ObservationIgnored private var announced = AnnouncedMessages()
     @ObservationIgnored private var hasReceivedInitialInfo = false
@@ -938,6 +946,8 @@ private final class RoomEntry: Identifiable {
         refreshTask?.cancel()
         listenerTask?.cancel()
         roomInfoHandle?.cancel()
+        onIncomingMedia = nil
+        onMediaBurst = nil
         onNotificationEvent = nil
     }
 
@@ -1093,6 +1103,9 @@ private final class RoomEntry: Identifiable {
         // Skip overwriting the cleared values in that case.
         let sdkNotifications = UInt(info.numUnreadMessages)
         let sdkHighlights = UInt(info.numUnreadMentions)
+        if !isInitialFetch, info.membership == .joined, sdkNotifications != summary.lastKnownUnreadCount {
+            onMediaBurst?(room)
+        }
         if summary.lastKnownUnreadCount != sdkNotifications { summary.lastKnownUnreadCount = sdkNotifications }
         if summary.isOptimisticallyCleared {
             // Zeros may come within the cooldown, and then not again: what is
@@ -1290,6 +1303,23 @@ private final class RoomEntry: Identifiable {
             }
         }
         guard !Task.isCancelled, generation == latestEventGeneration else { return }
+        // Room list replacement can deliver a new baseline without an unread
+        // counter increment. Coalesce it with any notification for the same room.
+        if let eventInfo, summary.membership == .joined,
+           lastArchivedPreview?.0 != eventInfo.timestamp || lastArchivedPreview?.1 != eventInfo.body {
+            let hadPreview = lastArchivedPreview != nil
+            lastArchivedPreview = (eventInfo.timestamp, eventInfo.body)
+            if hadPreview || Date(timeIntervalSince1970: Double(eventInfo.timestamp) / 1000) >= sessionStarted {
+                onMediaBurst?(room)
+            }
+        }
+        // Muted rooms may have neither a notification nor a mounted timeline.
+        if summary.membership == .joined,
+           case .remote(let timestamp, _, _, _, .msgLike(let content)) = latest,
+           Date(timeIntervalSince1970: Double(timestamp) / 1000) >= sessionStarted,
+           case .message(let message) = content.kind {
+            onIncomingMedia?(message.msgType)
+        }
         let preview = await Self.extractPreview(from: latest)
         guard !Task.isCancelled, generation == latestEventGeneration else { return }
         // The event is ready. Resolving an author's display name may need

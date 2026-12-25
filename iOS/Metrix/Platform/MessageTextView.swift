@@ -123,6 +123,23 @@ struct MessageTextView: UIViewRepresentable {
             }
         }
 
+        func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem,
+                      defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
+            guard case .link(let url) = textItem.content, LinkPolicy.isOpenable(url) else { return nil }
+            let range = textItem.range
+            let open = UIAction(title: String(localized: "Open"), image: UIImage(systemName: "arrow.up.right")) {
+                [weak self, weak textView] _ in
+                guard let textView, NSMaxRange(range) <= textView.textStorage.length,
+                      textView.textStorage.attribute(.link, at: range.location, effectiveRange: nil) as? URL == url
+                else { return }
+                self?.activateLink(url, range: range, in: textView)
+            }
+            let copy = UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIPasteboard.general.string = LinkPolicy.copyValue(url)
+            }
+            return UITextItem.MenuConfiguration(menu: UIMenu(title: LinkPolicy.copyValue(url), children: [open, copy]))
+        }
+
         func activateLink(_ url: URL, range: NSRange, in textView: UITextView) {
             if let uri = MatrixURI(url: url) {
                 switch uri {

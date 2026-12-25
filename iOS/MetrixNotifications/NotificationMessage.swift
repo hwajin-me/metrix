@@ -25,6 +25,7 @@ struct NotificationMessage: Sendable {
     let body: String?
     private(set) var focusText: String?
     let isDirect: Bool
+    let isEncryptedRoom: Bool
     let isNoisy: Bool
     var isMention = false
     /// Set when the event is a call's notification rather than a message.
@@ -294,6 +295,7 @@ struct NotificationMessage: Sendable {
         roomAvatarUrl = item.roomInfo.avatarUrl
         senderAvatarUrl = item.senderInfo.avatarUrl
         isDirect = item.roomInfo.isDirect
+        isEncryptedRoom = item.roomInfo.isEncrypted == true
         isNoisy = item.isNoisy ?? true
         let highlight = item.actions?.compactMap { action -> Bool? in
             if case .setTweak(.highlight(let value)) = action { return value }

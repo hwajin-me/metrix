@@ -19,6 +19,7 @@
 
 import Foundation
 import Observation
+import RelayInterface
 
 /// Byte limits shared by the SDK proxy and media cache.
 nonisolated enum MediaDownloadLimits {
@@ -212,6 +213,7 @@ public final class ClientProxy: ClientProxyProtocol, @unchecked Sendable {
         try await client.uploadMedia(mimeType: mimeType, data: data, progressWatcher: progressWatcher)
     }
 
+    @concurrent
     public func getMediaContent(mediaSource: MediaSource) async throws -> Data {
         let handle = try await getMediaFile(mediaSource: mediaSource, filename: nil, mimeType: "application/octet-stream")
         defer { withExtendedLifetime(handle) {} }
@@ -225,14 +227,20 @@ public final class ClientProxy: ClientProxyProtocol, @unchecked Sendable {
         return data
     }
 
+    @concurrent
     public func getMediaFile(mediaSource: MediaSource, filename: String?, mimeType: String,
                              useCache: Bool = true) async throws -> MediaFileHandle {
-        try await client.getMediaFile(mediaSource: mediaSource, filename: filename,
-                                      mimeType: mimeType, useCache: useCache, tempDir: nil)
+        try await MediaTransfer.download { [client] in
+            try await client.getMediaFile(mediaSource: mediaSource, filename: filename,
+                                          mimeType: mimeType, useCache: useCache, tempDir: nil)
+        }
     }
 
+    @concurrent
     public func getMediaThumbnail(mediaSource: MediaSource, width: UInt64, height: UInt64) async throws -> Data {
-        let data = try await client.getMediaThumbnail(mediaSource: mediaSource, width: width, height: height)
+        let data = try await MediaTransfer.download { [client] in
+            try await client.getMediaThumbnail(mediaSource: mediaSource, width: width, height: height)
+        }
         guard data.count <= MediaDownloadLimits.imageBytes else {
             throw NSError(domain: "MediaLimit", code: 1, userInfo: [NSLocalizedDescriptionKey: "Thumbnail exceeds the 50 MB download limit."])
         }

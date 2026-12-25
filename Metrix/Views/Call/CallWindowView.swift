@@ -27,14 +27,18 @@ import SwiftUI
 final class CallManager {
     @ObservationIgnored var onBeginCall: ((_ roomId: String, _ video: Bool) -> Void)?
     @ObservationIgnored var onEndCall: (() -> Void)?
+    let internalRTC = InternalRTC()
     var activeCallViewModel: (any CallViewModelProtocol)?
+    var isRinging = false
     var isPreparingCredentials: Bool = false
     var callRoomId: String?
 
     /// Counts calls begun and ended, so work that waited can tell whether the
     /// call it was for is still the one wanted.
     @ObservationIgnored private var attempt = 0
-    @ObservationIgnored private var endingCall: Task<Void, Never>?
+    @ObservationIgnored var ringTask: Task<Void, Never>?
+    @ObservationIgnored var declineTask: Task<Void, Never>?
+    private var endingCall: Task<Void, Never>?
 
     /// Whether there is a call to show.
     var hasActiveCall: Bool {
@@ -43,7 +47,7 @@ final class CallManager {
 
     /// Whether a call is shown or being prepared, so no other can begin.
     var isBusy: Bool {
-        hasActiveCall || isPreparingCredentials
+        hasActiveCall || isPreparingCredentials || internalRTC.isBusy || endingCall != nil
     }
 
     /// Claims the one call there can be, before anything is awaited.
@@ -51,7 +55,7 @@ final class CallManager {
     /// - Returns: A number to pass to ``isCurrent(_:)``, or `nil` when there
     ///   is a call already.
     func begin(roomId: String, video: Bool = false) -> Int? {
-        guard !isBusy, endingCall == nil else { return nil }
+        guard !isBusy else { return nil }
         attempt += 1
         isPreparingCredentials = true
         callRoomId = roomId
@@ -76,10 +80,16 @@ final class CallManager {
     }
 
     func endCall() async {
+        if internalRTC.isBusy { internalRTC.stop(); return }
         if let endingCall {
             await endingCall.value
             return
         }
+        isRinging = false
+        ringTask?.cancel()
+        ringTask = nil
+        declineTask?.cancel()
+        declineTask = nil
         onEndCall?()
         attempt += 1
         isPreparingCredentials = false
@@ -107,10 +117,10 @@ final class CallManager {
             }
             self.activeCallViewModel = nil
             self.callRoomId = nil
+            self.endingCall = nil
         }
         endingCall = task
         await task.value
-        endingCall = nil
     }
 }
 

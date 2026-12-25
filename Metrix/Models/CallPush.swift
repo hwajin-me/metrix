@@ -5,9 +5,18 @@ import CryptoKit
 /// The extension sends only the caller label allowed by notification previews.
 nonisolated struct CallPush: Equatable, Sendable {
     static let version = 1
-    /// Whether a call rings a closed app through CallKit. Off: it needs a push
-    /// gateway, and Apple's filtering entitlement for the extension.
+    // The extension may suppress a forwarded banner only in builds
+    // provisioned with Apple's notification filtering entitlement.
+    #if METRIX_CALLKIT_PUSH
+    static let ringsClosedApp = true
+    #else
     static let ringsClosedApp = false
+    #endif
+
+    static func reportID(proposed: UUID?, active: UUID?) -> UUID {
+        guard let proposed, proposed != active else { return UUID() }
+        return proposed
+    }
     static let longestRing: TimeInterval = 110
     let eventId: String
     let roomId: String

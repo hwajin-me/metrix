@@ -44,7 +44,7 @@ struct SyncStatusSection: View {
             }
             LabeledContent("Last Synced") {
                 if let date = (matrixService as? MatrixService)?.lastSyncedAt {
-                    Text(date, style: .relative) + Text(" ago")
+                    Text("\(date, style: .relative) ago")
                 } else {
                     Text("Not yet")
                 }
@@ -70,14 +70,14 @@ struct SyncStatusSection: View {
             LabeledContent("Rooms", value: matrixService.rooms.lazy.filter { $0.membership == .joined && !$0.isSpace }.count,
                            format: .number)
             LabeledContent("Spaces", value: matrixService.spaces.count, format: .number)
-            if let fetcher {
-                HistoryRows(fetcher: fetcher, isSignedIn: isSignedIn)
+            if let fetcher, let service = matrixService as? MatrixService {
+                HistoryRows(fetcher: fetcher, service: service, isSignedIn: isSignedIn)
             }
         } header: {
             Text("Sync")
                 .onChange(of: matrixService.userId(), initial: true) { _, user in syncNow.show(for: user) }
         } footer: {
-            Text("Metrix fetches available history from rooms and spaces in the background, including rooms you have left. Fetching continues until the server reports the start of each room. Temporary failures are retried.")
+            Text("After sign-in, Metrix automatically loads accessible history, member lists, space hierarchies and original files. Downloads can use cellular data and storage. Stop pauses the fetch until you resume.")
         }
     }
 
@@ -159,6 +159,7 @@ private struct StatusLine: View {
 
 private struct HistoryRows: View {
     @Bindable var fetcher: HistoryFetcher
+    let service: MatrixService
     let isSignedIn: Bool
     #if os(iOS)
     private var background: BackgroundFetch { .shared }
@@ -188,12 +189,14 @@ private struct HistoryRows: View {
         LabeledContent("Now") {
             if !isSignedIn {
                 Text("Signed Out")
+            } else if fetcher.isPaused {
+                Text("Paused")
             } else if let current = progress.current {
                 Text(current).lineLimit(1)
             } else if progress.serverInventoryUnavailable {
                 Text("Could not verify the server room list")
             } else if progress.isComplete {
-                Text("All available history verified")
+                Text(fetcher.needsFullFetch ? "Message history verified" : "Full fetch complete")
             } else if fetcher.isRunning, progress.roomsRemaining == 0 {
                 Text("Checking rooms and spaces…")
             } else {
@@ -204,7 +207,17 @@ private struct HistoryRows: View {
             LabeledContent("Last Pass") { Text(lastPass, style: .relative) }
         }
         Toggle("Fetch Faster While Open", isOn: $fetcher.fetchesFaster)
-        fetchRow
+        if let status = service.managedStatus {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text(status).font(.caption).monospacedDigit()
+                Spacer()
+                Button("Stop") { service.stopManagedFetch() }.buttonStyle(.borderless)
+            }
+        } else {
+            if let summary = service.fetchAllSummary { StatusLine(text: summary) }
+            fetchRow
+        }
     }
 
     #if os(iOS)
@@ -213,7 +226,7 @@ private struct HistoryRows: View {
         VStack(alignment: .leading, spacing: UIArea.pages.gap(6)) {
             HStack {
                 Button { background.startContinuedFetch() } label: {
-                    ActionRow(title: background.isContinuing ? "Fetching\u{2026}" : "Fetch All",
+                    ActionRow(title: background.isContinuing ? "Fetching\u{2026}" : (service.canResumeHistory ? "Resume Fetch All" : "Fetch All"),
                               symbol: "arrow.down.circle", isRunning: background.isContinuing)
                 }
                 .disabled(!isSignedIn || background.isContinuing)
@@ -236,8 +249,8 @@ private struct HistoryRows: View {
     #else
     private var fetchRow: some View {
         VStack(alignment: .leading, spacing: UIArea.pages.gap(4)) {
-            Button { fetcher.fetchNow() } label: {
-                ActionRow(title: "Fetch All", symbol: "arrow.down.circle", isRunning: isSignedIn && fetcher.progress.current != nil)
+            Button { service.startManagedFetch() } label: {
+                ActionRow(title: service.canResumeHistory ? "Resume Fetch All" : "Fetch All", symbol: "arrow.down.circle", isRunning: false)
             }
             .disabled(!isSignedIn)
             .accessibilityIdentifier("fetch.now")

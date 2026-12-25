@@ -96,7 +96,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         matrixService.onCallStarted = { [weak self] room in
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2))
-                guard !CallCenter.shared.rangLately(in: room.id) else { return }
+                guard room.hasRoomCall, !room.ownUserInRoomCall, !CallCenter.shared.rangLately(in: room.id) else { return }
                 self?.announceCall(in: room, ring: nil)
             }
         }
@@ -263,6 +263,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         content.threadIdentifier = event.roomId
         content.userInfo = ["roomId": event.roomId, "userId": matrixService?.userId() ?? "",
                             NotificationPreview.limitKey: preview.rawValue]
+        content.userInfo["event_id"] = event.messageEventId
         content.userInfo["metrixSender"] = event.senderId
         if event.callEventId == nil { content.userInfo[FocusAudience.matchedKey] = revision }
         content.categoryIdentifier = Self.roomMessageCategory
@@ -300,7 +301,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             return
         case .ring: break
         }
-        if room.isDirect, !watching {
+        if room.isDirect, ring != nil || !watching {
             CallCenter.shared.receive(room: room, ring: ring, missed: { [weak self] in
                 self?.postCallNotice(in: room, watching: watching, silent: true, missed: true)
             }, busy: { [weak self] in
@@ -449,6 +450,13 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             if call == nil, InAppNotificationStyle.current == .off || policy?.alert == .blocked { return [] }
             if content.userInfo["burstSummary"] as? Bool == true { return [.list] }
             let preview: NotificationPreview = policy?.generic == true ? .nothing : .current
+            if call == nil, content.interruptionLevel != .passive,
+               let kind = MessageAlert.allCases.first(where: { $0.criteria == content.filterCriteria }),
+               InAppBanners.shared.canShowInApp {
+                guard !isWatching(room) else { return [] }
+                if InAppBanners.shared.presentRemote(preview.limitedContent(content), owner: owner, room: room,
+                    kind: kind, playsSound: content.sound != nil && policy?.alert != .silent) { return [] }
+            }
             let original = (content.userInfo[NotificationPreview.limitKey] as? String)
                 .flatMap(NotificationPreview.init(rawValue:)) ?? .nameAndMessage
             if preview.tightens(original), call == nil || preview == .nothing {
@@ -493,6 +501,12 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
 
         if response.actionIdentifier == Self.markReadAction {
             if let roomId { await markRead(roomId, expectedOwner: owner) }
+            return
+        }
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+           category == Self.roomMessageCategory, let roomId,
+           let uri = InAppMessage.destination(room: roomId, event: content.userInfo["event_id"] as? String) {
+            matrixService.pendingDeepLink = uri
             return
         }
         await respond(category: category, roomId: roomId, replyText: replyText, expectedOwner: owner)

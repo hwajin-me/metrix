@@ -19,6 +19,24 @@ struct CallKitTests {
         #expect(reportedVideo == video)
     }
 
+    @Test func hangupCancelsRingingAndDeclineObserver() async {
+        let manager = CallManager()
+        let attempt = manager.begin(roomId: "first")
+        manager.isRinging = true
+        let ring = Task<Void, Never> { try? await Task.sleep(for: .seconds(30)) }
+        let decline = Task<Void, Never> { try? await Task.sleep(for: .seconds(30)) }
+        manager.ringTask = ring
+        manager.declineTask = decline
+        await manager.endCall()
+        #expect(!manager.isRinging)
+        #expect(ring.isCancelled && decline.isCancelled)
+        #expect(manager.ringTask == nil && manager.declineTask == nil)
+        #expect(manager.begin(roomId: "second") != nil)
+        if let attempt { await manager.endCall(ifCurrent: attempt) }
+        #expect(manager.callRoomId == "second")
+        await manager.endCall()
+    }
+
     @Test func teardownCallbackWaitsForEndingCall() async {
         let manager = CallManager()
         _ = manager.begin(roomId: "room")

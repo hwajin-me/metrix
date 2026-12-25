@@ -20,6 +20,16 @@ import Testing
 /// Pins which call server addresses Metrix agrees to contact. Any room member
 /// can advertise one, and it receives the user's OpenID token and media.
 struct CallServerPolicyTests {
+    @Test(arguments: ["transports", "org.matrix.msc4143.rtc_foci"])
+    func mixedTransports(key: String) throws {
+        let data = Data("""
+        {"\(key)":[{"type":"other"},{"type":"livekit","livekit_service_url":"http://bad.invalid"},
+        {"type":"livekit","livekit_service_url":"https://rtc.example.org"}]}
+        """.utf8)
+        let url = try LiveKitCredentialService.liveKitService(in: data, key: key)
+        #expect(url == "https://rtc.example.org")
+    }
+
 
     @Test("A public https call server is accepted")
     func acceptsPublicHTTPS() {

@@ -4,6 +4,7 @@
 // ended, kept here so leaving the page does not lose it.
 
 import RelayInterface
+import RelayKit
 import SwiftUI
 
 @MainActor
@@ -39,13 +40,7 @@ final class SyncNow {
         }
         phase = .running(String(localized: "Connecting to the server\u{2026}"))
         work = Task {
-            #if os(iOS)
-            await BackgroundFetch.shared.runSync { step in
-                await self.sync(service, account: user, needsSignIn: needsSignIn, step: step)
-            }
-            #else
-            _ = await sync(service, account: user, needsSignIn: needsSignIn) { _ in }
-            #endif
+            _ = await sync(service, account: user, needsSignIn: needsSignIn)
         }
     }
 
@@ -60,8 +55,7 @@ final class SyncNow {
 
     /// - Returns: Whether refresh was accepted and sync is running.
     private func sync(
-        _ service: any MatrixServiceProtocol, account user: String, needsSignIn: @MainActor () -> Bool,
-        step: @MainActor (String) -> Void
+        _ service: any MatrixServiceProtocol, account user: String, needsSignIn: @MainActor () -> Bool
     ) async -> Bool {
         let deadline = ContinuousClock.now + limit
         var accepted: Bool?
@@ -72,7 +66,6 @@ final class SyncNow {
             if service.syncState == .running {
                 if accepted == true { break }
                 phase = .running(String(localized: "Updating conversations\u{2026}"))
-                step("Updating")
             }
             do { try await Task.sleep(for: .milliseconds(150)) } catch { break }
         }
@@ -80,6 +73,17 @@ final class SyncNow {
         guard !Task.isCancelled, account == user else { return false }
         let succeeded = accepted == true && service.isNetworkConnected && service.syncState == .running
             && !needsSignIn() && service.userId() == user && ContinuousClock.now < deadline
+        if succeeded, let matrix = service as? MatrixService {
+            phase = .running("Checking history, members and files…")
+            #if os(iOS)
+            let complete = await BackgroundFetch.shared.syncAllAvailable(matrix)
+            #else
+            let complete = await matrix.syncAllAvailable()
+            #endif
+            guard !Task.isCancelled, account == user, service.userId() == user else { return false }
+            phase = complete ? .done(.now) : .failed(matrix.fetchAllSummary ?? "Full fetch is still pending.")
+            return complete
+        }
         phase = succeeded ? .done(.now) : .failed(Self.reason(service, needsSignIn: needsSignIn()))
         return succeeded
     }

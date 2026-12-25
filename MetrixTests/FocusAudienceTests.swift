@@ -317,6 +317,20 @@ struct FocusAudienceTests {
         #expect(content.userInfo[FocusAudience.matchedKey] == nil)
     }
 
+    @Test func bannerKeepsDisplayedEventWhenMerging() {
+        var first = InAppMessage(roomId: "!room:example.org", title: "", body: "", pictureName: "",
+                                 isMention: true, eventId: "$first")
+        var next = first
+        next.eventId = "$next"
+        next.isMention = false
+        #expect(first.merging(next).eventId == "$first")
+        first.isMention = false
+        #expect(first.merging(next).eventId == "$next")
+        #expect(InAppMessage.destination(room: first.roomId, event: nil) == nil)
+        #expect(InAppMessage.destination(room: first.roomId, event: next.eventId) ==
+                .event(roomId: first.roomId, eventId: "$next", via: []))
+    }
+
     @Test func bannerUsesActiveWindow() {
         let banners = InAppBanners()
         let a = UUID(), b = UUID()

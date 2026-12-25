@@ -8,6 +8,8 @@ import SwiftUI
 struct DemoBanner: View {
     @Environment(AppActions.self) private var appActions
 
+    @State private var showScale = false
+
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "sparkles")
@@ -21,6 +23,9 @@ struct DemoBanner: View {
             }
             .lineLimit(1)
             Spacer(minLength: 4)
+            Button("Scale") { showScale = true }
+                .accessibilityIdentifier("demo.scale")
+                .sheet(isPresented: $showScale) { DemoScaleView() }
             Button("Exit") { appActions.endDemo() }
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)

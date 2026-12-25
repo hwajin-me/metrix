@@ -74,7 +74,7 @@ struct CallEncryptionService {
     ///     `member.id` field in outbound encryption_keys to-device payloads
     ///     so peers can correlate our key with our membership event. When
     ///     `nil`, falls back to `userID:deviceID`.
-    func sendCallMemberEvent(sfuServiceURL: String, membershipId: String? = nil) async throws {
+    func sendCallMemberEvent(sfuServiceURL: String, membershipId: String? = nil, video: Bool) async throws {
         guard let sdkRoom else {
             throw CallEncryptionError.callMemberEventFailed
         }
@@ -106,7 +106,7 @@ struct CallEncryptionService {
                     "livekit_alias": roomID
                 ] as [String: Any]
             ],
-            "m.call.intent": "video",
+            "m.call.intent": video ? "video" : "audio",
             "membershipID": membership,
             "scope": "m.room"
         ]

@@ -187,6 +187,14 @@ struct MetrixApp: App {
                     if UploadsRequest.shared.open(url) { return }
                     if let uri = MatrixURI(url: url) { matrixService.pendingDeepLink = uri }
                 }
+                .task(id: isPrimary && scenePhase == .active ? matrixService.directorySession : nil) {
+                    guard isPrimary, scenePhase == .active, matrixService.directorySession != nil else { return }
+                    await matrixService.refreshDirectoryWhileActive()
+                }
+                .task(id: isPrimary && scenePhase == .active && matrixService.shouldStartInitialHistory) {
+                    guard isPrimary && scenePhase == .active && matrixService.shouldStartInitialHistory else { return }
+                    await matrixService.loadInitialHistory()
+                }
                 .task {
                     matrixService.willSignOut = { [callManager] in
                         await callManager.endCall()
@@ -198,9 +206,10 @@ struct MetrixApp: App {
                     // A session that ended without a sign-out (revoked elsewhere).
                     if case let .loggedIn(userId: account) = old, old != state {
                         if state == .loggedOut { ScheduledMessages.shared.removeAccount(account) }
+                        let cleanup = BackgroundFetch.shared.captureAccountCleanup(for: account)
                         Task { @MainActor in
+                            await cleanup.value
                             await callManager.endCall()
-                            await BackgroundFetch.shared.cancelForAccountChange()
                         }
                     }
                 }

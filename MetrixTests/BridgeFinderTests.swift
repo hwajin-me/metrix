@@ -72,3 +72,30 @@ struct BridgeFinderTests {
         #expect(BridgeFinder.describe([], ownServer: "me.org") == nil)
     }
 }
+
+struct AdminAndCatalogTests {
+    @Test func advertisedWithoutRooms() {
+        let room = BridgeInfo(id: "sms", name: "SMS", botID: "@smsbot:example.org", conversations: 2)
+        let merged = BridgeFinder.merge([room], advertised: ["SMS", "chat_bridge", "chat_bridge", ""])
+        #expect(merged.count == 2)
+        #expect(merged.contains(room))
+        #expect(merged.first { $0.id == "chat_bridge" }?.conversations == 0)
+        #expect(BridgeFinder.merge([], advertised: (0..<32).map(String.init)).count == 32)
+    }
+
+    @Test func operationsHaveDistinctPaths() throws {
+        #expect(Set(AdminOperation.all.map(\.id)).count == AdminOperation.all.count)
+        for op in AdminOperation.all {
+            let fields = Dictionary(uniqueKeysWithValues: op.fields.map { ($0, "example") })
+            #expect(try op.path(fields).allSatisfy { !$0.hasPrefix(":") })
+            if let field = op.fields.first {
+                #expect(throws: AdminError.self) { try op.path([field: ".."]) }
+            }
+        }
+    }
+
+    @MainActor @Test func missingCreationDate() {
+        #expect(MatrixService.adminUser(["name": "@a:example.org", "creation_ts": 0])?.createdAt == nil)
+        #expect(MatrixService.adminUser(["name": "@a:example.org", "creation_ts": 1700000000])?.createdAt != nil)
+    }
+}

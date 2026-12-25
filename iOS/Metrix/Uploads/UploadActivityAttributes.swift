@@ -32,3 +32,22 @@ nonisolated struct CancelUploadsIntent: LiveActivityIntent {
         return .result()
     }
 }
+
+@MainActor
+enum HistoryRetryHook {
+    static var retry: ((String) -> Void)?
+}
+
+struct RetryHistoryIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Retry Fetch All"
+    static let openAppWhenRun = true
+    @Parameter(title: "Request") var request: String
+    init() {}
+    init(request: String) { self.request = request }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        HistoryRetryHook.retry?(request)
+        return .result()
+    }
+}

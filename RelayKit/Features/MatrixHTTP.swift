@@ -174,17 +174,23 @@ extension MatrixHTTP {
 /// A single request per delegate. URLSession serializes all delegate callbacks.
 /// Cap decoded bytes as chunks arrive, without an async suspension per byte.
 nonisolated private final class MatrixResponse: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let maximum = 4 * 1024 * 1024
+    private var maximum = 4 * 1024 * 1024
+    private var prefixOnly = false
     private var buffer = Data()
     private var tooLarge = false
     private let result = AsyncThrowingStream<(Data, URLResponse), Error>.makeStream()
 
-    static func load(_ request: URLRequest, using configuration: URLSessionConfiguration) async throws -> (Data, URLResponse) {
+    static func load(_ request: URLRequest, using configuration: URLSessionConfiguration, prefixLimit: Int? = nil) async throws -> (Data, URLResponse) {
         try Task.checkCancellation()
         let receiver = MatrixResponse()
+        if let prefixLimit {
+            receiver.prefixOnly = true
+            receiver.maximum = prefixLimit
+        }
         let session = URLSession(configuration: configuration, delegate: receiver, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let task = session.dataTask(with: request)
+        if prefixLimit != nil { task.priority = URLSessionTask.lowPriority }
         task.resume()
         var replies = receiver.result.stream.makeAsyncIterator()
         guard let reply = try await replies.next() else { throw CancellationError() }
@@ -198,6 +204,15 @@ nonisolated private final class MatrixResponse: NSObject, URLSessionDataDelegate
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if prefixOnly {
+            guard let http = response as? HTTPURLResponse, http.statusCode == 206,
+                  let range = http.value(forHTTPHeaderField: "Content-Range"),
+                  range.hasPrefix("bytes 0-\(maximum - 1)/"),
+                  let total = Int(range.split(separator: "/").last ?? ""), total > maximum else {
+                completionHandler(.cancel)
+                return
+            }
+        }
         tooLarge = response.expectedContentLength > Int64(maximum)
         completionHandler(tooLarge ? .cancel : .allow)
     }
@@ -274,5 +289,31 @@ extension MatrixService {
             guard renewed.accessToken != session.accessToken else { throw error }
             return try await action(MatrixHTTP(homeserver: renewed.homeserverUrl, token: renewed.accessToken))
         }
+    }
+}
+
+extension MatrixService {
+    public func videoPrefix(mxcURL: String, mediaSourceJSON: String?) async -> Data? {
+        guard !Task.isCancelled, mxcURL.hasPrefix("mxc://"),
+              let session = try? currentClient?.session(),
+              let http = try? MatrixHTTP(homeserver: session.homeserverUrl, token: session.accessToken)
+        else { return nil }
+        if let json = mediaSourceJSON {
+            guard let plain = try? MediaSource.fromUrl(url: mxcURL), plain.toJson() == json else { return nil }
+        }
+        let parts = mxcURL.dropFirst(6).components(separatedBy: "/")
+        guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+              let url = try? http.url(["v1", "media", "download"] + parts) else { return nil }
+        let limit = 512 * 1024
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("bytes=0-\(limit - 1)", forHTTPHeaderField: "Range")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.networkServiceType = .background
+        guard let (bytes, _) = try? await MatrixResponse.load(request, using: config, prefixLimit: limit),
+              bytes.count == limit else { return nil }
+        return bytes
     }
 }

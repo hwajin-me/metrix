@@ -19,6 +19,10 @@ import SwiftUI
 /// The Behavior tab of the Settings window, providing toggles and pickers for
 /// privacy, timeline display, and media preferences.
 struct SettingsBehaviorTab: View {
+    #if os(macOS)
+    @Environment(\.callManager) private var callManager
+    @State private var showInternalRTC = false
+    #endif
     @AppStorage("compose.voiceShortcut") private var voiceShortcut = true
     @AppStorage("compose.optionsOnTap") private var optionsOnTap = false
     @Environment(\.matrixService) private var readService
@@ -43,6 +47,12 @@ struct SettingsBehaviorTab: View {
     var body: some View {
         Form {
             CombinedSpacesSettingsSection()
+            #if os(macOS)
+            Section("Internal RTC") {
+                Button("Local Network Voice Test") { showInternalRTC = true }
+                    .sheet(isPresented: $showInternalRTC) { InternalRTCView(manager: callManager) }
+            }
+            #endif
 
             Section {
                 #if os(macOS)

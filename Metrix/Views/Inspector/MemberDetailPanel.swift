@@ -150,15 +150,9 @@ struct MemberDetailPanel: View {
             if isSelf, !(matrixService is DemoMatrixService) {
                 Section { OwnStatusButton() }
             }
-            if !isSelf, let owner = matrixService.userId() {
-                Section {
-                    PersonPinButton(owner: owner, person: .init(id: profile.userId, name: name))
-                    if let room = matrixService.rooms.first(where: { $0.id == roomId }),
-                       room.isOneToOne, room.directUserId == profile.userId {
-                        ConversationPinButton(room: room)
-                    }
-                }
-            }
+            #if os(macOS)
+                Section { pinActions }
+            #endif
             infoSection
             if !isSelf {
                 if !(matrixService is DemoMatrixService) {
@@ -173,6 +167,10 @@ struct MemberDetailPanel: View {
         .formStyle(.grouped)
         #if os(macOS)
             .safeAreaInset(edge: .top) { backHeader }
+        #elseif os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .listSectionSpacing(.compact)
+            .contentMargins(.top, 0, for: .scrollContent)
         #endif
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .disabled(isPerformingAction || isLoadingAvatar)
@@ -424,6 +422,17 @@ struct MemberDetailPanel: View {
         }
     }
 
+    @ViewBuilder
+    private var pinActions: some View {
+        if !isSelf, let owner = matrixService.userId() {
+            PersonPinButton(owner: owner, person: .init(id: profile.userId, name: name))
+            if let room = matrixService.rooms.first(where: { $0.id == roomId }),
+               room.isOneToOne, room.directUserId == profile.userId {
+                ConversationPinButton(room: room)
+            }
+        }
+    }
+
     private var infoSection: some View {
         Section {
             InspectorInfoRow(label: "Matrix ID", value: profile.userId, isCopyable: true)
@@ -434,6 +443,9 @@ struct MemberDetailPanel: View {
                     value: profile.isCreator ? "∞" : "\(powerLevel)"
                 )
             }
+            #if os(iOS)
+                pinActions
+            #endif
         } header: {
             Text("About")
         }

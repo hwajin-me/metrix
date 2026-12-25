@@ -129,7 +129,18 @@ enum MatrixMessageLimits {
 
 // MARK: - NSAttributedString + Matrix HTML
 
-private let messageLinkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+private let messageLinkDetector = try? NSDataDetector(types:
+    NSTextCheckingResult.CheckingType.link.rawValue | NSTextCheckingResult.CheckingType.phoneNumber.rawValue)
+
+private extension NSTextCheckingResult {
+    var messageURL: URL? {
+        if let url { return url }
+        guard let phoneNumber else { return nil }
+        let digits = phoneNumber.filter { $0.isASCII && $0.isNumber }
+        guard (7...15).contains(digits.count) else { return nil }
+        return URL(string: "tel:" + (phoneNumber.hasPrefix("+") ? "+" : "") + digits)
+    }
+}
 
 extension NSAttributedString {
 
@@ -344,8 +355,8 @@ extension NSAttributedString {
                 guard let urlRange = Range(match.range, in: plainString),
                       let attrRange = Range(urlRange, in: source)
                 else { continue }
-                if source[attrRange].link == nil {
-                    source[attrRange].link = match.url
+                if !source[attrRange].runs.contains(where: { $0.link != nil }) {
+                    source[attrRange].link = match.messageURL
                 }
             }
         }
@@ -1340,7 +1351,7 @@ private struct MatrixHTMLParser {
             let existingLink = result.attribute(.link, at: match.range.location, effectiveRange: nil)
             if existingLink != nil { continue }
 
-            if let url = match.url {
+            if let url = match.messageURL {
                 result.addAttribute(.link, value: url, range: match.range)
             }
         }

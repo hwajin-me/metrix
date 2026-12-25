@@ -30,6 +30,7 @@ import os
 @Observable
 // swiftlint:disable:next type_body_length
 final class TimelineViewModel: TimelineViewModelProtocol {
+    @ObservationIgnored var onIncomingMedia: ((EventTimelineItem, Bool) -> Void)?
     @ObservationIgnored var onFailedLocalEcho: (() -> Void)?
     private(set) var messages: [TimelineMessage] = []
     private(set) var messagesVersion: UInt = 0
@@ -1406,7 +1407,27 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 guard !batches.isEmpty else { continue }
                 delayedClear?.cancel()
                 delayedClear = nil
-                for diffs in batches { self.applyDiffs(diffs) }
+                for (offset, diffs) in batches.enumerated() {
+                    // The first callback is the SDK snapshot. Ignore history,
+                    // but include later decryptions of new live events.
+                    if hasSignaledInitialDiffs || offset > 0 {
+                        for diff in diffs {
+                            switch diff {
+                            case .append(let items):
+                                for item in items {
+                                    if let event = item.asEvent() { self.onIncomingMedia?(event, false) }
+                                }
+                            case .pushBack(let item), .insert(_, let item):
+                                if let event = item.asEvent() { self.onIncomingMedia?(event, false) }
+                            case .set(_, let item):
+                                // Receipt/reaction changes can replace an old row.
+                                if let event = item.asEvent() { self.onIncomingMedia?(event, true) }
+                            default: break
+                            }
+                        }
+                    }
+                    self.applyDiffs(diffs)
+                }
 
                 // Signal that the first batch of diffs has been applied so
                 // consumers waiting on `initialDiffsStream` can proceed.
@@ -1473,10 +1494,11 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                     // state events, membership changes, date dividers, etc.)
                     // because a room with many members can easily have 20+
                     // non-message items but zero actual messages.
-                    let msgLikeCount = self.countMsgLikeItems()
+                    let canAutoPage = !self.mediaOnly && !hitStart && !self.paginationPermanentlyFailed
+                    let msgLikeCount = canAutoPage ? self.viewportMessageCount() : 0
                     // A filtered gallery can have thousands of text-only events between
                     // photos. Let the gallery request older pages instead of blocking on 20.
-                    if !self.mediaOnly && !hitStart && msgLikeCount < 20 && !self.paginationPermanentlyFailed {
+                    if canAutoPage && msgLikeCount < 20 {
                         let autoPaginateState = PerformanceSignposts.roomSwitch.beginInterval(
                             PerformanceSignposts.RoomSwitchName.autoPaginate,
                             "\(self.roomLabel) (\(msgLikeCount) msgs, need 20)"
@@ -1523,16 +1545,16 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
     }
 
-    /// Counts the number of message-like (non-state) event items currently
-    /// in ``timelineItems``.
-    private func countMsgLikeItems() -> Int {
-        timelineItems.lazy
-            .compactMap { $0.asEvent() }
-            .filter {
-                if case .msgLike = $0.content { return true }
-                return false
-            }
-            .count
+    /// Only the viewport threshold matters. Stop crossing the SDK boundary
+    /// once enough messages are present, even in a long cached timeline.
+    private func viewportMessageCount() -> Int {
+        var count = 0
+        for item in timelineItems.reversed() {
+            guard let event = item.asEvent(), case .msgLike = event.content else { continue }
+            count += 1
+            if count == 20 { break }
+        }
+        return count
     }
 
     /// Attempts backward pagination with retry and exponential backoff.
@@ -2168,7 +2190,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                         do { try await MessageRevisions.shared.record(rows, room: roomId, account: account, now: observed) }
                         catch { UserDefaults.standard.set(true, forKey: MessageRevisions.key(account) + ".failed") }
                     }
-                    await ContentArchive.shared.record(rows, room: roomId, account: account)
+                    await ContentArchive.shared.record(rows, room: roomId, account: account, observed: observed)
                 }
             }
             messages = projected

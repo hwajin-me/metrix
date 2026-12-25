@@ -169,6 +169,46 @@ public final class MatrixService: MatrixServiceProtocol {
             if client !== oldValue { observeClientSending() }
             indexRebuildRequested = false
             if client !== oldValue {
+                incomingMedia?.stop()
+                incomingMedia = client.map { owner in
+                    IncomingMediaQueue { [weak owner] source in
+                        guard let owner else { throw CancellationError() }
+                        let key = MediaService.mediaKey(source.url(), source.toJson())
+                        let archive = ContentArchive.shared
+                        if await archive.hasHistoryFile(key, account: owner.userID, expectedSize: nil) { return }
+                        try Task.checkCancellation()
+                        let file = try await owner.getMediaFile(mediaSource: source, filename: nil,
+                            mimeType: "application/octet-stream", useCache: true)
+                        defer { withExtendedLifetime(file) {} }
+                        try await archive.retainHistoryFile(key, account: owner.userID,
+                            source: URL(fileURLWithPath: try file.path()), expectedSize: nil)
+                    }
+                }
+                incomingMedia?.canRetry = { [weak self] in
+                    guard let self else { return false }
+                    return self.isNetworkConnected && self.syncState == .running && !self.errorReporter.needsSignIn
+                }
+                incomingMedia?.onRecovered = { [weak self, weak owner = client] item in
+                    guard let self, let owner, self.client === owner else { return }
+                    self.historyMedia?.pendingIncoming.remove(item)
+                }
+                incomingMedia?.onIncomplete = { [weak self, weak owner = client] item in
+                    guard let self, let owner, self.client === owner else { return }
+                    if case .room(let id) = item { self.historyFetcher.noteActivity(in: id) }
+                    self.historyMedia?.pendingIncoming.insert(item)
+                    if !self.historyFetcher.needsFullFetch { self.historyFetcher.recordFullFetch(success: false) }
+                }
+                incomingMedia?.archiveSnapshot = { [weak self, weak owner = client] id, items, observed in
+                    guard let self, let owner, self.client === owner else { return }
+                    await self.archiveSyncedItems(items, roomID: id, owner: owner, observed: observed)
+                }
+                roomListManager.onMediaBurst = { [weak self, weak queue = incomingMedia] room in
+                    guard let self, let queue else { return }
+                    self.historyFetcher.noteActivity(in: room.id())
+                    self.historyMedia?.noteChange(room.id())
+                    queue.scan(room)
+                }
+                roomListManager.onIncomingMedia = { [weak queue = incomingMedia] type in queue?.receive(type) }
                 activityRetry = ActivityRetry()
                 registeredPusher = nil
                 retiredPushers.removeAll()
@@ -186,6 +226,20 @@ public final class MatrixService: MatrixServiceProtocol {
             // History is fetched for the account signed in, and only then.
             if client !== oldValue {
                 historyTimelines = []
+                historyMedia = nil
+                pendingHistory = false
+                historyChildren.removeAll()
+                previousSpaceGraph.removeAll()
+                previousSpaceIDs.removeAll()
+                nextDirectoryRefresh = nil
+                directoryCursor = nil
+                refreshCursor = nil
+                directoryRefreshID = nil
+                fetchAllSummary = nil
+                managedFetch?.cancel()
+                managedFetch = nil
+                managedStatus = nil
+                retryHistoryAfter = nil
                 // By device too: a new sign-in starts with an empty store.
                 historyFetcher.begin(account: client == nil ? nil : userId().map { $0 + "/" + (deviceId() ?? "") })
             }
@@ -368,6 +422,7 @@ public final class MatrixService: MatrixServiceProtocol {
     private let roomListManager = RoomListManager()
     private let spaceListManager = SpaceListManager()
     private let media = MediaService()
+    @ObservationIgnored private var incomingMedia: IncomingMediaQueue?
     private let intentDonation = IntentDonationService()
     private let _activityLog = ActivityLog()
     @ObservationIgnored private var keychainRetryObservers: [any NSObjectProtocol] = []
@@ -400,12 +455,18 @@ public final class MatrixService: MatrixServiceProtocol {
         historyFetcher = HistoryFetcher(
             rooms: { [weak self] in
                 guard let self, let client = self.client else { return [] }
-                return client.rooms().compactMap { room in
+                var inventory = client.rooms().compactMap { room -> HistoryFetcher.Room? in
                     let membership = room.membership()
                     guard membership == .joined || membership == .left else { return nil }
                     let id = room.id()
                     return HistoryFetcher.Room(id: id, name: room.displayName() ?? id)
                 }
+                // A joined space can be in the space service before the room list.
+                let known = Set(inventory.map(\.id))
+                for space in self.spaces where space.membership == .joined && !known.contains(space.id) {
+                    inventory.append(.init(id: space.id, name: space.name))
+                }
+                return inventory
             },
             joinedRoomIDs: { [weak self] in await self?.fetchJoinedRoomIDsForHistory() },
             canFetch: { [weak self] in self?.client != nil && self?.syncState == .running },
@@ -1480,7 +1541,14 @@ public final class MatrixService: MatrixServiceProtocol {
             // Before the sync, or its first messages would be missed.
             await client.observeNotifications { [weak self] item, roomId in
                 guard self?.syncGeneration == generation else { return }
+                if case .timeline = item.event {
+                    self?.historyMedia?.noteChange(roomId)
+                    if let room = self?.room(id: roomId) { self?.incomingMedia?.scan(room) }
+                }
                 self?.roomListManager.announce(item, roomId: roomId)
+                guard let queue = self?.incomingMedia, case .timeline(let event) = item.event,
+                      case .messageLike(.roomMessage(let type, _)) = try? event.content() else { return }
+                queue.receive(type)
             }
             // Signed out while that was set up: a start now would leave the
             // sync waiting for a client that is gone.
@@ -1657,12 +1725,30 @@ public final class MatrixService: MatrixServiceProtocol {
     /// When the ``SpaceListManager`` updates its ``SpaceListManager/spaceDescendants``
     /// mapping (due to rooms being added/removed from spaces), this method iterates
     /// through all rooms and updates their `parentSpaceIds` accordingly.
+    @ObservationIgnored private var previousSpaceGraph: [String: Set<String>] = [:]
+    @ObservationIgnored private var previousSpaceIDs = Set<String>()
+
     private func observeSpaceDescendants() {
         spaceListManager.onDescendantsChanged = { [weak self] in
             guard let self else { return }
             applySpaceDescendantsToRooms()
-            guard let owner = currentClient?.userID, !spaceListManager.spaces.isEmpty else { return }
+            let ids = Set(spaces.lazy.filter { $0.membership == .joined }.map(\.id))
+            historyFetcher.noteJoinedInventory(ids)
             let graph = spaceListManager.spaceDescendants
+            let departed = previousSpaceIDs.subtracting(ids)
+            if previousSpaceGraph != graph || previousSpaceIDs != ids {
+                for id in historyChildren.keys where !ids.contains(id) || previousSpaceGraph[id] != graph[id] {
+                    historyChildren[id] = nil
+                }
+                if let pass = historyMedia {
+                    for id in pass.hierarchies where !ids.contains(id) || previousSpaceGraph[id] != graph[id] {
+                        pass.hierarchyChanged = true
+                    }
+                }
+                previousSpaceIDs = ids
+                previousSpaceGraph = graph
+            }
+            guard let owner = currentClient?.userID, !ids.isEmpty || !departed.isEmpty else { return }
             let rows = spaceListManager.spaces.map {
                 ContentArchive.Space(id: $0.id, name: $0.name, topic: $0.topic, avatar: $0.avatarURL,
                                      rooms: (graph[$0.id] ?? []).sorted())
@@ -1672,8 +1758,12 @@ public final class MatrixService: MatrixServiceProtocol {
         }
         roomListManager.onPreviewsUpdated = { [weak self] in self?.scheduleRoomCacheWrite() }
         roomListManager.onRoomsRebuilt = { [weak self] in
-            self?.applySpaceDescendantsToRooms()
-            self?.scheduleRoomCacheWrite()
+            guard let self else { return }
+            self.applySpaceDescendantsToRooms()
+            self.scheduleRoomCacheWrite()
+            if !self.historyFetcher.needsFullFetch {
+                self.historyFetcher.noteJoinedInventory(Set(self.rooms.lazy.filter { $0.membership == .joined }.map(\.id)))
+            }
         }
     }
 
@@ -1753,6 +1843,825 @@ public final class MatrixService: MatrixServiceProtocol {
     /// each went: the next visit goes on from there rather than paging back
     /// again from the newest message. A few only, for the memory they hold.
     @ObservationIgnored private var historyTimelines: [(roomId: String, timeline: Timeline, fetched: Int)] = []
+    // Only an explicit Fetch All collects attachment sources. Never persist
+    // source JSON (it can contain decryption keys) or plaintext temporary files.
+    private var historyMedia: HistoryMediaPass?
+    public var historyEventsProcessed: Int { historyMedia?.events ?? 0 }
+
+    private typealias HistoryAttachment = (source: MediaSource, roomID: String, filename: String, size: UInt64?)
+
+    private final class HistoryMediaPass {
+        let id = UUID()
+        var replies: [String: Set<String>] = [:]
+        var readyReplies: [String: [String: InReplyToDetails]] = [:]
+        var edits: [String: Set<String>] = [:]
+        var unreadRooms = Set<String>()
+        var revisions = 0
+        var events = 0
+        var redactions = 0
+        var reactions = 0
+        var receipts = 0
+        var pendingIncoming = Set<IncomingMediaQueue.Pending>()
+        var unresolved = 0
+        var sources: [String: HistoryAttachment] = [:]
+        var unreadableByRoom: [String: Int] = [:]
+        var scanned = Set<String>()
+        var scanning = Set<String>()
+        var changedDuringScan = Set<String>()
+        var counts: [String: (redactions: Int, reactions: Int, receipts: Int, events: Int)] = [:]
+        var sharedSources: [String: Set<String>] = [:]
+
+        func noteChange(_ id: String) {
+            if scanning.contains(id) || scanned.contains(id) { changedDuringScan.insert(id) }
+        }
+        var membersLoaded = Set<String>()
+        var users = Set<String>()
+        var hierarchies = Set<String>()
+        var hierarchyChanged = false
+        var downloaded = 0
+        var unreadable: Int { unreadableByRoom.values.reduce(0, +) }
+    }
+
+    private var pendingHistory = false
+    private var historyChildren: [String: [SpaceChild]] = [:]
+    public private(set) var fetchAllSummary: String?
+    public var canResumeHistory: Bool { pendingHistory || historyFetcher.isPaused }
+    public private(set) var managedStatus: String?
+    @ObservationIgnored private var managedFetch: Task<Bool, Never>?
+    private var retryHistoryAfter: ContinuousClock.Instant?
+
+    public var shouldStartInitialHistory: Bool {
+        guard case .loggedIn = authState, client != nil, !isTearingDown, !awaitingSessionConfirmation,
+              !errorReporter.needsSignIn, syncState == .running, historyFetcher.needsFullFetch,
+              !historyFetcher.isPaused, historyMedia == nil, managedStatus == nil else { return false }
+        return true
+    }
+
+    /// Called by the primary app scene. A retry delay belongs to this client,
+    /// and survives scene changes. Never present a user-initiated system task here.
+    public func loadInitialHistory() async {
+        guard shouldStartInitialHistory, let owner = currentClient else { return }
+        if let date = retryHistoryAfter, date > .now {
+            try? await Task.sleep(until: date, clock: .continuous)
+        }
+        guard !Task.isCancelled, client === owner, shouldStartInitialHistory else { return }
+        startManagedFetch()
+    }
+
+    #if os(iOS)
+    public func runScheduledHistory(until deadline: ContinuousClock.Instant) async -> Bool {
+        guard shouldStartInitialHistory, managedFetch == nil else { return false }
+        startManagedFetch(until: deadline)
+        guard let work = managedFetch else { return false }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: { work.cancel() }
+    }
+    #endif
+
+    public func startManagedFetch(restart: Bool = false, until deadline: ContinuousClock.Instant = .now + .seconds(30 * 60)) {
+        guard managedFetch == nil, historyMedia == nil, case .loggedIn = authState,
+              !errorReporter.needsSignIn, !awaitingSessionConfirmation, let owner = currentClient else { return }
+        managedStatus = "Checking rooms and spaces…"
+        guard let passID = beginHistoryMedia(restart: restart) else { managedStatus = nil; return }
+        managedFetch = Task { @MainActor in
+            #if os(iOS)
+            let success = await self.withStores { await self.runManagedFetch(owner, until: deadline) }
+            #else
+            let success = await self.runManagedFetch(owner, until: deadline)
+            #endif
+            guard self.client === owner, self.historyMedia?.id == passID else { return false }
+            let finished = success && !Task.isCancelled
+            self.finishHistoryMedia(passID, success: finished)
+            self.managedFetch = nil
+            self.managedStatus = nil
+            return finished
+        }
+    }
+
+    public func stopManagedFetch() {
+        guard let managedFetch else { return }
+        historyFetcher.pauseManualFetch()
+        managedFetch.cancel()
+    }
+
+    public func cancelCurrentManagedFetch() -> Task<Bool, Never>? {
+        let work = managedFetch
+        work?.cancel()
+        return work
+    }
+
+    public func cancelManagedFetch() async {
+        _ = await cancelCurrentManagedFetch()?.value
+    }
+
+    private func runManagedFetch(_ owner: ClientProxy, until deadline: ContinuousClock.Instant) async -> Bool {
+        func valid() -> Bool {
+            guard case .loggedIn = authState else { return false }
+            return !Task.isCancelled && client === owner && !errorReporter.needsSignIn && !historyFetcher.isPaused
+                && ContinuousClock.now < deadline
+        }
+        guard valid() else { return false }
+        let progress: @MainActor (HistoryFetcher.Progress) -> Void = { [weak self] state in
+            guard let self, self.client === owner else { return }
+            self.managedStatus = "History · \(state.roomsComplete)/\(state.rooms) rooms and spaces"
+        }
+        #if os(iOS)
+        guard await fetchInBackground(until: deadline, history: true, report: progress) else { return false }
+        #else
+        await historyFetcher.fetchBoosted(until: deadline, report: progress)
+        #endif
+        guard valid() else { return false }
+        let directory = await fetchHistoryDirectory(until: deadline) { _, _, index, total in
+            self.managedStatus = "Members & spaces · \(index + 1)/\(total)"
+        }
+        guard valid() else { return false }
+        var next = ContinuousClock.now
+        let media = await downloadHistoryMedia(until: deadline) { done, total, failed, _, file in
+            guard file == nil || ContinuousClock.now >= next else { return }
+            next = .now + .milliseconds(300)
+            self.managedStatus = "Files · \(done)/\(total) · \(failed) failed"
+        }
+        return valid() && directory && media.covered && media.unreadable == 0 && media.failed == 0
+    }
+
+    public func syncAllAvailable() async -> Bool {
+        guard !Task.isCancelled, let owner = currentClient else { return false }
+        if managedFetch == nil { startManagedFetch() }
+        guard let work = managedFetch else { return false }
+        let result = await work.value
+        return result && client === owner && !Task.isCancelled
+    }
+
+    public func beginHistoryMedia(restart: Bool = false) -> UUID? {
+        guard historyMedia == nil, currentClient != nil else { return nil }
+        let pass = HistoryMediaPass()
+        // Resume from verified archive files and SDK pages, not stale media
+        // descriptors. A redaction can remove a queued source between attempts.
+        if restart || !pendingHistory {
+            historyTimelines.removeAll()
+            directoryCursor = nil
+        }
+        pendingHistory = false
+        historyMedia = pass
+        fetchAllSummary = nil
+        historyFetcher.fetchNow()
+        historyFetcher.recordFullFetch(success: false)
+        return pass.id
+    }
+
+    public func ownsHistoryPass(_ id: UUID) -> Bool { historyMedia?.id == id }
+
+    public func finishHistoryMedia(_ id: UUID, success: Bool) {
+        guard let pass = historyMedia, pass.id == id else { return }
+        historyMedia = nil
+        let pendingCount = pass.sources.count
+        pendingHistory = !success
+        retryHistoryAfter = success ? nil : .now + .seconds(pass.hierarchyChanged ? 5 : 300)
+        historyFetcher.recordFullFetch(success: success, joined: pass.membersLoaded)
+        if success { nextDirectoryRefresh = .now + .seconds(1800) }
+        let counts = "\(pass.users.count) users · \(pass.hierarchies.count) spaces · \(pass.downloaded) files"
+        let events = "\(pass.reactions) reactions · \(pass.revisions) edits · \(pass.redactions) deleted · \(pass.receipts) read receipts · \(pass.unreadRooms.count) unread rooms"
+        fetchAllSummary = success ? "Complete · " + counts + " · " + events
+            : "Incomplete · " + counts + " · \(pendingCount) files pending · \(pass.unreadable + pass.unresolved + pass.pendingIncoming.count) unresolved"
+    }
+
+    /// SDK member sync populates its account store. Only IDs are retained for
+    /// deduplication. Non-joined descendants are listed, never auto-joined.
+    public func fetchHistoryDirectory(
+        until deadline: ContinuousClock.Instant,
+        report: (String, String, Int, Int) -> Void
+    ) async -> Bool {
+        guard let pass = historyMedia, let owner = currentClient else { return false }
+        // Live sync can advance after a room reached its start. Rebuild just
+        // those snapshots before hydrating relations and downloading media.
+        // Bound catch-up under continuous traffic and never certify a stale pass.
+        for _ in 0..<2 where !pass.changedDuringScan.isEmpty {
+            let dirty = pass.changedDuringScan
+            var obsolete: [String] = []
+            for (key, item) in pass.sources where dirty.contains(item.roomID) {
+                if let other = pass.sharedSources[key]?.first(where: { !dirty.contains($0) }) {
+                    pass.sources[key]?.roomID = other
+                } else { obsolete.append(key) }
+            }
+            for key in obsolete { pass.sources[key] = nil; pass.sharedSources[key] = nil }
+            for (index, id) in dirty.enumerated() {
+                guard historyMedia === pass, client === owner, !Task.isCancelled, ContinuousClock.now < deadline,
+                      let room = room(id: id) else { return false }
+                report(id, room.displayName() ?? "Room", index, dirty.count)
+                pass.scanned.remove(id)
+                pass.replies[id] = nil
+                pass.readyReplies[id] = nil
+                pass.edits[id] = nil
+                if let counts = pass.counts.removeValue(forKey: id) {
+                    pass.events -= counts.events
+                    pass.redactions -= counts.redactions
+                    pass.reactions -= counts.reactions
+                    pass.receipts -= counts.receipts
+                }
+                do {
+                    let timeline = try await room.timelineWithConfiguration(configuration: Self.historyConfiguration)
+                    while true {
+                        guard historyMedia === pass, client === owner, !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+                        if try await timeline.paginateBackwards(numEvents: 100) { break }
+                    }
+                    guard ContinuousClock.now < deadline, await collectHistoryMedia(timeline, roomID: id, pass: pass) else { return false }
+                } catch { return false }
+            }
+        }
+        return await loadDirectory(pass, until: deadline, report: report)
+    }
+
+    @ObservationIgnored private var directoryCursor: String?
+    @ObservationIgnored private var refreshCursor: String?
+    @ObservationIgnored private var nextDirectoryRefresh: ContinuousClock.Instant?
+    @ObservationIgnored private var directoryRefreshID: UUID?
+
+    public var directorySession: UUID? {
+        guard case .loggedIn = authState, client != nil, syncState == .running,
+              !isTearingDown, !awaitingSessionConfirmation, !errorReporter.needsSignIn,
+              !historyFetcher.needsFullFetch, !historyFetcher.isPaused, historyMedia == nil else { return nil }
+        return sessionGeneration
+    }
+
+    /// Rebuild the in-memory space inventory on launch even for completed accounts.
+    /// Refresh membership independently of message pagination while sync is active.
+    public func refreshDirectoryWhileActive() async {
+        guard let session = directorySession else { return }
+        while !Task.isCancelled, directorySession == session {
+            if let nextDirectoryRefresh, nextDirectoryRefresh > .now {
+                try? await Task.sleep(until: nextDirectoryRefresh, clock: .continuous)
+                continue
+            }
+            if directoryRefreshID != nil {
+                try? await Task.sleep(for: .seconds(30))
+                continue
+            }
+            let id = UUID()
+            directoryRefreshID = id
+            let ok = await loadDirectory(HistoryMediaPass(), until: .now + .seconds(600), refreshID: id) { _, _, _, _ in }
+            guard directoryRefreshID == id else { return }
+            directoryRefreshID = nil
+            guard !Task.isCancelled, directorySession == session else { return }
+            nextDirectoryRefresh = .now + .seconds(ok ? 1800 : 300)
+        }
+    }
+
+    private func loadDirectory(
+        _ pass: HistoryMediaPass, until deadline: ContinuousClock.Instant, refreshID: UUID? = nil,
+        report: (String, String, Int, Int) -> Void
+    ) async -> Bool {
+        guard let owner = currentClient else { return false }
+        func current() -> Bool {
+            guard !Task.isCancelled, client === owner, ContinuousClock.now < deadline else { return false }
+            if let refreshID { return directoryRefreshID == refreshID && directorySession != nil }
+            return historyMedia === pass
+        }
+        var complete = true
+        let joined = owner.rooms().filter { $0.membership() == .joined }
+        var ids = Set(joined.map { $0.id() }).union(spaces.filter { $0.membership == .joined }.map(\.id))
+        for id in historyFetcher.verifiedRooms where !ids.contains(id) {
+            if room(id: id)?.membership() == .joined { ids.insert(id) }
+        }
+        if refreshID != nil && ids.isEmpty { return false }
+        let ordered = ids.sorted()
+        let cursor = refreshID == nil ? directoryCursor : refreshCursor
+        let start = cursor.flatMap { ordered.firstIndex(of: $0) } ?? 0
+        for index in ordered.indices {
+            guard current() else { return false }
+            let id = ordered[(start + index) % ordered.count]
+            // Rotate past a slow room on retry without treating it as complete.
+            let next = ordered[(start + index + 1) % ordered.count]
+            if refreshID == nil { directoryCursor = next } else { refreshCursor = next }
+            guard let room = room(id: id), room.membership() == .joined else { complete = false; continue }
+            let space = room.isSpace()
+            if pass.membersLoaded.contains(id), !space || pass.hierarchies.contains(id) { continue }
+            report(id, room.displayName() ?? "Room", index, ids.count)
+            if !pass.membersLoaded.contains(id) {
+                do {
+                    let info = try await room.roomInfo()
+                    guard current() else { return false }
+                    if info.isMarkedUnread || info.numUnreadMessages > 0 { pass.unreadRooms.insert(id) }
+                    else { pass.unreadRooms.remove(id) }
+                    // Re-read identities even after an interrupted run. Equal counts
+                    // do not detect a leave/join pair or any change in child spaces.
+                    let members = try await room.members()
+                    var joined = Set<String>()
+                    while let chunk = members.nextChunk(chunkSize: 256), !chunk.isEmpty {
+                        guard current() else { return false }
+                        for member in chunk where member.membership == .join { joined.insert(member.userId) }
+                        await Task.yield()
+                    }
+                    guard current() else { return false }
+                    let latest = room.joinedMembersCount()
+                    if latest != 0 && UInt64(joined.count) != latest { throw CocoaError(.fileReadUnknown) }
+                    pass.users.formUnion(joined)
+                    pass.membersLoaded.insert(id)
+                } catch { complete = false }
+            }
+            guard current() else { return false }
+            if space, !pass.hierarchies.contains(id) {
+                do {
+                    let descendants = previousSpaceGraph[id]
+                    let wasListed = previousSpaceIDs.contains(id)
+                    let service = await owner.spaceService()
+                    let list = try await service.spaceRoomList(spaceId: id)
+                    let limit = min(deadline, ContinuousClock.now + .seconds(90))
+                    while list.paginationState() != .idle(endReached: true) {
+                        guard current(), ContinuousClock.now < limit else { throw CancellationError() }
+                        if case .loading = list.paginationState() {
+                            try await Task.sleep(for: .milliseconds(200))
+                        } else {
+                            try await list.paginate()
+                        }
+                    }
+                    let children = await list.rooms()
+                    guard current() else { return false }
+                    guard room.membership() == .joined, descendants == previousSpaceGraph[id],
+                          wasListed == previousSpaceIDs.contains(id) else {
+                        pass.hierarchyChanged = true
+                        complete = false
+                        continue
+                    }
+                    var seen: Set<String> = [id]
+                    historyChildren[id] = children.compactMap { child in
+                        guard seen.insert(child.roomId).inserted else { return nil }
+                        return SpaceChild(roomId: child.roomId, name: child.displayName, topic: child.topic,
+                            avatarURL: child.avatarUrl, memberCount: child.numJoinedMembers,
+                            roomType: child.roomType == .space ? .space : .room, isJoined: child.state == .joined,
+                            childrenCount: child.childrenCount, canonicalAlias: child.canonicalAlias)
+                    }
+                    pass.hierarchies.insert(id)
+                } catch { complete = false }
+            }
+        }
+        if complete && current() {
+            if refreshID == nil { directoryCursor = nil } else { refreshCursor = nil }
+        }
+        // Replies and edits can also belong to a formerly joined room.
+        let related = Set(pass.replies.keys).union(pass.edits.keys)
+        for id in related.sorted() {
+            guard current() else { return false }
+            guard let room = room(id: id) else { complete = false; continue }
+            if let targets = pass.replies[id], !targets.isEmpty {
+                var timeline: Timeline?
+                for target in targets {
+                    guard current() else { return false }
+                    do {
+                        let detail: InReplyToDetails
+                        if let cached = pass.readyReplies[id]?.removeValue(forKey: target) {
+                            detail = cached
+                        } else {
+                            if timeline == nil {
+                                timeline = try await room.timelineWithConfiguration(configuration: Self.historyConfiguration)
+                            }
+                            guard let timeline, current() else { return false }
+                            detail = try await timeline.loadReplyDetails(eventIdStr: target)
+                        }
+                        guard current() else { return false }
+                        guard case .ready(let value, let sender, _, let timestamp, _) = detail.event() else {
+                            pass.unresolved += 1
+                            continue
+                        }
+                        if case .msgLike(let content) = value {
+                            var chunk = HistoryChunk()
+                            let body: String
+                            var edited = false
+                            switch content.kind {
+                            case .message(let message):
+                                body = chunk.collect(message.msgType, roomID: id)
+                                edited = message.isEdited
+                                if edited { pass.edits[id, default: []].insert(target) }
+                            case .sticker(let description, let info, let source):
+                                body = description
+                                chunk.kind = .sticker
+                                chunk.add(source, description, info.size, id)
+                            case .redacted:
+                                body = ""
+                                chunk.kind = .redacted
+                            case .poll(let question, _, _, _, _, _, _):
+                                body = question
+                                chunk.kind = .poll
+                            default:
+                                pass.unresolved += 1
+                                continue
+                            }
+                            let media = chunk.firstAttachment.map { item in
+                                TimelineMessage.MediaInfo(mxcURL: item.source.url(), mediaSourceJSON: item.source.toJson(),
+                                                          filename: item.filename, size: item.size)
+                            }
+                            let row = TimelineMessage(id: target, eventID: target, senderID: sender,
+                                body: body, timestamp: Date(timeIntervalSince1970: Double(timestamp) / 1000),
+                                isOutgoing: sender == owner.userID, kind: chunk.kind, mediaInfo: media, isEdited: edited)
+                            if !(await ContentArchive.shared.record([row], room: id, account: owner.userID,
+                                missingOnly: true, galleryKeys: chunk.gallery.map { [target: $0] } ?? [:])) {
+                                pass.unresolved += 1
+                            }
+                            pass.sources.merge(chunk.sources) { old, _ in old }
+                            pass.unresolved += chunk.unreadable
+                        }
+                    } catch { pass.unresolved += 1 }
+                }
+            }
+            for original in pass.edits[id] ?? [] {
+                guard current() else { return false }
+                do {
+                    let count = try await loadHistoryRevisions(room, eventID: original, pass: pass, until: deadline)
+                    if count == 0 { pass.unresolved += 1 }
+                    pass.revisions += count
+                } catch { pass.unresolved += 1 }
+            }
+        }
+        return complete && current() && ids.isSubset(of: pass.membersLoaded)
+    }
+
+    /// Follow every server-provided replacement page. Use the SDK event store
+    /// for decryption. Only the existing opt-in revision store keeps bodies.
+    private func loadHistoryRevisions(
+        _ room: Room, eventID: String, pass: HistoryMediaPass, until deadline: ContinuousClock.Instant
+    ) async throws -> Int {
+        var token: String?
+        var tokens = Set<String>()
+        var seen = Set<String>()
+        let roomID = room.id()
+        guard let account = currentClient?.userID else { throw CancellationError() }
+        let original = try await room.loadOrFetchEvent(eventId: eventID)
+        let sender = original.senderId()
+        guard historyMedia === pass, !Task.isCancelled, original.eventId() == eventID else { throw CancellationError() }
+        if case .messageLike(.roomMessage(let type, _)) = try original.content() {
+            var chunk = HistoryChunk()
+            let body = chunk.collect(type, roomID: roomID)
+            pass.sources.merge(chunk.sources) { old, _ in old }
+            pass.unresolved += chunk.unreadable
+            let date = Date(timeIntervalSince1970: Double(original.timestamp()) / 1000)
+            try await MessageRevisions.shared.importEdits([(eventID, date, body)], account: account, room: roomID, event: eventID)
+        } else {
+            pass.unresolved += 1
+        }
+        var count = 0
+        repeat {
+            guard !Task.isCancelled, historyMedia === pass, ContinuousClock.now < deadline else { throw CancellationError() }
+            var query = [URLQueryItem(name: "limit", value: "100")]
+            if let token { query.append(URLQueryItem(name: "from", value: token)) }
+            let page = try await http { api -> ([String], String?) in
+                guard self.historyMedia === pass,
+                      case .ok(let json) = try await api.send("GET", ["v1", "rooms", roomID, "relations", eventID, "m.replace"], query: query),
+                      let chunk = json["chunk"] as? [[String: Any]] else { throw MatrixHTTP.Failure.invalidResponse }
+                let ids = chunk.compactMap { $0["event_id"] as? String }
+                guard ids.count == chunk.count else { throw MatrixHTTP.Failure.invalidResponse }
+                return (ids, json["next_batch"] as? String)
+            }
+            var versions: [(id: String, date: Date, body: String)] = []
+            for id in page.0 where seen.insert(id).inserted {
+                guard !Task.isCancelled, historyMedia === pass, ContinuousClock.now < deadline else { throw CancellationError() }
+                let event = try await room.loadOrFetchEvent(eventId: id)
+                guard event.senderId() == sender, event.eventId() == id else { continue }
+                guard case .messageLike(.roomMessage(let type, _)) = try event.content() else {
+                    pass.unresolved += 1
+                    continue
+                }
+                var chunk = HistoryChunk()
+                let body = chunk.collect(type, roomID: roomID)
+                pass.sources.merge(chunk.sources) { old, _ in old }
+                pass.unresolved += chunk.unreadable
+                versions.append((id, Date(timeIntervalSince1970: Double(event.timestamp()) / 1000), body))
+                count += 1
+            }
+            guard historyMedia === pass, !Task.isCancelled else { throw CancellationError() }
+            try await MessageRevisions.shared.importEdits(versions, account: account, room: roomID, event: eventID)
+            token = page.1
+            if let token, !tokens.insert(token).inserted { throw MatrixHTTP.Failure.invalidResponse }
+        } while token != nil
+        return count
+    }
+
+    public func downloadHistoryMedia(
+        until deadline: ContinuousClock.Instant,
+        report: (Int, Int, Int, String?, String?) -> Void
+    ) async -> (failed: Int, unreadable: Int, covered: Bool) {
+        guard let pass = historyMedia, let owner = currentClient else { return (1, 0, false) }
+        // Retain only the keys so completed SDK handles can be released immediately.
+        let keys = Array(pass.sources.keys)
+        var done = 0
+        var failed = 0
+        for key in keys {
+            guard let item = pass.sources[key], !pass.changedDuringScan.contains(item.roomID) else { continue }
+            guard !Task.isCancelled, client === owner, historyMedia === pass, ContinuousClock.now < deadline else { break }
+            report(done, keys.count, failed, item.roomID, item.filename)
+            do {
+                let archive = ContentArchive.shared
+                if !(await archive.hasHistoryFile(key, account: owner.userID, expectedSize: item.size)) {
+                    for useCache in [true, false] {
+                        guard !Task.isCancelled, client === owner, historyMedia === pass, ContinuousClock.now < deadline else { throw CancellationError() }
+                        let file = try await owner.getMediaFile(mediaSource: item.source, filename: nil,
+                                                               mimeType: "application/octet-stream", useCache: useCache)
+                        defer { withExtendedLifetime(file) {} }
+                        guard !Task.isCancelled, client === owner, historyMedia === pass,
+                              !pass.changedDuringScan.contains(item.roomID), ContinuousClock.now < deadline else { throw CancellationError() }
+                        do {
+                            try await archive.retainHistoryFile(key, account: owner.userID,
+                                source: URL(fileURLWithPath: try file.path()), expectedSize: item.size)
+                            break
+                        } catch let error as CocoaError where error.code == .fileReadCorruptFile && useCache {
+                            continue
+                        }
+                    }
+                }
+                guard !Task.isCancelled, client === owner, historyMedia === pass else { break }
+                guard !pass.changedDuringScan.contains(item.roomID) else { continue }
+                pass.sources[key] = nil
+                pass.pendingIncoming.remove(.file(key))
+                pass.downloaded += 1
+                done += 1
+            } catch {
+                failed += 1
+            }
+            guard !Task.isCancelled, client === owner, historyMedia === pass else { break }
+        }
+        guard client === owner, historyMedia === pass else { return (1, 0, false) }
+        report(done, keys.count, failed, nil, nil)
+        guard historyFetcher.coversVerifiedRooms(pass.scanned), !Task.isCancelled, ContinuousClock.now < deadline,
+              let latest = await fetchJoinedRoomIDsForHistory(), historyMedia === pass, client === owner else {
+            return (pass.sources.count, pass.unreadable + pass.unresolved + pass.pendingIncoming.count, false)
+        }
+        // Left history stays archived but must not count as current membership.
+        let membershipChanged = latest != pass.membersLoaded
+        if membershipChanged { pass.hierarchyChanged = true }
+        let covered = !pass.hierarchyChanged && pass.changedDuringScan.isEmpty && latest.isSubset(of: pass.scanned)
+            && !Task.isCancelled && ContinuousClock.now < deadline
+        return (pass.sources.count, pass.unreadable + pass.unresolved + pass.pendingIncoming.count, covered)
+    }
+
+    /// A closed conversation has no mounted view model to persist live rows.
+    /// The SDK snapshot is a delta, never evidence of a complete room.
+    private func archiveSyncedItems(_ items: [TimelineItem], roomID: String, owner: ClientProxy, observed: Date) async {
+        guard client === owner, !Task.isCancelled else { return }
+        let account = owner.userID
+        let versions = UserDefaults.standard.bool(forKey: MessageRevisions.key(account))
+        let messages = (UserDefaults.standard.object(forKey: ContentArchive.enabledKey) as? Bool ?? true)
+            && ContentArchive.Policy(.messages, owner: ContentArchive.hash(account)).enabled
+        guard messages || versions else { return }
+        let mapper = TimelineMessageMapper(currentUserId: account, notificationKeywords: cachedNotificationKeywords)
+        for start in stride(from: 0, to: items.count, by: 256) {
+            guard client === owner, !Task.isCancelled else { return }
+            let chunk = await Self.scanHistoryChunk(items[start..<min(start + 256, items.count)], roomID: roomID, mapper: mapper)
+            guard client === owner, !Task.isCancelled else { return }
+            var failed = false
+            if messages {
+                let saved = await ContentArchive.shared.record(chunk.rows, room: roomID, account: account,
+                    galleryKeys: chunk.galleryKeys, observed: observed)
+                failed = !saved
+            }
+            if versions {
+                do { try await MessageRevisions.shared.record(chunk.rows, room: roomID, account: account, now: observed) }
+                catch { failed = true }
+            }
+            guard client === owner, !Task.isCancelled else { return }
+            if failed {
+                historyFetcher.recordFullFetch(success: false)
+                historyMedia?.unresolved += 1
+                return
+            }
+        }
+    }
+
+    private func collectHistoryMedia(_ timeline: Timeline, roomID: String, pass: HistoryMediaPass) async -> Bool {
+        guard historyMedia === pass else { return false }
+        if pass.scanned.contains(roomID) { return true }
+        pass.scanning.insert(roomID)
+        pass.changedDuringScan.remove(roomID)
+        defer { pass.scanning.remove(roomID) }
+        // Pagination can reach the start before the timeline has applied
+        // the final cache diffs. Never process a delta as a full snapshot.
+        // If a following batch arrives, let the SDK coalesce it, then subscribe
+        // afresh instead of rebuilding a large array with repeated front inserts.
+        let observed = Date.now
+        let cutoff = ContinuousClock.now + .seconds(10)
+        var snapshot: [TimelineDiff]?
+        while ContinuousClock.now < cutoff, !Task.isCancelled, historyMedia === pass {
+            let (stream, sink) = AsyncStream<[TimelineDiff]>.makeStream(bufferingPolicy: .bufferingOldest(1))
+            let updates = Mutex(0)
+            let listener = SDKListener<[TimelineDiff]> { diffs in
+                let first = updates.withLock { count in
+                    if count == 0 { count = 1; return true }
+                    // Tail appends and receipt changes are live sync, not
+                    // evidence that earlier cache pages are still missing.
+                    if diffs.contains(where: { diff in
+                        switch diff {
+                        case .append, .pushBack, .set: false
+                        default: true
+                        }
+                    }) { count += 1 }
+                    return false
+                }
+                if first { sink.yield(diffs) }
+            }
+            let handle = await timeline.addListener(listener: listener)
+            let timeout = Task {
+                try? await Task.sleep(until: cutoff, clock: .continuous)
+                sink.finish()
+            }
+            defer { timeout.cancel(); sink.finish(); handle.cancel() }
+            var iterator = stream.makeAsyncIterator()
+            guard let initial = await iterator.next(), !Task.isCancelled else { return false }
+            var last = 1
+            while ContinuousClock.now < cutoff {
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return false }
+                let count = updates.withLock { $0 }
+                if count == last { break }
+                last = count
+            }
+            guard ContinuousClock.now < cutoff, historyMedia === pass else { return false }
+            if last == 1 {
+                snapshot = initial
+                break
+            }
+        }
+        guard let diffs = snapshot, !Task.isCancelled, historyMedia === pass else { return false }
+        var unreadable = 0
+        guard let account = currentClient?.userID else { return false }
+        let storeVersions = UserDefaults.standard.bool(forKey: MessageRevisions.key(account))
+        let storeMessages = (UserDefaults.standard.object(forKey: ContentArchive.enabledKey) as? Bool ?? true)
+            && ContentArchive.Policy(.messages, owner: ContentArchive.hash(account)).enabled
+        let mapper = storeVersions || storeMessages
+            ? TimelineMessageMapper(currentUserId: account, notificationKeywords: cachedNotificationKeywords) : nil
+        // Bound FFI work separately from daily archive file rewrites.
+        // Bound memory while avoiding lookups for targets already mapped in
+        // this page or the preceding window. Keep embedded out-of-window data.
+        var recent = Set<String>()
+        var prior = Set<String>()
+        var pendingRows: [TimelineMessage] = []
+        var pendingGalleries: [String: [String]] = [:]
+        func flushRows() async {
+            guard !pendingRows.isEmpty else { return }
+            if !(await ContentArchive.shared.record(pendingRows, room: roomID, account: account, galleryKeys: pendingGalleries, observed: observed)) {
+                pass.unresolved += 1
+            }
+            pendingRows.removeAll(keepingCapacity: true)
+            pendingGalleries.removeAll(keepingCapacity: true)
+        }
+        for diff in diffs {
+            let items: [TimelineItem]
+            switch diff {
+            case .append(let values), .reset(let values): items = values
+            case .pushFront(let item), .pushBack(let item), .insert(_, let item), .set(_, let item): items = [item]
+            default: continue
+            }
+            // TimelineItem.asEvent crosses the Rust FFI and materializes message
+            // content. Keep that work off the UI actor and bound each result.
+            for start in stride(from: 0, to: items.count, by: 256) {
+                let chunk = items[start..<min(start + 256, items.count)]
+                let result = await Self.scanHistoryChunk(chunk, roomID: roomID, mapper: mapper)
+                guard !Task.isCancelled, historyMedia === pass else { return false }
+                historyFetcher.notePage(in: roomID)
+                if storeMessages {
+                    pendingRows.append(contentsOf: result.rows)
+                    pendingGalleries.merge(result.galleryKeys) { _, new in new }
+                    if pendingRows.count >= 2048 { await flushRows() }
+                }
+                if storeVersions {
+                    do { try await MessageRevisions.shared.record(result.rows, room: roomID, account: account, now: observed) }
+                    catch { pass.unresolved += 1 }
+                }
+                guard !Task.isCancelled, historyMedia === pass else { return false }
+                for (key, attachment) in result.sources {
+                    if let existing = pass.sources[key] {
+                        if existing.roomID != roomID { pass.sharedSources[key, default: []].insert(roomID) }
+                    } else { pass.sources[key] = attachment }
+                }
+                if recent.count >= 4096 { prior = recent; recent = [] }
+                for id in result.seenIDs {
+                    recent.insert(id)
+                    pass.replies[roomID]?.remove(id)
+                    pass.readyReplies[roomID]?[id] = nil
+                }
+                for target in result.replies where !recent.contains(target) && !prior.contains(target) {
+                    pass.replies[roomID, default: []].insert(target)
+                    if let ready = result.readyReplies[target] { pass.readyReplies[roomID, default: [:]][target] = ready }
+                }
+                if !result.edits.isEmpty { pass.edits[roomID, default: []].formUnion(result.edits) }
+                if result.events > 0 {
+                    var counts = pass.counts[roomID] ?? (0, 0, 0, 0)
+                    counts.3 += result.events
+                    pass.events += result.events
+                    counts.0 += result.redactions
+                    counts.1 += result.reactions
+                    counts.2 += result.receipts
+                    pass.counts[roomID] = counts
+                }
+                pass.redactions += result.redactions
+                pass.reactions += result.reactions
+                pass.receipts += result.receipts
+                unreadable += result.unreadable
+            }
+        }
+        await flushRows()
+        guard !Task.isCancelled, historyMedia === pass else { return false }
+        pass.pendingIncoming.remove(.room(roomID))
+        pass.unreadableByRoom[roomID] = unreadable > 0 ? unreadable : nil
+        pass.scanned.insert(roomID)
+        return true
+    }
+
+    private nonisolated struct HistoryChunk: Sendable {
+        var rows: [TimelineMessage] = []
+        var kind: TimelineMessage.Kind = .text
+        var firstAttachment: HistoryAttachment?
+        var gallery: [String]?
+        var galleryKeys: [String: [String]] = [:]
+        var sources: [String: HistoryAttachment] = [:]
+        var unreadable = 0
+        var edits = Set<String>()
+        var replies = Set<String>()
+        var readyReplies: [String: InReplyToDetails] = [:]
+        var seenIDs: [String] = []
+        var events = 0
+        var redactions = 0
+        var reactions = 0
+        var receipts = 0
+
+        mutating func add(_ source: MediaSource, _ name: String, _ size: UInt64?, _ roomID: String) {
+            let key = MediaService.mediaKey(source.url(), source.toJson())
+            gallery?.append(key)
+            sources[key] = (source, roomID, String(decoding: name.utf8.prefix(160), as: UTF8.self), size)
+            if firstAttachment == nil { firstAttachment = sources[key] }
+        }
+
+        @discardableResult
+        mutating func collect(_ type: MessageType, roomID: String) -> String {
+            switch type {
+            case .image(let v): kind = .image; add(v.source, v.filename, v.info?.size, roomID); return v.caption ?? v.filename
+            case .video(let v): kind = .video; add(v.source, v.filename, v.info?.size, roomID); return v.caption ?? v.filename
+            case .audio(let v): kind = .audio; add(v.source, v.filename, v.info?.size, roomID); return v.caption ?? v.filename
+            case .file(let v): kind = .file; add(v.source, v.filename, v.info?.size, roomID); return v.caption ?? v.filename
+            case .gallery(let gallery):
+                kind = .image
+                self.gallery = []
+                for item in gallery.itemtypes {
+                    switch item {
+                    case .image(let v): add(v.source, v.filename, v.info?.size, roomID)
+                    case .video(let v): add(v.source, v.filename, v.info?.size, roomID)
+                    case .audio(let v): add(v.source, v.filename, v.info?.size, roomID)
+                    case .file(let v): add(v.source, v.filename, v.info?.size, roomID)
+                    case .other: unreadable += 1
+                    }
+                }
+                let count = gallery.itemtypes.count
+                return gallery.body.isEmpty ? (count == 1 ? "1 item" : "\(count) items") : gallery.body
+            case .text(let v): return v.body
+            case .notice(let v): kind = .notice; return v.body
+            case .emote(let v): kind = .emote; return v.body
+            case .location(let v): kind = .location; return v.body
+            case .other(_, let body): kind = .other; return body
+            }
+        }
+    }
+
+    @concurrent
+    private static func scanHistoryChunk(
+        _ items: ArraySlice<TimelineItem>, roomID: String, mapper: TimelineMessageMapper?
+    ) async -> HistoryChunk {
+        var result = HistoryChunk()
+        for item in items {
+            guard let event = item.asEvent() else { continue }
+            // The visible timeline also maps membership, profile and room-state
+            // events. Archive these before inspecting message-only relations.
+            result.events += 1
+            if let row = mapper?.mapItem(item, event: event)?.message {
+                result.rows.append(row)
+                result.seenIDs.append(row.eventID)
+            } else if mapper == nil, case .eventId(let id) = event.eventOrTransactionId {
+                result.seenIDs.append(id)
+            }
+            result.receipts += event.readReceipts.count
+            guard case .msgLike(let content) = event.content else { continue }
+            result.reactions += content.reactions.reduce(0) { $0 + $1.senders.count }
+            if let reply = content.inReplyTo {
+                let target = reply.eventId()
+                result.replies.insert(target)
+                if case .ready = reply.event() { result.readyReplies[target] = reply }
+            }
+            switch content.kind {
+            case .redacted: result.redactions += 1
+            case .unableToDecrypt: result.unreadable += 1
+            case .sticker(_, let info, let source): result.add(source, "Sticker", info.size, roomID)
+            case .message(let message):
+                if message.isEdited, case .eventId(let id) = event.eventOrTransactionId { result.edits.insert(id) }
+                result.collect(message.msgType, roomID: roomID)
+                if let keys = result.gallery, case .eventId(let id) = event.eventOrTransactionId {
+                    result.galleryKeys[id] = keys
+                }
+                result.gallery = nil
+            default: break
+            }
+        }
+        return result
+    }
+
+    static let historyConfiguration = TimelineConfiguration(
+        focus: .live(hideThreadedEvents: false), filter: .all, internalIdPrefix: nil,
+        dateDividerMode: .daily, trackReadReceipts: .allEvents, reportUtds: false
+    )
     private static let historyTimelinesKept = 2
 
     private func fetchJoinedRoomIDsForHistory() async -> Set<String>? {
@@ -1779,6 +2688,7 @@ public final class MatrixService: MatrixServiceProtocol {
     /// start is reached; nil when it cannot be had.
     private func paginateHistory(of roomId: String, back events: Int) async -> Bool? {
         guard let owner = currentClient else { return nil }
+        let mediaPass = historyMedia
         guard let room = room(id: roomId) else {
             // The server can list a joined room before sliding sync knows it.
             if let roomListService = roomListManager.roomListService {
@@ -1795,25 +2705,26 @@ public final class MatrixService: MatrixServiceProtocol {
             } else {
                 // A timeline of its own: the room's shared one would keep
                 // every event fetched here, and is the one sending uses.
-                timeline = try await room.timelineWithConfiguration(configuration: TimelineConfiguration(
-                    focus: .live(hideThreadedEvents: false), filter: .all, internalIdPrefix: nil,
-                    dateDividerMode: .daily, trackReadReceipts: .disabled, reportUtds: false
-                ))
+                timeline = try await room.timelineWithConfiguration(configuration: Self.historyConfiguration)
                 fetched = 0
             }
             var reachedStart = false
             defer {
                 // Keep the last successful page if a later request fails.
-                if !reachedStart, fetched > 0, client === owner {
+                if !reachedStart, fetched > 0, client === owner, historyMedia === mediaPass {
                     historyTimelines.append((roomId, timeline, fetched))
                     if historyTimelines.count > Self.historyTimelinesKept { historyTimelines.removeFirst() }
                 }
             }
             while fetched < events {
-                guard !Task.isCancelled, client === owner else { return nil }
+                guard !Task.isCancelled, client === owner, historyMedia === mediaPass else { return nil }
                 let reachedRoomStart = try await timeline.paginateBackwards(numEvents: 100)
-                guard client === owner else { return nil }
+                guard client === owner, historyMedia === mediaPass else { return nil }
+                historyFetcher.notePage(in: roomId)
                 if reachedRoomStart {
+                    if let mediaPass, !(await collectHistoryMedia(timeline, roomID: roomId, pass: mediaPass)) {
+                        return nil
+                    }
                     reachedStart = true
                     return true
                 }
@@ -1976,6 +2887,12 @@ public final class MatrixService: MatrixServiceProtocol {
             encryption: client?.encryption()
         )
         let owner = client
+        vm.onIncomingMedia = { [weak self, weak owner, weak queue = incomingMedia] event, replacing in
+            if let self, let owner, self.client === owner, event.isRemote, event.origin == .sync {
+                self.historyMedia?.noteChange(roomId)
+            }
+            queue?.receive(event, snapshot: replacing)
+        }
         vm.onFailedLocalEcho = { [weak self, weak owner] in
             guard let self, let owner, self.client === owner else { return }
             self.roomsWithFailedSends.insert(roomId)
@@ -2342,8 +3259,16 @@ public final class MatrixService: MatrixServiceProtocol {
         var seen = Set<String>()
         return (subSpaces.map { child($0, type: .space) }
             + rooms.sorted { ($0.lastMessageTimestamp ?? .distantPast) > ($1.lastMessageTimestamp ?? .distantPast) }
-                .map { child($0, type: .room) })
+                .map { child($0, type: .room) } + (historyChildren[spaceId] ?? []))
             .filter { seen.insert($0.roomId).inserted }
+    }
+
+    private func invalidateLeftChildren(_ ids: Set<String>) {
+        historyMedia?.hierarchyChanged = true
+        for id in historyChildren.keys {
+            if ids.contains(id) { historyChildren[id] = nil }
+            else { historyChildren[id]?.removeAll { ids.contains($0.roomId) } }
+        }
     }
 
     public func leaveRoom(id: String) async throws {
@@ -2353,7 +3278,9 @@ public final class MatrixService: MatrixServiceProtocol {
         try await room.leave()
         guard isCurrentSession(client: client, generation: generation) else { return }
         discardTimelines(ids: [id])
+        invalidateLeftChildren([id])
         roomListManager.removeRooms(ids: [id])
+        if room.isSpace() { spaceListManager.removeSpaces(ids: [id]) }
     }
 
     public func leaveSpace(spaceId: String) async throws -> [LeaveSpaceChild] {
@@ -2385,6 +3312,7 @@ public final class MatrixService: MatrixServiceProtocol {
         guard isCurrentSession(client: client, generation: generation) else { return }
         discardTimelines(ids: allIds)
         let idSet = Set(allIds)
+        invalidateLeftChildren(idSet)
         roomListManager.removeRooms(ids: idSet)
         spaceListManager.removeSpaces(ids: idSet)
     }
@@ -2843,11 +3771,13 @@ public final class MatrixService: MatrixServiceProtocol {
     /// Sends the call's ring notification (MSC4075) in a room of two, under
     /// the type Element Call sends; it is encrypted like any message in an
     /// encrypted room. Lasts 30 seconds, as Element's does.
-    public func ringForCall(roomId: String, isVideo: Bool) async {
-        guard let room = room(id: roomId) else { return }
+    public func ringForCall(roomId: String, isVideo: Bool) async throws -> Bool {
+        guard let owner = client, let room = room(id: roomId) else { throw RoomToolError.unavailable }
         let info = try? await room.roomInfo()
         let isOneToOne = info?.isDirect == true || (info?.joinedMembersCount ?? room.joinedMembersCount()) == 2
-        guard isOneToOne else { return }
+        guard isOneToOne else { return false }
+        try Task.checkCancellation()
+        guard owner === client else { throw CancellationError() }
         let content: [String: Any] = [
             "notification_type": "ring",
             "sender_ts": Int(Date.now.timeIntervalSince1970 * 1000),
@@ -2855,11 +3785,45 @@ public final class MatrixService: MatrixServiceProtocol {
             "m.mentions": ["user_ids": [String](), "room": true],
             "m.call.intent": isVideo ? "video" : "audio",
         ]
-        guard let json = try? JSONSerialization.data(withJSONObject: content) else { return }
-        try? await room.sendRaw(
+        let json = try JSONSerialization.data(withJSONObject: content)
+        try await room.sendRaw(
             eventType: "org.matrix.msc4075.rtc.notification",
             content: String(decoding: json, as: UTF8.self)
         )
+        return true
+    }
+
+    /// sendRaw returns no event ID. Match our own remote ring in this
+    /// room, then follow its SDK-projected decline list until cancellation.
+    public func awaitRemoteDecline(roomId: String, since: Date) async -> Bool {
+        guard let owner = client, let room = room(id: roomId),
+              let timeline = try? await room.timeline(), !Task.isCancelled else { return false }
+        let (stream, sink) = AsyncStream<[TimelineDiff]>.makeStream()
+        let listener = SDKListener<[TimelineDiff]> { sink.yield($0) }
+        let handle = await timeline.addListener(listener: listener)
+        defer { handle.cancel(); sink.finish() }
+        var ringID: String?
+        for await diffs in stream {
+            guard !Task.isCancelled, owner === client else { return false }
+            for diff in diffs {
+                let items: [TimelineItem]
+                switch diff {
+                case .reset(let batch), .append(let batch): items = batch
+                case .pushBack(let item), .set(_, let item), .insert(_, let item): items = [item]
+                default: continue
+                }
+                for item in items.reversed() {
+                    guard let event = item.asEvent(), event.isOwn, event.isRemote,
+                          case .eventId(let id) = event.eventOrTransactionId,
+                          case .rtcNotification(_, let declinedBy) = event.content,
+                          Double(event.timestamp) >= floor(since.timeIntervalSince1970 * 1000),
+                          ringID == nil || ringID == id else { continue }
+                    ringID = id
+                    if declinedBy.contains(where: { $0 != owner.userID }) { return true }
+                }
+            }
+        }
+        return false
     }
 
     public func donateOutgoingInteraction(roomId: String) {
@@ -3546,8 +4510,9 @@ public final class MatrixService: MatrixServiceProtocol {
         startSyncIfNeeded()
     }
 
-    public func declineIncomingCall(roomId: String, eventId: String) async {
-        try? await room(id: roomId)?.declineCall(rtcNotificationEventId: eventId)
+    public func declineIncomingCall(roomId: String, eventId: String) async throws {
+        guard let room = room(id: roomId) else { throw RoomToolError.unavailable }
+        try await room.declineCall(rtcNotificationEventId: eventId)
     }
 
     public func observeCallDeclines(roomId: String, eventId: String,

@@ -3,6 +3,13 @@ import Testing
 @testable import Metrix
 
 struct CallPushTests {
+    @Test func duplicateVoIPReportPreservesActiveCall() {
+        let active = CallPush.callUUID(eventId: "$active")
+        let other = CallPush.callUUID(eventId: "$other")
+        #expect(CallPush.reportID(proposed: active, active: active) != active)
+        #expect(CallPush.reportID(proposed: other, active: active) == other)
+    }
+
     let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     @Test func propertyListRoundTrip() throws {

@@ -209,6 +209,7 @@ struct MetrixMacApp: App {
         }
         Settings {
             SettingsView()
+                .environment(\.callManager, callManager)
                 .environment(appActions)
                 .environment(\.matrixService, appActions.demo ?? shownService)
                 .environment(\.audioPlayback, audioPlayback)
@@ -293,10 +294,19 @@ struct MetrixMacApp: App {
                     CallRinger.shared.stop()
                 }
                 .background { DockBadgeObserver(matrixService: matrixService) }
+                .task(id: matrixService.directorySession) {
+                    guard (matrixService.directorySession) != nil else { return }
+                    await matrixService.refreshDirectoryWhileActive()
+                }
+                .task(id: matrixService.shouldStartInitialHistory) {
+                    guard matrixService.shouldStartInitialHistory else { return }
+                    await matrixService.loadInitialHistory()
+                }
                 .task {
                     matrixService.willSignOut = { [callManager] in
                         await callManager.endCall()
                         await PendingRoomLeaves.shared.finish()
+                        await matrixService.cancelManagedFetch()
                     }
                 }
                 .onChange(of: matrixService.authState) { old, state in
@@ -524,6 +534,7 @@ struct MetrixMacApp: App {
         content.threadIdentifier = event.roomId
         content.userInfo = ["roomId": event.roomId, "userId": matrixService.userId() ?? "",
                             NotificationPreview.limitKey: preview.rawValue]
+        content.userInfo["event_id"] = event.messageEventId
         content.categoryIdentifier = NotificationDelegate.roomMessageCategoryIdentifier
 
         // Suppress the banner when the user is actively viewing this room,
@@ -900,8 +911,12 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
                 return
             }
 
+            let eventId = content.userInfo["event_id"] as? String
             await MainActor.run {
-                if let roomId {
+                guard matrixService?.userId() == owner else { return }
+                if let roomId, let uri = InAppMessage.destination(room: roomId, event: eventId) {
+                    matrixService?.pendingDeepLink = uri
+                } else if let roomId {
                     // For a window that is not up yet, and for one that is.
                     UserDefaults.standard.set(roomId, forKey: "selectedRoomId")
                     appActions?.pendingRoomId = roomId

@@ -36,7 +36,27 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
     private var queuedMute: (id: UUID, muted: Bool)?
     private var pendingReports: Set<UUID> = []
     private var deferredEnd: [UUID: CXCallEndedReason] = [:]
+    private weak var localTest: InternalRTC?
     private var audioOwned = false
+    private var activatedCall: UUID?
+
+    /// Credentials can arrive before the system grants the audio session.
+    /// Never connect a stale room or silently switch to unmanaged audio.
+    func awaitMatrixAudio(room: String) async throws {
+        try Task.checkCancellation()
+        guard let id = state.id, roomId == room, localTest == nil else { throw AudioFailure.unavailable }
+        let limit = ContinuousClock.now + .seconds(15)
+        while activatedCall != id {
+            try Task.checkCancellation()
+            guard state.id == id, roomId == room, ContinuousClock.now < limit else { throw AudioFailure.unavailable }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    private enum AudioFailure: LocalizedError {
+        case unavailable
+        var errorDescription: String? { "CallKit could not activate audio for this call." }
+    }
     private var endReason: CXCallEndedReason = .remoteEnded
 
     private override init() {
@@ -55,8 +75,58 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
     func start(manager: CallManager, service: MatrixService) {
         self.manager = manager
         self.service = service
+        if localTest == nil, incoming, let id = state.id, callGeneration == nil {
+            callGeneration = service.callSessionGeneration
+            callAccount = service.userId()
+            prepareIncoming(id)
+        }
         manager.onBeginCall = { [weak self] room, video in self?.outgoing(room, video: video) }
         manager.onEndCall = { [weak self] in self?.finish() }
+    }
+
+    /// Attach only after the one-time LAN pairing has completed. No room,
+    /// Matrix ring or call credentials are created by a local test.
+    func startInternal(_ test: InternalRTC, incoming: Bool) {
+        guard manager?.internalRTC === test, test.isBusy,
+              let id = state.begin(incoming: incoming) else { test.stop("CallKit is busy"); return }
+        localTest = test
+        self.incoming = incoming
+        connected = false
+        test.onStop = { [weak self] in
+            guard let self, state.id == id else { return }
+            finish()
+        }
+        test.onMute = { [weak self] muted in
+            guard let self, state.id == id else { return }
+            state.appMute(muted)
+        }
+        test.onConnected = { [weak self] in
+            guard let self, state.id == id else { return }
+            connected = true
+            if !incoming { provider.reportOutgoingCall(with: id, connectedAt: .now) }
+        }
+        startMonitor()
+        let name = "Metrix Internal RTC"
+        if incoming {
+            pendingReports.insert(id)
+            provider.reportNewIncomingCall(with: id, update: update(name: name)) { [weak self] error in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.pendingReports.remove(id)
+                    if let reason = self.deferredEnd.removeValue(forKey: id) {
+                        if error == nil { self.provider.reportCall(with: id, endedAt: .now, reason: reason) }
+                    } else if error != nil, self.state.id == id { self.finish(reason: .failed) }
+                }
+            }
+        } else {
+            let action = CXStartCallAction(call: id, handle: CXHandle(type: .generic, value: name))
+            controller.request(CXTransaction(action: action)) { [weak self] error in
+                Task { @MainActor in
+                    guard let self, self.state.id == id, error != nil else { return }
+                    self.finish(reason: .failed)
+                }
+            }
+        }
     }
 
     private func startMonitor() {
@@ -76,7 +146,15 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
             ringHistory.remember(ring)
         }
         ringHistory.noteRoom(room.id)
-        if roomId == room.id, state.id != nil { return }
+        if roomId == room.id, let id = state.id {
+            // Room state may arrive before the encrypted ring. Attach its
+            // expiry and event ID so answering and declining use this call.
+            if incoming, !state.answered, pushCall == nil, let ring {
+                pushCall = ring
+                provider.reportCall(with: id, updated: update(name: ring.callerName, video: ring.isVideo))
+            }
+            return
+        }
         guard let id = state.begin(busy: manager?.isBusy != false, id: ring?.callUUID ?? UUID()) else { busy(); return }
         pushCall = ring
         callGeneration = service?.callSessionGeneration
@@ -128,7 +206,8 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
                 if payload.roomId != roomId, payload.roomId != manager?.callRoomId { postMissed?(payload.roomId) }
             }
             guard mustReport else { completion(); return }
-            let id = payload?.callUUID ?? UUID()
+            // A mandatory duplicate report must never end the active UUID.
+            let id = CallPush.reportID(proposed: payload?.callUUID, active: state.id)
             provider.reportNewIncomingCall(with: id, update: update(name: "Metrix")) { [weak self] error in
                 Task { @MainActor in
                     if error == nil { self?.provider.reportCall(with: id, endedAt: .now, reason: .failed) }
@@ -142,11 +221,7 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         pushCall = payload
         callGeneration = service?.callSessionGeneration
         callAccount = service?.userId()
-        preparing = Task { [weak self] in
-            await self?.service?.prepareIncomingCall()
-            guard let self, self.state.id == id else { return }
-            if self.callAccount == nil { self.callAccount = self.service?.userId() }
-        }
+        prepareIncoming(id)
         missed = { [weak self] in self?.postMissed?(payload.roomId) }
         roomId = payload.roomId
         lastSyncFailure = nil
@@ -168,6 +243,15 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         }
     }
 
+    private func prepareIncoming(_ id: UUID) {
+        preparing?.cancel()
+        preparing = Task { [weak self] in
+            await self?.service?.prepareIncomingCall()
+            guard !Task.isCancelled, let self, self.state.id == id else { return }
+            if self.callAccount == nil { self.callAccount = self.service?.userId() }
+        }
+    }
+
     private func update(name: String, video: Bool = false) -> CXCallUpdate {
         let update = CXCallUpdate()
         update.localizedCallerName = name
@@ -185,7 +269,6 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
             if roomId == room {
                 if incoming, !state.answered, let id = state.id {
                     state.joinedInApp()
-                    do { try prepareAudio() } catch { finish(reason: .failed, continueInApp: true); return }
                     controller.request(CXTransaction(action: CXAnswerCallAction(call: id))) { [weak self] error in
                         Task { @MainActor in
                             if error != nil, self?.state.id == id { self?.finish(reason: .failed, continueInApp: true) }
@@ -198,13 +281,13 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         }
         guard let id = state.begin(incoming: false) else { return }
         roomId = room
+        callGeneration = service?.callSessionGeneration
+        callAccount = service?.userId()
         incoming = false
         connected = false
         startMonitor()
         let name = NotificationPreview.current.callName(
             roomName: service?.rooms.first(where: { $0.id == room })?.name ?? "Metrix Call")
-        do { try prepareAudio() }
-        catch { finish(reason: .failed, continueInApp: true); return }
         let action = CXStartCallAction(call: id, handle: CXHandle(type: .generic, value: name))
         action.isVideo = video
         controller.request(CXTransaction(action: action)) { [weak self] error in
@@ -289,6 +372,7 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
     private func finish(reason: CXCallEndedReason = .remoteEnded, continueInApp: Bool = false, report: Bool = true) {
         guard state.id != nil else { return }
         let attempt = manager?.callAttempt
+        activatedCall = nil
         endReason = reason
         state.end(report: report)
         monitor?.cancel()
@@ -305,6 +389,12 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         missed = nil
         roomId = nil
         CallRinger.shared.stop()
+        if let test = localTest {
+            localTest = nil
+            test.stop(reason == .failed ? "CallKit failed" : "Ended")
+            if audioOwned { audioOwned = false; try? SystemCallAudio.restore() }
+            return
+        }
         if audioOwned {
             audioOwned = false
             try? SystemCallAudio.activate(false)
@@ -333,11 +423,27 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
 
     func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
         guard state.id == action.callUUID else { action.fail(); return }
+        guard !incoming else { action.fail(); return }
+        do { try prepareAudio() }
+        catch { action.fail(); finish(reason: .failed); return }
         provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: .now)
         action.fulfill()
     }
 
     func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
+        guard state.id == action.callUUID else { action.fail(); return }
+        if let pushCall, pushCall.expiresAt <= .now {
+            action.fail()
+            finish(reason: .unanswered)
+            return
+        }
+        guard incoming else { action.fail(); return }
+        if localTest != nil {
+            guard state.answer(action.callUUID) else { action.fail(); return }
+            do { try prepareAudio(); action.fulfill() }
+            catch { action.fail(); finish(reason: .failed) }
+            return
+        }
         guard state.answer(action.callUUID), let roomId else { action.fail(); return }
         do { try prepareAudio() }
         catch { action.fail(); missed?(); finish(reason: .failed); return }
@@ -365,13 +471,27 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         guard state.id == action.callUUID else { action.fail(); return }
         if incoming, !state.answered, let payload = pushCall {
             let generation = callGeneration
+            let account = callAccount
             Task { [weak self] in
-                let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-                while self?.service?.isCallSessionReady(roomId: payload.roomId) != true, ContinuousClock.now < deadline, !Task.isCancelled {
-                    try? await Task.sleep(for: .milliseconds(100))
+                guard let service = self?.service, service.callSessionGeneration == generation else { return }
+                let deadline = min(payload.expiresAt, Date.now.addingTimeInterval(20))
+                if !service.isCallSessionReady(roomId: payload.roomId) {
+                    await service.prepareIncomingCall()
                 }
-                guard let service = self?.service, service.callSessionGeneration == generation, service.isCallSessionReady(roomId: payload.roomId) else { return }
-                await service.declineIncomingCall(roomId: payload.roomId, eventId: payload.eventId)
+                var attempts = 0
+                while !Task.isCancelled, Date.now < deadline, service.callSessionGeneration == generation {
+                    guard account == nil || service.userId() == account else { return }
+                    if service.isCallSessionReady(roomId: payload.roomId) {
+                        do {
+                            try await service.declineIncomingCall(roomId: payload.roomId, eventId: payload.eventId)
+                            return
+                        } catch {
+                            attempts += 1
+                            if attempts >= 3 { break }
+                        }
+                    }
+                    try? await Task.sleep(for: .milliseconds(attempts == 0 ? 200 : 800))
+                }
             }
         }
         finish()
@@ -383,6 +503,12 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         guard state.systemMute(action.callUUID, muted: action.isMuted) else {
             action.fail(); return
         }
+        if let localTest {
+            localTest.setMuted(action.isMuted)
+            state.muteApplied()
+            action.fulfill()
+            return
+        }
         if changingMute {
             queuedMute = (action.callUUID, action.isMuted)
             action.fulfill()
@@ -393,7 +519,7 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
     }
 
     private func applyMute(id: UUID, muted: Bool, action: CXSetMutedCallAction? = nil) {
-        guard let vm = manager?.activeCallViewModel else { return }
+        guard let vm = manager?.activeCallViewModel else { action?.fail(); return }
         changingMute = true
         Task {
             defer {
@@ -409,21 +535,34 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
             do {
                 if vm.isLocalMicrophoneEnabled == muted { try await vm.toggleMicrophone() }
                 if state.id == id, queuedMute == nil { state.muteApplied(); state.appMute(!vm.isLocalMicrophoneEnabled) }
-                action?.fulfill()
+                guard let action, !action.isComplete else { return }
+                if state.id == id, vm.isLocalMicrophoneEnabled != muted { action.fulfill() }
+                else { action.fail() }
             } catch {
                 if state.id == id, queuedMute == nil { state.muteApplied(); state.appMute(!vm.isLocalMicrophoneEnabled) }
-                action?.fail()
+                if let action, !action.isComplete { action.fail() }
             }
         }
     }
 
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
         guard state.id != nil else { return }
-        do { try SystemCallAudio.activate(true) }
+        if let localTest {
+            guard audioOwned, !incoming || state.answered else { return }
+            localTest.activate()
+            return
+        }
+        guard audioOwned else { return }
+        do {
+            try SystemCallAudio.activate(true)
+            activatedCall = state.id
+        }
         catch { finish(reason: .failed) }
     }
 
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+        activatedCall = nil
+        if localTest != nil, audioOwned { finish(reason: .failed); return }
         if audioOwned { try? SystemCallAudio.activate(false) }
     }
 

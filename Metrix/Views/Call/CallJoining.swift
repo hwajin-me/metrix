@@ -48,6 +48,10 @@ extension CallManager {
         do {
             let creds = try await matrixService.callCredentials(for: roomId)
             guard isCurrent(attempt) else { return false }
+            #if os(iOS)
+            try await CallCenter.shared.awaitMatrixAudio(room: roomId)
+            guard isCurrent(attempt) else { return false }
+            #endif
             try await viewModel.connect(
                 url: creds.livekitURL,
                 token: creds.token,
@@ -59,8 +63,9 @@ extension CallManager {
                 return false
             }
             isPreparingCredentials = false
-            if rings {
-                await matrixService.ringForCall(roomId: roomId, isVideo: video)
+            if rings, viewModel.participants.isEmpty {
+                monitorOutgoingRing(roomId: roomId, video: video, attempt: attempt,
+                                    service: matrixService, reporter: errorReporter, model: viewModel)
             }
             return true
         } catch {
@@ -74,6 +79,44 @@ extension CallManager {
             }
             await endCall()
             return false
+        }
+    }
+
+    private func monitorOutgoingRing(roomId: String, video: Bool, attempt: Int,
+                                     service: any MatrixServiceProtocol, reporter: ErrorReporter,
+                                     model: any CallViewModelProtocol) {
+        ringTask = Task { [weak self] in
+            let started = Date.now
+            do {
+                guard !Task.isCancelled, model.participants.isEmpty,
+                      try await service.ringForCall(roomId: roomId, isVideo: video),
+                      let self, self.isCurrent(attempt), !Task.isCancelled else { return }
+                self.isRinging = true
+                defer {
+                    if self.isCurrent(attempt) { self.isRinging = false }
+                }
+                let deadline = ContinuousClock.now + .seconds(30)
+                let decline = Task { [weak self] in
+                    guard await service.awaitRemoteDecline(roomId: roomId, since: started),
+                          !Task.isCancelled, let self, self.isCurrent(attempt),
+                          model.participants.isEmpty else { return }
+                    await self.endCall(ifCurrent: attempt)
+                }
+                self.declineTask = decline
+                defer { decline.cancel() }
+                while self.isCurrent(attempt), !Task.isCancelled {
+                    if !model.participants.isEmpty { return }
+                    if ContinuousClock.now >= deadline {
+                        await self.endCall(ifCurrent: attempt)
+                        return
+                    }
+                    try await Task.sleep(for: .milliseconds(200))
+                }
+            } catch {
+                guard !Task.isCancelled, let self, self.isCurrent(attempt), model.participants.isEmpty else { return }
+                reporter.report(.callFailed("Could not ring the other person. " + error.readableDescription))
+                await self.endCall(ifCurrent: attempt)
+            }
         }
     }
 }

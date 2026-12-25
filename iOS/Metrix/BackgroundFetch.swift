@@ -60,11 +60,13 @@ final class BackgroundFetch {
     @ObservationIgnored private var observer: (any NSObjectProtocol)?
     /// The continued task iOS is running now, once it has started it.
     @ObservationIgnored private var running: String?
-    @ObservationIgnored private var work: Task<Void, Never>?
+    @ObservationIgnored private var work: Task<Bool, Never>?
     @ObservationIgnored private var backgroundWork: [UUID: Task<Bool, Never>] = [:]
     @ObservationIgnored private var continuedTask: BGContinuedProcessingTask?
     @ObservationIgnored private var continuedCompletion: Completion?
     @ObservationIgnored private var activity: Activity<FetchActivityAttributes>?
+    @ObservationIgnored private var retryID: String?
+    @ObservationIgnored private var retryExpiry: Task<Void, Never>?
     private(set) var progressText = "Starting…"
     /// How much of the history is fetched, once the rooms are known.
     private(set) var fraction: Double?
@@ -91,6 +93,18 @@ final class BackgroundFetch {
         guard !isRegistered else { return }
         isRegistered = true
         UploadActivity.shared.start()
+        HistoryRetryHook.retry = { [weak self] id in
+            Task { @MainActor in
+                for _ in 0..<50 {
+                    guard let self, self.retryID == id else { return }
+                    if UIApplication.shared.applicationState == .active {
+                        self.startContinuedFetch()
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
+        }
         endLeftoverActivities()
         let scheduler = BGTaskScheduler.shared
         scheduler.register(forTaskWithIdentifier: Self.refreshIdentifier, using: .main) { task in
@@ -138,7 +152,7 @@ final class BackgroundFetch {
     @discardableResult
     private func cancelHistoryIfComplete(_ service: MatrixService) -> Bool {
         let progress = service.historyFetcher.progress
-        guard progress.isComplete else { return false }
+        guard service.historyFetcher.isPaused || (progress.isComplete && !service.historyFetcher.needsFullFetch) else { return false }
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.historyIdentifier)
         return true
     }
@@ -256,6 +270,10 @@ final class BackgroundFetch {
                 if synced { await ScheduledMessages.shared.sendDue(service: service) }
                 guard history else { return synced }
                 guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+                guard !service.historyFetcher.isPaused else { return true }
+                if service.historyFetcher.needsFullFetch {
+                    return await service.runScheduledHistory(until: deadline)
+                }
                 return await service.fetchInBackground(until: deadline, history: true)
             }
         }
@@ -282,11 +300,19 @@ final class BackgroundFetch {
     /// iOS taking the time back.
     private final class Completion: @unchecked Sendable {
         private let task: BGTask
-        private let finished = OSAllocatedUnfairLock(initialState: false)
+        private nonisolated enum Result: Sendable { case pending, finished, expired }
+        private let result = OSAllocatedUnfairLock<Result>(initialState: .pending)
+        var didExpire: Bool { result.withLock { $0 == .expired } }
         init(_ task: BGTask) { self.task = task }
-        func finish(success: Bool) {
-            guard finished.withLock({ was in defer { was = true }; return !was }) else { return }
+        @discardableResult
+        func finish(success: Bool, expired: Bool = false) -> Bool {
+            guard result.withLock({ value in
+                guard value == .pending else { return false }
+                value = expired ? .expired : .finished
+                return true
+            }) else { return false }
             task.setTaskCompleted(success: success)
+            return true
         }
     }
 
@@ -297,23 +323,46 @@ final class BackgroundFetch {
 
     // MARK: - Continued History Fetch
 
-    /// Cancel account-owned work and wait for its activity and BG completion.
-    func cancelForAccountChange() async {
+    /// Capture work before yielding. A later sign-in must not be cancelled by
+    /// the previous account's teardown.
+    func captureAccountCleanup(for account: String? = nil) -> Task<Void, Never> {
+        if let account, case let .loggedIn(userId: current) = service?.authState, current != account {
+            return Task {}
+        }
         if service?.authState == .loggedOut { cancelScheduled() }
+        clearRetry()
         let wake = pushWork
-        wake?.cancel()
         let active = Array(backgroundWork.values)
+        let continued = work
+        let managed = service?.cancelCurrentManagedFetch()
+        wake?.cancel()
         active.forEach { $0.cancel() }
-        work?.cancel()
-        await work?.value
-        for task in active { _ = await task.value }
-        _ = await wake?.value
+        continued?.cancel()
+        return Task {
+            _ = await managed?.value
+            _ = await continued?.value
+            for task in active { _ = await task.value }
+            _ = await wake?.value
+        }
+    }
+
+    func cancelForAccountChange() async {
+        await captureAccountCleanup().value
+    }
+
+    func syncAllAvailable(_ matrix: MatrixService) async -> Bool {
+        guard matrix === service, !Task.isCancelled else { return false }
+        if let work { return await work.value }
+        if matrix.managedStatus != nil { return await matrix.syncAllAvailable() }
+        startContinuedFetch()
+        guard let work else { return false }
+        return await work.value
     }
 
     /// Starts fetching every room's history, going on when the person leaves
     /// the app, with its progress on the Lock Screen and in the Dynamic Island.
-    func startContinuedFetch() {
-        guard !isContinuing else { return }
+    func startContinuedFetch(restart: Bool = false) {
+        guard !isContinuing, service?.managedStatus == nil else { return }
         problem = nil
         guard isRegistered, let service, case let .loggedIn(userId: account) = service.authState else {
             problem = "History fetch is not ready. Try again after signing in."
@@ -327,98 +376,310 @@ final class BackgroundFetch {
             problem = "Open Metrix to start fetching history."
             return
         }
-        service.historyFetcher.fetchNow()
+        clearRetry()
+        guard let passID = service.beginHistoryMedia(restart: restart) else { return }
         isContinuing = true
         progressText = "Starting…"
         fraction = nil
         let identifier = Self.continuedIdentifier
         running = identifier
         let request = BGContinuedProcessingTaskRequest(
-            identifier: identifier, title: "Fetching Message History", subtitle: "Starting…")
+            identifier: identifier, title: "Message History", subtitle: "Starting…")
         request.strategy = .queue
-        do { try BGTaskScheduler.shared.submit(request) }
-        catch { problem = "Background continuation unavailable: \(error.localizedDescription) Foreground fetch will continue." }
         let initial = FetchActivityAttributes.ContentState(roomsDone: 0, roomsTotal: 0, messages: 0, state: "Starting")
-        do { activity = try startActivity("Fetching Message History", initial) }
-        catch { problem = "Live Activity could not start: \(error.localizedDescription)" }
+        // The system owns progress. ActivityKit supplies the room portrait and item.
+        do { try BGTaskScheduler.shared.submit(request) }
+        catch {
+            problem = "Background continuation unavailable: \(error.localizedDescription) Keep Metrix open."
+        }
+        activity = try? startActivity("Current Item", initial)
         work = Task { @MainActor in
             let accountWatch = Task { @MainActor in
-                while !Task.isCancelled {
-                    guard service.authState == .loggedIn(userId: account) else {
+                let states = Observations { service.authState }
+                for await state in states {
+                    guard !Task.isCancelled else { return }
+                    if state != .loggedIn(userId: account) {
                         self.work?.cancel()
                         return
                     }
-                    try? await Task.sleep(for: .milliseconds(200))
                 }
             }
             defer { accountWatch.cancel() }
             var lastUpdate = Date.distantPast
             var latest = initial
             var verifiedComplete = false
-            var update: Task<Void, Never>?
-            let fetched = await service.fetchInBackground(until: ContinuousClock.now + Self.longestContinued, history: true) { state in
+            // Keep one pending snapshot even if ActivityKit is slow.
+            let (snapshots, output) = AsyncStream<FetchActivityAttributes.ContentState>.makeStream(
+                bufferingPolicy: .bufferingNewest(1))
+            let publisher = Task { @MainActor in
+                for await state in snapshots {
+                    guard let activity = self.activity, service.authState == .loggedIn(userId: account) else { break }
+                    await activity.update(ActivityContent(state: state.boundedPreview, staleDate: .now.addingTimeInterval(60)))
+                }
+            }
+            var lastPublished: FetchActivityAttributes.ContentState?
+            var lastPublishedAt = Date.distantPast
+            var delayedItem: Task<Void, Never>?
+            var portrait: Task<Void, Never>?
+            var portraitURL: String?
+            var portraitData: Data?
+            defer { portrait?.cancel(); delayedItem?.cancel() }
+            @MainActor func publishItem() {
+                guard self.activity != nil, latest != lastPublished || Date.now.timeIntervalSince(lastPublishedAt) >= 30 else { return }
+                output.yield(latest)
+                lastPublished = latest
+                lastPublishedAt = .now
+            }
+            @MainActor func displayItem(roomID: String?, name: String?, filename: String?) {
+                guard self.activity != nil else { return }
+                let room = roomID.flatMap { service.publishedRoom($0) }
+                let title = room?.name ?? name
+                latest.roomName = title == roomID ? nil : title.map(Self.previewLabel)
+                latest.itemName = filename.map(Self.previewLabel)
+                latest.detailOnly = self.continuedTask != nil
+                let url = room?.avatarURL
+                if url != portraitURL {
+                    portrait?.cancel()
+                    portraitURL = url
+                    portraitData = nil
+                    if let url {
+                        portrait = Task { @MainActor in
+                            guard let image = await service.avatarThumbnail(mxcURL: url, size: 32),
+                                  !Task.isCancelled, portraitURL == url,
+                                  service.authState == .loggedIn(userId: account) else { return }
+                            portraitData = Self.previewJPEG(image)
+                            latest.avatarJPEG = portraitData
+                            publishItem()
+                        }
+                    }
+                }
+                latest.avatarJPEG = portraitData
+                publishItem()
+            }
+            let deadline = ContinuousClock.now + Self.longestContinued
+            let report: @MainActor (HistoryFetcher.Progress) -> Void = { state in
                 guard service.authState == .loggedIn(userId: account), !Task.isCancelled else { return }
                 verifiedComplete = state.isComplete
-                if !state.isComplete, state.roomsRemaining == 0 {
-                    self.progressText = "Checking rooms and spaces…"
+                let events = service.historyEventsProcessed
+                let rooms = "\(state.roomsComplete)/\(state.rooms) rooms"
+                let checking = state.roomsRemaining == 0
+                if checking {
+                    self.progressText = "Verifying rooms and spaces…"
                 } else if state.roomsDeferred > 0 {
-                    self.progressText = "\(state.roomsComplete) of \(state.rooms) verified · \(state.roomsDeferred) waiting for retry"
+                    self.progressText = "\(rooms) · \(state.roomsDeferred) awaiting retry"
                 } else {
-                    self.progressText = "\(state.roomsComplete) of \(state.rooms) rooms and spaces"
+                    self.progressText = "\(rooms) · \(events.formatted()) events processed"
                 }
-                self.fraction = state.rooms > 0 ? Double(state.roomsComplete) / Double(state.rooms) : nil
-                latest = .init(roomsDone: state.roomsComplete, roomsTotal: state.rooms,
-                               messages: state.eventsFetched, state: "Fetching")
+                latest.roomsDone = state.roomsComplete
+                latest.roomsTotal = state.rooms
+                latest.messages = events
+                latest.state = checking ? "Verifying" : "Fetching"
+                self.fraction = latest.fraction
                 if let task = self.continuedTask {
-                    task.progress.totalUnitCount = Int64(max(1, state.rooms))
-                    task.progress.completedUnitCount = Int64(state.roomsComplete)
+                    let units = latest.processingUnits
+                    task.progress.totalUnitCount = units.total
+                    task.progress.completedUnitCount = units.done
                 }
                 guard Date.now.timeIntervalSince(lastUpdate) >= 1 else { return }
                 lastUpdate = .now
-                self.continuedTask?.updateTitle("Fetching Message History", subtitle: self.progressText)
-                if let activity = self.activity {
-                    let content = ActivityContent(state: latest, staleDate: Date.now.addingTimeInterval(60))
-                    let previous = update
-                    update = Task { await previous?.value; await activity.update(content) }
+                let title = self.activity == nil && self.showLiveActivity && state.current != state.currentRoomID ? state.current.map(Self.previewLabel) : nil
+                self.continuedTask?.updateTitle(title ?? "Message History", subtitle: self.progressText)
+                displayItem(roomID: state.currentRoomID, name: state.current, filename: nil)
+            }
+            var fetched = false
+            var directoryComplete = false
+            var media = (failed: 0, unreadable: 0, covered: false)
+            // Keep the SDK stores available across sync, reconnect and file transfers.
+            await service.withStores {
+                guard !Task.isCancelled, service.authState == .loggedIn(userId: account) else { return }
+                fetched = await service.fetchInBackground(until: deadline, history: true, report: report)
+                // One retry for transient sync loss, within the original time budget.
+                if !fetched, !Task.isCancelled, !service.errorReporter.needsSignIn,
+                   service.authState == .loggedIn(userId: account), ContinuousClock.now + .seconds(10) < deadline {
+                    self.progressText = "Reconnecting…"
+                    self.continuedTask?.updateTitle("Message History", subtitle: self.progressText)
+                    try? await Task.sleep(for: .seconds(5))
+                    if !Task.isCancelled, !service.errorReporter.needsSignIn,
+                       service.authState == .loggedIn(userId: account) {
+                        fetched = await service.fetchInBackground(until: deadline, history: true, report: report)
+                    }
+                }
+                if fetched, !Task.isCancelled, service.authState == .loggedIn(userId: account) {
+                    let historyUnits = latest.processingUnits.done
+                    var base = historyUnits
+                    directoryComplete = await service.fetchHistoryDirectory(until: deadline) { id, name, index, count in
+                        guard !Task.isCancelled, service.authState == .loggedIn(userId: account) else { return }
+                        base = historyUnits + Int64(count)
+                        if let task = self.continuedTask {
+                            task.progress.totalUnitCount = base + 1
+                            task.progress.completedUnitCount = historyUnits + Int64(index)
+                        }
+                        guard index == 0 || Date.now.timeIntervalSince(lastUpdate) >= 1 else { return }
+                        lastUpdate = .now
+                        latest.messages = service.historyEventsProcessed
+                        latest.state = "Members"
+                        self.progressText = "Members & spaces · \(index + 1)/\(count)"
+                        self.fraction = Double(index) / Double(max(1, count))
+                        self.continuedTask?.updateTitle("Members & Spaces", subtitle: self.progressText)
+                        displayItem(roomID: id, name: name, filename: "Members & space hierarchy")
+                    }
+                    guard !Task.isCancelled, service.authState == .loggedIn(userId: account) else { return }
+                    latest.messages = service.historyEventsProcessed
+                    var pending: (done: Int, total: Int, failed: Int, room: String?, file: String?)?
+                    @MainActor func flushFile() {
+                        guard let item = pending, service.authState == .loggedIn(userId: account) else { return }
+                        pending = nil
+                        lastUpdate = .now
+                        latest.filesDone = item.done
+                        latest.filesTotal = item.total
+                        latest.state = "Files"
+                        self.fraction = latest.fraction
+                        self.progressText = "\(item.done)/\(item.total) files" + (item.failed > 0 ? " · \(item.failed) failed" : "")
+                        if let task = self.continuedTask {
+                            task.progress.totalUnitCount = base + Int64(item.total) + 1
+                            task.progress.completedUnitCount = base + Int64(item.done)
+                            let title = self.activity == nil && self.showLiveActivity ? item.file.map(Self.previewLabel) : nil
+                            task.updateTitle(title ?? "Media & Files", subtitle: self.progressText)
+                        }
+                        displayItem(roomID: item.room, name: nil, filename: item.file)
+                    }
+                    media = await service.downloadHistoryMedia(until: deadline) { done, total, failed, roomID, filename in
+                        guard total > 0, !Task.isCancelled, service.authState == .loggedIn(userId: account) else { return }
+                        pending = (done, total, failed, roomID, filename)
+                        let remaining = 1 - Date.now.timeIntervalSince(lastUpdate)
+                        if done + failed == 0 || roomID == nil || remaining <= 0 {
+                            delayedItem?.cancel()
+                            delayedItem = nil
+                            flushFile()
+                        } else if delayedItem == nil {
+                            delayedItem = Task { @MainActor in
+                                try? await Task.sleep(for: .seconds(min(1, remaining)))
+                                guard !Task.isCancelled else { return }
+                                delayedItem = nil
+                                flushFile()
+                            }
+                        }
+                    }
                 }
             }
-            await update?.value
-            let cancelled = Task.isCancelled || service.authState != .loggedIn(userId: account)
-            let complete = fetched && verifiedComplete && service.historyFetcher.progress.isComplete
+            delayedItem?.cancel()
+            portrait?.cancel()
+            output.finish()
+            if Task.isCancelled { publisher.cancel() }
+            await publisher.value
+            latest.detailOnly = nil
+            latest.avatarJPEG = nil
+            latest.roomName = nil
+            latest.itemName = nil
+            let cancelled = Task.isCancelled || !service.ownsHistoryPass(passID) || service.authState != .loggedIn(userId: account)
+            let mediaComplete = media.failed == 0 && media.unreadable == 0 && media.covered
+            let complete = fetched && verifiedComplete && service.historyFetcher.progress.isComplete && mediaComplete && directoryComplete
             latest.state = cancelled ? "Stopped" : complete ? "Complete" : "Paused"
             latest.outcome = complete && !cancelled ? .succeeded : .stopped
             if service.errorReporter.needsSignIn {
                 self.problem = "Your session has expired. Sign in again to fetch history."
+            } else if self.continuedCompletion?.didExpire == true, service.authState == .loggedIn(userId: account) {
+                self.problem = "iOS ended the background task. Tap Resume Fetch All to continue."
+            } else if !cancelled && !complete && ContinuousClock.now >= deadline {
+                self.problem = "History fetch reached its 30-minute limit. Use Fetch All to continue."
+            } else if !cancelled && !fetched {
+                self.problem = "Message sync could not stay connected. Check your connection and use Fetch All to retry."
             } else if !complete && !cancelled, service.historyFetcher.progress.serverInventoryUnavailable {
                 self.problem = "Could not verify the server room list. Use Fetch All to retry."
+            } else if !cancelled && verifiedComplete && !directoryComplete {
+                self.problem = "Some member lists or space hierarchies are incomplete. Resume to retry."
+            } else if !cancelled && verifiedComplete && !mediaComplete {
+                self.problem = !media.covered
+                    ? "Some rooms still need an attachment scan. Use Fetch All to retry."
+                    : "Incomplete history: \(media.failed) files pending, \(media.unreadable) unreadable events. Use Fetch All to retry."
             } else if !complete && !cancelled {
                 let remaining = service.historyFetcher.progress.roomsRemaining
                 self.problem = remaining > 0
                     ? "\(remaining) rooms or spaces still need verification. Fetch All can continue."
                     : "History verification paused. Use Fetch All to continue."
             }
-            if let activity = self.activity {
-                await activity.end(ActivityContent(state: latest, staleDate: nil),
-                                   dismissalPolicy: .after(.now.addingTimeInterval(60)))
-            }
-            self.activity = nil
             let succeeded = complete && !cancelled && !Task.isCancelled && service.authState == .loggedIn(userId: account)
+            if self.continuedCompletion?.didExpire == true, service.ownsHistoryPass(passID) {
+                // iOS uses expiration for both cancellation and reclaimed time.
+                // A user-requested continuation resumes only on explicit retry.
+                service.historyFetcher.pauseManualFetch()
+            }
+            service.finishHistoryMedia(passID, success: succeeded)
+            if let task = self.continuedTask, self.continuedCompletion?.didExpire != true {
+                if succeeded { task.progress.completedUnitCount = task.progress.totalUnitCount }
+                task.updateTitle("Message History", subtitle: latest.state)
+            }
+            self.running = nil
             self.continuedCompletion?.finish(success: succeeded)
+            let expired = self.continuedCompletion?.didExpire == true
             self.continuedCompletion = nil
             self.continuedTask = nil
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
-            self.running = nil
+            if !succeeded, service.canResumeHistory, !service.errorReporter.needsSignIn, service.authState == .loggedIn(userId: account),
+               !cancelled || expired {
+                let id = UUID().uuidString
+                latest.retryID = id
+                self.retryID = id
+                if self.activity == nil { self.activity = try? self.startActivity("Message History", latest) }
+                await self.activity?.update(ActivityContent(state: latest, staleDate: nil))
+                self.retryExpiry = Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(600))
+                    if !Task.isCancelled, self.retryID == id { self.clearRetry() }
+                }
+            } else if let activity = self.activity {
+                await activity.end(ActivityContent(state: latest, staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(8)))
+                self.activity = nil
+            }
             self.work = nil
             self.isContinuing = false
             if succeeded {
                 self.cancelHistoryIfComplete(service)
                 self.noteRun()
             }
+            return succeeded
+        }
+    }
+
+    private nonisolated static func previewLabel(_ value: String) -> String {
+        let text = String(decoding: value.utf8.prefix(128), as: UTF8.self)
+        let clean = text.components(separatedBy: .controlCharacters).joined(separator: " ")
+        return clean.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+
+    // ActivityKit attributes and state share a 4 KB budget, including base64.
+    private static func previewJPEG(_ image: UIImage) -> Data? {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let size = CGSize(width: 48, height: 48)
+        guard image.size.width > 0, image.size.height > 0 else { return nil }
+        let scale = max(size.width / image.size.width, size.height / image.size.height)
+        let width = image.size.width * scale, height = image.size.height * scale
+        let icon = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(x: (48 - width) / 2, y: (48 - height) / 2, width: width, height: height))
+        }
+        for quality: CGFloat in [0.65, 0.4, 0.2] {
+            if let data = icon.jpegData(compressionQuality: quality), data.count <= 1450 { return data }
+        }
+        return nil
+    }
+
+    private func clearRetry() {
+        guard retryID != nil else { return }
+        retryID = nil
+        retryExpiry?.cancel()
+        retryExpiry = nil
+        if let activity {
+            self.activity = nil
+            Task { await activity.end(nil, dismissalPolicy: .immediate) }
         }
     }
 
     /// Ends the fetch the person started; what was fetched stays.
-    func stopContinuedFetch() { work?.cancel() }
+    func stopContinuedFetch() {
+        work?.cancel()
+        if isContinuing { service?.historyFetcher.pauseManualFetch() }
+    }
 
     /// Ends what an earlier run of the app left behind: nothing here updates it.
     private func endLeftoverActivities() {
@@ -436,48 +697,6 @@ final class BackgroundFetch {
                                     content: ActivityContent(state: state, staleDate: .now.addingTimeInterval(60)))
     }
 
-    // MARK: - Sync Now
-
-    /// Runs a sync the person asked for so that it goes on when they leave
-    /// the app, shown as a Live Activity like a history fetch.
-    func runSync(_ sync: @MainActor (_ step: @MainActor (String) -> Void) async -> Bool) async {
-        var state = FetchActivityAttributes.ContentState(roomsDone: 0, roomsTotal: 0, messages: 0, state: "Connecting")
-        let activity = try? startActivity("Syncing Messages", state)
-        // Held until the sync ends, or iOS takes the time back: the app is
-        // suspended then, and nothing would end what the Lock Screen shows.
-        let hold = BackgroundHold(name: "Sync Now") { await activity?.end(nil, dismissalPolicy: .immediate) }
-        defer { hold.end() }
-        var update: Task<Void, Never>?
-        let succeeded = await sync { step in
-            guard let activity, state.state != step else { return }
-            state.state = step
-            let (content, previous) = (ActivityContent(state: state, staleDate: .now.addingTimeInterval(60)), update)
-            update = Task { await previous?.value; await activity.update(content) }
-        }
-        await update?.value
-        state.state = succeeded ? "Up to Date" : "Not Synced"
-        state.outcome = succeeded ? .succeeded : .stopped
-        await activity?.end(ActivityContent(state: state, staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(8)))
-    }
-
-    /// Time in the background for work that is nearly done.
-    private final class BackgroundHold {
-        private var id = UIBackgroundTaskIdentifier.invalid
-        init(name: String, onExpiry: @escaping @MainActor () async -> Void) {
-            id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
-                Task { @MainActor in
-                    await onExpiry()
-                    self?.end()
-                }
-            }
-        }
-        func end() {
-            guard id != .invalid else { return }
-            UIApplication.shared.endBackgroundTask(id)
-            id = .invalid
-        }
-    }
-
     private func continueFetch(_ task: BGContinuedProcessingTask) {
         guard isContinuing, running == task.identifier, let work, continuedCompletion == nil else {
             task.setTaskCompleted(success: false)
@@ -487,16 +706,8 @@ final class BackgroundFetch {
         task.progress.totalUnitCount = 1
         let done = Completion(task)
         continuedCompletion = done
-        task.expirationHandler = { [weak self] in
-            work.cancel()
-            done.finish(success: false)
-            Task { @MainActor in
-                guard let self, self.continuedCompletion === done else { return }
-                self.problem = "iOS stopped the history fetch. Open Metrix to try again."
-                let activity = self.activity
-                self.activity = nil
-                await activity?.end(nil, dismissalPolicy: .immediate)
-            }
+        task.expirationHandler = {
+            if done.finish(success: false, expired: true) { work.cancel() }
         }
     }
 }
@@ -513,7 +724,7 @@ struct BackgroundFetchSection: View {
     var body: some View {
         Section {
             Toggle("Fetch in the Background", isOn: $fetch.isOn)
-            Toggle("Show Progress as Live Activity", isOn: $fetch.showLiveActivity)
+            Toggle("Show Room and File Details in Live Activities", isOn: $fetch.showLiveActivity)
             Picker("Keep Syncing After Leaving", selection: $syncAfterLeaving) {
                 Text("Off").tag(0)
                 Text("10 Seconds").tag(10)
@@ -543,7 +754,7 @@ struct BackgroundFetchSection: View {
         } header: {
             Text("Background Fetch")
         } footer: {
-            Text("Sync continues for the selected time after you leave Metrix. Background fetches and silent pushes can sync messages and renew your session when iOS allows. Message alerts and silent pushes can reconnect when iOS delivers them to Metrix. Background delivery requires a compatible gateway and push notifications. If you force quit, open Metrix again to resume. Your server may still require you to sign in.")
+            Text("iOS shows its own progress for continued history fetches. Sync continues for the selected time after you leave Metrix. Background fetches and silent pushes can sync messages and renew your session when iOS allows. Message alerts and silent pushes can reconnect when iOS delivers them to Metrix. Background delivery requires a compatible gateway and push notifications. If you force quit, open Metrix again to resume. Your server may still require you to sign in.")
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.backgroundRefreshStatusDidChangeNotification)) { _ in
             refreshStatus = UIApplication.shared.backgroundRefreshStatus

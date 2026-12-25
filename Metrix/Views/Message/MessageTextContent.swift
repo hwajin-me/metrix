@@ -260,7 +260,32 @@ final class MessageTextContent: NSTextView {
 
     // MARK: - Context Menu (merge Relay actions + system text menu)
 
+    @objc private func openContextLink(_ item: NSMenuItem) {
+        guard let range = item.representedObject as? NSRange, let textStorage,
+              NSMaxRange(range) <= textStorage.length,
+              let link = textStorage.attribute(.link, at: range.location, effectiveRange: nil) else { return }
+        clicked(onLink: link, at: range.location)
+    }
+
+    @objc private func copyContextLink(_ item: NSMenuItem) {
+        guard let url = item.representedObject as? URL else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(LinkPolicy.copyValue(url), forType: .string)
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
+        if let range = linkRange(at: convert(event.locationInWindow, from: nil)),
+           let link = textStorage?.attribute(.link, at: range.location, effectiveRange: nil),
+           let url = LinkPolicy.url(from: link), LinkPolicy.isOpenable(url) {
+            let menu = NSMenu()
+            let open = menuItem(title: String(localized: "Open"), symbol: "arrow.up.right", action: #selector(openContextLink(_:)))
+            open.representedObject = range
+            menu.addItem(open)
+            let copy = menuItem(title: String(localized: "Copy"), symbol: "doc.on.doc", action: #selector(copyContextLink(_:)))
+            copy.representedObject = url
+            menu.addItem(copy)
+            return menu
+        }
         guard let baseMenu = super.menu(for: event)?.copy() as? NSMenu else {
             return super.menu(for: event)
         }

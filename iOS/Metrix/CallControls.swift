@@ -33,7 +33,7 @@ struct CallMenu: View {
 
     var body: some View {
         Menu {
-            Section("Calls (Beta)") {
+            Section("MatrixRTC") {
                 Button(hasOngoingCall ? "Join with Voice" : "Voice Call", systemImage: "phone") {
                     startCall(video: false)
                 }
@@ -98,6 +98,8 @@ extension View {
 }
 
 struct CallSettings: View {
+    @Environment(\.callManager) private var callManager
+    @State private var showInternalRTC = false
     @AppStorage(CallRinger.soundEnabledKey) private var soundEnabled = true
     @AppStorage("calls.sipDestination") private var sipDestination = ""
     @Environment(\.openURL) private var openURL
@@ -112,6 +114,9 @@ struct CallSettings: View {
 
     var body: some View {
         Form {
+            Section("Internal RTC") {
+                Button("Local Network Voice Test") { showInternalRTC = true }
+            }
             Section("Call Screen Preview") {
                 NavigationLink("Voice Call") { CallDesignPreview(video: false) }
                 NavigationLink("Video Call") { CallDesignPreview(video: true) }
@@ -145,6 +150,7 @@ struct CallSettings: View {
                 Text("Enter a SIP address with a user and host. Your SIP app handles the call and any gateway sign-in.")
             }
         }
+        .sheet(isPresented: $showInternalRTC) { InternalRTCView(manager: callManager) }
         .alert("SIP Address Could Not Be Opened", isPresented: $showSIPError) {
             Button("OK", role: .cancel) {}
         } message: {

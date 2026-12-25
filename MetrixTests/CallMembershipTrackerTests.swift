@@ -48,6 +48,23 @@ struct CallMembershipTrackerTests {
          "sender": user, "content": [String: Any]()]
     }
 
+    @Test func unrelatedSessions() {
+        for (key, value) in [("call_id", "other"), ("scope", "m.user"), ("application", "other")] {
+            var tracker = CallMembershipTracker()
+            var event = member("@alice:a.org", "PHONE")
+            tracker.apply(event: event)
+            var content = event["content"] as! [String: Any]
+            content[key] = value
+            event["content"] = content
+            let changed = tracker.apply(event: event)
+            #expect(changed)
+            #expect(tracker.membersByStateKey.isEmpty)
+            event["content"] = ["memberships": [content]]
+            tracker.apply(event: event)
+            #expect(tracker.membersByStateKey.isEmpty)
+        }
+    }
+
     @Test("Keys go to the devices in the call, never to a user's every device")
     func targetsAreExplicitDevices() {
         var tracker = CallMembershipTracker()

@@ -40,7 +40,22 @@ enum LinkPolicy {
 
     static func isOpenable(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased() else { return false }
+        if scheme == "tel" {
+            let number = url.absoluteString.dropFirst(4)
+            let digits = number.first == "+" ? number.dropFirst() : number
+            return (7...15).contains(digits.count) && digits.allSatisfy { $0.isASCII && $0.isNumber }
+        }
         return allowedSchemes.contains(scheme)
+    }
+
+    static func copyValue(_ url: URL) -> String {
+        switch url.scheme?.lowercased() {
+        case "tel", "mailto":
+            let payload = url.absoluteString.dropFirst((url.scheme?.count ?? 0) + 1)
+            let address = String(payload.prefix { $0 != "?" && $0 != "#" })
+            return address.removingPercentEncoding ?? address
+        default: return url.absoluteString
+        }
     }
 
     /// Whether a link may be handed to another app. `matrix:` is openable in
@@ -54,6 +69,7 @@ enum LinkPolicy {
     /// another app's download, or a link whose text names another site than
     /// the one it opens — `<a href="https://evil.example">https://bank.example</a>`.
     static func needsConfirmation(_ url: URL, shownText: String) -> Bool {
+        if url.scheme?.lowercased() == "mailto", shownText == copyValue(url) { return false }
         if url.scheme?.lowercased() == "magnet" { return true }
         guard let shownHost = host(namedIn: shownText) else { return false }
         return shownHost != normalizedHost(url.host)

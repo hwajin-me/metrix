@@ -1,0 +1,5 @@
+// Pass -xcconfig scripts/CallKitPush.xcconfig to the iOS build only
+// after Apple grants filtering to the notification service extension and
+// the Matrix gateway delivers mutable APNs alerts to this app.
+METRIX_CALLKIT_SUFFIX = -CallKit
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) METRIX_CALLKIT_PUSH

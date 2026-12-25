@@ -79,4 +79,14 @@ struct LinkPolicyTests {
         #expect(LinkPolicy.isOpenable(URL(string: "matrix:u/alice:example.org")!))
         #expect(LinkPolicy.url(from: "https://example.com") != nil, "string-valued links are understood")
     }
+
+    @Test func contactLinks() {
+        let text = NSAttributedString(matrixMarkdown: "010-1234-5678 hello@example.com")
+        let found = links(in: text)
+        #expect(found.contains("tel:01012345678"))
+        #expect(found.contains("mailto:hello@example.com"))
+        #expect(LinkPolicy.copyValue(URL(string: "mailto:hello@example.com?subject=Test")!) == "hello@example.com")
+        #expect(LinkPolicy.copyValue(URL(string: "tel:+821012345678")!) == "+821012345678")
+        #expect(!LinkPolicy.isOpenable(URL(string: "tel:01012345678,123")!))
+    }
 }

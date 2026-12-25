@@ -45,6 +45,7 @@ final class AdminTask {
 private struct ServerAdminView: View {
     private enum Pane: String, CaseIterable {
         case users = "Users", rooms = "Rooms", tokens = "Invitations", media = "Files", server = "Server"
+        case tools = "Admin API"
 
         var symbol: String {
             switch self {
@@ -53,6 +54,7 @@ private struct ServerAdminView: View {
             case .tokens: "ticket"
             case .media: "photo.on.rectangle"
             case .server: "server.rack"
+            case .tools: "wrench.and.screwdriver"
             }
         }
     }
@@ -163,6 +165,7 @@ private struct ServerAdminView: View {
         case .tokens: AdminTokens(service: service)
         case .media: TuwunelMedia(service: service)
         case .server: TuwunelServerPane(service: service)
+        case .tools: AdminOperations(service: service)
         }
     }
 }
@@ -236,7 +239,7 @@ struct AdminList<Item: Identifiable & Sendable, Row: View>: View {
             // The server's pages may overlap when something changed between them.
             var known = Set(start == nil ? [] : items.map(\.id))
             items = (start == nil ? [] : items) + page.items.filter { known.insert($0.id).inserted }
-            next = page.items.isEmpty ? nil : page.next
+            next = page.items.isEmpty || page.next == start ? nil : page.next
             total = page.total
         } catch {
             guard mine == generation, asked == search, !Task.isCancelled else { return }
@@ -268,7 +271,9 @@ private struct AdminUsers: View {
 
     var body: some View {
         AdminList(prompt: "Search users", revision: revision, load: {
-            try await service.adminUsers(search: $0, from: $1)
+            try await service.adminUsers(search: $0, from: $1,
+                deactivated: filter == .deactivated ? true : filter == .active ? false : nil,
+                adminsOnly: filter == .admins)
         }, includes: { filter.includes($0) }) { user in
             NavigationLink { AdminUserPage(service: service, userId: user.id) { revision += 1 } } label: {
                 HStack(spacing: UIArea.pages.gap(12)) {
@@ -291,6 +296,7 @@ private struct AdminUsers: View {
 
             }
         }
+        .onChange(of: filter) { revision += 1 }
         .safeAreaInset(edge: .top) {
             Picker("User status", selection: $filter) {
                 ForEach(UserFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -740,5 +746,106 @@ private extension AdminToken {
             parts.append(expiresAt < .now ? "expired \(date)" : "until \(date)")
         }
         return parts.joined(separator: ", ")
+    }
+}
+
+private struct AdminOperations: View {
+    let service: MatrixService
+    @Environment(\.isTuwunelExtended) private var extended
+    @State private var search = ""
+
+    var body: some View {
+        List {
+            ForEach(["GET", "POST", "PUT", "DELETE"], id: \.self) { method in
+                Section(method) {
+                    ForEach(AdminOperation.all.filter {
+                        $0.method == method && (extended || !$0.extended) &&
+                        (search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) ||
+                         $0.route.localizedCaseInsensitiveContains(search))
+                    }) { operation in
+                        NavigationLink {
+                            AdminOperationForm(service: service, operation: operation)
+                                .id(operation.id)
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(operation.title)
+                                Text(operation.route).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .searchable(text: $search, prompt: "Search operations or paths")
+    }
+}
+
+private struct AdminOperationForm: View {
+    let service: MatrixService
+    let operation: AdminOperation
+    @State private var values: [String: String] = [:]
+    @State private var query = "{}"
+    @State private var bodyText = "{}"
+    @State private var task = AdminTask()
+    @State private var confirm = false
+    @State private var result: String?
+
+    var body: some View {
+        Form {
+            Section(operation.method + " " + operation.route) {
+                ForEach(operation.fields, id: \.self) { field in
+                    TextField(String(field.dropFirst()), text: Binding<String>(
+                        get: { values[field] ?? "" }, set: { values[field] = $0 }
+                    ))
+                }
+            }
+            Section {
+                TextField("Query", text: $query, axis: .vertical).font(.body.monospaced())
+            } header: {
+                Text("Query parameters")
+            } footer: {
+                Text("Use JSON with string values, for example {\"limit\":\"50\"}.")
+            }
+            if operation.method != "GET" {
+                Section("JSON body") {
+                    TextField("Body", text: $bodyText, axis: .vertical)
+                        .lineLimit(3...15).font(.body.monospaced())
+                }
+            }
+            Section {
+                if task.isWorking { ProgressView() }
+                else if operation.method == "GET" { Button("Fetch", action: submit) }
+                else { Button("Review Changes…") { confirm = true } }
+                if let problem = task.problem { Text(problem).foregroundStyle(.red) }
+            }
+            if let result {
+                Section("Response") {
+                    Text(verbatim: result).font(.caption.monospaced()).textSelection(.enabled)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .autocorrectionDisabled()
+        #if os(iOS)
+        .textInputAutocapitalization(.never)
+        #endif
+        .disabled(task.isWorking)
+        .navigationTitle(operation.title)
+        .onAppear {
+            if bodyText == "{}" { bodyText = operation.example }
+            if query == "{}" { query = operation.queryExample }
+        }
+        .confirmationDialog(operation.title, isPresented: $confirm, titleVisibility: .visible) {
+            Button("Apply to Server", role: .destructive, action: submit)
+        } message: {
+            Text("This may be irreversible. Server: \(service.homeserverAddress() ?? "")\n\(operation.fields.compactMap { values[$0] }.joined(separator: " · "))\n\(query)\n\(bodyText)")
+        }
+    }
+
+    private func submit() {
+        result = nil
+        task.run {
+            result = try await service.runAdminOperation(operation, values: values, query: query, body: bodyText)
+        }
     }
 }

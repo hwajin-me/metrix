@@ -43,7 +43,8 @@ struct ImageMessageView: View {
 
     @State private var image: NSImage?
     @State private var imageData: Data?
-    @State private var isLoading = true
+    @State private var viewport = MediaViewport()
+    @State private var isLoading = false
     @State private var isHovering = false
     @State private var isLoadingFullImage = false
     @State private var isRevealed = false
@@ -194,6 +195,7 @@ struct ImageMessageView: View {
         }
         .onHover { isHovering = $0 }
         .animation(.easeInOut(duration: 0.15), value: isHovering)
+        .background { MediaProbe(viewport: viewport).allowsHitTesting(false) }
         .task(id: shouldShow ? mediaInfo.mxcURL + (animatedImageFormat == .webP && shouldAnimateWebP ? "#play" : "#still") : nil) {
             guard shouldShow else { return }
             if loadedSource != mediaInfo.mxcURL {
@@ -205,6 +207,7 @@ struct ImageMessageView: View {
                 isLoading = false
                 return
             }
+            guard await viewport.waitForVisibility() else { return }
             isLoading = true
             defer { if !Task.isCancelled { isLoading = false } }
             let format = animatedImageFormat
@@ -596,7 +599,7 @@ struct MediaPagingViewer: View {
                 // or cache failures for pages the user has not opened.
                 if target != index, (item.kind == .video || (item.size ?? .max) > 8_000_000) { continue }
                 if item.kind == .video {
-                    let file = await item.loadFile?()
+                    let file = await MediaTransfer.$viewingPreview.withValue(true, operation: { await item.loadFile?() })
                     guard !Task.isCancelled else { return }
                     if let file { pages[target] = LoadedMediaPage(source: file) }
                     else if target == index { failures.insert(target) }
@@ -605,7 +608,9 @@ struct MediaPagingViewer: View {
                 // Open large originals directly from disk. A truncated in-memory
                 // copy must also pass through the size-checked file path.
                 let fromDisk = (item.size ?? 0) > 8_000_000 && item.loadFile != nil
-                let data = fromDisk ? nil : await item.load()
+                let data = fromDisk ? nil : await MediaTransfer.$viewingPreview.withValue(target == selected) {
+                    await item.load()
+                }
                 guard !Task.isCancelled else { return }
                 if let data, item.size == nil || item.size == 0 || item.size == UInt64(data.count),
                    let image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: Self.maximumPixels) {
@@ -618,7 +623,7 @@ struct MediaPagingViewer: View {
                     #endif
                     pages[target] = page
                 } else if target == index, !Task.isCancelled {
-                    if let file = await item.loadFile?() {
+                    if let file = await MediaTransfer.$viewingPreview.withValue(true, operation: { await item.loadFile?() }) {
                         defer { withExtendedLifetime(file) {} }
                         let image = await ImageDecoding.decodedThumbnail(file: file.url, maxPixelSize: Self.maximumPixels)
                         guard !Task.isCancelled else { return }
@@ -809,3 +814,75 @@ private struct MediaMacImage: NSViewRepresentable {
     }
 }
 #endif
+
+/// Hosting cells can appear before they enter the viewport, including AppKit
+/// measurement hosts. Sample only while waiting for a preview.
+@MainActor
+final class MediaViewport {
+    #if os(macOS)
+    weak var view: NSView?
+    private var position: CGFloat? {
+        guard let view, view.window != nil, !view.visibleRect.isEmpty,
+              !view.isHiddenOrHasHiddenAncestor else { return nil }
+        return view.convert(.zero as NSPoint, to: nil).y
+    }
+    #else
+    weak var view: UIView?
+    private var position: CGFloat? {
+        guard let view, let window = view.window else { return nil }
+        let frame = view.convert(view.bounds, to: window)
+        var ancestor = view.superview
+        var visible = frame.intersection(window.bounds)
+        while let parent = ancestor {
+            if parent.isHidden { return nil }
+            if parent.clipsToBounds {
+                visible = visible.intersection(parent.convert(parent.bounds, to: window))
+            }
+            ancestor = parent.superview
+        }
+        return visible.isEmpty ? nil : frame.minY
+    }
+    #endif
+
+    func waitForVisibility(requireStill: Bool = false) async -> Bool {
+        var dwell = MediaDwell()
+        while !Task.isCancelled {
+            if dwell.ready(y: position, at: .now, requireStill: requireStill) { return true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return false
+    }
+}
+
+#if os(macOS)
+struct MediaProbe: NSViewRepresentable {
+    let viewport: MediaViewport
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) { viewport.view = view }
+}
+#else
+struct MediaProbe: UIViewRepresentable {
+    let viewport: MediaViewport
+    func makeUIView(context: Context) -> UIView { UIView() }
+    func updateUIView(_ view: UIView, context: Context) { viewport.view = view }
+}
+#endif
+
+struct MediaDwell {
+    private var entered: ContinuousClock.Instant?
+    private var stationary: ContinuousClock.Instant?
+    private var lastY: CGFloat?
+
+    mutating func ready(y: CGFloat?, at now: ContinuousClock.Instant, requireStill: Bool) -> Bool {
+        guard let y else {
+            self = Self()
+            return false
+        }
+        if entered == nil { entered = now }
+        if lastY != y { stationary = now }
+        lastY = y
+        guard let entered, let stationary else { return false }
+        if requireStill { return now - stationary >= .seconds(2) }
+        return now - stationary >= .milliseconds(250) || now - entered >= .seconds(1)
+    }
+}

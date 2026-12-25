@@ -125,19 +125,15 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 // With previews off, the banner shows nothing of the message. A
                 // call still rings, without saying whose it is.
                 let reveals = NotificationMessage.preview != .nothing
-                if !presentation.silent, CallPush.ringsClosedApp, let call = message.call, call.rings, !call.hasExpired,
+                if !presentation.silent, CallPush.ringsClosedApp, message.isEncryptedRoom, let call = message.call, call.rings, !call.hasExpired,
                    message.senderId != message.ownUserId, message.isDirect, message.isNoisy {
                     let payload = CallPush(eventId: eventId, roomId: roomId, expiresAt: min(call.expiresAt, .now + CallPush.longestRing),
                                            isVideo: call.isVideo,
                                            callerName: Self.callName(message))
-                    // Add com.apple.developer.usernotifications.filtering after Apple grants it.
                     // Any error leaves the existing ringing banner intact.
                     CXProvider.reportNewIncomingVoIPPushPayload(payload.dictionary) { [weak self] error in
                         guard error == nil else { self?.countInBadge(); self?.finish(); return }
-                        let quiet = UNMutableNotificationContent()
-                        quiet.interruptionLevel = .passive
-                        quiet.relevanceScore = 0
-                        self?.finish(with: quiet)
+                        self?.finish(with: UNNotificationContent())
                     }
                     return
                 }

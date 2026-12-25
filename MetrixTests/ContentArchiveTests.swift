@@ -11,6 +11,65 @@ private nonisolated func archiveDefaults(_ suite: String) throws -> sending User
 }
 
 struct ContentArchiveTests {
+    @Test func fullFetchRetainsRelationsAndSurfacesWriteFailure() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let suite = UUID().uuidString
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let prefs = try archiveDefaults(suite)
+        prefs.set(false, forKey: ContentArchive.driveKey)
+        let archive = ContentArchive(root: root, defaults: prefs)
+        let date = Date.now
+        var row = TimelineMessage(id: "$event", senderID: "a", body: "reply", timestamp: date,
+            isOutgoing: false, reactions: [.init(key: "👍", count: 1, senderIDs: ["b"], highlightedByCurrentUser: false)],
+            replyDetail: .init(eventID: "$parent", senderID: "b", senderDisplayName: nil, body: "parent"),
+            readByUserIds: ["b"])
+        try Data().write(to: root)
+        #expect(await archive.record([row], room: "r", account: "a") == false)
+        try FileManager.default.removeItem(at: root)
+        #expect(await archive.record([row], room: "r", account: "a"))
+        let items = ["video", "audio", "file", "video"]
+        #expect(await archive.record([row], room: "r", account: "a", missingOnly: true, galleryKeys: ["$event": items]))
+        // A later lightweight timeline update must not detach the originals.
+        #expect(await archive.record([row], room: "r", account: "a"))
+        let saved = try await archive.history(account: "a", day: date).rows.first
+        #expect(saved?.galleryAttachments == items.map { ContentArchive.hash($0) + ".media" })
+        #expect(saved?.attachment == saved?.galleryAttachments?.first)
+        #expect(saved?.readers == ["b"])
+        #expect(saved?.replyTo == "$parent")
+        #expect(saved?.reactionSenders == ["👍": ["b"]])
+        row.kind = .redacted
+        #expect(await archive.record([row], room: "r", account: "a"))
+        let removed = try await archive.history(account: "a", day: date).deleted.first
+        #expect(removed?.galleryAttachments == nil && removed?.attachment == nil)
+        #expect(removed?.body == "" && removed?.readers == nil && removed?.reactionSenders == nil)
+    }
+
+    @Test func fetchAllAwaitsDurableFileAndRejectsTruncation() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let suite = UUID().uuidString
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let prefs = try archiveDefaults(suite)
+        prefs.set(false, forKey: ContentArchive.driveKey)
+        let archive = ContentArchive(root: root, defaults: prefs)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appending(path: "file")
+        try Data([1, 2, 3]).write(to: source)
+        await #expect(throws: CocoaError.self) {
+            try await archive.retainHistoryFile("source", account: "a", source: source, expectedSize: 4)
+        }
+        #expect(await archive.hasHistoryFile("source", account: "a", expectedSize: 4) == false)
+        try await archive.retainHistoryFile("source", account: "a", source: source, expectedSize: 3)
+        try FileManager.default.removeItem(at: source)
+        #expect(await archive.hasHistoryFile("source", account: "a", expectedSize: 3))
+        #expect(await archive.hasHistoryFile("source", account: "b", expectedSize: 3) == false)
+    }
+
     @Test func streamedAttachmentSizeValidation() {
         #expect(MatrixService.attachmentSizeMatches(actual: 220 * 1_024 * 1_024, expected: 220 * 1_024 * 1_024))
         #expect(MatrixService.attachmentSizeMatches(actual: 42, expected: nil))
@@ -139,6 +198,138 @@ struct ContentArchiveTests {
         #expect(await archive.reconcile(account: "a") == .incomplete)
         await archive.save("first", account: "a", data: Data([1]))
         #expect(await archive.reconcile(account: "a") == .local)
+    }
+
+    @Test func gallerySurvivesPartialWriterButNotRedaction() {
+        let date = Date.now
+        var rich = ContentArchive.Entry(room: "r", sender: "a", body: "gallery", timestamp: date,
+            edited: false, redacted: false, attachment: "first", galleryAttachments: ["first", "second"])
+        var partial = rich
+        partial.attachment = nil
+        partial.galleryAttachments = nil
+        partial.observedAt = date
+        partial.readers = ["reader"]
+        for (a,b) in [(rich,partial), (partial,rich)] {
+            let merged = ContentArchive.Entry.preferred(a,b)
+            #expect(merged.galleryAttachments == rich.galleryAttachments)
+            #expect(merged.readers == partial.readers)
+        }
+        rich = .init(room: "r", sender: "a", body: "", timestamp: date, edited: false, redacted: true, attachment: nil)
+        #expect(ContentArchive.Entry.preferred(rich, partial).redacted)
+    }
+
+    @Test func twoWritersConvergeDuringConcurrentSync() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let suites = [UUID().uuidString, UUID().uuidString]
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            for suite in suites { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        }
+        func device(_ suite: String) throws -> ContentArchive {
+            let settings = try archiveDefaults(suite)
+            settings.set(false, forKey: ContentArchive.driveKey)
+            return ContentArchive(root: root, defaults: settings)
+        }
+        let a = try device(suites[0]), b = try device(suites[1])
+        let now = Date.now
+        let original = TimelineMessage(id: "$removed", senderID: "a", body: "before", timestamp: now, isOutgoing: true)
+        let deletion = TimelineMessage(id: "$removed", senderID: "a", body: "", timestamp: now,
+                                       isOutgoing: true, kind: .redacted)
+        let one = TimelineMessage(id: "$one", senderID: "a", body: "one", timestamp: now, isOutgoing: true)
+        let two = TimelineMessage(id: "$two", senderID: "b", body: "two", timestamp: now, isOutgoing: false)
+        async let first = a.record([one, deletion], room: "r", account: "a", observed: now)
+        async let second = b.record([two, original], room: "r", account: "a", observed: now.addingTimeInterval(30))
+        let results = await [first, second]
+        #expect(results == [true, true])
+        for device in [a, b] {
+            let result = try await device.history(account: "a", day: now)
+            #expect(!result.incomplete)
+            #expect(result.rows.map(\.body).sorted() == ["one", "two"])
+            #expect(result.deleted.map(\.body) == [""])
+        }
+    }
+
+    @Test func concurrentReplicasOrderEditsSeparatelyFromReceipts() throws {
+        let date = Date(timeIntervalSince1970: 100)
+        func make(_ body: String, _ edit: UInt64, _ time: Double, _ readers: [String]) -> ContentArchive.Entry {
+            let observed = date.addingTimeInterval(time)
+            return .init(room: "room", sender: "sender", body: body, timestamp: date, edited: true,
+                         redacted: false, attachment: nil, observedAt: observed, editTimestampMS: edit,
+                         relationsObservedAt: observed, reactionSenders: readers.isEmpty ? [:] : ["+": readers], readers: readers)
+        }
+        let a = make("new", 300, 1, ["a"])
+        let b = make("stale", 200, 2, [])
+        let c = make("new", 300, 2, ["c"])
+        for (first, second) in [(a,b),(b,a)] {
+            let local = try JSONEncoder().encode(["$id": first])
+            let remote = try JSONEncoder().encode(["$id": second])
+            let data = try ContentArchive.merged(local: local, remote: remote)
+            let result = try JSONDecoder().decode([String: ContentArchive.Entry].self, from: data)["$id"]
+            #expect(result?.body == "new")
+            #expect(result?.readers == [])
+            #expect(result?.reactionSenders == [:])
+        }
+        let tie = make("new", 300, 2, ["d"])
+        #expect(ContentArchive.Entry.preferred(c, tie) == ContentArchive.Entry.preferred(tie, c))
+        let third = make("newest", 400, 1, ["z"])
+        let merge = ContentArchive.Entry.preferred
+        let left = merge(merge(third, c), tie)
+        let right = merge(third, merge(c, tie))
+        #expect(left == right)
+        #expect(left.body == "newest")
+    }
+
+    @Test func repeatedEmptySnapshotOutranksIntermediateReplicaReaction() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let suite = UUID().uuidString
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let prefs = try archiveDefaults(suite)
+        let archive = ContentArchive(root: root, defaults: prefs, mirror: { _, _ in .queued })
+        let now = Date.now
+        let row = TimelineMessage(id: "$event", senderID: "b", body: "same", timestamp: now, isOutgoing: false)
+        for offset in [0.0, 20.0] {
+            await archive.record([row], room: "r", account: "a", observed: now.addingTimeInterval(offset))
+        }
+        await archive.flush(account: "a")
+        let directory = root.appending(path: ContentArchive.hash("a"))
+        let file = try #require(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+        let rows = try JSONDecoder().decode([String: ContentArchive.Entry].self, from: Data(contentsOf: file))
+        let current = try #require(rows["$event"])
+        var stale = current
+        stale.relationsObservedAt = now.addingTimeInterval(10)
+        stale.reactionSenders = ["+": ["other"]]
+        stale.readers = ["other"]
+        for (a,b) in [(current, stale), (stale, current)] {
+            let merged = ContentArchive.Entry.preferred(a,b)
+            #expect(merged.reactionSenders == [:] && merged.readers == [])
+        }
+    }
+
+    @Test func delayedHistoryWriteCannotRevertLiveUpdate() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let suite = UUID().uuidString
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let prefs = try archiveDefaults(suite)
+        prefs.set(false, forKey: ContentArchive.driveKey)
+        let archive = ContentArchive(root: root, defaults: prefs)
+        let now = Date.now
+        var row = TimelineMessage(id: "$event", senderID: "a", body: "current", timestamp: now,
+                                  isOutgoing: false, isEdited: true, readByUserIds: ["b"])
+        row.editTimestampMS = 300
+        await archive.record([row], room: "r", account: "a", observed: now)
+        row.editTimestampMS = 200
+        row.body = "stale"
+        row.readByUserIds = []
+        await archive.record([row], room: "r", account: "a", observed: now.addingTimeInterval(-5))
+        let saved = try await archive.history(account: "a", day: now).rows.first
+        #expect(saved?.body == "current")
+        #expect(saved?.readers == ["b"])
     }
 
     @Test func migratedWritersMergeInEitherOrder() throws {

@@ -37,9 +37,10 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_metrix-nearby._tcp</string>
+		<string>_metrix-rtc._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Metrix finds your other devices on this network to show new messages sooner, when you turn on Share with Nearby Devices.</string>
+	<string>Metrix uses your local network for Internal RTC voice tests and to sync messages when Share with Nearby Devices is enabled.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Metrix reads your location only when you choose to send it.</string>
 	<key>NSMicrophoneUsageDescription</key>

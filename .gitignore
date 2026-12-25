@@ -125,3 +125,6 @@ Metrix/Generated/
 .openidea/
 .serena
 .DS_Store
+
+# Python fixture bytecode
+__pycache__/

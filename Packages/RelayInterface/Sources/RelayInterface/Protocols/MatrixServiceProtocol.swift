@@ -16,6 +16,35 @@
 import CoreGraphics
 import SwiftUI
 
+/// Only the visible page of an open viewer opts into interactive transfers.
+public nonisolated enum MediaTransfer {
+    @TaskLocal public static var viewingPreview = false
+    public static var priority: TaskPriority { viewingPreview ? .userInitiated : .background }
+
+    // Awaiting Task.value would promote a background transfer to the priority
+    // of its UI caller. Use a single-result stream to avoid that escalation.
+    public static func download<T: Sendable>(
+        _ operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        let (stream, result) = AsyncThrowingStream<T, Error>.makeStream()
+        let worker = Task.detached(priority: priority) {
+            do {
+                try Task.checkCancellation()
+                result.yield(try await operation())
+                result.finish()
+            } catch {
+                result.finish(throwing: error)
+            }
+        }
+        defer { worker.cancel() }
+        var iterator = stream.makeAsyncIterator()
+        guard let value = try await iterator.next() else { throw CancellationError() }
+        try Task.checkCancellation()
+        return value
+    }
+}
+
 // MARK: - Shared Enums
 
 /// The authentication state of the Matrix client.
@@ -500,6 +529,7 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     ///   - height: The desired thumbnail height in pixels.
     /// - Returns: The thumbnail data, or `nil` if the download failed.
     func mediaThumbnail(mxcURL: String, mediaSourceJSON: String?, width: UInt64, height: UInt64) async -> Data?
+    func videoPrefix(mxcURL: String, mediaSourceJSON: String?) async -> Data?
 
     /// Returns the display name of the currently authenticated user.
     func userDisplayName() async -> String?
@@ -641,7 +671,8 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// Rings the other person after the user starts a call in a room of two
     /// (MSC4075), so their phone rings even with their app closed. Does
     /// nothing in a larger room.
-    func ringForCall(roomId: String, isVideo: Bool) async
+    func ringForCall(roomId: String, isVideo: Bool) async throws -> Bool
+    func awaitRemoteDecline(roomId: String, since: Date) async -> Bool
 
     /// Loads the timelines of these rooms ahead of time, within the room the
     /// timeline cache has left, so they open at once. Used on iPhone and iPad.
@@ -971,6 +1002,7 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
 }
 
 public extension MatrixServiceProtocol {
+    func videoPrefix(mxcURL: String, mediaSourceJSON: String?) async -> Data? { nil }
     func renameDevice(id: String, name: String) async throws { throw URLError(.unsupportedURL) }
     func cachedAvatar(mxcURL: String) -> PlatformImage? { nil }
     var isSyncFailing: Bool { false }
@@ -1012,7 +1044,8 @@ public extension MatrixServiceProtocol {
     func login(username: String, password: String, homeserver: String, deviceId: String?) async {
         await login(username: username, password: password, homeserver: homeserver)
     }
-    func ringForCall(roomId: String, isVideo: Bool) async {}
+    func ringForCall(roomId: String, isVideo: Bool) async throws -> Bool { false }
+    func awaitRemoteDecline(roomId: String, since: Date) async -> Bool { false }
     func prewarmTimelines(roomIds: [String]) async {}
     func signOutDevices(ids: [String], password: String?) async throws -> DeviceSignOutResult { .signedOut }
     func enableRecovery() async throws -> String { "" }

@@ -432,9 +432,10 @@ final class CallViewModel: CallViewModelProtocol {
                     activityLog?.log(
                         category: .call, severity: .error, source: "CallViewModel",
                         summary: "Failed to create CallWidgetBridge",
-                        detail: "E2EE key exchange will not work; remote tiles will stay black. Error: \(error.localizedDescription)",
+                        detail: error.localizedDescription,
                         roomId: roomID
                     )
+                    throw error
                 }
             }
 
@@ -493,13 +494,17 @@ final class CallViewModel: CallViewModelProtocol {
                     participantId: livekitIdentity,
                     index: Int32(keyIndex)
                 )
-                let failureNote = setKeyFailure.map { " setRawKey failure: \($0)." } ?? ""
+                if setKeyFailure != nil { throw CallViewModelError.encryptionUnavailable }
                 activityLog?.log(
-                    category: .call, severity: setKeyFailure == nil ? .debug : .error, source: "CallViewModel",
+                    category: .call, severity: .debug, source: "CallViewModel",
                     summary: "Local E2EE key installed",
-                    detail: "Index: \(keyIndex), participantId: \(livekitIdentity). Frame cryptor will use this key for outbound frames before camera/mic publish.\(failureNote)",
+                    detail: "Index: \(keyIndex), participantId: \(livekitIdentity). Frame cryptor will use this key for outbound frames before camera/mic publish.",
                     roomId: roomID
                 )
+            }
+
+            if isE2eeEnabled && (widgetBridge == nil || keyProvider == nil) {
+                throw CallViewModelError.encryptionUnavailable
             }
 
             // Set up MatrixRTC signaling and distribute the key **before**
@@ -515,16 +520,12 @@ final class CallViewModel: CallViewModelProtocol {
             //
             // Order: power levels → member state (so peers see us) →
             // deliver key via Olm-encrypted to-device → THEN publish media.
-            // Failures here are logged but non-fatal — a late key is still
-            // better than no key.
+            // Publishing membership must succeed before opening the microphone.
+            // Key delivery can be retried as participants arrive.
             if let encryptionService {
                 let bridge = self.widgetBridge
                 let localKey = self.localEncryptionKey
                 let keyIndex = self.localKeyIndex
-
-                // Debug: log existing call member events to compare formats.
-                await encryptionService.fetchCallMemberEvents()
-                try checkStillWanted(attempt)
 
                 // 1. Send call membership state event. Pass the widget
                 // bridge's membershipId UUID so the state-event
@@ -538,11 +539,12 @@ final class CallViewModel: CallViewModelProtocol {
                 do {
                     try await encryptionService.sendCallMemberEvent(
                         sfuServiceURL: sfuServiceURL,
-                        membershipId: membershipId
+                        membershipId: membershipId, video: video
                     )
                 } catch {
                     let description = String(reflecting: error)
                     self.logCallMembershipFailure(error, description: description)
+                    throw error
                 }
 
                 try checkStillWanted(attempt)
@@ -554,7 +556,7 @@ final class CallViewModel: CallViewModelProtocol {
                 self.heartbeatTask = Self.startHeartbeat(
                     encryptionService: encryptionService,
                     sfuServiceURL: sfuServiceURL,
-                    membershipId: membershipId,
+                    membershipId: membershipId, video: video,
                     activityLog: self.activityLog,
                     roomID: self.roomID
                 )
@@ -764,7 +766,7 @@ final class CallViewModel: CallViewModelProtocol {
     nonisolated private static func startHeartbeat(
         encryptionService: CallEncryptionService,
         sfuServiceURL: String,
-        membershipId: String?,
+        membershipId: String?, video: Bool,
         activityLog: ActivityLog?,
         roomID: String?
     ) -> Task<Void, Never> {
@@ -779,7 +781,7 @@ final class CallViewModel: CallViewModelProtocol {
                 do {
                     try await encryptionService.sendCallMemberEvent(
                         sfuServiceURL: sfuServiceURL,
-                        membershipId: membershipId
+                        membershipId: membershipId, video: video
                     )
                     // Success entry already written by
                     // `CallEncryptionService.sendCallMemberEvent`.
@@ -1712,9 +1714,9 @@ final class CallViewModel: CallViewModelProtocol {
                 guard let viewModel else { return }
                 switch connectionState {
                 case .connected:
-                    if viewModel.state != .connected {
-                        viewModel.state = .connected
-                    }
+                    // The transport connects before membership, encryption and
+                    // tracks are ready. Only connect() marks the call ready.
+                    guard viewModel.state == .connected else { return }
                     // A reconnect makes new cryptors, on index 0.
                     viewModel.applyOutboundKeyIndex()
                 case .disconnected:
@@ -2023,9 +2025,12 @@ final class CallViewModel: CallViewModelProtocol {
 /// `LocalizedError`; internal-only failures can be plain `Swift.Error`.
 enum CallViewModelError: LocalizedError {
     case missingLocalParticipantIdentity
+    case encryptionUnavailable
 
     var errorDescription: String? {
         switch self {
+        case .encryptionUnavailable:
+            return "Call encryption could not be set up. Reconnect to try again."
         case .missingLocalParticipantIdentity:
             return "LiveKit didn't assign an identity to the local participant; "
                  + "the call can't be encrypted. Try reconnecting."

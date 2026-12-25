@@ -139,6 +139,7 @@ fileprivate func captionLineText(_ text: String) -> some View {
 /// When connected, the remote participant's video fills the window with
 /// a small self-view PiP overlay and a translucent floating control bar.
 struct CallView: View {
+    @Environment(\.callManager) private var callManager
     @Environment(\.usesGlassTheme) private var usesGlass
     // `let` — not `@State`. The view model is a reference-typed
     // `@Observable` class owned by `CallManager`; wrapping it in `@State`
@@ -313,7 +314,7 @@ struct CallView: View {
                 ProgressView()
                     .controlSize(.large)
                     .tint(.white)
-                Text("Waiting for others to join…")
+                Text(callManager.isRinging ? "Ringing…" : "Waiting for others to join…")
                     .font(.headline)
                     .foregroundStyle(.white.opacity(0.7))
             }

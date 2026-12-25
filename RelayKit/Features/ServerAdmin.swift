@@ -81,11 +81,18 @@ extension MatrixService {
 
     // MARK: Users
 
-    public func adminUsers(search: String, from: String?) async throws -> AdminPage<AdminUser> {
-        var query = ["limit": String(AdminPage<AdminUser>.size), "deactivated": "true", "guests": "false"]
+    public func adminUsers(search: String, from: String?, deactivated: Bool? = nil, adminsOnly: Bool = false) async throws -> AdminPage<AdminUser> {
+        var query = ["limit": String(AdminPage<AdminUser>.size), "deactivated": String(deactivated ?? true), "locked": "true", "guests": "false"]
         if !search.isEmpty { query["name"] = search }
         query["from"] = from
-        let json = try await admin("GET", ["v2", "users"], query: query)
+        if adminsOnly { query["admins"] = "true" }
+        let json: [String: Any]
+        do {
+            // Only v3 interprets true as exclusively deactivated.
+            json = try await admin("GET", [deactivated == true ? "v3" : "v2", "users"], query: query)
+        } catch let error as MatrixHTTPError where deactivated == true && [404, 405].contains(error.status) {
+            json = try await admin("GET", ["v2", "users"], query: query)
+        }
         return AdminPage(
             items: (json["users"] as? [[String: Any]] ?? []).compactMap(Self.adminUser),
             next: Self.text(json["next_token"]), total: json["total"] as? Int
@@ -238,7 +245,7 @@ extension MatrixService {
         return AdminUser(
             id: id, displayName: json["displayname"] as? String, isAdmin: flag(json["admin"]),
             isDeactivated: flag(json["deactivated"]), isLocked: flag(json["locked"]), isSuspended: flag(json["suspended"]),
-            createdAt: created.map { Date(timeIntervalSince1970: $0 > 100_000_000_000 ? $0 / 1000 : $0) }
+            createdAt: created.flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0 > 100_000_000_000 ? $0 / 1000 : $0) : nil }
         )
     }
 
@@ -267,5 +274,122 @@ extension MatrixService {
 
     private static func date(_ milliseconds: Any?) -> Date? {
         (milliseconds as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+    }
+}
+
+// Only known admin operations can be addressed. Path values remain individual MatrixHTTP segments.
+public nonisolated struct AdminOperation: Identifiable, Sendable {
+    public let title: String
+    public let method: String
+    public let route: String
+    public let example: String
+    public let extended: Bool
+    public var id: String { method + " " + route + (extended ? " ext" : "") }
+    public var fields: [String] { route.components(separatedBy: "/").filter { $0.hasPrefix(":") } }
+
+    private init(_ title: String, _ route: String, _ method: String = "GET", _ example: String = "{}", extended: Bool = false) {
+        self.title = title
+        self.method = method
+        self.route = route
+        self.example = example
+        self.extended = extended
+    }
+
+    func path(_ values: [String: String]) throws -> [String] {
+        try route.components(separatedBy: "/").map { part in
+            guard part.hasPrefix(":") else { return part }
+            guard let value = values[part]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !value.isEmpty, value != ".", value != "..", !value.contains("/") else {
+                throw AdminError(errorDescription: "Check the value for " + part)
+            }
+            return value
+        }
+    }
+
+    public var queryExample: String {
+        switch route {
+        case "v1/username_available": #"{"username":""}"#
+        case "v1/rooms/:room_id/timestamp_to_event": #"{"ts":"","dir":"f"}"#
+        case "v1/media/delete", "v1/purge_media_cache": #"{"before_ts":""}"#
+        default: "{}"
+        }
+    }
+
+    public static let all: [Self] = [
+        .init("Scheduled tasks", "v1/scheduled_tasks"),
+        .init("Federation destinations", "v1/federation/destinations"),
+        .init("Destination details", "v1/federation/destinations/:destination"),
+        .init("Destination rooms", "v1/federation/destinations/:destination/rooms"),
+        .init("Reset federation connection", "v1/federation/destinations/:destination/reset_connection", "POST"),
+        .init("Send server notice", "v1/send_server_notice", "POST", #"{"user_id":"","content":{"msgtype":"m.text","body":""}}"#),
+        .init("Send notice with transaction ID", "v1/send_server_notice/:txn_id", "PUT", #"{"user_id":"","content":{"msgtype":"m.text","body":""}}"#),
+        .init("Username availability", "v1/username_available"),
+        .init("Look up email or phone", "v1/threepid/:medium/users/:address"),
+        .init("Administrator status", "v1/users/:user_id/admin"),
+        .init("Joined rooms", "v1/users/:user_id/joined_rooms"),
+        .init("Memberships", "v1/users/:user_id/memberships"),
+        .init("Account data", "v1/users/:user_id/accountdata"),
+        .init("Pushers", "v1/users/:user_id/pushers"),
+        .init("Connection history", "v1/whois/:user_id"),
+        .init("Device details", "v2/users/:user_id/devices/:device_id"),
+        .init("Rename device", "v2/users/:user_id/devices/:device_id", "PUT", #"{"display_name":""}"#),
+        .init("Create device", "v2/users/:user_id/devices", "POST", #"{"device_id":""}"#),
+        .init("Delete selected devices", "v2/users/:user_id/delete_devices", "POST", #"{"devices":[]}"#),
+        .init("Redact user messages", "v1/user/:user_id/redact", "POST", #"{"rooms":["!room:example.org"],"reason":""}"#),
+        .init("Redaction status", "v1/user/redact_status/:redact_id"),
+        .init("Room details", "v1/rooms/:room_id"),
+        .init("Room state", "v1/rooms/:room_id/state"),
+        .init("Room hierarchy", "v1/rooms/:room_id/hierarchy"),
+        .init("Room history", "v1/rooms/:room_id/messages"),
+        .init("Event context", "v1/rooms/:room_id/context/:event_id"),
+        .init("Find event by timestamp", "v1/rooms/:room_id/timestamp_to_event"),
+        .init("Fetch event", "v1/fetch_event/:event_id"),
+        .init("Join user to room", "v1/join/:room_id_or_alias", "POST", #"{"user_id":""}"#),
+        .init("Shut down room immediately", "v1/rooms/:room_id", "DELETE", #"{"block":false,"purge":false}"#),
+        .init("Room deletion status", "v2/rooms/:room_id/delete_status"),
+        .init("Deletion job", "v2/rooms/delete_status/:delete_id"),
+        .init("Forward extremities", "v1/rooms/:room_id_or_alias/forward_extremities"),
+        .init("Clear forward extremities", "v1/rooms/:room_id_or_alias/forward_extremities", "DELETE"),
+        .init("Purge history by time", "v1/purge_history/:room_id", "POST", #"{"purge_up_to_ts":0}"#),
+        .init("Purge history before event", "v1/purge_history/:room_id/:event_id", "POST"),
+        .init("History purge status", "v1/purge_history_status/:purge_id"),
+        .init("Media statistics", "v1/statistics/users/media"),
+        .init("Media details", "v1/media/:server_name/:media_id"),
+        .init("Room media", "v1/room/:room_id/media"),
+        .init("User media", "v1/users/:user_id/media"),
+        .init("Delete user media", "v1/users/:user_id/media", "DELETE"),
+        .init("Delete media by age and size", "v1/media/delete", "POST"),
+        .init("Purge remote media cache", "v1/purge_media_cache", "POST"),
+        .init("Registration token details", "v1/registration_tokens/:token"),
+        .init("Update registration token", "v1/registration_tokens/:token", "PUT"),
+        .init("Registration settings and tokens", "registration_tokens", extended: true),
+        .init("Create custom token", "registration_tokens", "POST", #"{"uses_allowed":1}"#, extended: true),
+        .init("Edit token limits", "registration_tokens/:token", "PUT", #"{"uses_allowed":1}"#, extended: true),
+        .init("Remove custom token", "registration_tokens/:token", "DELETE", extended: true)
+    ]
+}
+
+extension MatrixService {
+    public func runAdminOperation(_ operation: AdminOperation, values: [String: String], query: String, body: String) async throws -> String {
+        let path = try operation.path(values)
+        let parameters = try JSONDecoder().decode([String: String].self, from: Data(query.utf8))
+        var payload: [String: Any]?
+        if (operation.method == "DELETE" && body != "{}") || ["POST", "PUT"].contains(operation.method) {
+            guard let object = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] else {
+                throw AdminError(errorDescription: "Enter a JSON object.")
+            }
+            payload = object
+        }
+        if operation.method != "GET", let target = values[":user_id"] {
+            _ = try other(target.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        let response: [String: Any]
+        if operation.extended {
+            response = try await extAdmin(operation.method, path, query: parameters, body: payload)
+        } else {
+            response = try await admin(operation.method, path, query: parameters, body: payload)
+        }
+        let data = try JSONSerialization.data(withJSONObject: response, options: [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes])
+        return String(decoding: data, as: UTF8.self)
     }
 }

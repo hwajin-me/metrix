@@ -189,7 +189,7 @@ struct BridgeStatusSection: View {
                 if model.isFindingBridges, model.bridges.isEmpty {
                     HStack { Text("Looking for bridges\u{2026}").foregroundStyle(.secondary); Spacer(); ProgressView().controlSize(.small) }
                 } else if model.bridges.isEmpty {
-                    Text("No bridges found in your conversations.").foregroundStyle(.secondary)
+                    Text("No bridges found on the server or in your conversations.").foregroundStyle(.secondary)
                 }
                 ForEach(model.bridges) { BridgeRow(bridge: $0, model: model) }
             } header: {
@@ -241,7 +241,8 @@ private struct BridgeRow: View {
                 }
             }
             Group {
-                Text("\(bridge.conversations) conversations")
+                if bridge.conversations == 0 { Text("Available on this server") }
+                else { Text("\(bridge.conversations) conversations") }
                 if let date = bridge.lastReceived { Text("Last received \(date.formatted(.relative(presentation: .named)))") }
                 if let bot = bridge.botID { Text(bot).lineLimit(1).truncationMode(.middle) }
                 switch model.asked[bridge.id] {

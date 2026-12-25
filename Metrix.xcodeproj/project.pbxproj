@@ -1372,7 +1372,7 @@
 		3C105A0000190000001F0EA1 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = iOS/MetrixNotifications/MetrixNotifications.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "iOS/MetrixNotifications/MetrixNotifications$(METRIX_CALLKIT_SUFFIX).entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				INFOPLIST_FILE = iOS/MetrixNotifications/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1398,7 +1398,7 @@
 		3C105A00001A0000001F0EA1 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = iOS/MetrixNotifications/MetrixNotifications.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "iOS/MetrixNotifications/MetrixNotifications$(METRIX_CALLKIT_SUFFIX).entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				INFOPLIST_FILE = iOS/MetrixNotifications/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (

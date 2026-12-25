@@ -39,6 +39,10 @@ public actor MessageRevisions {
         CREATE TABLE IF NOT EXISTS versions(id INTEGER PRIMARY KEY, room TEXT, event TEXT, seen REAL, state INTEGER, body TEXT);
         CREATE INDEX IF NOT EXISTS by_message ON versions(room,event,id);
         CREATE INDEX IF NOT EXISTS by_time ON versions(seen);
+        CREATE TABLE IF NOT EXISTS replacements(
+          id INTEGER PRIMARY KEY, room TEXT, event TEXT, revision TEXT, seen REAL, body TEXT,
+          UNIQUE(room,event,revision));
+        CREATE INDEX IF NOT EXISTS replacements_by_time ON replacements(seen);
         """)
         try run(db)
     }
@@ -56,12 +60,12 @@ public actor MessageRevisions {
         let days = defaults.object(forKey: Self.key(account) + ".days") as? Int ?? 30
         if days > 0 {
             let cutoff = now.timeIntervalSince1970 - Double(days) * 86_400
-            try exec(db, "DELETE FROM versions WHERE seen < \(cutoff)")
+            try exec(db, "DELETE FROM versions WHERE seen < \(cutoff); DELETE FROM replacements WHERE seen < \(cutoff)")
         }
     }
     public func maintain(account: String, erase: Bool = false) throws {
         try database(account) { db in
-            if erase { try exec(db, "DELETE FROM versions") }
+            if erase { try exec(db, "DELETE FROM versions; DELETE FROM replacements") }
             else { try prune(db, account: account, now: .now) }
         }
     }
@@ -95,12 +99,50 @@ public actor MessageRevisions {
         }
     }
 
+    /// Imported edits have a server event ID and timestamp. They must never
+    /// become the last observed state used by the live deduplication query.
+    func importEdits(_ edits: [(id: String, date: Date, body: String)], account: String,
+                     room: String, event: String, now: Date = .now) throws {
+        guard !edits.isEmpty, defaults.bool(forKey: Self.key(account)) else { return }
+        try database(account) { db in
+            try exec(db, "BEGIN IMMEDIATE")
+            var statement: OpaquePointer?
+            let sql = "INSERT OR IGNORE INTO replacements(room,event,revision,seen,body) VALUES(?,?,?,?,?)"
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            defer { sqlite3_finalize(statement) }
+            try bind(statement, 1, room)
+            try bind(statement, 2, event)
+            for edit in edits {
+                try Task.checkCancellation()
+                sqlite3_reset(statement)
+                try bind(statement, 3, edit.id)
+                sqlite3_bind_double(statement, 4, min(edit.date, now).timeIntervalSince1970)
+                try bind(statement, 5, edit.body)
+                guard sqlite3_step(statement) == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
+            }
+            try prune(db, account: account, now: now)
+            guard defaults.bool(forKey: Self.key(account)) else { return }
+            try exec(db, "COMMIT")
+        }
+    }
+
     public func load(account: String, room: String, event: String, now: Date = .now) throws -> [Version] {
         var out = [Version]()
         try database(account) { db in
             try prune(db, account: account, now: now)
             var statement: OpaquePointer?
-            let sql = "SELECT id,seen,state,body FROM versions WHERE room=?1 AND event=?2 ORDER BY id DESC"
+            let sql = """
+            SELECT id,seen,state,body FROM versions WHERE room=?1 AND event=?2
+            UNION ALL
+            SELECT -r.id,r.seen,(r.revision!=r.event),r.body FROM replacements r WHERE r.room=?1 AND r.event=?2
+              AND (SELECT count(*) FROM versions v WHERE v.room=r.room AND v.event=r.event
+                   AND v.state=(r.revision!=r.event) AND v.body=r.body)
+                <= (SELECT count(*) FROM replacements n WHERE n.room=r.room AND n.event=r.event
+                   AND (n.revision!=n.event)=(r.revision!=r.event) AND n.body=r.body AND (n.seen>r.seen OR (n.seen=r.seen AND n.id>r.id)))
+            ORDER BY seen DESC,id DESC
+            """
             guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw CocoaError(.fileReadUnknown) }
             defer { sqlite3_finalize(statement) }
             try bind(statement, 1, room)

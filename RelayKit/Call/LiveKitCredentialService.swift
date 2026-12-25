@@ -155,11 +155,7 @@ struct LiveKitCredentialService {
             throw LiveKitCredentialError.serverError
         }
 
-        let decoded = try JSONDecoder().decode(RTCTransportsResponse.self, from: data)
-        guard let livekit = decoded.transports.first(where: { $0.type == "livekit" }) else {
-            throw LiveKitCredentialError.sfuURLNotFound
-        }
-        return livekit.livekitServiceUrl
+        return try Self.liveKitService(in: data, key: "transports")
     }
 
     private func fetchWellKnownSFUURL() async throws -> String {
@@ -172,12 +168,20 @@ struct LiveKitCredentialService {
             throw LiveKitCredentialError.serverError
         }
 
-        let decoded = try JSONDecoder().decode(WellKnownResponse.self, from: data)
-        guard let foci = decoded.rtcFoci,
-              let first = foci.first(where: { $0.type == "livekit" }) else {
-            throw LiveKitCredentialError.sfuURLNotFound
+        return try Self.liveKitService(in: data, key: "org.matrix.msc4143.rtc_foci")
+    }
+
+    /// Other transports do not have LiveKit fields.
+    static func liveKitService(in data: Data, key: String) throws -> String {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let entries = root[key] as? [Any] else { throw LiveKitCredentialError.sfuURLNotFound }
+        for case let entry as [String: Any] in entries {
+            guard entry["type"] as? String == "livekit",
+                  let url = entry["livekit_service_url"] as? String,
+                  isAcceptableServiceURL(url) else { continue }
+            return url
         }
-        return first.livekitServiceUrl
+        throw LiveKitCredentialError.sfuURLNotFound
     }
 
     /// Reads `m.call.member` state events on the room and returns the
@@ -229,6 +233,9 @@ struct LiveKitCredentialService {
                   type == "org.matrix.msc3401.call.member",
                   let content = event["content"] as? [String: Any],
                   !content.isEmpty,
+                  (content["application"] as? String ?? "m.call") == "m.call",
+                  (content["scope"] as? String ?? "m.room") == "m.room",
+                  (content["call_id"] as? String ?? "").isEmpty,
                   let fociPreferred = content["foci_preferred"] as? [[String: Any]],
                   let focus = fociPreferred.first(where: { ($0["type"] as? String) == "livekit" }),
                   let serviceURL = focus["livekit_service_url"] as? String,
@@ -487,33 +494,6 @@ enum LiveKitCredentialError: LocalizedError {
 }
 
 // MARK: - Codable Types
-
-private struct RTCTransportsResponse: Decodable {
-    let transports: [Transport]
-    struct Transport: Decodable {
-        let type: String
-        let livekitServiceUrl: String
-        enum CodingKeys: String, CodingKey {
-            case type
-            case livekitServiceUrl = "livekit_service_url"
-        }
-    }
-}
-
-private struct WellKnownResponse: Decodable {
-    let rtcFoci: [RtcFocus]?
-    struct RtcFocus: Decodable {
-        let type: String
-        let livekitServiceUrl: String
-        enum CodingKeys: String, CodingKey {
-            case type
-            case livekitServiceUrl = "livekit_service_url"
-        }
-    }
-    enum CodingKeys: String, CodingKey {
-        case rtcFoci = "org.matrix.msc4143.rtc_foci"
-    }
-}
 
 // Internal type — not exposed outside RelayKit.
 struct OpenIDTokenPayload: Codable {

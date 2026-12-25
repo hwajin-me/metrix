@@ -46,6 +46,33 @@ struct ChatReliabilityTests {
         #expect(try await db.load(account: "me", room: "one", event: "$a").isEmpty)
     }
 
+    @Test func importedEditHistoryRespectsPolicyAndReplay() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let key = MessageRevisions.key("me")
+        let db = MessageRevisions(root: root, defaults: UserDefaults(suiteName: suite)!)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let now = Date.now
+        let edits = [(id: "$a", date: now.addingTimeInterval(-90), body: "first"),
+                     (id: "$v0", date: now.addingTimeInterval(-60), body: "current"),
+                     (id: "$v1", date: now.addingTimeInterval(-30), body: "previous"),
+                     (id: "$v2", date: now.addingTimeInterval(-10), body: "current")]
+        try await db.importEdits(edits, account: "me", room: "r", event: "$a")
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+        defaults.set(true, forKey: key)
+        try await db.record([message("$a", "current", 1)], room: "r", account: "me", now: now)
+        for _ in 0..<2 { try await db.importEdits(edits, account: "me", room: "r", event: "$a") }
+        #expect(try await db.load(account: "me", room: "r", event: "$a").map(\.body) == ["current", "previous", "current", "first"])
+        #expect(try await db.load(account: "me", room: "r", event: "$a").last?.state == 0)
+        #expect(try await db.load(account: "me", room: "other", event: "$a").isEmpty)
+        try await db.maintain(account: "me", erase: true)
+        #expect(try await db.load(account: "me", room: "r", event: "$a").isEmpty)
+    }
+
     @MainActor @Test func spaceRulesRespectDomainsMembershipAndConflicts() throws {
         let app = SpaceLinkRule(space: "a", domain: "instagram.com", preferApp: true)
         let web = SpaceLinkRule(space: "b", domain: "instagram.com", preferApp: false)
