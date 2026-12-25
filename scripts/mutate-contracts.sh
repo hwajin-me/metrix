@@ -13,7 +13,7 @@ set -euo pipefail
 rules=(
   'outage|RelayKit/Services/SyncDiagnostics.swift|guard since == nil else { return }||SyncManagerTests/onlyTheFirstReasonOfAnOutageCounts()'
   'answer|RelayKit/Services/SyncManager.swift|case .settingUp, .recovering, .running: true|case .initial, .settingUp, .recovering, .running: true|SyncManagerTests/onlyStatesAfterAnAnswerCount()'
-  'wake|RelayKit/Services/SyncDiagnostics.swift|reason != .wake \|\| tries > 1|true|SessionFiguresTests/wakingIsAnOutageOnlyWhenTheFirstTryFails()'
+  'wake|RelayKit/Services/SyncDiagnostics.swift|reason != .wake \|\| tries > 1 \|\| lasting > 10|true|SessionFiguresTests/wakingIsAnOutageOnlyWhenTheFirstTryFails()'
   'lock|RelayKit/Services/ScreenAttendance.swift|func lock() { isLocked = true }|func lock() {}|ScreenAttendanceTests/nobodySeesALockedScreen()'
   'home|RelayKit/Call/ApiLink.swift|host.lowercased() == name, ||ApiTunnelTests/onlyTheHomeserverItself()'
   'repeat|RelayKit/Services/RepeatedEvents.swift|in messages.indices.reversed() where|in messages.indices where|RepeatedEventsTests/anEventIsShownOnce()'
@@ -21,9 +21,19 @@ rules=(
   'read|RelayKit/Services/MatrixService.swift|mark.map { newest > $0 } ?? true|mark.map { newest > $0 } ?? false|WaitingReceiptTests/newerMessagesAreNotTakenForRead()'
 )
 
+# A misspelled one must not pass for tested.
+for name in "$@"; do
+  printf '%s\n' "${rules[@]}" | grep -q "^$name|" || { echo "No such rule: $name" >&2; exit 2; }
+done
+
 root=$(cd "$(dirname "$0")/.." && pwd)
 copy=$(mktemp -d "${TMPDIR:-/tmp}/metrix-mutations.XXXXXX")
-trap 'rm -rf "$copy"' EXIT
+app=us.myong.mutation
+# The system keeps the settings of the app under test in ~/Library/Preferences
+# all the same: they go again, unless there were some before.
+made=
+defaults read "$app" >/dev/null 2>&1 || made=1
+trap 'rm -rf "$copy"; [[ -z $made ]] || defaults delete "$app" >/dev/null 2>&1 || true' EXIT
 # What git knows, and new files; never build products or secrets.
 (cd "$root" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf -) | tar -xf - -C "$copy"
 cp "$root/Secrets.xcconfig.example" "$copy/Secrets.xcconfig"
@@ -32,13 +42,15 @@ if [[ -n "${PACKAGES:-}" ]]; then mkdir "$copy/dd" && cp -Rc "$PACKAGES" "$copy/
 xcode() {
   (cd "$copy" && xcodebuild "$1" -scheme Metrix -destination platform=macOS,arch=arm64 -derivedDataPath dd \
     -disableAutomaticPackageResolution -skipMacroValidation -skipPackagePluginValidation -jobs "${JOBS:-4}" \
-    CODE_SIGNING_ALLOWED=NO BUNDLE_ID_PREFIX=us.myong.mutation "${@:2}") >"$copy/log" 2>&1
+    CODE_SIGNING_ALLOWED=NO BUNDLE_ID_PREFIX="$app" "${@:2}") >"$copy/log" 2>&1
 }
 
 # Prints "passed failed" for one test.
 run() {
   rm -rf "$copy/result.xcresult"
-  xcode test-without-building -only-testing:"MetrixTests/$1" -resultBundlePath "$copy/result.xcresult" || true
+  # The app under test is not sandboxed here: its files go into the copy.
+  mkdir -p "$copy/home/Library"
+  TEST_RUNNER_CFFIXED_USER_HOME="$copy/home" xcode test-without-building -only-testing:"MetrixTests/$1" -resultBundlePath "$copy/result.xcresult" || true
   xcrun xcresulttool get test-results summary --path "$copy/result.xcresult" |
     python3 -c 'import json, sys; d = json.load(sys.stdin); print(d["passedTests"], d["failedTests"])'
 }
@@ -60,7 +72,6 @@ for rule in "${rules[@]}"; do
   name=${rule%%|*}
   if [[ $# -eq 0 || " $* " == *" $name "* ]]; then chosen+=("$rule"); fi
 done
-[[ ${#chosen[@]} -gt 0 ]] || { echo "No such rule: $*" >&2; exit 2; }
 
 echo "Building the copy as it is"
 xcode build-for-testing || { grep -a ' error: ' "$copy/log" | head -5 >&2; exit 1; }
