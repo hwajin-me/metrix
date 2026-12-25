@@ -157,6 +157,48 @@ struct TimelineTableRefreshTests {
         #expect(isShown())
     }
 
+    /// A row of which only a sliver shows is no anchor: when it gets shorter,
+    /// the message that fills the view would slide out of it.
+    @Test func theMessageThatFillsTheViewStaysWhenItsNeighboursShrink() async throws {
+        let table = Table()
+        table.window.setContentSize(.init(width: 340, height: 400))
+        table.controller.view.layoutSubtreeIfNeeded()
+        table.show((0..<40).map { row("$\($0)", $0 == 20 ? "short" : long) })
+        try await Task.sleep(for: .milliseconds(200))
+        let index = try #require((0..<40).first { table.drawn($0)?.id == "$20" })
+        #expect(table.controller.scrollToRow(id: "$20", animated: false))
+        // Only the top edge of the row below shows, and all of this one.
+        let clip = try #require(table.view.enclosingScrollView?.contentView)
+        clip.scroll(to: .init(x: 0, y: table.view.rect(ofRow: index).minY - 10))
+        table.controller.view.layoutSubtreeIfNeeded()
+        table.window.setContentSize(.init(width: 900, height: 400))
+        table.controller.view.layoutSubtreeIfNeeded()
+        let view = try #require(table.view as? BottomAnchoredTableView)
+        view.onLiveResizeEnd?()
+        for _ in 0..<10 { try await Task.sleep(for: .milliseconds(30)) }
+        #expect(table.view.visibleRect.intersects(table.view.rect(ofRow: index)),
+                "\(table.view.visibleRect) \(table.view.rect(ofRow: index))")
+    }
+
+    @Test func aMessageThatFillsTheViewStaysWhenItShrinks() async throws {
+        let table = Table()
+        table.window.setContentSize(.init(width: 340, height: 400))
+        table.controller.view.layoutSubtreeIfNeeded()
+        table.show((0..<40).map { row("$\($0)", String(repeating: long, count: 4)) })
+        try await Task.sleep(for: .milliseconds(200))
+        let index = try #require((0..<40).first { table.drawn($0)?.id == "$20" })
+        let tall = table.view.rect(ofRow: index).height
+        #expect(table.controller.scrollToRow(id: "$20", animated: false))
+        table.window.setContentSize(.init(width: 1600, height: 400))
+        table.controller.view.layoutSubtreeIfNeeded()
+        try #require(table.view as? BottomAnchoredTableView).onLiveResizeEnd?()
+        for _ in 0..<10 { try await Task.sleep(for: .milliseconds(30)) }
+        let rect = table.view.rect(ofRow: index)
+        #expect(rect.height < tall * 0.75)
+        #expect(table.view.visibleRect.intersection(rect).height >= min(rect.height, 400) - 1,
+                "\(table.view.visibleRect) \(rect)")
+    }
+
     @Test func resizeReusesHostsAndSkipsHeightOnlyInvalidation() async throws {
         let table = Table()
         table.show([row("$a", long)])

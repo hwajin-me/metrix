@@ -1194,7 +1194,7 @@ final class TimelineTableViewController: NSViewController {
         }
     }
 
-    /// Captures the row at the top of the viewport (or whether the viewport
+    /// Captures the row that fills most of the viewport (or whether the viewport
     /// was pinned to the bottom), runs `body` — expected to change one or
     /// more rows' heights — then restores the same content to the same
     /// on-screen position. Every height change that can shift the
@@ -1204,7 +1204,16 @@ final class TimelineTableViewController: NSViewController {
     /// it slightly differently.
     private func preservingScrollAnchor(_ body: () -> Void) {
         let wasNearBottom = isNearBottom
-        let anchorRow = tableView.rows(in: tableView.visibleRect).location
+        // The row that shows the most: one with only a sliver in view would,
+        // on getting shorter, take the message being read out of it.
+        let visibleRect = tableView.visibleRect
+        let visibleRows = tableView.rows(in: visibleRect)
+        var anchorRow = -1
+        var mostShown: CGFloat = 0
+        for row in visibleRows.lowerBound..<visibleRows.upperBound {
+            let shown = tableView.rect(ofRow: row).intersection(visibleRect).height
+            if shown > mostShown { (anchorRow, mostShown) = (row, shown) }
+        }
         let anchorOffset = anchorRow >= 0
             ? tableView.rect(ofRow: anchorRow).minY - tableView.visibleRect.minY
             : 0
@@ -1214,7 +1223,11 @@ final class TimelineTableViewController: NSViewController {
         if wasNearBottom {
             scrollToBottom(animated: false)
         } else if anchorRow >= 0, anchorRow < rows.count {
-            let targetY = tableView.rect(ofRow: anchorRow).minY - anchorOffset
+            let rect = tableView.rect(ofRow: anchorRow)
+            // When that row itself changed: as much of it shows as before, or
+            // all of it.
+            let shown = min(mostShown, rect.height)
+            let targetY = min(max(rect.minY - anchorOffset, rect.minY + shown - visibleRect.height), rect.maxY - shown)
             let current = scrollView.contentView.bounds.origin
             if abs(current.y - targetY) > 0.5 {
                 scrollView.contentView.scroll(to: CGPoint(x: 0, y: targetY))
