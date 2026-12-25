@@ -1,7 +1,8 @@
 # MACOS-LIFECYCLE-001 Metrix on the Mac without a window
 
 Requirement: sections 23 (connection) and 30 (security). Platform: macOS.
-Code: `Metrix/Features/MacAccountKeeper.swift`, `MacUpdates.swift`, `MacBackground.swift`, `Metrix/MetrixMacApp.swift`.
+Code: `Metrix/Features/MacAccountKeeper.swift`, `MacUpdates.swift`, `MacBackground.swift`, `Metrix/MetrixMacApp.swift`;
+`RelayKit/Services/ScreenAttendance.swift`.
 
 Status: **tested** = an automated test fails when the rule is broken; **partly** = see the note;
 **untested** = code only.
@@ -20,6 +21,8 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 | A request to verify a device is announced without a window | `badgeAndVerificationFollowTheServiceWithoutAWindow` | tested up to the notification |
 | The daily update check waits for nobody: a notification, once for each release, and an item in the app menu | `theDailyCheckTellsOnceAndWaitsForNobody`, `nothingNewIsNotMentioned` | tested up to the notification |
 | Asked for in the menu, the answer is a sheet; without a window, a notification | none | untested |
+| Behind a locked screen, or while another person uses the Mac, nothing is marked as read, no typing is told, live chats are left, no device priority is claimed, and a message is announced by the system, not inside the app | `nobodySeesALockedScreen`, `nobodySeesASessionSwitchedAwayFrom`, `aChangeIsToldOnce` | partly: the answer to "does anybody see it", with injected notifications; not each place that asks |
+| An app started behind a lock knows it; an unlocking that was missed is made up for when the app comes to the front | `anAppStartedBehindALockKnowsIt`, `aMissedUnlockingIsMadeUpFor` | tested with an injected window server |
 | Only a release number becomes part of an address | `onlyAVersionBecomesAnAddress` | tested |
 | A failed start of the sync shows in the banner and Sync Status, not in an alert | none | untested |
 | Nearby Devices and iCloud activity do nothing while they are off | `waitingForASwitchDoesNotPoll` | partly: the waiting, not the two features |
@@ -28,5 +31,7 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 
 1. macOS opens no window at launch when "Close windows when quitting an application" is off and there was none before.
 2. Nearby Devices, iCloud activity, device priority, the room directory and the first fetch of history still need a main window.
-3. Whether `NSApp.isActive` stays true behind a locked screen is not known; if it does, messages count as seen there.
+3. The lock is told by `com.apple.screenIsLocked` and `CGSSessionScreenIsLocked`, which Apple does not document. Without them the app
+   falls back to what it did before: the key window of the active app counts as seen. A screen that is only off, or shows a screen saver
+   without a lock, counts as seen too.
 4. Closing and opening windows, logging in and a locked screen have not been tried in the app itself.

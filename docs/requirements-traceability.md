@@ -19,11 +19,11 @@ A name like `Suite.test` is the function `test` in `Suite.swift`; a file name wi
 
 | Status | Rows |
 |---|---|
-| met and tested | 101 |
-| met but untested | 95 |
+| met and tested | 110 |
+| met but untested | 103 |
 | partly | 81 |
-| missing | 37 |
-| needs a device | 27 |
+| missing | 18 |
+| needs a device | 29 |
 | not applicable | 7 |
 | all | 348 |
 
@@ -65,12 +65,12 @@ Calls and media (sections 27, 28, 34) have no IDs of their own in the audits bey
 | IOS-LIF-08 | Notification-triggered restoration | [PUSH-DELIVERY-001](contracts/PUSH-DELIVERY-001.md) | `NotificationCoordinator.swift` | `SessionDelegateTests.backgroundLaunchResumesOnlyExistingSessions`, `PushDeliveryTests.aReplyThatWentNowhereSaysSo` | met but untested | A reply that cannot be sent now leaves a notice; the launch is not tested |
 | IOS-LIF-09 | Protected data availability | - | `AuthenticationService.swift`, `ScheduledMessages.swift` | `SessionDelegateTests.backgroundRestorePreservesKeychainUnavailable` | met and tested |  |
 | IOS-LIF-10 | Device lock handling | - | `KeychainService.swift`, `AppLock.swift` | `StoreKeyTests.storeKeyIsThisDeviceOnly` | met but untested | The app lock has no test |
-| IOS-LIF-11 | Background URLSession for transfers | - | `UploadActivity.swift` | - | missing | Uploads use a background task; the SDK owns HTTP |
+| IOS-LIF-11 | Background URLSession for transfers | - | `UploadActivity.swift` | - | missing | Uploads use a background task; the SDK owns HTTP, see [known issues](known-issues.md) |
 | IOS-LIF-12 | BGTaskScheduler integration | - | `BackgroundFetch.swift`, `iOS/Metrix/Info.plist` | `ScheduledMessagesTests.queuedItemsDoNotScheduleBackgroundWork` | met but untested | The test covers what is due, not the registration |
 | IOS-LIF-13 | Low Power Mode | - | `BackgroundFetch.swift`, `HistoryFetcher.swift` | - | met but untested |  |
-| IOS-LIF-14 | Low Data Mode | - | - | - | missing | No use of constrained-network flags |
+| IOS-LIF-14 | Low Data Mode | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `SystemConditions.swift`, `NetworkMonitor.swift`, `TimelineView.swift`, `ApiLink.swift` | `SystemConditionsTests.lowDataModeLoadsNothingByItself`, `SystemConditionsTests.filesThatComeInWaitAndAreFetchedLater`, `ApiTunnelTests.withoutASessionRequestsGoStraightThere` | met but untested | The rules, the history, incoming files and the tunnel are tested; the covers over pictures and a real network are not. Avatars still load |
 | IOS-LIF-15 | Memory pressure | - | `iOS/Metrix/Platform/TimelineTableView.swift`, `MediaService.swift` | - | partly | Row heights and caches only |
-| IOS-LIF-16 | Thermal state | - | - | - | missing | No use of the thermal state |
+| IOS-LIF-16 | Thermal state | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `SystemConditions.swift`, `HistoryFetcher.swift`, `VideoMessageView.swift` | `SystemConditionsTests.aHotDeviceWorksLess`, `SystemConditionsTests.onlySeriousHeatCounts` | met but untested | The rules and the held history are tested, with heat told by the test; that each place asks is code only |
 | IOS-LIF-17 | Background resource cleanup | - | `MatrixService.swift`, `BackgroundFetch.swift` | `StoreSuspensionTests.drainBeforePauseWaitsForTasksAndBoundsHungWork` | met and tested |  |
 
 ## Push (section 26)
@@ -190,7 +190,7 @@ Calls and media (sections 27, 28, 34) have no IDs of their own in the audits bey
 | TM-LIF-07 | Device lock / unlock | - | `KeychainService.swift` | - | needs a device |  |
 | TM-LIF-08 | Protected data unavailable | - | `AuthenticationService.swift` | `SessionDelegateTests.backgroundRestorePreservesKeychainUnavailable` | met and tested |  |
 | TM-LIF-09 | Low Power Mode | - | `BackgroundFetch.swift` | - | met but untested |  |
-| TM-LIF-10 | Low Data Mode | - | - | - | missing | As IOS-LIF-14 |
+| TM-LIF-10 | Low Data Mode | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `SystemConditions.swift` | `SystemConditionsTests.lowDataModeLoadsNothingByItself` | needs a device | As IOS-LIF-14 |
 | TM-LIF-11 | Memory pressure | - | `iOS/Metrix/Platform/TimelineTableView.swift` | - | partly | As IOS-LIF-15 |
 | TM-LIF-12 | Notification permission denied | - | `SettingsNotificationsTab.swift` | - | met but untested |  |
 | TM-LIF-13 | Microphone revoked | - | `CallControls.swift`, `VoiceRecorder.swift` | - | partly | A CallKit answer does not check |
@@ -294,15 +294,15 @@ Calls and media (sections 27, 28, 34) have no IDs of their own in the audits bey
 | MAC-LIFE-06 | App Nap Handling | - | `MacBackground.swift` | - | met but untested | Effect not shown on a Mac |
 | MAC-LIFE-07 | System Sleep Notification | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `SyncManager.swift` | `SyncManagerTests.active`, `SyncRecoveryTests.sleepDuringFirstStart` | met and tested |  |
 | MAC-LIFE-08 | System Wake Notification | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `SyncManager.swift` | `SyncManagerTests.sleeping` | met and tested |  |
-| MAC-LIFE-09 | Screen Lock / Unlock | - | - | - | missing | Nothing observes it |
+| MAC-LIFE-09 | Screen Lock / Unlock | [MACOS-LIFECYCLE-001](contracts/MACOS-LIFECYCLE-001.md) | `ScreenAttendance.swift`, `TimelineView.swift`, `MacAccountKeeper.swift` | `ScreenAttendanceTests.nobodySeesALockedScreen`, `ScreenAttendanceTests.aMissedUnlockingIsMadeUpFor` | met but untested | Tested up to the answer; that the conversation, banners and live chats ask it is code only |
 | MAC-LIFE-10 | Network Interface Change | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `SyncManager.swift` | `SyncManagerTests.transientRouteChangesDoNotRestartLiveSync` | met and tested |  |
 | MAC-LIFE-11 | Wi-Fi / Ethernet Switching | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `SyncManager.swift` | `SyncManagerTests.transientRouteChangesDoNotRestartLiveSync` | met and tested |  |
 | MAC-LIFE-12 | VPN Connection Change | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `SyncManager.swift` | `SyncManagerTests.transientRouteChangesDoNotRestartLiveSync` | partly | A split tunnel is not seen |
 | MAC-LIFE-13 | DNS Change Recovery | - | `SyncManager.swift` | - | partly | A retry resolves again |
 | MAC-LIFE-14 | Long-idle Connection Recovery | - | `SyncManager.swift` | - | partly | SDK long poll and backoff |
 | MAC-LIFE-15 | Memory Pressure Handling | - | `MediaService.swift` | - | partly | No handler of its own |
-| MAC-LIFE-16 | Thermal State Handling | - | - | - | missing |  |
-| MAC-LIFE-17 | User Session Switching | - | - | - | missing |  |
+| MAC-LIFE-16 | Thermal State Handling | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `SystemConditions.swift`, `HistoryFetcher.swift` | `SystemConditionsTests.heldBackHistoryIsNotFetchedUnlessAskedFor`, `SystemConditionsTests.aHotDeviceWorksLess` | met but untested | As IOS-LIF-16 |
+| MAC-LIFE-17 | User Session Switching | [MACOS-LIFECYCLE-001](contracts/MACOS-LIFECYCLE-001.md) | `ScreenAttendance.swift` | `ScreenAttendanceTests.nobodySeesASessionSwitchedAwayFrom` | met but untested | As MAC-LIFE-09 |
 | MAC-LIFE-18 | Graceful Shutdown | - | `TimelineView.swift`, `NotificationPriority.swift` | - | partly | Drafts are kept; the sync is just ended |
 | MAC-LIFE-19 | Crash Recovery | - | `MatrixService.swift` | - | partly | A crash is not noticed |
 | MAC-LIFE-20 | Notification Center Integration | [MACOS-LIFECYCLE-001](contracts/MACOS-LIFECYCLE-001.md) | `MetrixMacApp.swift` | `MacAccountKeeperTests.aBannerWaitsForTheSavedSession`, `MessageAlertTests.appAndExtensionShareOneReceipt` | met and tested | A real click is untested |
@@ -365,43 +365,43 @@ Calls and media (sections 27, 28, 34) have no IDs of their own in the audits bey
 | TEST-14 | Database Migration Testing | - | `ContentArchive.swift` | `ContentArchiveTests.migratedWritersMergeInEitherOrder` | partly | The SDK's stores are the SDK's |
 | TEST-15 | Snapshot Testing | - | - | - | not applicable | UI tours instead |
 | TEST-16 | Performance Testing | - | `scripts/ios-ui/run.sh` | `DemoScaleTests.boundaryAndResume`, `Tour.testRoomSwitchTiming` | partly | Timings are printed, seldom asserted |
-| TEST-17 | Long-running Soak Testing | - | - | - | missing |  |
+| TEST-17 | Long-running Soak Testing | - | - | - | missing | See [known issues](known-issues.md) |
 | TEST-18 | Memory Leak Testing | - | `MetrixTests/LiveChatEndToEndTests.swift` | `LiveChatEndToEndTests.delivery` | partly | One weak-reference check |
 | TEST-19 | Compatibility Testing | - | `.github/workflows/ci.yml` | - | partly | One OS version |
-| TEST-20 | Mutation Testing | - | - | - | missing |  |
+| TEST-20 | Mutation Testing | - | `scripts/mutate-contracts.sh` | `scripts/mutate-contracts.sh` | partly | Eight rules, by hand; not in CI |
 
 ## Observability (section 41)
 
 | ID | Requirement | Contract | Code | Test | Status | Note |
 |---|---|---|---|---|---|---|
 | OBS-01 | Structured Logging | - | `ActivityLog.swift` | - | met but untested |  |
-| OBS-02 | Correlation ID | - | - | - | missing |  |
-| OBS-03 | Connection Generation ID | - | `SyncManager.swift` | - | partly | Exists, not logged |
-| OBS-04 | Session Lifecycle Metrics | - | - | - | missing |  |
+| OBS-02 | Correlation ID | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `AttemptLog.swift`, `SyncManager.swift`, `ApiLink.swift`, `RealtimeChat.swift` | `SyncRecoveryTests.eachTryHasItsOwnID`, `SessionFiguresTests.eachAttemptHasItsOwnID` | met and tested | Sync tested; tunnel and live chat use the same type |
+| OBS-03 | Connection Generation ID | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `AttemptLog.swift`, `SyncManager.swift` | `SyncRecoveryTests.eachTryHasItsOwnID` | met and tested | The ID of the try stands for it in the log |
+| OBS-04 | Session Lifecycle Metrics | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `SyncDiagnostics.swift`, `SyncStatusSection.swift` | `SessionFiguresTests.outagesOfASessionAddUp`, `SessionFiguresTests.wakingIsAnOutageOnlyWhenTheFirstTryFails` | met and tested | How often and how long the sync was down |
 | OBS-05 | Reconnection Reason | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `SyncDiagnostics.swift`, `SyncStatusSection.swift` | `SyncRecoveryTests.onlyTheFirstReasonOfAnOutageCounts` | partly | Matrix sync only |
-| OBS-06 | Transport Selection Reason | - | `ApiLink.swift` | - | missing |  |
-| OBS-07 | Delivery Latency | - | - | - | missing |  |
-| OBS-08 | Queue Depth | - | `MatrixService.swift` | `SyncManagerTests.queueTransactionsAreScopedToExactRooms` | partly | Not shown |
+| OBS-06 | Transport Selection Reason | [RTC-TUNNEL-001](contracts/RTC-TUNNEL-001.md) | `ApiRoute.swift`, `ApiLink.swift` | `SessionFiguresTests.theRouteSaysWhyItLastChanged`, `ApiTunnelTests.withoutASessionRequestsGoStraightThere` | met but untested | A tunnel that comes up and goes needs a media server |
+| OBS-07 | Delivery Latency | - | `SessionFigures.swift`, `SyncStatusSection.swift` | `SessionFiguresTests.deliveryIsMeasuredFromTheQueueToTheAnswer`, `SessionFiguresTests.onlyMessagesThatWereSentCount` | met and tested | To the homeserver, not to the reader |
+| OBS-08 | Queue Depth | - | `MatrixService.swift`, `SyncStatusSection.swift` | `SyncManagerTests.queueTransactionsAreScopedToExactRooms` | met and tested | The row itself is untested |
 | OBS-09 | Sync Lag | - | `SyncManager.swift` | - | partly | Time of the last answer, not a lag |
-| OBS-10 | Deduplication Count | - | - | - | missing |  |
+| OBS-10 | Deduplication Count | [TIMELINE-REPEATS-001](contracts/TIMELINE-REPEATS-001.md) | `SessionFigures.swift`, `RepeatedEvents.swift` | `SessionFiguresTests.aRepeatedEventCountsOnce` | met and tested |  |
 | OBS-11 | Retry Count | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `SyncDiagnostics.swift` | - | partly | Tries of the last outage |
 | OBS-12 | Notification Delivery Metrics | - | - | - | missing |  |
-| OBS-13 | RTC Connection Quality | - | - | - | missing |  |
-| OBS-14 | Memory Metrics | - | - | - | missing |  |
-| OBS-15 | CPU Metrics | - | - | - | missing |  |
+| OBS-13 | RTC Connection Quality | - | - | - | partly | Live chats and calls connected are counted; no loss, delay or bandwidth of a call |
+| OBS-14 | Memory Metrics | - | `ProcessUsage.swift`, `SyncStatusSection.swift` | `SessionFiguresTests.theProcessKnowsWhatItUses` | met and tested | Read when shown |
+| OBS-15 | CPU Metrics | - | `ProcessUsage.swift`, `SyncStatusSection.swift` | `SessionFiguresTests.theProcessKnowsWhatItUses` | met and tested | Processor time since the start |
 | OBS-16 | OSLog Integration | - | `ActivityLog.swift` | - | met but untested |  |
 | OBS-17 | Signpost Instrumentation | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `PerformanceSignposts.swift`, `SyncManager.swift` | - | partly | Timeline, rooms, media, sync rebuild; not calls or push |
-| OBS-18 | MetricKit Integration | - | - | - | missing |  |
+| OBS-18 | MetricKit Integration | - | `ProcessUsage.swift` | `SessionFiguresTests.onlyCountsOfTheSystemsReportAreKept` | needs a device | Crash and hang counts of the last report; the system delivers it |
 | OBS-19 | Privacy-safe Diagnostic Export | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `ActivityLogRedactor.swift`, `ActivityLogView.swift` | `MacAccountKeeperTests.namesAndAddressesStayBehind`, `MacAccountKeeperTests.whatTheAppLogs` | met and tested | Free text can still hold a name |
 | OBS-20 | Shows Matrix connection state | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `SyncStatusSection.swift` | - | met but untested |  |
 | OBS-21 | Shows RTC connection state | [RTC-CONNECTION-001](contracts/RTC-CONNECTION-001.md) | `CallViewModel.swift` | `CallReconnectTests.reconnectingEndsWithTheCall` | partly | In a call only |
 | OBS-22 | Shows logical session state | - | `SyncStatusSection.swift` | - | partly |  |
-| OBS-23 | Shows current transport | - | `SettingsBehaviorTab.swift` | - | missing | Only the switch |
+| OBS-23 | Shows current transport | [RTC-TUNNEL-001](contracts/RTC-TUNNEL-001.md) | `ApiLink.swift`, `SyncStatusSection.swift` | `SessionFiguresTests.theRouteSaysWhyItLastChanged` | met but untested | As OBS-06 |
 | OBS-24 | Shows last successful sync | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `SyncStatusSection.swift` | `SyncRecoveryTests.silentServer` | met and tested | Now needs a server answer |
 | OBS-25 | Shows last reconnection reason | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) | `SyncStatusSection.swift` | `SyncRecoveryTests.onlyTheFirstReasonOfAnOutageCounts` | met but untested | The row itself is untested |
-| OBS-26 | Shows pending message count | - | - | - | missing |  |
+| OBS-26 | Shows pending message count | - | `MatrixService.swift`, `SyncStatusSection.swift` | `SyncManagerTests.queueTransactionsAreScopedToExactRooms` | met and tested | The row itself is untested |
 | OBS-27 | Shows active task count | - | - | - | missing |  |
-| OBS-28 | Shows active RTC session count | - | - | - | missing |  |
+| OBS-28 | Shows active RTC session count | - | `MatrixService.swift`, `SyncStatusSection.swift` | - | met but untested | Live chats and calls |
 | OBS-29 | Shows active subscription count | - | - | - | missing |  |
 
 ## Budgets (section 42; targets are in performance-budgets.md, written separately)
@@ -414,7 +414,7 @@ Calls and media (sections 27, 28, 34) have no IDs of their own in the audits bey
 | PERF-04 | Cold Launch Recovery Time | - | - | `Flow.testColdStart` | missing |  |
 | PERF-05 | Foreground Recovery Time | - | - | - | needs a device |  |
 | PERF-06 | RTC Reconnection Time | [performance-budgets](performance-budgets.md) | - | `LiveChatServerTests.theMediaServerRestarts` | partly | 11 to 26 s against 30 s; not asserted at the budget |
-| PERF-07 | macOS Wake Recovery Time | [performance-budgets](performance-budgets.md) | - | `SyncRecoveryTests` | partly | 0.07 s with a simulated wake; real sleep needs a person |
+| PERF-07 | macOS Wake Recovery Time | [performance-budgets](performance-budgets.md) | - | `SyncRecoveryTests.swift` | partly | 0.07 s with a simulated wake; real sleep needs a person |
 | PERF-08 | Push-triggered Recovery Time | - | - | - | needs a device |  |
 | PERF-09 | Idle CPU Usage | [performance-budgets](performance-budgets.md) | - | `ApiTunnelServerTests.budgets` | partly | SDK clients only, not the whole app |
 | PERF-10 | Idle Network Usage | - | - | - | missing |  |

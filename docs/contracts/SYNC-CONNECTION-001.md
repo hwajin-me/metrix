@@ -2,7 +2,8 @@
 
 Requirement: section 23 (connection). Platforms: macOS, iOS; on iOS the databases also close in the background,
 which `StoreSuspension` decides and this contract does not cover.
-Code: `RelayKit/Services/SyncManager.swift`, `SyncAnswers.swift`, `SyncDiagnostics.swift`; `Metrix/Utilities/ActivityLogRedactor.swift`.
+Code: `RelayKit/Services/SyncManager.swift`, `SyncAnswers.swift`, `SyncDiagnostics.swift`, `AttemptLog.swift`,
+`SystemConditions.swift`; `Metrix/Utilities/ActivityLogRedactor.swift`.
 
 Status: **tested** = an automated test fails when the rule is broken; **partly** = see the note;
 **untested** = code only.
@@ -38,6 +39,11 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 | The Mac sleeping during the first start begins it again on waking | `sleepDuringFirstStart` | tested with the notification, not a sleeping Mac |
 | Signing out forgets failures, reason and times | `stopForgetsFailures` | tested |
 | The first reason of an outage counts, and time asleep does not | `onlyTheFirstReasonOfAnOutageCounts`, `earlyAnswerRecovers` | tested |
+| Outages of a session add up, without the time asleep; waking counts only when the first try fails | `outagesOfASessionAddUp`, `wakingIsAnOutageOnlyWhenTheFirstTryFails` | tested |
+| Each line of the log carries the ID of its try: random, new for each, made of nothing about the account | `eachTryHasItsOwnID`, `eachAttemptHasItsOwnID` | tested for the sync; the tunnel and live chats use the same type |
+| In Low Data Mode, or on a hot device (serious, critical), history nobody asked for is not fetched, and nothing wakes to look; a fetch asked for goes on | `lowDataModeLoadsNothingByItself`, `aHotDeviceWorksLess`, `onlySeriousHeatCounts`, `theNetworkSaysWhetherDataIsLow`, `heldBackHistoryIsNotFetchedUnlessAskedFor` | tested, without a real network or heat |
+| Files that come in meanwhile are fetched later | `filesThatComeInWaitAndAreFetchedLater` | tested |
+| Messages, calls and notifications wait for neither | none | untested: no code of theirs asks |
 | An exported log has stand-ins for the names, IDs and addresses the app knows or recognizes | `whatTheAppLogs`, `namesAndAddressesStayBehind`, `aRoomsNameInItsTextsIsKeptBesideThem`, `aFormerNameIsKnownToo` | tested for the texts listed there |
 | A long text without a break does not hold up the export, and the cut through it leaves no part of a name or ID | `aLongTextTakesNoTime`, `theCutLeavesNoPart` | tested with 40,000 characters of 15 kinds, under 1 s each |
 | Exporting does not hold up the app | `aFullLogIsExportedBesideTheMainActor` | tested with 10,000 events |
