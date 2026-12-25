@@ -272,4 +272,84 @@ struct ApiTunnelServerTests {
         print("LIVE at once: afterAPause=\(afterAPause) rounds=\(rounds) repeats=\(repeats)")
         await a.close()
     }
+
+    // MARK: Budgets, docs/performance-budgets.md
+
+    private static func percentile(_ times: [Duration], _ part: Double) -> Duration {
+        times.sorted()[min(times.count - 1, Int(Double(times.count) * part))]
+    }
+
+    private static func used() -> (memory: UInt64, processor: Duration) {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        _ = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        let micro = Int64(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1_000_000 + Int64(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec)
+        return (info.phys_footprint, .microseconds(micro))
+    }
+
+    /// Run by itself: other tests in the process would be measured as well.
+    @Test(.timeLimit(.minutes(5)), .enabled(if: ProcessInfo.processInfo.environment["METRIX_API_BUDGETS"] != nil))
+    func budgets() async throws {
+        let suffix = String(UUID().uuidString.prefix(8)).lowercased(), clock = ContinuousClock()
+        async let first = Person("p" + suffix, direct: true)
+        async let second = Person("q" + suffix, direct: true)
+        let (a, b) = try await (first, second)
+        var rooms: [String] = []
+        for encrypted in [false, true] {
+            let id = try await a.client.createRoom(request: CreateRoomParameters(
+                name: "budget", isEncrypted: encrypted, visibility: .private, preset: .privateChat, invite: [b.user]))
+            try #require(await wait(10) { (try? await b.client.joinRoomById(roomId: id)) != nil })
+            rooms.append(id)
+            let mine = try await a.timeline(id), theirs = try await b.timeline(id)
+            #expect(await mine.send(text: "warm up"))
+            #expect(try await wait(15) { theirs.messages.contains { $0.body == "warm up" } })
+            var arrived: [Duration] = [], confirmed: [Duration] = []
+            for index in 0..<50 {
+                let start = clock.now
+                #expect(await mine.send(text: "n\(index)"))
+                var there: Duration?, kept: Duration?
+                while (there == nil || kept == nil), clock.now - start < .seconds(10) {
+                    if there == nil, theirs.messages.contains(where: { $0.body == "n\(index)" }) { there = clock.now - start }
+                    if kept == nil, mine.messages.contains(where: { $0.body == "n\(index)" && $0.eventID.hasPrefix("$") }) { kept = clock.now - start }
+                    try await Task.sleep(for: .milliseconds(2))
+                }
+                arrived.append(try #require(there)); confirmed.append(try #require(kept))
+            }
+            print("LIVE budget message encrypted=\(encrypted) p50=\(Self.percentile(arrived, 0.5)) p95=\(Self.percentile(arrived, 0.95))")
+            print("LIVE budget kept by the server encrypted=\(encrypted) p50=\(Self.percentile(confirmed, 0.5)) p95=\(Self.percentile(confirmed, 0.95))")
+            #expect(Self.percentile(arrived, 0.95) < .milliseconds(500))
+            #expect(Self.percentile(confirmed, 0.95) < .milliseconds(500))
+        }
+
+        // Going back and forth between rooms.
+        for id in rooms { _ = try await a.timeline(id) }
+        let before = Self.used().memory
+        var opened: [Duration] = []
+        for index in 0..<200 {
+            let start = clock.now
+            let model = try await a.timeline(rooms[index % 2])
+            try #require(await wait(10) { !model.messages.isEmpty })
+            opened.append(clock.now - start)
+        }
+        print("LIVE budget room opening p50=\(Self.percentile(opened, 0.5)) p95=\(Self.percentile(opened, 0.95))")
+        try await Task.sleep(for: .seconds(2))
+        let growth = (Double(Self.used().memory) - Double(before)) / 1_048_576
+        print("LIVE budget memory after 200 room openings: \(growth) MB")
+        #expect(growth < 50)
+
+        // Two accounts connected and nothing happening.
+        let idle = Self.used().processor, start = clock.now
+        try await Task.sleep(for: .seconds(45))
+        let share = (Self.used().processor - idle) / (clock.now - start) * 100
+        print("LIVE budget idle processor: \(share) % of one core")
+        #expect(share < 1)
+        await a.close()
+        await b.close()
+    }
 }
