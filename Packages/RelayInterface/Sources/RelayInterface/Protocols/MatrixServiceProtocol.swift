@@ -219,6 +219,10 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// The homeserver answers, but sync has failed several times in a row.
     var isSyncFailing: Bool { get }
 
+    /// The last sync did not end, and none can start until it does. Only
+    /// quitting the app is sure to end it.
+    var isSyncStopOverdue: Bool { get }
+
     /// A server-requested delay before another connection attempt.
     var reconnectAllowedAt: Date? { get }
 
@@ -1012,6 +1016,7 @@ public extension MatrixServiceProtocol {
     func renameDevice(id: String, name: String) async throws { throw URLError(.unsupportedURL) }
     func cachedAvatar(mxcURL: String) -> PlatformImage? { nil }
     var isSyncFailing: Bool { false }
+    var isSyncStopOverdue: Bool { false }
     var reconnectAllowedAt: Date? { nil }
 
     var roomsWithFailedSends: Set<String> { [] }

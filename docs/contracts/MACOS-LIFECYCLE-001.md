@@ -1,0 +1,32 @@
+# MACOS-LIFECYCLE-001 Metrix on the Mac without a window
+
+Requirement: sections 23 (connection) and 30 (security). Platform: macOS.
+Code: `Metrix/Features/MacAccountKeeper.swift`, `MacUpdates.swift`, `MacBackground.swift`, `Metrix/MetrixMacApp.swift`.
+
+Status: **tested** = an automated test fails when the rule is broken; **partly** = see the note;
+**untested** = code only.
+
+- **Precondition:** the app runs; its windows may be hidden, closed, or never have been opened.
+- **Ownership:** the app owns `MacAccountKeeper` and `MacUpdates`. Views show state and start nothing that must outlive them.
+- **Persistence:** the time of the last update check and the release last told of.
+
+| Rule | Test | Status |
+|---|---|---|
+| The session is restored and synced without a window | none | partly: the need is shown with a small app, the fix is code only |
+| Signing out forgets banners, drafts, searches, per-room settings and the last room, before the next sign-in may start, and again once the client is gone | `theSignOutPathForgetsBeforeItEnds`, `signingOutForgetsTheAccountWithoutAWindow` | partly: that both hooks forget, not that the sign-out calls them, nor each store |
+| While signing out nothing is announced, though the client still reports | `nothingIsAnnouncedWhileSigningOut` | partly: the condition, not each place that asks it |
+| A click on a banner, or a reply in it, that launches the app waits for the saved session | `aBannerWaitsForTheSavedSession` | partly: the delegate and the wait, not a click |
+| The Dock badge follows the unread messages without a window | `badgeAndVerificationFollowTheServiceWithoutAWindow`, `badgeCountsByRule` | tested |
+| A request to verify a device is announced without a window | `badgeAndVerificationFollowTheServiceWithoutAWindow` | tested up to the notification |
+| The daily update check waits for nobody: a notification, once for each release, and an item in the app menu | `theDailyCheckTellsOnceAndWaitsForNobody`, `nothingNewIsNotMentioned` | tested up to the notification |
+| Asked for in the menu, the answer is a sheet; without a window, a notification | none | untested |
+| Only a release number becomes part of an address | `onlyAVersionBecomesAnAddress` | tested |
+| A failed start of the sync shows in the banner and Sync Status, not in an alert | none | untested |
+| Nearby Devices and iCloud activity do nothing while they are off | `waitingForASwitchDoesNotPoll` | partly: the waiting, not the two features |
+
+## Limits
+
+1. macOS opens no window at launch when "Close windows when quitting an application" is off and there was none before.
+2. Nearby Devices, iCloud activity, device priority, the room directory and the first fetch of history still need a main window.
+3. Whether `NSApp.isActive` stays true behind a locked screen is not known; if it does, messages count as seen there.
+4. Closing and opening windows, logging in and a locked screen have not been tried in the app itself.

@@ -6,6 +6,9 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
         case accept, status(Int, String, Int?), html(Int), acceptThenDrop, drop, delay(TimeInterval)
     }
     struct SendRequest: Sendable { let txn: String; let body: Data; let time: Date }
+    /// What becomes of every request: answered, left waiting, or cut off.
+    enum Reach: Sendable { case up, silent, down }
+    struct SyncRequest: Sendable { let connection: String; let position: String?; let timeout: Int?; let time: Date }
     static let user = "@tester:localhost"
     static let bot = "@bridge:localhost"
     static let room = "!fault:localhost"
@@ -25,6 +28,31 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
     private let listener: NWListener
     private var port: UInt16?
     private var startError: String?
+    private var reachNow = Reach.up
+    private var probeStatus: Int?
+    private var syncs: [SyncRequest] = []
+    private var answered = 0
+    private var probed = 0
+    private var slowness: TimeInterval = 0
+    var probes: Int { lock.withLock { probed } }
+    /// How much longer each answer to a sync takes.
+    var syncDelay: TimeInterval {
+        get { lock.withLock { slowness } }
+        set { lock.withLock { slowness = newValue } }
+    }
+    var syncRequests: [SyncRequest] { lock.withLock { syncs } }
+    /// Answers to the room list's sync.
+    var roomAnswers: Int { lock.withLock { answered } }
+    /// Another way of reaching it also ends the connections there are.
+    var reach: Reach {
+        get { lock.withLock { reachNow } }
+        set { lock.withLock { reachNow = newValue; connections.forEach { $0.cancel() }; connections.removeAll() } }
+    }
+    /// A status for `/versions` alone, as behind a proxy that blocks it.
+    var versionsStatus: Int? {
+        get { lock.withLock { probeStatus } }
+        set { lock.withLock { probeStatus = newValue } }
+    }
     init(_ script: [Outcome] = []) throws {
         self.script = script
         let parameters = NWParameters.tcp
@@ -39,6 +67,7 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
         }
         listener.newConnectionHandler = { [weak self] connection in
             guard let self else { return }
+            guard self.reach != .down else { connection.cancel(); return }
             self.lock.withLock { self.connections.append(connection) }
             connection.start(queue: self.queue)
             self.receive(connection, buffer: Data())
@@ -90,6 +119,20 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
     private func route(_ method: String, target: String, body: Data, connection: NWConnection, then: @escaping @Sendable () -> Void) {
         let path = String(target.split(separator: "?")[0]).removingPercentEncoding ?? target
         let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+        if path.hasSuffix("/sync") {
+            let query = URLComponents(string: "http://localhost" + target)?.queryItems ?? []
+            func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+            lock.withLock {
+                syncs.append(.init(connection: json["conn_id"] as? String ?? "", position: value("pos"),
+                                   timeout: value("timeout").flatMap(Int.init), time: Date()))
+            }
+        }
+        guard reach == .up else { return }
+        if path.hasSuffix("/versions") { lock.withLock { probed += 1 } }
+        if path.hasSuffix("/versions"), let versionsStatus {
+            reply(connection, status: versionsStatus, html: true, then: then)
+            return
+        }
         if method == "PUT", path.contains("/rooms/" + Self.room + "/account_data/"),
            let unread = json["unread"] as? Bool {
             flagEcho = ["type": "m.marked_unread", "content": ["unread": unread]]
@@ -144,7 +187,11 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
             }
             let components = URLComponents(string: "http://localhost" + target)
             let timeout = Double(components?.queryItems?.first { $0.name == "timeout" }?.value ?? "1000") ?? 1000
-            queue.asyncAfter(deadline: .now() + (first || !timeline.isEmpty ? 0 : min(1, max(0.01, timeout / 1000)))) { self.reply(connection, json: response, then: then) }
+            queue.asyncAfter(deadline: .now() + syncDelay + (first || !timeline.isEmpty ? 0 : min(1, max(0.01, timeout / 1000)))) {
+                guard self.reach == .up else { return }
+                if isRooms { self.lock.withLock { self.answered += 1 } }
+                self.reply(connection, json: response, then: then)
+            }
         } else if path.hasSuffix("/versions") {
             reply(connection, json: ["versions": (1...11).map { "v1.\($0)" }, "unstable_features": ["org.matrix.simplified_msc3575": true]], then: then)
         } else if path.hasSuffix("/login") {

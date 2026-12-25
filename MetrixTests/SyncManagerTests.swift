@@ -170,7 +170,9 @@ struct SyncManagerTests {
         // Asleep, in the background, nothing is started by it.
         #expect(action(.sleeping, .networkChanged) == .ignore)
         #expect(action(.offline, .networkChanged) == .rebuildAfterOnline)
-        #expect(action(.rebuilding, .networkChanged) == .ignore)
+        // Once ignored, which left the sync on the old route for good: the
+        // change counts as followed as soon as it is reported.
+        #expect(action(.rebuilding, .networkChanged) == .rememberNewNetwork)
         #expect(action(.pendingRestore, .networkChanged) == .ignore)
         #expect(action(.active, .reconnectTimerFired) == .ignore)
     }

@@ -86,6 +86,25 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public internal(set) var authState: AuthState = .unknown
     public var lastSyncedAt: Date? { syncManager.lastSyncedAt }
+    public var syncDiagnostics: SyncDiagnostics { syncManager.diagnostics }
+    /// The last connection does not end, so none can follow.
+    public var isSyncStopOverdue: Bool { syncManager.isStopOverdue }
+
+    /// A mark to ask ``hasAnswered(since:)`` about later.
+    public func syncMark() -> SyncMark {
+        var mark = syncManager.answers.mark()
+        if case .loggedIn(let account) = authState { mark.account = account }
+        return mark
+    }
+
+    /// Whether the server has answered a sync asked for after `mark`: the second
+    /// answer since then, or the first to a service started since. False once
+    /// sync is stopped, until it is started and answered again, and for a mark
+    /// taken with another account signed in.
+    public func hasAnswered(since mark: SyncMark) -> Bool {
+        guard case .loggedIn(let account) = authState, mark.account == nil || mark.account == account else { return false }
+        return syncManager.answers.hasAnswered(since: mark)
+    }
     public var syncState: SyncState { syncManager.syncState }
     public var rooms: [RelayInterface.RoomSummary] { roomListManager.rooms }
     public func publishedRoom(_ id: String) -> RelayInterface.RoomSummary? {
@@ -443,7 +462,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     private let networkMonitor = NetworkMonitor()
     let auth: AuthenticationService
-    private let syncManager: SyncManager
+    let syncManager: SyncManager
     private let roomListManager = RoomListManager()
     private let spaceListManager = SpaceListManager()
     private let media = MediaService()
@@ -460,6 +479,7 @@ public final class MatrixService: MatrixServiceProtocol {
         auth = AuthenticationService(networkMonitor: networkMonitor)
         auth.activityLog = _activityLog
         syncManager = SyncManager(networkMonitor: networkMonitor, activityLog: _activityLog)
+        auth.waitForStores = { [syncManager] in try await syncManager.waitUntilNoneAlive() }
         networkMonitor.activityLog = _activityLog
         roomListManager.activityLog = _activityLog
         media.errorReporter = errorReporter
@@ -1061,6 +1081,7 @@ public final class MatrixService: MatrixServiceProtocol {
             await self.forgetShareTargets()
             // Room and user names from this session have no place in the next.
             self._activityLog.clear()
+            self._activityLog.forgetRooms()
         }
     }
 
@@ -1071,6 +1092,8 @@ public final class MatrixService: MatrixServiceProtocol {
     /// session and stores to the rest of this sign-out.
     /// Runs before a sign-out tears the client down.
     @ObservationIgnored public var willSignOut: (@MainActor () async -> Void)?
+    /// Runs once the client is gone, and before a sign-in may go on.
+    @ObservationIgnored public var didSignOut: (@MainActor () -> Void)?
 
     private func signingOut(_ work: @escaping @MainActor () async -> Void) async {
         if case let .loggedIn(userId: account) = authState {
@@ -1091,6 +1114,7 @@ public final class MatrixService: MatrixServiceProtocol {
             // Calls and fetches tied to the account end before the client goes.
             await self.willSignOut?()
             await work()
+            self.didSignOut?()
         }
         logoutInFlight = task
         authState = .loggedOut
@@ -1205,8 +1229,44 @@ public final class MatrixService: MatrixServiceProtocol {
 
     // MARK: - Clear Local Data
 
+    /// The files themselves; tests must not delete them.
+    @ObservationIgnored var deleteCaches = {
+        PendingShareStore.removeRoomCache()
+        AuthenticationService.resetCacheData()
+    }
+
+    /// Stops sync, and says whether no service of this client is left. If one
+    /// is, the client stays, and nothing on disk may be deleted or opened anew.
+    private func stopUsingStores() async -> Bool {
+        tearDowns += 1
+        defer { tearDowns -= 1 }
+        cancelSyncStart()
+        do {
+            try await syncManager.stopAndWait()
+            return true
+        } catch {
+            _activityLog.log(
+                category: .sync, severity: .error, source: "MatrixService",
+                summary: "Local data left as it is — still in use", detail: error.localizedDescription
+            )
+            return false
+        }
+    }
+
+    /// Also one that waits right now: it would start a service after the stop.
+    private func cancelSyncStart() {
+        syncGeneration &+= 1
+        syncTask?.cancel()
+        syncTask = nil
+    }
+
     public func clearLocalData() async {
         await finishSignOut()
+        guard await stopUsingStores() else {
+            errorReporter.report(.localDataInUse)
+            startSyncIfNeeded()
+            return
+        }
         historyFetcher.resetProgress()
         await teardown()
 
@@ -1217,8 +1277,7 @@ public final class MatrixService: MatrixServiceProtocol {
         roomCacheWriteTask = nil
         shareAvatarData.removeAll()
         lastWrittenShareableRooms = nil
-        PendingShareStore.removeRoomCache()
-        AuthenticationService.resetCacheData()
+        deleteCaches()
 
         // Restore the session from the keychain, rebuilding the client
         // with the existing crypto store, then restart sync.
@@ -1377,7 +1436,10 @@ public final class MatrixService: MatrixServiceProtocol {
 
     /// Whether the Keychain was already tried for this refusal: once only.
     @ObservationIgnored private var triedKeychainTokens = false
-    @ObservationIgnored private var recovery: Task<Bool, Never>?
+    @ObservationIgnored private var recovery: Task<Recovery, Never>?
+    /// `blocked`: the old client's sync has not ended. Tried again at the next
+    /// refusal; the connection banner says what helps.
+    enum Recovery { case done, impossible, blocked }
 
     /// The server turned the session's tokens away. Another process, such as
     /// the notification extension, may have refreshed them meanwhile and
@@ -1388,11 +1450,11 @@ public final class MatrixService: MatrixServiceProtocol {
         guard let refused, refused === client, case .loggedIn = authState,
               logoutInFlight == nil, !isTearingDown else { return }
         // One recovery at a time; another refusal meanwhile waits for it.
-        let attempt = recovery ?? Task { [weak self] in await self?.recoverWithKeychainTokens() ?? false }
+        let attempt = recovery ?? Task { [weak self] in await self?.recoverWithKeychainTokens() ?? .impossible }
         recovery = attempt
-        let recovered = await attempt.value
+        let result = await attempt.value
         if recovery == attempt { recovery = nil }
-        guard !recovered, refused === client, case .loggedIn = authState,
+        guard result == .impossible, refused === client, case .loggedIn = authState,
               logoutInFlight == nil, !isTearingDown, !errorReporter.needsSignIn else { return }
         _activityLog.log(
             category: .auth, severity: .error, source: "MatrixService",
@@ -1402,24 +1464,28 @@ public final class MatrixService: MatrixServiceProtocol {
         errorReporter.report(.sessionExpired)
     }
 
-    private func recoverWithKeychainTokens() async -> Bool {
+    func recoverWithKeychainTokens() async -> Recovery {
         guard case .loggedIn = authState, logoutInFlight == nil, !triedKeychainTokens,
               !isTearingDown, let client, let current = try? client.session(),
               case .found(let data) = auth.sessionForRestore(),
               let stored = try? JSONDecoder().decode(StoredSession.self, from: data),
               stored.userId == current.userId, stored.deviceId == current.deviceId,
               stored.homeserverUrl == current.homeserverUrl,
-              stored.accessToken != current.accessToken || stored.refreshToken != current.refreshToken else { return false }
-        triedKeychainTokens = true
+              stored.accessToken != current.accessToken || stored.refreshToken != current.refreshToken else { return .impossible }
         _activityLog.log(
             category: .auth, severity: .warning, source: "MatrixService",
             summary: "Session refused — trying newer tokens from the Keychain"
         )
+        guard await stopUsingStores() else {
+            startSyncIfNeeded()
+            return .blocked
+        }
+        triedKeychainTokens = true
         await teardown()
         await restoreSession()
-        guard case .loggedIn = authState, self.client != nil else { return false }
+        guard case .loggedIn = authState, self.client != nil else { return .impossible }
         startSyncIfNeeded()
-        return true
+        return .done
     }
 
     /// Cancels all background tasks, stops sync, and resets all in-memory state.
@@ -1442,8 +1508,7 @@ public final class MatrixService: MatrixServiceProtocol {
         triedKeychainTokens = false
         tearDowns += 1
         defer { tearDowns -= 1 }
-        syncTask?.cancel()
-        syncTask = nil
+        cancelSyncStart()
         syncFailures = 0
         needsInitialSyncSetup = false
         verificationObservationTask?.cancel()
@@ -1511,7 +1576,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func startSyncIfNeeded() {
         // Not with a session the server turned away, nor while signing out.
-        guard !errorReporter.needsSignIn, !isTearingDown else { return }
+        guard !errorReporter.needsSignIn, !isTearingDown, logoutInFlight == nil else { return }
         if syncManager.isSleeping { syncManager.wake(); return }
         if syncManager.syncState == .offline {
             syncManager.retryNow()
@@ -1605,7 +1670,10 @@ public final class MatrixService: MatrixServiceProtocol {
         callsAreNews: Bool = false
     ) async throws {
         func checkReady() throws {
-            guard self.client === client, !Task.isCancelled, !self.syncManager.suspended else {
+            // The service may have been replaced, as after a change of route:
+            // its rebuild does the rest, with the new one.
+            guard self.client === client, !Task.isCancelled, !self.syncManager.suspended,
+                  syncService.map({ self.syncManager.isCurrent($0) }) ?? true else {
                 throw CancellationError()
             }
         }
@@ -1697,7 +1765,7 @@ public final class MatrixService: MatrixServiceProtocol {
                     throw CancellationError()
                 }
                 // Away for long, a call found running is not a new one.
-                let away = self.syncManager.lastSyncedAt.map { Date.now.timeIntervalSince($0) > 180 } ?? true
+                let away = self.syncManager.syncedBeforeRebuild.map { Date.now.timeIntervalSince($0) > 180 } ?? true
                 if self.needsInitialSyncSetup {
                     try await self.completeInitialSyncSetup(client: current, syncService: syncService, callsAreNews: !away)
                 } else if self.roomListManager.roomListService == nil {
@@ -1789,21 +1857,22 @@ public final class MatrixService: MatrixServiceProtocol {
             guard !syncManager.suspended else { return }
             try await completeInitialSyncSetup(client: client, syncService: syncService)
         } catch is CancellationError {
-            // Logout cancelled the sync — don't overwrite state
+            // Logout cancelled the sync — don't overwrite state. Still signed
+            // in, the service was taken down meanwhile: until the next one is
+            // up, what is on disk is shown.
+            if currentClient === client, syncGeneration == generation, !Task.isCancelled, !syncManager.suspended {
+                await showRoomsKeptOnDisk(of: client)
+            }
         } catch {
             _activityLog.log(
                 category: .sync, severity: .error, source: "MatrixService",
                 summary: "Sync failed", detail: error.localizedDescription
             )
-            #if os(iOS)
             // The connection banner times startup and reconnection failures.
             // Failures in the room pipeline after sync is up still surface here.
             if syncState == .running, !NetworkErrorClassifier.isOfflineShaped(error) {
                 errorReporter.report(.syncFailed(error.localizedDescription))
             }
-            #else
-            errorReporter.report(.syncFailed(error.localizedDescription))
-            #endif
             // A session the server no longer accepts is not tried again: it
             // asks for signing in instead.
             guard !NetworkErrorClassifier.isAuthenticationError(error) else {

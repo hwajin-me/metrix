@@ -49,6 +49,19 @@ struct SyncStatusSection: View {
                     Text("Not yet")
                 }
             }
+            if matrixService.isSyncStopOverdue {
+                Text("The last connection has not ended, so no new one can start. If this stays, quit Metrix and open it again.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let last = (matrixService as? MatrixService)?.syncDiagnostics, let reason = last.reason {
+                LabeledContent("Last Reconnect", value: Self.text(of: reason))
+                LabeledContent("Tries", value: last.tries, format: .number)
+                if let date = last.recoveredAt, let seconds = last.recoverySeconds {
+                    LabeledContent("Reconnected") {
+                        Text("\(date, format: .dateTime.hour().minute().second()), after \(Duration.seconds(seconds), format: .units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))")
+                    }
+                }
+            }
             if let note = ScheduledMessages.shared.problem {
                 Text(note).font(.caption).foregroundStyle(.secondary)
                 if ScheduledMessages.shared.canDismissProblem {
@@ -78,6 +91,16 @@ struct SyncStatusSection: View {
                 .onChange(of: matrixService.userId(), initial: true) { _, user in syncNow.show(for: user) }
         } footer: {
             Text("After sign-in, Metrix automatically loads accessible history, member lists, space hierarchies and original files. Downloads can use cellular data and storage. Stop pauses the fetch until you resume.")
+        }
+    }
+
+    private static func text(of reason: SyncDiagnostics.Reason) -> String {
+        switch reason {
+        case .networkLost: String(localized: "Network lost")
+        case .networkChanged: String(localized: "Network changed")
+        case .wake: String(localized: "Woke from sleep")
+        case .connectionLost: String(localized: "Connection to the server lost")
+        case .startFailed: String(localized: "Server not reached at start")
         }
     }
 
@@ -111,6 +134,7 @@ struct SyncStatusSection: View {
         if errorReporter.needsSignIn { return ("Session Expired", "person.crop.circle.badge.exclamationmark", .orange) }
         if !isSignedIn { return ("Signed Out", "person.crop.circle.badge.exclamationmark", .orange) }
         if !matrixService.isNetworkConnected { return ("Network Offline", "wifi.slash", .secondary) }
+        if matrixService.isSyncStopOverdue { return ("Quit and Reopen Metrix", "exclamationmark.triangle.fill", .orange) }
         if matrixService.isReconnecting { return ("Reconnecting…", "arrow.triangle.2.circlepath", .orange) }
         if matrixService.syncState == .offline && matrixService.isSyncFailing {
             return ("Messages Not Updating", "exclamationmark.triangle.fill", .orange)

@@ -907,7 +907,7 @@ final class CallViewModel: CallViewModelProtocol {
             category: .call, severity: .info, source: "CallViewModel",
             summary: "Camera input selected",
             detail: "Camera: \(device.name) [\(device.kind)]",
-            roomId: roomID
+            roomId: roomID, metadata: ["deviceName": device.name]
         )
     }
 
@@ -984,7 +984,7 @@ final class CallViewModel: CallViewModelProtocol {
             category: .call, severity: .info, source: "CallViewModel",
             summary: "Audio input selected",
             detail: "Microphone: \(device.name)",
-            roomId: roomID
+            roomId: roomID, metadata: ["deviceName": device.name]
         )
     }
 
@@ -1991,7 +1991,7 @@ final class CallViewModel: CallViewModelProtocol {
                     category: .call, severity: .debug, source: "CallViewModel",
                     summary: "Remote participant connected",
                     detail: "Identity: \(identityStr), sid: \(sidStr), name: \(displayName)",
-                    roomId: viewModel.roomID
+                    roomId: viewModel.roomID, metadata: participant.name.map { ["displayName": $0] } ?? [:]
                 )
                 viewModel.syncParticipants(trackChanged: true)
                 if viewModel.isE2eeEnabled, let identity = participant.identity?.stringValue {

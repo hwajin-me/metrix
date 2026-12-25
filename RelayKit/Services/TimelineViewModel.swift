@@ -298,6 +298,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         )
         self.errorReporter = errorReporter
         self.activityLog = activityLog
+        activityLog?.know(room: roomId, as: roomLabel)
     }
 
     isolated deinit {
@@ -1195,7 +1196,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 activityLog?.log(
                     category: .timeline, severity: .error, source: "TimelineViewModel",
                     summary: "Failed to read attachment \(filename) in \(roomLabel)",
-                    detail: reason, roomId: roomId
+                    detail: reason, roomId: roomId, metadata: ["fileName": filename]
                 )
                 errorReporter.report(.fileCopyFailed(filename: filename, reason: reason))
                 return false
@@ -1205,7 +1206,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 activityLog?.log(
                     category: .timeline, severity: .error, source: "TimelineViewModel",
                     summary: "Refused to send \(filename) with its location in \(roomLabel)",
-                    detail: reason, roomId: roomId
+                    detail: reason, roomId: roomId, metadata: ["fileName": filename]
                 )
                 errorReporter.report(.attachmentSendFailed(filename: filename, reason: reason))
                 return false
@@ -1243,7 +1244,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                         activityLog?.log(
                             category: .timeline, severity: .error, source: "TimelineViewModel",
                             summary: "Refused to send \(filename) with its location in \(roomLabel)",
-                            detail: error.localizedDescription, roomId: roomId
+                            detail: error.localizedDescription, roomId: roomId, metadata: ["fileName": filename]
                         )
                         errorReporter.report(.attachmentSendFailed(filename: filename, reason: reason))
                         return false
@@ -1352,7 +1353,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             activityLog?.log(
                 category: .timeline, severity: .error, source: "TimelineViewModel",
                 summary: "Failed to send attachment \(filename) in \(roomLabel)",
-                detail: error.localizedDescription, roomId: roomId
+                detail: error.localizedDescription, roomId: roomId, metadata: ["fileName": filename]
             )
             errorReporter.report(.attachmentSendFailed(filename: filename, reason: error.localizedDescription))
             return false

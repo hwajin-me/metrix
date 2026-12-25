@@ -64,6 +64,8 @@ final class ActivityLog: ActivityLogProtocol {
         roomId: String? = nil,
         metadata: [String: String] = [:]
     ) {
+        var metadata = metadata
+        if let roomId, metadata["roomName"] == nil { metadata["roomName"] = roomNames[roomId] }
         let event = ActivityEvent(
             category: category,
             severity: severity,
@@ -107,6 +109,14 @@ final class ActivityLog: ActivityLogProtocol {
             logger.error("[\(event.source, privacy: .public)] \(event.summary, privacy: .private) \(detail, privacy: .private(mask: .hash)) \(roomId, privacy: .private(mask: .hash))")
         }
     }
+
+    /// The names rooms go by in the texts, put beside them: only so can an
+    /// export find one that has changed since, or a room that was left.
+    private var roomNames: [String: String] = [:]
+
+    func know(room id: String, as name: String) { roomNames[id] = name }
+
+    func forgetRooms() { roomNames = [:] }
 
     /// Removes all captured events.
     func clear() {

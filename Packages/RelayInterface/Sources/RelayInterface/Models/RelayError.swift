@@ -47,6 +47,10 @@ public enum RelayError: LocalizedError, Sendable {
     /// The sync service encountered an error and stopped.
     case syncFailed(String)
 
+    /// Local data was to be cleared, but the last sync has not ended and still
+    /// uses it: nothing was deleted.
+    case localDataInUse
+
     // MARK: Room Operations
 
     /// A room could not be created.
@@ -153,6 +157,8 @@ public enum RelayError: LocalizedError, Sendable {
             "Invalid OAuth URL"
         case .syncFailed:
             "Sync Error"
+        case .localDataInUse:
+            "Local Data Not Cleared"
         case .roomCreationFailed:
             "Room Creation Failed"
         case .roomJoinFailed:
@@ -224,6 +230,8 @@ public enum RelayError: LocalizedError, Sendable {
             "The OAuth login URL was invalid."
         case .syncFailed(let reason):
             ErrorText.readable(reason)
+        case .localDataInUse:
+            "The last connection to the server has not ended and still uses the data. Nothing was deleted. Quit Metrix, open it again and try once more."
         case .roomCreationFailed(let reason):
             ErrorText.readable(reason)
         case .roomJoinFailed(let reason):
