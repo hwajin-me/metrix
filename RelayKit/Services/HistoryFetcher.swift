@@ -74,6 +74,19 @@ public final class HistoryFetcher {
         }
     }
 
+    /// Set by the service: Low Data Mode, or a hot device. Nothing is fetched
+    /// by itself then, and nothing wakes to look; a fetch asked for goes on.
+    public internal(set) var isHeld = false {
+        didSet {
+            guard isHeld != oldValue, !isBoosted else { return }
+            if isHeld { return pause() }
+            #if os(iOS)
+            guard isForeground else { return }
+            #endif
+            resume()
+        }
+    }
+
     /// Set while iOS gives the app time in the background to fetch: it then
     /// fetches as when open, and faster.
     public private(set) var isBoosted = false
@@ -247,6 +260,7 @@ public final class HistoryFetcher {
                 #if os(iOS)
                 if accountGeneration == boostedGeneration, !isForeground { pause() }
                 #endif
+                if accountGeneration == boostedGeneration, isHeld { pause() }
             }
         }
         resume()
@@ -281,7 +295,7 @@ public final class HistoryFetcher {
     }
 
     private func resume() {
-        guard !isPaused, account != nil, loop == nil else { return }
+        guard !isPaused, !isHeld || isBoosted, account != nil, loop == nil else { return }
         generation &+= 1
         let current = generation
         loop = Task { [weak self] in await self?.run(generation: current) }

@@ -249,6 +249,7 @@ private struct SessionRows: View {
         case .notYet: String(localized: "Tunnel not connected yet")
         case .notOffered: String(localized: "Server offers no tunnel")
         case .unreachable: String(localized: "Tunnel not reached")
+        case .held: String(localized: "No tunnel in Low Data Mode")
         case .connected: String(localized: "Tunnel connected")
         case .lost: String(localized: "Tunnel lost")
         case .avoided: String(localized: "Tunnel did not reach the server")
@@ -290,6 +291,8 @@ private struct HistoryRows: View {
                 Text("Signed Out")
             } else if fetcher.isPaused {
                 Text("Paused")
+            } else if fetcher.isHeld, !fetcher.isBoosted {
+                Text(SystemConditions.shared.now.isDataLow ? "Waiting: Low Data Mode" : "Waiting for the device to cool down")
             } else if let current = progress.current {
                 Text(current).lineLimit(1)
             } else if progress.serverInventoryUnavailable {

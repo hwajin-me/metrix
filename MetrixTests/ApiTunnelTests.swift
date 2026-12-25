@@ -474,8 +474,17 @@ struct ApiTunnelTests {
         _ = try #require(await link.prepare(isEnabled: true))
         let service = LiveKitCredentialService(homeserver: "http://127.0.0.1:\(port)", accessToken: "t", userID: "@a:x", deviceID: "D",
                                                serverName: "x", activityLog: nil)
+        // In Low Data Mode the server is not even asked, and nothing tries again.
+        var mayStart = false
+        link.mayStart = { mayStart }
         link.connect { service }
         defer { link.disconnect(); link.proxy.stop() }
+        for _ in 0..<100 where link.route.reason != .held { try await Task.sleep(for: .milliseconds(10)) }
+        link.resume()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await asked.all.isEmpty && link.route.reason == .held)
+        mayStart = true
+        link.resume()
         for _ in 0..<1000 where await asked.all.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         #expect(await asked.all.first.map { String(decoding: $0, as: UTF8.self).contains("us.myong.metrix.rtc_api/session") } == true)
         try await Task.sleep(for: .milliseconds(300))

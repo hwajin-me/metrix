@@ -14,6 +14,7 @@
 
 import LinkPresentation
 import RelayInterface
+import class RelayKit.SystemConditions
 import SwiftUI
 
 // LPLinkMetadata is not marked Sendable by Apple, but it is effectively
@@ -196,7 +197,7 @@ struct LinkPreviewView: View {
                 cardBody
             }
         }
-        .task(id: url.absoluteString + (failedOffline && matrixService.isNetworkConnected ? "#retry" : "")) {
+        .task(id: url.absoluteString + (failedOffline && mayLoad ? "#retry" : "")) {
             // Seed from the cache so recycled/measurement instances size
             // correctly immediately, then (re)load for display.
             card = Self.cardCache.peek(url)
@@ -280,12 +281,14 @@ struct LinkPreviewView: View {
         .padding(.vertical, UIArea.media.gap(8))
     }
 
+    private var mayLoad: Bool { matrixService.isNetworkConnected && SystemConditions.shared.now.mayDownloadMedia }
+
     private func loadMetadata() async {
-        let online = matrixService.isNetworkConnected
+        let online = mayLoad
         guard let metadata = await LinkMetadataCache.shared.metadata(for: url, online: online) else {
             guard !Task.isCancelled else { return }
             // Hidden, the card could not load again: offline it stays, small.
-            if !online || !matrixService.isNetworkConnected {
+            if !online || !mayLoad {
                 failedOffline = true
                 resolve(.compact)
             } else {

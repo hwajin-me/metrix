@@ -6,6 +6,8 @@ public nonisolated struct ApiRoute: Equatable, Sendable {
     public enum Way: Sendable { case https, tunnel }
     public enum Reason: String, Sendable, CaseIterable {
         case turnedOff, notYet, notOffered, unreachable
+        /// Low Data Mode.
+        case held
         case connected, lost
         /// The tunnel is up, and did not lead to the homeserver just now.
         case avoided

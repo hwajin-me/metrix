@@ -63,6 +63,7 @@ private struct VideoSurface: View {
     private var loadID: String? {
         guard shouldShow else { return nil }
         return "\(refresh)" + (failedOffline && matrixService.isNetworkConnected ? "#retry" : "")
+            + (SystemConditions.shared.now.mayMakeThumbnails ? "" : "#hot")
     }
     @State private var isHovering = false
     @State private var isLoadingMedia = false
@@ -244,7 +245,9 @@ private struct VideoSurface: View {
                 return
             }
 
-            guard await viewport.waitForVisibility(requireStill: true) else { return }
+            // Made here from the video itself: not while the device is hot.
+            guard SystemConditions.shared.now.mayMakeThumbnails,
+                  await viewport.waitForVisibility(requireStill: true) else { return }
             let poster: Data?
             if let file = await service?.localVideoFile(mxcURL: mediaInfo.mxcURL, mediaSourceJSON: mediaInfo.mediaSourceJSON,
                                                         expectedSize: mediaInfo.size) {

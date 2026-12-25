@@ -29,7 +29,7 @@ public final class ApiLink {
         }
     }
 
-    enum Failure: Error { case notOffered, refused }
+    enum Failure: Error { case notOffered, refused, held }
 
     /// Which way requests go now.
     public private(set) var route = ApiRoute()
@@ -38,6 +38,9 @@ public final class ApiLink {
     @ObservationIgnored private var isPrepared = false
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var log = AttemptLog(nil)
+    /// Starts again what Low Data Mode held back.
+    @ObservationIgnored private var held: (() -> Void)?
+    @ObservationIgnored var mayStart: () -> Bool = { SystemConditions.shared.now.mayStartTunnel }
     /// For tests, which use plain connections on this computer.
     @ObservationIgnored var requiresTLS = true
     /// For tests: `URLSession` uses no proxy for this computer's own address.
@@ -73,6 +76,7 @@ public final class ApiLink {
     /// `credentials` are read each time: the access token can be refreshed.
     func connect(log activityLog: ActivityLog? = nil, _ credentials: @escaping () -> LiveKitCredentialService?) {
         task?.cancel()
+        held = nil
         guard isPrepared else { return }
         log = AttemptLog(activityLog)
         route.remains(for: .notYet)
@@ -81,7 +85,10 @@ public final class ApiLink {
             while !Task.isCancelled {
                 guard let self else { return }
                 let started = ContinuousClock.now
+                let again = { [weak self] () -> Void in self?.connect(log: activityLog, credentials) }
+                guard mayStart() else { return hold(until: again) }
                 do { if let service = credentials() { try await run(service) } }
+                catch Failure.held { return hold(until: again) }
                 catch Failure.notOffered { delay = 3600; fail(.notOffered) }
                 catch let later as RetryLater { delay = max(delay, Int(later.seconds.rounded(.up))); fail(.unreachable) }
                 catch { fail(.unreachable) }
@@ -92,8 +99,12 @@ public final class ApiLink {
         }
     }
 
+    /// The network has changed its mind about Low Data Mode, perhaps.
+    func resume() { if mayStart() { held?() } }
+
     func disconnect() {
         task?.cancel()
+        held = nil
         task = nil
         tunnel = nil
         proxy.use(nil)
@@ -112,6 +123,13 @@ public final class ApiLink {
         note(.info, "No tunnel: \(reason.rawValue)")
     }
 
+    /// No timer asks again, ``resume()`` does.
+    private func hold(until again: @escaping () -> Void) {
+        guard !Task.isCancelled else { return }
+        held = again
+        fail(.held)
+    }
+
     private func follow(_ tunnel: ApiTunnel) {
         guard self.tunnel === tunnel else { return }
         let isAvoiding = proxy.isAvoiding
@@ -124,6 +142,8 @@ public final class ApiLink {
         note(.debug, "Asking for a tunnel")
         let session = try await self.session(service, home: sessionHome ?? service.homeserver)
         guard session.isAcceptable(for: service.homeserver, secure: requiresTLS) else { throw Failure.refused }
+        // The network says so a moment after the app starts.
+        guard mayStart() else { throw Failure.held }
         let room = makeLiveKitRoom(), gateway = Participant.Identity(from: session.gateway)
         let lane = PacketLane()
         let tunnel = ApiTunnel { data in

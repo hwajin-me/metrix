@@ -752,6 +752,8 @@ final class IncomingMediaQueue {
     private var deferredSources: [String: MediaSource] = [:]
     private var recovery: Task<Void, Never>?
     var canRetry: () -> Bool = { true }
+    /// While not, what came in waits. Whoever says so calls ``goOn()`` after.
+    var mayDownload: () -> Bool = { true }
     enum Pending: Hashable { case room(String), file(String) }
     var onIncomplete: ((Pending) -> Void)?
     var onRecovered: ((Pending) -> Void)?
@@ -806,7 +808,7 @@ final class IncomingMediaQueue {
     }
 
     private func startScanner() {
-        guard !stopped, scanner == nil, inspections.count < 2, !rooms.isEmpty else { return }
+        guard !stopped, mayDownload(), scanner == nil, inspections.count < 2, !rooms.isEmpty else { return }
         scanner = Task(priority: .background) { [weak self] in
             guard let self else { return }
             defer { self.scanner = nil }
@@ -945,8 +947,13 @@ final class IncomingMediaQueue {
         for source in pending.values { enqueue(source) }
     }
 
+    func goOn() {
+        startScanner()
+        pump()
+    }
+
     private func pump() {
-        while !stopped, active.count < 2, !waiting.isEmpty {
+        while !stopped, mayDownload(), active.count < 2, !waiting.isEmpty {
             let (key, source) = waiting.removeFirst()
             if waiting.isEmpty { waiting = [] }
             else if waiting.startIndex >= 256 && waiting.startIndex >= waiting.count {

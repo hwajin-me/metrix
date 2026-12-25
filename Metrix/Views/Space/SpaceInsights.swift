@@ -201,8 +201,8 @@ private struct SpacePhotoTile: View {
 
     private var isVisible: Bool {
         let isPrivate = matrixService.rooms.first { $0.id == roomId }?.isDirect ?? false
-        return RoomBehaviorStore.shared.overrides(for: roomId).showMediaPreviews
-            ?? (matrixService is DemoMatrixService || previewMode.reveals(isPrivate: isPrivate))
+        return MediaPreviewMode.shows(RoomBehaviorStore.shared.overrides(for: roomId).showMediaPreviews
+            ?? (matrixService is DemoMatrixService || previewMode.reveals(isPrivate: isPrivate)))
     }
 
     var body: some View {

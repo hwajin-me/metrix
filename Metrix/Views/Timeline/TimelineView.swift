@@ -25,6 +25,7 @@ import class RelayKit.MatrixService
 #if os(macOS)
 import class RelayKit.ScreenAttendance
 #endif
+import class RelayKit.SystemConditions
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -293,9 +294,8 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     }
 
     private var shouldAutoRevealMedia: Bool {
-        if let override = roomOverrides.showMediaPreviews { return override }
-        if matrixService is DemoMatrixService { return true }
-        return mediaPreviewMode.reveals(isPrivate: isDirectRoom)
+        if matrixService is DemoMatrixService { return roomOverrides.showMediaPreviews ?? true }
+        return MediaPreviewMode.shows(roomOverrides.showMediaPreviews ?? mediaPreviewMode.reveals(isPrivate: isDirectRoom))
     }
 
     var body: some View {
@@ -1207,9 +1207,15 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         }
     }
 
+    #if os(iOS)
+    private var loadsHistoryByHand: Bool {
+        historyPrefetcher.isPausedForNoProgress || !SystemConditions.shared.now.mayPrefetch
+    }
+    #endif
+
     private func evaluateHistoryPrefetch() {
         #if os(iOS)
-        guard isActive, !readOnly, !timelineUseLazyVStack else { return }
+        guard isActive, !readOnly, !timelineUseLazyVStack, SystemConditions.shared.now.mayPrefetch else { return }
         let vm = viewModel
         let metrics = tableProxy.viewportMetrics()
         let snapshot = TimelineHistoryPrefetcher.ViewportSnapshot(
@@ -1379,7 +1385,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                     evaluateHistoryPrefetch()
                 },
                 onPaginateBackward: {
-                    if historyPrefetcher.isPausedForNoProgress {
+                    if loadsHistoryByHand {
                         requestManualHistoryPagination()
                     } else {
                         evaluateHistoryPrefetch()
@@ -1440,7 +1446,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             #if os(iOS)
             if isActive && !readOnly && !timelineUseLazyVStack
                 && isNearTopOfHistory
-                && historyPrefetcher.isPausedForNoProgress
+                && loadsHistoryByHand
                 && !viewModel.hasReachedStart
                 && !viewModel.isLoading
                 && !viewModel.isLoadingMore
