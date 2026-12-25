@@ -375,11 +375,40 @@ struct PushDeliveryTests {
 
     // MARK: - Privacy manifests
 
-    /// Required-reason APIs, by the file that uses them, are declared where
-    /// that file is built in.
-    @Test func manifestsDeclareWhatTheTargetsUse() throws {
+    /// What each target is built from, against what its manifest declares.
+    /// Reads every source file, so not on the main actor, where others wait.
+    @concurrent @Test nonisolated func manifestsDeclareWhatTheTargetsUse() async throws {
         let top = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        func reasons(_ path: String) throws -> [String: [String]] {
+        let project = try String(contentsOf: top.appending(path: "Metrix.xcodeproj/project.pbxproj"), encoding: .utf8)
+        /// Files of a shared folder that the project names for a target.
+        func shared(_ folder: String, _ target: String) throws -> [String] {
+            let start = try #require(project.range(of: "/* Exceptions for \"\(folder)\" folder in \"\(target)\" target */ = {"))
+            let list = try #require(project[start.upperBound...].firstMatch(of: /membershipExceptions = \(([^)]*)\)/))
+            return list.1.split(separator: "\n").map { $0.trimmingCharacters(in: [" ", "\t", ",", "\""]) }
+                .filter { $0.hasSuffix(".swift") }.map { folder + "/" + $0 }
+        }
+        func sources(_ path: String) throws -> [URL] {
+            let url = top.appending(path: path)
+            if path.hasSuffix(".swift") { return [url] }
+            let files = try #require(FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil))
+            return files.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+        }
+        let apis: [(name: String, pattern: String)] = [
+            ("UserDefaults", #"UserDefaults|@AppStorage|@SceneStorage"#),
+            ("SystemBootTime", #"systemUptime|mach_absolute_time"#),
+            ("FileTimestamp", #"attributesOfItem|reationDateKey|odificationDateKey|\bf?l?stat\("#),
+            ("DiskSpace", #"volumeAvailableCapacity|volumeTotalCapacity|systemFreeSize|systemSize\b|\bf?statv?fs\("#),
+            ("ActiveKeyboards", #"activeInputModes"#),
+        ]
+        func used(_ paths: [String]) throws -> Set<String> {
+            var found = Set<String>()
+            for file in try paths.flatMap(sources) {
+                let text = try String(contentsOf: file, encoding: .utf8)
+                for api in apis where text.range(of: api.pattern, options: .regularExpression) != nil { found.insert(api.name) }
+            }
+            return found
+        }
+        func declared(_ path: String) throws -> [String: [String]] {
             let data = try Data(contentsOf: top.appending(path: path))
             let plist = try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
             #expect(plist["NSPrivacyTracking"] as? Bool == false)
@@ -390,12 +419,24 @@ struct PushDeliveryTests {
                         type["NSPrivacyAccessedAPITypeReasons"] as? [String] ?? [])
             })
         }
-        let app = try reasons("iOS/Metrix/PrivacyInfo.xcprivacy")
-        #expect(app["SystemBootTime"] == ["35F9.1"])
-        for path in ["iOS/MetrixNotifications/PrivacyInfo.xcprivacy", "iOS/MetrixShare/PrivacyInfo.xcprivacy"] {
-            let found = try reasons(path)
-            #expect(found["UserDefaults"] == ["1C8F.1"], "\(path)")
-            #expect(found["FileTimestamp"] == ["C617.1"], "\(path)")
+        let notifications = try shared("Metrix", "MetrixNotifications") + shared("RelayKit", "MetrixNotifications")
+        #expect(notifications.contains("Metrix/Utilities/BannerSupport.swift"))
+        let targets: [(folder: String, paths: [String])] = [
+            ("iOS/Metrix", ["iOS/Metrix", "Metrix", "Packages/RelayInterface/Sources", "Packages/OpusCodec/Sources"]),
+            ("iOS/MetrixNotifications", ["iOS/MetrixNotifications"] + notifications),
+            // The whole Mac folder: more than the target takes, never less.
+            ("iOS/MetrixShare", ["iOS/MetrixShare", "MetrixShareExtension"]),
+            ("RelayKit", ["RelayKit"]),
+        ]
+        for target in targets {
+            let manifest = try declared(target.folder + "/PrivacyInfo.xcprivacy")
+            let used = try used(target.paths)
+            #expect(!used.isEmpty)
+            #expect(used.subtracting(manifest.keys) == [], "\(target.folder)")
+            #expect(manifest.values.allSatisfy { !$0.isEmpty }, "\(target.folder)")
         }
+        // No manifest, and no need of one so far.
+        #expect(try used(["iOS/MetrixWidgets"]) == [])
+        #expect(try declared("iOS/Metrix/PrivacyInfo.xcprivacy")["SystemBootTime"] == ["35F9.1"])
     }
 }
