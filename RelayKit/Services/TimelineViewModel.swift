@@ -1858,6 +1858,11 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
     }
 
+    /// False until changes are being watched.
+    func identityHolds(_ user: String) -> Bool {
+        identityHandle != nil && !identityChanges.contains { $0.userId == user }
+    }
+
     private func apply(identityChanges changes: [IdentityStatusChange]) async {
         for change in changes {
             switch change.changedTo {

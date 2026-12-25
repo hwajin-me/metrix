@@ -1441,6 +1441,7 @@ public final class MatrixService: MatrixServiceProtocol {
         await syncManager.stop()
 
         client = nil
+        stopChatKeyBridges()
         pendingHomeserver = nil
         verificationController = nil
         isSessionVerified = false
@@ -3087,10 +3088,10 @@ public final class MatrixService: MatrixServiceProtocol {
 
     @ObservationIgnored private var liveChats: [String: RealtimeChat] = [:]
     @ObservationIgnored private var chatKeyBridges: [String: ChatKeyBridge] = [:]
+    @ObservationIgnored private weak var chatKeyBridgeOwner: ClientProxy?
 
     private func stopLiveChat(_ id: String) {
         liveChats.removeValue(forKey: id)?.stop()
-        chatKeyBridges.removeValue(forKey: id)?.stop()
         timelineViewModels[id]?.clearLiveHints()
     }
 
@@ -3110,6 +3111,25 @@ public final class MatrixService: MatrixServiceProtocol {
         return nil
     }
 
+    /// Kept until the account changes, because the SDK does not reliably end a
+    /// stopped driver: one for each encrypted room, not one for each visit.
+    private func startChatKeyBridge(_ id: String, room: MatrixRustSDK.Room, owner: ClientProxy) {
+        if chatKeyBridgeOwner !== owner { stopChatKeyBridges() }
+        guard chatKeyBridges[id] == nil else { return }
+        let bridge = try? ChatKeyBridge(room: room) { [weak self] user, content in
+            self?.liveChats[id]?.receiveKey(from: user, content: content)
+        }
+        bridge?.start()
+        chatKeyBridges[id] = bridge
+        chatKeyBridgeOwner = owner
+    }
+
+    private func stopChatKeyBridges() {
+        for bridge in chatKeyBridges.values { bridge.stop() }
+        chatKeyBridges.removeAll()
+        chatKeyBridgeOwner = nil
+    }
+
     private func stopLiveChats() {
         for id in Array(liveChats.keys) { stopLiveChat(id) }
     }
@@ -3120,11 +3140,6 @@ public final class MatrixService: MatrixServiceProtocol {
         for id in Set(liveChats.keys).subtracting(visible) { stopLiveChat(id) }
         for id in visible where liveChats[id] == nil {
             guard let room = room(id: id) else { continue }
-            let bridge = try? ChatKeyBridge(room: room) { [weak self] user, content in
-                self?.liveChats[id]?.receiveKey(from: user, content: content)
-            }
-            bridge?.start()
-            chatKeyBridges[id] = bridge
             let access = RealtimeChat.Access(
                 isEncrypted: {
                     switch room.encryptionState() {
@@ -3135,15 +3150,17 @@ public final class MatrixService: MatrixServiceProtocol {
                 },
                 isMember: { user in (try? await room.member(userId: user)).map { $0.membership == .join } },
                 isTrusted: { [weak self, weak owner] user, device in
-                    // The SDK reports a replaced identity here before the user
-                    // has accepted it.
                     guard let owner, let self, let credentials = Self.chatCredentials(owner),
-                          let timeline = self.timelineViewModels[id],
-                          !timeline.identityChanges.contains(where: { $0.userId == user }) else { return false }
+                          self.timelineViewModels[id]?.identityHolds(user) == true else { return nil }
                     return await credentials.isTrusted(user: user, device: device, encryption: owner.encryption())
                 },
-                sendKey: { [weak bridge] content, user, device in
-                    await bridge?.send(content, user: user, device: device)
+                identityHolds: { [weak self] user in self?.timelineViewModels[id]?.identityHolds(user) == true },
+                prepareKeys: { [weak self, weak owner] in
+                    guard let self, let owner, self.client === owner else { return }
+                    self.startChatKeyBridge(id, room: room, owner: owner)
+                },
+                sendKey: { [weak self] content, user, device in
+                    await self?.chatKeyBridges[id]?.send(content, user: user, device: device)
                 }
             )
             liveChats[id] = RealtimeChat(roomID: id, sender: owner.userID, device: owner.deviceID, access: access) { [weak owner] member in

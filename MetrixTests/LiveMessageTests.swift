@@ -178,6 +178,20 @@ struct LiveMessageTests {
         #expect(late.count == 1)
     }
 
+    /// A copy held up behind a picture finds the event shown before it.
+    @Test func lateCopyMatchesItsEvent() {
+        var message = LiveMessage(body: "ok")
+        message.sent = Date.now.addingTimeInterval(-41).timeIntervalSince1970
+        let shown = [event("$1", "ok", at: .now.addingTimeInterval(-40))]
+        var rows = LiveRows()
+        _ = rows.add(message, picture: Data(), from: "@a:x", after: shown)
+        #expect(rows.merge(into: shown).count == 1)
+        // The same words sent again are another message.
+        var again = LiveRows()
+        _ = again.add(LiveMessage(body: "ok"), picture: Data(), from: "@a:x", after: shown)
+        #expect(again.merge(into: shown).count == 2)
+    }
+
     @Test func picturesAndExpiry() throws {
         var rows = LiveRows()
         let message = LiveMessage(body: "", picture: picture)

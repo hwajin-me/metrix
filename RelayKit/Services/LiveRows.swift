@@ -10,6 +10,8 @@ nonisolated struct LiveRows {
         /// Events already shown when this arrived.
         let known: Set<String>
         let expires: ContinuousClock.Instant
+        /// When it was sent, never later than its arrival.
+        let sent: Date
     }
 
     private static let maximumRows = 30
@@ -55,7 +57,8 @@ nonisolated struct LiveRows {
             }
         )
         row.hasUnresolvedReply = message.replyTo != nil && reply == nil
-        entries.append(Entry(row: row, known: Set(messages.suffix(64).map(\.eventID)), expires: clock.advanced(by: .seconds(media == nil ? 30 : 90))))
+        entries.append(Entry(row: row, known: Set(messages.suffix(64).map(\.eventID)), expires: clock.advanced(by: .seconds(media == nil ? 30 : 90)),
+                             sent: min(now, max(Date(timeIntervalSince1970: message.sent), now.addingTimeInterval(-120)))))
         return true
     }
 
@@ -79,7 +82,7 @@ nonisolated struct LiveRows {
     private func matches(_ event: TimelineMessage, _ entry: Entry) -> Bool {
         let row = entry.row
         guard event.senderID == row.senderID, event.eventID.hasPrefix("$"), !replacedBy.contains(event.eventID),
-              !entry.known.contains(event.eventID) || event.timestamp > row.timestamp.addingTimeInterval(-Self.skew),
+              !entry.known.contains(event.eventID) || event.timestamp > entry.sent.addingTimeInterval(-Self.skew),
               (event.kind == .image) == (row.kind == .image) else { return false }
         return row.kind == .image ? event.mediaInfo?.filename == row.mediaInfo?.filename : event.body == row.body
     }

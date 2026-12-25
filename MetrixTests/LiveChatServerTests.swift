@@ -13,7 +13,8 @@ struct LiveChatServerTests {
         var chat: RealtimeChat?
         var got: [(String, LiveMessage, Data, ContinuousClock.Instant)] = []
         var members: Set<String> = ["@a:x", "@b:x"]
-        var trusts = true
+        var trusts: Bool? = true
+        var changed: Set<String> = []
     }
 
     /// `livekit-server --dev` always uses the key `devkey` with this secret.
@@ -38,6 +39,7 @@ struct LiveChatServerTests {
         let url = try #require(ProcessInfo.processInfo.environment["METRIX_LIVEKIT"])
         let access = RealtimeChat.Access(
             isEncrypted: mode ?? { encrypted }, isMember: { client.members.contains($0) }, isTrusted: { _, _ in client.trusts },
+            identityHolds: { !client.changed.contains($0) }, prepareKeys: {},
             sendKey: { content, to, _ in route(user, to, content) })
         client.chat = RealtimeChat(roomID: room, sender: user, device: "D" + user, access: access, credentials: { member in
             (url, try Self.token(room: room, identity: #require(ChatPacket.identity(user, member))))
@@ -87,6 +89,66 @@ struct LiveChatServerTests {
         a.chat?.publish(LiveMessage(body: "secret"))
         try await Task.sleep(for: .seconds(1))
         #expect(b.got.count == 20)
+    }
+
+    /// Someone already connected gets nothing once their identity changes, and
+    /// is let back in after the change is accepted.
+    @Test(.timeLimit(.minutes(1))) func identityChangesWhileConnected() async throws {
+        let people = ["@a:x": Client(), "@b:x": Client()], room = "!" + UUID().uuidString
+        var keysToB = 0
+        let route: (String, String, [String: Any]) -> Void = { from, to, content in
+            if to == "@b:x", content["key"] != nil { keysToB += 1 }
+            people[to]?.chat?.receiveKey(from: from, content: content)
+        }
+        let a = try #require(people["@a:x"]), b = try #require(people["@b:x"])
+        defer { a.chat?.stop(); b.chat?.stop() }
+        try connect(a, user: "@a:x", room: room, encrypted: true, route: route)
+        try connect(b, user: "@b:x", room: room, encrypted: true, route: route)
+        try #require(await wait { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
+        a.chat?.publish(LiveMessage(body: "before"))
+        try #require(await wait { b.got.count == 1 })
+
+        a.changed = ["@b:x"]
+        let keys = keysToB
+        a.chat?.publish(LiveMessage(body: "secret"))
+        b.chat?.publish(LiveMessage(body: "forged"))
+        try await Task.sleep(for: .seconds(2))
+        #expect(b.got.count == 1)
+        #expect(a.got.isEmpty)
+        #expect(keysToB == keys)
+
+        a.changed = []
+        try #require(await wait(20) { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
+        a.chat?.publish(LiveMessage(body: "after"))
+        try #require(await wait { b.got.count == 2 })
+        #expect(b.got[1].1.body == "after")
+    }
+
+    /// A check that could not be made is tried again without a reconnection.
+    @Test(.timeLimit(.minutes(1))) func failedCheckIsRepeated() async throws {
+        let people = ["@a:x": Client(), "@b:x": Client()], room = "!" + UUID().uuidString
+        let route: (String, String, [String: Any]) -> Void = { people[$1]?.chat?.receiveKey(from: $0, content: $2) }
+        let a = try #require(people["@a:x"]), b = try #require(people["@b:x"])
+        defer { a.chat?.stop(); b.chat?.stop() }
+        a.trusts = nil
+        try connect(a, user: "@a:x", room: room, encrypted: true, route: route)
+        try connect(b, user: "@b:x", room: room, encrypted: true, route: route)
+        try await Task.sleep(for: .seconds(4))
+        #expect(a.chat?.readyPeers == 0)
+        a.trusts = true
+        try #require(await wait(25) { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
+    }
+
+    /// One member's connections cannot take everyone's places.
+    @Test(.timeLimit(.minutes(1))) func oneMemberCannotTakeAllPlaces() async throws {
+        let a = Client(), room = "!" + UUID().uuidString
+        let many = (0..<12).map { _ in Client() }
+        defer { a.chat?.stop(); for client in many { client.chat?.stop() } }
+        try connect(a, user: "@a:x", room: room) { _, _, _ in }
+        for client in many { try connect(client, user: "@b:x", room: room) { _, _, _ in } }
+        try #require(await wait(20) { a.chat?.readyPeers == 8 })
+        try await Task.sleep(for: .seconds(3))
+        #expect(a.chat?.readyPeers == 8)
     }
 
     /// Each arrival gets everyone a new key; earlier members keep reading.

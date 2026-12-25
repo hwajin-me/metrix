@@ -18,6 +18,9 @@ nonisolated struct LiveMessage: Codable, Sendable, Equatable {
     let body: String
     var replyTo: String?
     var picture: Picture?
+    /// By the sender's clock, in seconds. It only helps to find the event this
+    /// message became, when that arrived first.
+    var sent = Date.now.timeIntervalSince1970
 
     var isValid: Bool {
         UUID(uuidString: id) != nil && body.utf8.count <= Self.maximumBody

@@ -15,7 +15,8 @@ final class ChatKeyBridge {
     private let room: MatrixRustSDK.Room
     private let id = UUID().uuidString
     private let driver: WidgetDriver
-    private let handle: WidgetDriverHandle
+    /// Gone once stopped: the driver runs for as long as anything holds this.
+    private var handle: WidgetDriverHandle?
     private let receive: (_ sender: String, _ content: [String: Any]) -> Void
     private var tasks: [Task<Void, Never>] = []
     private var isReady = false
@@ -31,7 +32,7 @@ final class ChatKeyBridge {
     }
 
     func start() {
-        guard tasks.isEmpty else { return }
+        guard tasks.isEmpty, let handle else { return }
         tasks = [
             Task { [driver, room] in await driver.run(room: room, capabilitiesProvider: ChatKeyCapabilities()) },
             Task { [weak self, handle] in
@@ -40,9 +41,12 @@ final class ChatKeyBridge {
         ]
     }
 
-    /// Cancelling does not wake the SDK's `recv`, and `recv` and `run` keep
-    /// each other alive. Asking anything that is always answered does.
-    /// The tasks returned end once the driver has let go of the room.
+    /// Returns the driver's task and the reader's.
+    ///
+    /// Cancelling does not wake the SDK's `recv`, so this asks the driver
+    /// something it always answers. The reader then ends and lets go of the
+    /// handle. The driver itself only notices at its next delivery, which is
+    /// the next chat key message to this device from any room.
     @discardableResult
     func stop() -> [Task<Void, Never>] {
         let ending = tasks
@@ -52,8 +56,9 @@ final class ChatKeyBridge {
         for task in ending { task.cancel() }
         if let json = Self.encode(["api": "fromWidget", "widgetId": id, "requestId": UUID().uuidString,
                                    "action": "supported_api_versions", "data": [String: Any]()]) {
-            Task { [handle] in _ = await handle.send(msg: json) }
+            Task { [handle] in _ = await handle?.send(msg: json) }
         }
+        handle = nil
         return ending
     }
 
@@ -65,7 +70,7 @@ final class ChatKeyBridge {
             "api": "fromWidget", "widgetId": id, "requestId": UUID().uuidString, "action": "send_to_device",
             "data": ["type": Self.eventType, "encrypted": true, "messages": [user: [device: content]]] as [String: Any],
         ]) else { return }
-        if isReady { _ = await handle.send(msg: json) }
+        if isReady { _ = await handle?.send(msg: json) }
         else if queued.count < 64 { queued.append(json) }
     }
 
@@ -83,13 +88,13 @@ final class ChatKeyBridge {
         default: break
         }
         message["response"] = response
-        if let json = Self.encode(message) { _ = await handle.send(msg: json) }
+        if let json = Self.encode(message) { _ = await handle?.send(msg: json) }
 
         if action == "notify_capabilities" {
             isReady = true
             let waiting = queued
             queued = []
-            for json in waiting { _ = await handle.send(msg: json) }
+            for json in waiting { _ = await handle?.send(msg: json) }
         } else if action == "send_to_device", !tasks.isEmpty, data["type"] as? String == Self.eventType,
                   let sender = data["sender"] as? String, let content = data["content"] as? [String: Any],
                   content["room_id"] as? String == room.id() {

@@ -7,7 +7,11 @@ import MatrixRustSDK
 /// Room keys go only to such devices (`identityBasedStrategy`). The SDK's
 /// widget channel, which carries chat keys, encrypts for any device it is
 /// given, so the same rule has to be applied here. The chain starts from the
-/// master key the SDK has pinned, not from one the server sends.
+/// user's current master key as the SDK holds it. That may be a replacement not
+/// yet accepted, which `identityHolds` catches.
+///
+/// This checks the keys the server returns here. The SDK encrypts to the keys in
+/// its own store, and a server that answers the two differently defeats this.
 nonisolated enum DeviceTrust {
     static func isSigned(user: String, device: String, masterKey: String, response: Data) -> Bool {
         guard let root = try? JSONSerialization.jsonObject(with: response) as? [String: Any],
@@ -79,7 +83,8 @@ nonisolated enum DeviceTrust {
 extension LiveKitCredentialService {
     /// Fails closed: without a pinned identity or an answer, no key is shared
     /// and messages go through Matrix alone.
-    func isTrusted(user: String, device: String, encryption: Encryption) async -> Bool {
+    /// Nil when there was no answer.
+    func isTrusted(user: String, device: String, encryption: Encryption) async -> Bool? {
         guard let identity = try? await encryption.userIdentity(userId: user, fallbackToServer: true),
               !identity.hasVerificationViolation(), let master = identity.masterKey(),
               let base = URL(string: homeserver) else { return false }
@@ -90,7 +95,7 @@ extension LiveKitCredentialService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try? JSONEncoder().encode(["device_keys": [user: [device]]])
         guard let (data, response) = try? await URLSession.withoutRedirects.boundedData(for: request, maximumBytes: 1 << 20),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return DeviceTrust.isSigned(user: user, device: device, masterKey: master, response: data)
     }
 }

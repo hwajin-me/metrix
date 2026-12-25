@@ -269,7 +269,7 @@ struct CallKitTests {
         // Once CallManager clears the matching call, onDidEndCall triggers store closure.
         await manager.endCall(ifCurrent: firstAttempt)
         let deadline = ContinuousClock.now + .seconds(2)
-        while !suspension.isPaused, ContinuousClock.now < deadline {
+        while !(suspension.isPaused && activeTasks.isEmpty), ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(10))
         }
         #expect(suspension.isPaused)

@@ -70,6 +70,7 @@ struct LiveChatEndToEndTests {
                 isEncrypted: { room.encryptionState() == .encrypted ? true : room.encryptionState() == .notEncrypted ? false : nil },
                 isMember: { (try? await room.member(userId: $0)).map { $0.membership == .join } },
                 isTrusted: { await credentials.isTrusted(user: $0, device: $1, encryption: encryption) },
+                identityHolds: { _ in true }, prepareKeys: {},
                 sendKey: { [weak bridge] in await bridge?.send($0, user: $1, device: $2) })
             chat = RealtimeChat(roomID: room.id(), sender: user, device: device, access: access, credentials: { member in
                 (url, try await Self.token(credentials, room: room.id(), member: member, url: url))
@@ -95,14 +96,24 @@ struct LiveChatEndToEndTests {
             throw LiveKitCredentialError.serverError
         }
 
-        func close() async {
+        private static func ends(_ task: Task<Void, Never>?) async -> Bool {
+            guard let task else { return false }
+            var ended = false
+            Task { await task.value; ended = true }
+            for _ in 0..<200 where !ended { try? await Task.sleep(for: .milliseconds(50)) }
+            return ended
+        }
+
+        /// `peer` still runs, and sends the message that makes our driver notice.
+        func close(peer: Person? = nil) async {
             chat?.stop()
-            // The SDK's driver must let go of the room, not wait for ever.
-            var ended = 0
             let tasks = bridge?.stop() ?? []
-            for task in tasks { Task { await task.value; ended += 1 } }
-            for _ in 0..<100 where ended < tasks.count { try? await Task.sleep(for: .milliseconds(50)) }
-            #expect(ended == 2)
+            #expect(tasks.count == 2)
+            #expect(await Self.ends(tasks.last))
+            if let peer {
+                await peer.bridge?.send(["probe": true], user: user, device: device)
+                #expect(await Self.ends(tasks.first))
+            }
             await sync.stop()
         }
     }
@@ -152,7 +163,7 @@ struct LiveChatEndToEndTests {
             #expect(a.got.isEmpty && b.got.isEmpty)
         }
         print("LIVE e2e encrypted=\(encrypted) crossSigned=\(crossSigned) connected=\(connected)")
-        await a.close()
+        await a.close(peer: b)
         await b.close()
     }
 }
