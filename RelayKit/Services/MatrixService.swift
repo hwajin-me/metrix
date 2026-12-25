@@ -86,6 +86,7 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public internal(set) var authState: AuthState = .unknown
     public var lastSyncedAt: Date? { syncManager.lastSyncedAt }
+    public var syncDiagnostics: SyncDiagnostics { syncManager.diagnostics }
     public var syncState: SyncState { syncManager.syncState }
     public var rooms: [RelayInterface.RoomSummary] { roomListManager.rooms }
     public func publishedRoom(_ id: String) -> RelayInterface.RoomSummary? {
@@ -1696,7 +1697,7 @@ public final class MatrixService: MatrixServiceProtocol {
                     throw CancellationError()
                 }
                 // Away for long, a call found running is not a new one.
-                let away = self.syncManager.lastSyncedAt.map { Date.now.timeIntervalSince($0) > 180 } ?? true
+                let away = self.syncManager.syncedBeforeRebuild.map { Date.now.timeIntervalSince($0) > 180 } ?? true
                 if self.needsInitialSyncSetup {
                     try await self.completeInitialSyncSetup(client: current, syncService: syncService, callsAreNews: !away)
                 } else if self.roomListManager.roomListService == nil {
