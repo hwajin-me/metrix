@@ -430,7 +430,12 @@ final class NearbyDevices {
         while !Task.isCancelled {
             self.service = service
             tick()
-            try? await Task.sleep(for: .seconds(links.isEmpty ? 3 : 1))
+            // Off: nothing to look after until it is turned on.
+            guard isOn else {
+                await waits(until: { self.isOn })
+                continue
+            }
+            try? await Task.sleep(for: .seconds(links.isEmpty ? 3 : 1), tolerance: .milliseconds(links.isEmpty ? 500 : 100))
         }
     }
 
