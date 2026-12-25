@@ -63,7 +63,7 @@ private struct VideoSurface: View {
     private var loadID: String? {
         guard shouldShow else { return nil }
         return "\(refresh)" + (failedOffline && matrixService.isNetworkConnected ? "#retry" : "")
-            + (SystemConditions.shared.now.mayMakeThumbnails ? "" : "#hot")
+            + (SystemConditions.shared.now.mayMakeThumbnails ? "" : "#hot") + (isHeld ? "#held" : "")
     }
     @State private var isHovering = false
     @State private var isLoadingMedia = false
@@ -73,8 +73,11 @@ private struct VideoSurface: View {
         mediaInfo.displaySize(defaultHeight: 180)
     }
 
+    private var isAsked: Bool { isRevealed || mediaReveals?.contains(message.id, source: mediaInfo.mxcURL) == true }
+    /// Low Data Mode: only a poster on this device shows. Playing asks for it.
+    private var isHeld: Bool { !isAsked && !SystemConditions.shared.now.mayDownloadMedia }
     private var shouldShow: Bool {
-        autoReveal || isRevealed || mediaReveals?.contains(message.id, source: mediaInfo.mxcURL) == true
+        autoReveal || isAsked
     }
 
     var body: some View {
@@ -125,6 +128,14 @@ private struct VideoSurface: View {
                         .overlay {
                             if isLoading {
                                 ProgressView()
+                            }
+                        }
+                        .overlay(alignment: .top) {
+                            if isHeld, !isLoading {
+                                Text("Low Data Mode")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding(UIArea.media.gap(8))
                             }
                         }
                 }
@@ -226,7 +237,7 @@ private struct VideoSurface: View {
             let hasSeparatePoster = mediaInfo.separatePosterURL != nil
             if hasSeparatePoster,
                let image = await mediaInfo.previewImage(using: matrixService, pixels: max(size.width, size.height) * 2,
-                                                       allowOriginal: false, isVideo: true),
+                                                       allowOriginal: false, isVideo: true, asked: isAsked),
                !Task.isCancelled {
                 thumbnail = image
                 return
@@ -239,7 +250,7 @@ private struct VideoSurface: View {
             }
             if !hasSeparatePoster,
                let image = await mediaInfo.previewImage(using: matrixService, pixels: max(size.width, size.height) * 2,
-                                                       allowOriginal: false, isVideo: true),
+                                                       allowOriginal: false, isVideo: true, asked: isAsked),
                !Task.isCancelled {
                 thumbnail = image
                 return
@@ -252,8 +263,9 @@ private struct VideoSurface: View {
             if let file = await service?.localVideoFile(mxcURL: mediaInfo.mxcURL, mediaSourceJSON: mediaInfo.mediaSourceJSON,
                                                         expectedSize: mediaInfo.size) {
                 poster = await VideoPoster.make(from: file)?.bytes
-            } else if let bytes = await matrixService.videoPrefix(mxcURL: mediaInfo.mxcURL,
-                                                                   mediaSourceJSON: mediaInfo.mediaSourceJSON) {
+            } else if let bytes = await SystemConditions.shared.load(asked: isAsked, {
+                await matrixService.videoPrefix(mxcURL: mediaInfo.mxcURL, mediaSourceJSON: mediaInfo.mediaSourceJSON)
+            }) {
                 poster = await VideoPosterCache.frame(prefix: bytes)
             } else {
                 poster = nil

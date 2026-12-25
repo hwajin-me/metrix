@@ -15,7 +15,21 @@ public final class SessionFigures {
     /// A timeline meets the same ones each time it is drawn.
     @ObservationIgnored private var repeats = Set<String>()
 
+    /// The queue tells of what waited in it from an earlier launch, as if new,
+    /// when it is first followed. Nobody knows when those were sent.
+    @ObservationIgnored private var tellsOldOnes = false
+    @ObservationIgnored private var oldOnesUntil: SuspendingClock.Instant?
+
     init() {}
+
+    func willFollowQueue() { (tellsOldOnes, oldOnesUntil) = (true, nil) }
+    /// They come at once; a message sent in the same moment is not timed either.
+    func followsQueue(now: SuspendingClock.Instant = .now) { oldOnesUntil = now + .seconds(2) }
+
+    private func isOld(_ now: SuspendingClock.Instant) -> Bool {
+        if let end = oldOnesUntil, now > end { tellsOldOnes = false }
+        return tellsOldOnes
+    }
 
     /// Signed out: the next account starts anew.
     func reset() {
@@ -24,10 +38,11 @@ public final class SessionFigures {
         repeatsLeftOut = 0
     }
 
-    func note(_ update: RoomSendQueueUpdate) {
+    func note(_ update: RoomSendQueueUpdate, now: SuspendingClock.Instant = .now) {
         switch update {
-        case .newLocalEvent(let id), .retryEvent(let id): deliveries.began(id)
-        case .sentEvent(let id, _): deliveries.arrived(id)
+        case .newLocalEvent(let id): if !isOld(now) { deliveries.began(id, now: now) }
+        case .retryEvent(let id): deliveries.began(id, now: now)
+        case .sentEvent(let id, _): deliveries.arrived(id, now: now)
         // An upload tells of its size, not of the way.
         case .cancelledLocalEvent(let id), .mediaUpload(let id, _, _, _): deliveries.forget(id)
         case .sendError(let id, _, let recoverable): if !recoverable { deliveries.forget(id) }

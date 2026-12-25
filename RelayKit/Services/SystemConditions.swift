@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import RelayInterface
 
 /// What the network and the device ask of the app, and what is left undone for
 /// it. Messages, calls and notifications never wait for either, and what a
@@ -60,5 +61,14 @@ public final class SystemConditions {
         guard next != now else { return }
         now = next
         NotificationCenter.default.post(name: Self.didChange, object: self)
+    }
+}
+
+extension SystemConditions {
+    /// Loads a picture or video. One nobody `asked` for, with a tap, comes in
+    /// Low Data Mode only from this device: what is there already stays to be
+    /// seen, and nothing is downloaded.
+    public func load<T>(asked: Bool = false, _ work: () async -> T) async -> T {
+        await MediaTransfer.$localOnly.withValue(!asked && !now.mayDownloadMedia) { await work() }
     }
 }

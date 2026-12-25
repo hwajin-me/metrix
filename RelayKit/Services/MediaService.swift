@@ -375,6 +375,10 @@ final class MediaService {
                 PerformanceSignposts.media.endInterval(PerformanceSignposts.MediaName.mediaContent, state, "archive")
                 return data
             }
+            guard !MediaTransfer.localOnly else {
+                PerformanceSignposts.media.endInterval(PerformanceSignposts.MediaName.mediaContent, state, "held back")
+                return nil
+            }
             do {
                 let source = try Self.makeMediaSource(mxcURL: mxcURL, json: mediaSourceJSON)
                 try Task.checkCancellation()
@@ -445,6 +449,9 @@ final class MediaService {
             )
             return cached as Data
         }
+
+        // The SDK does not say whether it has one: it would fetch it.
+        guard !MediaTransfer.localOnly else { return nil }
 
         return await mediaInflight.fetch(cacheKey) { [weak self] in
             guard !Task.isCancelled else { return nil }
@@ -584,6 +591,8 @@ final class MediaDownloads {
 
     func fetch(_ key: String, load: @escaping @MainActor () async -> Data?) async -> Data? {
         guard !Task.isCancelled else { return nil }
+        // One that may not download must not answer for one that may.
+        let key = MediaTransfer.localOnly ? key + "#local" : key
         let id = UUID()
         let result: Data? = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -924,12 +933,12 @@ final class IncomingMediaQueue {
     }
 
     private func scheduleRecovery() {
-        guard recovery == nil else { return }
+        guard recovery == nil, mayDownload() else { return }
         recovery = Task(priority: .background) { [weak self] in
             var delay = 5
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-                guard let self, !self.stopped else { return }
+                guard let self, !self.stopped, !Task.isCancelled else { return }
                 self.retryDeferred()
                 if self.deferredSources.isEmpty && self.active.isEmpty && self.waiting.isEmpty {
                     self.recovery = nil
@@ -947,7 +956,17 @@ final class IncomingMediaQueue {
         for source in pending.values { enqueue(source) }
     }
 
+    var isRecovering: Bool { recovery != nil }
+
+    /// Called when what ``mayDownload`` says may have changed. While files are
+    /// held back nothing wakes to look.
     func goOn() {
+        guard mayDownload() else {
+            recovery?.cancel()
+            recovery = nil
+            return
+        }
+        if !deferredSources.isEmpty { scheduleRecovery() }
         startScanner()
         pump()
     }

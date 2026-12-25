@@ -146,9 +146,11 @@ public final class ClientProxy: ClientProxyProtocol, @unchecked Sendable {
     /// and refreshes the user's profile.
     public func startObserving() async throws {
         if let listener = _sendQueueListener {
+            SessionFigures.shared.willFollowQueue()
             sendQueueTaskHandle = try await client.subscribeToSendQueueUpdates(
                 listener: listener
             )
+            SessionFigures.shared.followsQueue()
         }
 
         await loadProfile()

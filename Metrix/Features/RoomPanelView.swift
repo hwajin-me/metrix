@@ -16,9 +16,9 @@ struct RoomPanelView: View {
 
     /// As the conversation does, hidden media stays hidden here.
     private var revealsMedia: Bool {
-        MediaPreviewMode.shows(RoomBehaviorStore.shared.overrides(for: roomId).showMediaPreviews
+        RoomBehaviorStore.shared.overrides(for: roomId).showMediaPreviews
             ?? (matrixService is DemoMatrixService
-                || mediaPreviewMode.reveals(isPrivate: matrixService.rooms.first { $0.id == roomId }?.isOneToOne == true)))
+                || mediaPreviewMode.reveals(isPrivate: matrixService.rooms.first { $0.id == roomId }?.isOneToOne == true))
     }
 
     var body: some View {

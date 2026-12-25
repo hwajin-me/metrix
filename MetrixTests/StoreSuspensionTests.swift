@@ -887,6 +887,43 @@ struct StoreSuspensionTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func aFetchStoppedByTheSystemIsNoFailure() async {
+        let slot = MatrixService.ManagedFetchSlot()
+        var retry = MatrixService.HistoryRetry()
+        func run(unasked: Bool) async {
+            slot.begin(status: "", background: false, unasked: unasked, operation: { _ in
+                while !Task.isCancelled { try? await Task.sleep(for: .seconds(60)) }
+                return false
+            }, onComplete: { success in
+                retry.ended(success: success, interrupted: slot.takeInterruption(), took: .seconds(5), changed: false)
+                return success
+            })
+        }
+        // Low Data Mode, or heat: it goes on as soon as it may.
+        await run(unasked: true)
+        let held = slot.task
+        slot.interrupt(onlyUnasked: true)
+        _ = await held?.value
+        #expect(retry.after == nil && retry.failures == 0)
+        // Stopped otherwise, it counts.
+        await run(unasked: true)
+        let stopped = slot.task
+        slot.cancel()
+        _ = await stopped?.value
+        #expect(retry.after != nil && retry.failures == 1)
+    }
+
+    @Test
+    func aFetchSomebodyJoinsIsTheirs() async {
+        let slot = MatrixService.ManagedFetchSlot()
+        slot.begin(status: "", background: false, unasked: true, operation: { _ in !Task.isCancelled }, onComplete: { $0 })
+        slot.ask()
+        // Low Data Mode begins.
+        slot.interrupt(onlyUnasked: true)
+        #expect(await slot.task?.value == true)
+    }
+
+    @Test
     func managedFetchSlotIgnoresStaleCompletionAndStatusUpdates() async {
         let slot = MatrixService.ManagedFetchSlot()
         let firstGate = AsyncStream<Void>.makeStream()

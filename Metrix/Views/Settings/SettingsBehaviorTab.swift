@@ -225,9 +225,6 @@ enum MediaPreviewMode: String, CaseIterable {
         }
     }
 
-    /// In Low Data Mode nothing is loaded without a tap, whatever was chosen.
-    @MainActor static func shows(_ isChosen: Bool) -> Bool { isChosen && SystemConditions.shared.now.mayDownloadMedia }
-
     /// Whether media in a conversation shows without a tap.
     func reveals(isPrivate: Bool) -> Bool {
         switch self {

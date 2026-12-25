@@ -18,6 +18,7 @@ import AppKit
 import UIKit
 #endif
 import RelayInterface
+import RelayKit
 import SwiftUI
 
 /// A quotation of the replied-to message, set above the reply: a bar in the
@@ -31,6 +32,11 @@ struct ReplyPreviewBubble: View {
     @Environment(\.matrixService) private var matrixService
 
     @State private var thumbnailImage: NSImage?
+    @State private var loadedReply: TimelineMessage.ReplyDetail?
+    private struct ThumbnailRequest: Equatable {
+        let reply: TimelineMessage.ReplyDetail
+        let mayDownload: Bool
+    }
 
     /// The size of the thumbnail in the reply preview.
     private static let thumbnailSize: CGFloat = 36
@@ -92,18 +98,24 @@ struct ReplyPreviewBubble: View {
             }
         }
         .background { MediaProbe(viewport: viewport).allowsHitTesting(false) }
-        .task(id: reply) {
-            thumbnailImage = nil
-            guard let mxcURL = reply.imageURL, await viewport.waitForVisibility() else { return }
+        .task(id: ThumbnailRequest(reply: reply, mayDownload: SystemConditions.shared.now.mayDownloadMedia)) {
+            if loadedReply != reply { (thumbnailImage, loadedReply) = (nil, reply) }
+            guard thumbnailImage == nil, reply.imageURL != nil, await viewport.waitForVisibility() else { return }
             let size = UInt64(Self.thumbnailSize * 2)
-            if let data = await matrixService.mediaThumbnail(
-                mxcURL: mxcURL, mediaSourceJSON: reply.mediaSourceJSON,
-                width: size, height: size
-            ) {
+            if let data = await Self.thumbnail(of: reply, side: size, using: matrixService) {
                 let image = await ImageDecoding.decodedThumbnail(from: data, maxPixelSize: CGFloat(size))
                 guard !Task.isCancelled else { return }
                 thumbnailImage = image
             }
+        }
+    }
+
+    /// Nobody taps on it: in Low Data Mode only one that is here already shows.
+    static func thumbnail(of reply: TimelineMessage.ReplyDetail, side: UInt64, using service: any MatrixServiceProtocol,
+                          conditions: SystemConditions = .shared) async -> Data? {
+        guard let url = reply.imageURL else { return nil }
+        return await conditions.load {
+            await service.mediaThumbnail(mxcURL: url, mediaSourceJSON: reply.mediaSourceJSON, width: side, height: side)
         }
     }
 

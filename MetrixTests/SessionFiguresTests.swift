@@ -38,6 +38,28 @@ struct SessionFiguresTests {
         #expect(log.outages() == (1, 30))
     }
 
+    @Test func anOutageThatBeginsWithWakingShowsWhileItLasts() {
+        var log = SyncDiagnostics()
+        log.lost(.wake, now: start)
+        log.tried()
+        // The first try takes its moment, or is not over yet.
+        #expect(log.outages(now: start + 5) == (0, 0))
+        #expect(log.outages(now: start + 40) == (1, 40))
+        log.recovered(now: start + 60)
+        #expect(log.outages() == (1, 60))
+    }
+
+    @Test func messagesFromAnEarlierLaunchAreNotTimed() {
+        let figures = SessionFigures(), now = SuspendingClock.now
+        figures.willFollowQueue()
+        figures.note(.newLocalEvent(transactionId: "early"), now: now)
+        figures.followsQueue(now: now)
+        figures.note(.newLocalEvent(transactionId: "old"), now: now + .seconds(1))
+        figures.note(.newLocalEvent(transactionId: "new"), now: now + .seconds(5))
+        for id in ["early", "old", "new"] { figures.note(.sentEvent(transactionId: id, eventId: "$" + id), now: now + .seconds(6)) }
+        #expect(figures.deliveries.count == 1 && figures.deliveries.slowest == .seconds(1))
+    }
+
     @Test func deliveryIsMeasuredFromTheQueueToTheAnswer() {
         var times = DeliveryTimes()
         let now = SuspendingClock.now

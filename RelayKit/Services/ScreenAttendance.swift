@@ -11,7 +11,14 @@ import Observation
 public final class ScreenAttendance: NSObject {
     public static let shared = ScreenAttendance(
         screen: DistributedNotificationCenter.default(), workspace: NSWorkspace.shared.notificationCenter,
-        app: .default, session: { CGSessionCopyCurrentDictionary() as? [String: Any] })
+        app: .default, session: { CGSessionCopyCurrentDictionary() as? [String: Any] },
+        input: { heard in
+            let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel]) {
+                heard()
+                return $0
+            }
+            return { monitor.map(NSEvent.removeMonitor) }
+        })
 
     /// Posted to the default center when ``isAttended`` changes.
     public nonisolated static let didChange = Notification.Name("MetrixScreenAttendanceDidChange")
@@ -28,11 +35,15 @@ public final class ScreenAttendance: NSObject {
     public var isAttended: Bool { !isLocked && !isSwitchedAway }
 
     @ObservationIgnored private let session: () -> [String: Any]?
+    /// Clicks and keys in this app, listened to only while nobody seems there.
+    @ObservationIgnored private let input: (@escaping () -> Void) -> () -> Void
+    @ObservationIgnored private var stopListening: (() -> Void)?
 
-    /// The centers and the window server's word are others in tests.
+    /// The centers, the window server's word and the input are others in tests.
     init(screen: NotificationCenter, workspace: NotificationCenter, app: NotificationCenter,
-         session: @escaping () -> [String: Any]?) {
+         session: @escaping () -> [String: Any]?, input: @escaping (@escaping () -> Void) -> () -> Void = { _ in {} }) {
         self.session = session
+        self.input = input
         super.init()
         // Opened at login the app may start behind a lock.
         let now = session()
@@ -49,6 +60,8 @@ public final class ScreenAttendance: NSObject {
         workspace.addObserver(self, selector: #selector(leave), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
         workspace.addObserver(self, selector: #selector(comeBack), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
         app.addObserver(self, selector: #selector(check), name: NSApplication.didBecomeActiveNotification, object: nil)
+        app.addObserver(self, selector: #selector(check), name: NSWindow.didBecomeKeyNotification, object: nil)
+        listen()
     }
 
     @objc private func lock() { isLocked = true }
@@ -67,6 +80,20 @@ public final class ScreenAttendance: NSObject {
     private static func isLocked(_ session: [String: Any]?) -> Bool { session?["CGSSessionScreenIsLocked"] as? Bool == true }
     private static func isSwitchedAway(_ session: [String: Any]?) -> Bool { session?[kCGSessionOnConsoleKey as String] as? Bool == false }
 
-    private func announce() { NotificationCenter.default.post(name: Self.didChange, object: self) }
+    private func announce() {
+        listen()
+        NotificationCenter.default.post(name: Self.didChange, object: self)
+    }
+
+    /// The app may stay active and its window key all the while: whoever
+    /// clicks or types here is there.
+    private func listen() {
+        if isAttended {
+            stopListening?()
+            stopListening = nil
+        } else if stopListening == nil {
+            stopListening = input { [weak self] in self?.check() }
+        }
+    }
 }
 #endif

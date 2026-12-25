@@ -162,8 +162,8 @@ private struct RoomMediaResults: View {
     @State private var loadingOlder = false
 
     private var reveal: Bool {
-        MediaPreviewMode.shows(RoomBehaviorStore.shared.overrides(for: room.id).showMediaPreviews
-            ?? (service is DemoMatrixService || previewMode.reveals(isPrivate: room.isDirect)))
+        RoomBehaviorStore.shared.overrides(for: room.id).showMediaPreviews
+            ?? (service is DemoMatrixService || previewMode.reveals(isPrivate: room.isDirect))
     }
 
     private struct Source: Equatable {

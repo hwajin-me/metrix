@@ -226,6 +226,17 @@ struct MediaGallery: View {
     }
 }
 
+/// In place of a picture Low Data Mode holds back: a tap loads it.
+struct HeldMediaLabel: View {
+    var body: some View {
+        VStack(spacing: UIArea.media.gap(6)) {
+            Image(systemName: "arrow.down.circle").font(.title2)
+            Text("Low Data Mode").font(.caption)
+        }
+        .foregroundStyle(.secondary)
+    }
+}
+
 private struct GalleryTile: View {
     @Environment(\.mediaNeighbours) private var mediaNeighbours
     let message: TimelineMessage
@@ -240,13 +251,13 @@ private struct GalleryTile: View {
     private struct LoadRequest: Equatable {
         let media: TimelineMessage.MediaInfo?
         let refresh: Int
+        let isHeld: Bool
     }
     @State private var thumbnailFailed = false
 
-    private var isVisible: Bool {
-        autoReveal || message.isOutgoing ||
-            mediaReveals?.contains(message.id, source: message.mediaInfo?.mxcURL ?? "") == true
-    }
+    private var isAsked: Bool { mediaReveals?.contains(message.id, source: message.mediaInfo?.mxcURL ?? "") == true }
+    private var isVisible: Bool { autoReveal || message.isOutgoing || isAsked }
+    private var isHeld: Bool { !isAsked && !SystemConditions.shared.now.mayDownloadMedia }
 
     var body: some View {
         Button(action: open) {
@@ -259,6 +270,8 @@ private struct GalleryTile: View {
                     } else {
                         if isVisible, !thumbnailFailed {
                             ProgressView().controlSize(.small)
+                        } else if isVisible, isHeld {
+                            HeldMediaLabel()
                         } else {
                             Image(systemName: isVisible ? "photo.badge.exclamationmark" : "eye.slash")
                                 .font(.title3).foregroundStyle(.secondary)
@@ -287,8 +300,8 @@ private struct GalleryTile: View {
             }
         }
         .accessibilityLabel("\(isVisible ? "Photo" : "Hidden photo") from \(message.displayName), \(message.timestamp.formatted(date: .abbreviated, time: .shortened))")
-        .accessibilityHint(thumbnailFailed ? "Opens the original photo" : "")
-        .task(id: LoadRequest(media: isVisible ? message.mediaInfo : nil, refresh: refresh)) {
+        .accessibilityHint(!thumbnailFailed ? "" : isHeld ? "Loads the photo" : "Opens the original photo")
+        .task(id: LoadRequest(media: isVisible ? message.mediaInfo : nil, refresh: refresh, isHeld: isHeld)) {
             guard isVisible, let info = message.mediaInfo else { image = nil; return }
             if loadedMedia != info {
                 loadedMedia = info
@@ -296,7 +309,7 @@ private struct GalleryTile: View {
             }
             guard image == nil else { return }
             thumbnailFailed = false
-            let result = await info.previewImage(using: matrixService, pixels: 384, allowOriginal: true)
+            let result = await info.previewImage(using: matrixService, pixels: 384, allowOriginal: true, asked: isAsked)
             guard !Task.isCancelled else { return }
             if let result { image = result }
             thumbnailFailed = image == nil
@@ -305,7 +318,7 @@ private struct GalleryTile: View {
 
     private func open() {
         guard let info = message.mediaInfo else { return }
-        guard isVisible else {
+        guard isVisible, image != nil || !isHeld || mediaReveals == nil else {
             mediaReveals?.reveal(message.id, source: info.mxcURL)
             return
         }
@@ -326,8 +339,18 @@ extension TimelineMessage.MediaInfo {
         thumbnailURL.flatMap { $0.hasPrefix("mxc://") && $0 != mxcURL ? $0 : nil }
     }
 
+    /// - Parameter asked: Tapped on; otherwise Low Data Mode holds back what is
+    ///   not on this device.
     func previewImage(using service: any MatrixServiceProtocol, pixels: CGFloat, allowOriginal: Bool,
-                      isVideo: Bool = false) async -> NSImage? {
+                      isVideo: Bool = false, asked: Bool = false,
+                      conditions: SystemConditions = .shared) async -> NSImage? {
+        await conditions.load(asked: asked) {
+            await loadPreview(using: service, pixels: pixels, allowOriginal: allowOriginal, isVideo: isVideo)
+        }
+    }
+
+    private func loadPreview(using service: any MatrixServiceProtocol, pixels: CGFloat, allowOriginal: Bool,
+                             isVideo: Bool) async -> NSImage? {
         let side = UInt64(min(2048, max(1, pixels.isFinite ? pixels : 384)))
         let poster = separatePosterURL
         if let poster, let image = await service.localMediaPreview(mxcURL: poster, mediaSourceJSON: thumbnailSourceJSON,

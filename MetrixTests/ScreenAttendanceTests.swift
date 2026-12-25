@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 import Testing
+import UserNotifications
+@testable import Metrix
 @testable import RelayKit
 
 /// docs/contracts/MACOS-LIFECYCLE-001.md: a locked screen and another
@@ -68,6 +70,68 @@ struct ScreenAttendanceTests {
         session.words = ["CGSSessionScreenIsLocked": true]
         activate()
         #expect(attendance.isAttended)
+    }
+
+    @Test func whoeverTypesOrTakesAWindowIsThere() {
+        var heard: (() -> Void)?
+        let attendance = ScreenAttendance(screen: screen, workspace: workspace, app: app, session: { [session] in session.words },
+                                          input: { heard = $0; return { heard = nil } })
+        // Nobody listens while nothing is wrong.
+        #expect(heard == nil)
+        lock()
+        session.words = ["CGSSessionScreenIsLocked": true]
+        heard?()
+        #expect(!attendance.isAttended && heard != nil)
+        // The word of the unlocking was missed; the app was active all along.
+        session.words = [kCGSessionOnConsoleKey as String: true]
+        heard?()
+        #expect(attendance.isAttended && heard == nil)
+        lock()
+        app.post(name: NSWindow.didBecomeKeyNotification, object: nil)
+        #expect(attendance.isAttended)
+    }
+
+    @Test func bannersThatWaitGoToTheSystemWhenTheMacLocks() {
+        let attendance = attendance()
+        var posted: [String] = []
+        let banners = InAppBanners(attendance: attendance, post: { posted.append($0.content.threadIdentifier) })
+        defer { banners.clear() }
+        let window = UUID()
+        banners.register(window, open: { _ in }, eligible: { _ in true })
+        banners.setActive(window, true)
+        for room in ["!a:x", "!b:x", "!c:x"] {
+            banners.enqueue(InAppMessage(roomId: room, title: "A", body: "Hi", pictureName: "", pictureURL: nil,
+                                         pictureID: nil, isMention: false))
+        }
+        #expect(banners.current?.roomId == "!a:x")
+        lock()
+        #expect(posted == ["!b:x", "!c:x"])
+        #expect(banners.current == nil && banners.isCovered)
+        unlock()
+        #expect(!banners.isCovered && posted.count == 2)
+    }
+
+    /// The fully-read marker, for a locked screen and an unfocused window alike.
+    @Test func whatCameIntoViewUnseenIsReadLater() {
+        let order = ["$1", "$2", "$3", "$4"]
+        func later(_ a: String, _ b: String) -> String? { order.last { $0 == a || $0 == b } }
+        var progress = FullyReadProgress()
+        func sees(_ event: String, isWatched: Bool, canSend: Bool = true) -> Bool {
+            progress.sees(event, isWatched: isWatched, canSend: canSend, later: later)
+        }
+        #expect(sees("$1", isWatched: true))
+        progress.wasSent("$1")
+        #expect(progress.pending == nil)
+        #expect(!sees("$2", isWatched: false))
+        #expect(!sees("$3", isWatched: false))
+        // Never backward.
+        #expect(!sees("$2", isWatched: false))
+        #expect(progress.pending == "$3")
+        #expect(sees("$3", isWatched: true))
+        progress.wasSent("$3")
+        #expect(!sees("$2", isWatched: true))
+        #expect(!sees("$4", isWatched: true, canSend: false))
+        #expect(progress.pending == "$4" && progress.sent == "$3")
     }
 
     @Test func aChangeIsToldOnce() async {

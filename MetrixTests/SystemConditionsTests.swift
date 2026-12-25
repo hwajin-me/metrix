@@ -78,4 +78,47 @@ struct SystemConditionsTests {
         for _ in 0..<3000 where fetched < 3 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(fetched == 3)
     }
+
+    @Test(.timeLimit(.minutes(2))) func historyFetchedInTheBackgroundIsHeldBackToo() async throws {
+        var asked = 0
+        // A history without an end.
+        let fetcher = HistoryFetcher(rooms: { [.init(id: "!a:x", name: "A")] }, canFetch: { true }, paginate: { _, _ in
+            asked += 1
+            try? await Task.sleep(for: .milliseconds(50))
+            return false
+        })
+        let account = "@held:x/" + UUID().uuidString
+        fetcher.isHeld = true
+        fetcher.begin(account: account)
+        defer { fetcher.stop(); HistoryFetcher.forget(account: account) }
+        await fetcher.fetchBoosted(until: .now + .seconds(60), unasked: true)
+        #expect(asked == 0)
+        // Data becomes low, or the device hot, in the middle of it.
+        fetcher.isHeld = false
+        let started = ContinuousClock.now
+        let work = Task { await fetcher.fetchBoosted(until: .now + .seconds(60), unasked: true) }
+        for _ in 0..<1000 where asked == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(asked > 0)
+        fetcher.isHeld = true
+        await work.value
+        #expect(ContinuousClock.now - started < .seconds(50))
+        #expect(!fetcher.isRunning)
+    }
+
+    @Test func nothingWakesForFilesWhileTheyAreHeld() async throws {
+        struct Broken: Error {}
+        var tries = 0, may = true
+        let queue = IncomingMediaQueue { _ in tries += 1; throw Broken() }
+        defer { queue.stop() }
+        queue.mayDownload = { may }
+        queue.enqueue(try MediaSource.fromUrl(url: "mxc://example.org/a"))
+        for _ in 0..<1000 where !queue.isRecovering { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(tries > 0 && queue.isRecovering)
+        may = false
+        queue.goOn()
+        #expect(!queue.isRecovering)
+        may = true
+        queue.goOn()
+        #expect(queue.isRecovering)
+    }
 }

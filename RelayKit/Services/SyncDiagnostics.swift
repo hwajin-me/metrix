@@ -20,13 +20,13 @@ public nonisolated struct SyncDiagnostics: Equatable, Sendable {
 
     /// How often the sync was down in this session and for how long in all,
     /// the outage there is now included. Waking takes a moment each time: it
-    /// only counts when the first try did not do.
+    /// only counts when the first try did not do, or takes long.
     public func outages(now: Date = .now) -> (times: Int, seconds: TimeInterval) {
-        guard let since, counts else { return (ended, secondsDown) }
+        guard let since, counts(for: now.timeIntervalSince(since)) else { return (ended, secondsDown) }
         return (ended + 1, secondsDown + max(0, now.timeIntervalSince(since)))
     }
 
-    private var counts: Bool { reason != .wake || tries > 1 }
+    private func counts(for lasting: TimeInterval) -> Bool { reason != .wake || tries > 1 || lasting > 10 }
 
     private mutating func end(now: Date) {
         (ended, secondsDown) = outages(now: now)

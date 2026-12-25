@@ -199,7 +199,7 @@ final class InAppBanners {
     private(set) var current: InAppMessage?
     /// The window whose host shows the banners: the last one in front.
     private(set) var activeHost: UUID?
-    /// Behind the app lock: nothing shows or is read aloud.
+    /// Behind the app lock, or a Mac's locked screen: nothing shows or is read aloud.
     var isCovered = false {
         didSet { if isCovered, !oldValue { handToSystem() } }
     }
@@ -209,6 +209,25 @@ final class InAppBanners {
         var eligible: (InAppMessage) -> Bool
         var isActive: Bool
     }
+    @ObservationIgnored private let post: (UNNotificationRequest) -> Void
+
+    #if os(macOS)
+    init(attendance: ScreenAttendance = .shared,
+         post: @escaping (UNNotificationRequest) -> Void = { UNUserNotificationCenter.current().add($0) }) {
+        self.post = post
+        isCovered = !attendance.isAttended
+        NotificationCenter.default.addObserver(
+            forName: ScreenAttendance.didChange, object: attendance, queue: nil
+        ) { [weak self, weak attendance] _ in
+            MainActor.assumeIsolated { self?.isCovered = attendance?.isAttended == false }
+        }
+    }
+    #else
+    init(post: @escaping (UNNotificationRequest) -> Void = { UNUserNotificationCenter.current().add($0) }) {
+        self.post = post
+    }
+    #endif
+
     @ObservationIgnored private var hosts: [UUID: Host] = [:]
     @ObservationIgnored private var queue: [InAppMessage] = []
     @ObservationIgnored private var timer: Task<Void, Never>?
@@ -365,7 +384,7 @@ final class InAppBanners {
         if current != nil && !isHeld { restartTimer() }
     }
 
-    private func enqueue(_ incoming: InAppMessage) {
+    func enqueue(_ incoming: InAppMessage) {
         guard let message = permitted(incoming, preview: .current) else { return }
         guard message.isSample || allowsFocus(message) else { return }
         // A conversation already showing, or waiting: its newest message, counted.
@@ -525,7 +544,7 @@ final class InAppBanners {
             MessageAlert(direct: message.isDirect, mention: message.isMention)
                 .apply(to: content, filter: .current(in: NotificationIcon.defaults))
             content.categoryIdentifier = "ROOM_MESSAGE"
-            UNUserNotificationCenter.current().add(UNNotificationRequest(
+            post(UNNotificationRequest(
                 identifier: "room-\(message.roomId)-\(Date.now.timeIntervalSince1970)", content: content, trigger: nil))
         }
     }

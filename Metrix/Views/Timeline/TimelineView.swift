@@ -146,7 +146,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var unreadMarkerDismissTask: Task<Void, Never>?
     @State private var archiveOwner: String?
     @State private var fullyReadDebounceTask: Task<Void, Never>?
-    @State private var lastFullyReadEventId: String?
+    @State private var fullyRead = FullyReadProgress()
     @State private var isTimelineVisible = false
     @State private var isRestoringAnchor = false
     @State private var isNearTopOfHistory = false
@@ -155,8 +155,6 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var userScrollGeneration: UInt = 0
     @State private var resumeTask: Task<Void, Never>?
     @State private var visibilityToken = UUID()
-    /// The furthest message read while offline, sent when back online.
-    @State private var offlineFullyReadEventId: String?
     @State private var isDirectRoom = false
     @State private var roomPermissions: RoomPermissions?
     private var highlightedMessageId: String? {
@@ -295,7 +293,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
 
     private var shouldAutoRevealMedia: Bool {
         if matrixService is DemoMatrixService { return roomOverrides.showMediaPreviews ?? true }
-        return MediaPreviewMode.shows(roomOverrides.showMediaPreviews ?? mediaPreviewMode.reveals(isPrivate: isDirectRoom))
+        return roomOverrides.showMediaPreviews ?? mediaPreviewMode.reveals(isPrivate: isDirectRoom)
     }
 
     var body: some View {
@@ -317,9 +315,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             // offline is recorded now.
             .onChange(of: matrixService.canSendReadMarkers) { _, can in
                 guard can else { return }
-                if let pending = offlineFullyReadEventId {
-                    advanceFullyReadMarker(to: pending)
-                }
+                sendPendingFullyRead()
                 markAsReadIfNeeded()
             }
         .task(id: timelineActionsRef.highlight.arrivals) {
@@ -387,7 +383,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         .onChange(of: manualRead) { _, manual in
             if manual {
                 fullyReadDebounceTask?.cancel()
-                offlineFullyReadEventId = nil
+                fullyRead.pending = nil
             }
         }
         .sheet(item: $selectionTarget) { MessageSelectionSheet(text: $0.text) }
@@ -666,7 +662,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             }
             historyPrefetcher.configure(account: matrixService.userId(), roomId: roomId, focus: viewModel.timelineFocus, active: isActive)
             historyPrefetcher.syncHasReachedStart(viewModel.hasReachedStart)
-            if isActive, let pending = offlineFullyReadEventId { advanceFullyReadMarker(to: pending) }
+            if isActive { sendPendingFullyRead() }
         }
         .onChange(of: isActive, initial: true) { oldActive, nowActive in
             historyPrefetcher.configure(account: matrixService.userId(), roomId: roomId, focus: viewModel.timelineFocus, active: nowActive)
@@ -701,7 +697,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
                     (matrixService as? MatrixService)?.trackTimeline(visibilityToken, roomId: roomId)
                 }
                 configureTyping()
-                if let pending = offlineFullyReadEventId { advanceFullyReadMarker(to: pending) }
+                sendPendingFullyRead()
                 if timelineReady {
                     resumeTask?.cancel()
                     resumeTask = Task { await viewModel.loadTimeline() }
@@ -716,9 +712,10 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
         .onChange(of: viewModel.hasReachedStart) { _, reached in
             historyPrefetcher.syncHasReachedStart(reached)
         }
-        .onChange(of: matrixService.isNetworkConnected) { _, connected in
-            if connected {
+        .onChange(of: matrixService.isNetworkConnected && SystemConditions.shared.now.mayPrefetch) { _, may in
+            if may {
                 historyPrefetcher.noteConnectivityRestored()
+                evaluateHistoryPrefetch()
             }
         }
         .onDisappear {
@@ -751,10 +748,14 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             if phase != .active, !readOnly, threadRootEventId == nil {
                 compose.persistDraft(roomId: roomId, matrixService: matrixService)
             }
+            if phase == .active { sendPendingFullyRead() }
         }
         #if os(macOS)
         .onChange(of: canReadInWindow) { _, active in
-            if active { markAsReadIfNeeded() }
+            guard active else { return }
+            // What came into view while nobody looked is seen now.
+            sendPendingFullyRead()
+            markAsReadIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             if !readOnly, threadRootEventId == nil {
@@ -1723,59 +1724,30 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     /// This sends the `m.fully_read` receipt which tracks the user's read position
     /// across devices. It is separate from `markAsRead` which sends `m.read` to
     /// clear the room's unread badge.
-    private var canAdvanceFullyRead: Bool {
-        isActive && !manualRead && canReadInWindow && isTimelineVisible && !readOnly && threadRootEventId == nil
-            && typingScenePhase == .active && PlatformActions.isAppActive
+    private var mayAdvanceFullyRead: Bool {
+        isActive && !manualRead && isTimelineVisible && !readOnly && threadRootEventId == nil
+    }
+    private var isWatched: Bool { canReadInWindow && typingScenePhase == .active && PlatformActions.isAppActive }
+
+    private func sendPendingFullyRead() {
+        if let pending = fullyRead.pending { advanceFullyReadMarker(to: pending) }
     }
 
     private func advanceFullyReadMarker(to eventId: String) {
-        guard canAdvanceFullyRead else { return }
-        guard eventId.hasPrefix("$"), eventId != lastFullyReadEventId else { return }
-        // Only advance if this event is later in the timeline than the last
-        // marker. Searched from the end, where the marker nearly always is:
-        // this runs for every row that scrolls into view.
-        if let lastId = lastFullyReadEventId,
-           let later = viewModel.messages.last(where: { $0.eventID == lastId || $0.eventID == eventId }),
-           later.eventID == lastId {
-            return
-        }
-
-        if let pending = offlineFullyReadEventId, pending != eventId,
-           let later = viewModel.messages.last(where: { $0.eventID == pending || $0.eventID == eventId }),
-           later.eventID == pending { return }
-
-        // Offline nothing is recorded: the furthest read is kept, and sent
-        // once back online.
-        guard matrixService.canSendReadMarkers else {
-            keepOffline(eventId)
-            return
-        }
-        keepOffline(eventId)
+        guard mayAdvanceFullyRead else { return }
+        // Searched from the end, where the marker nearly always is: this runs
+        // for every row that scrolls into view.
+        guard fullyRead.sees(eventId, isWatched: isWatched, canSend: matrixService.canSendReadMarkers, later: { one, other in
+            viewModel.messages.last { $0.eventID == one || $0.eventID == other }?.eventID
+        }) else { return }
         fullyReadDebounceTask?.cancel()
         fullyReadDebounceTask = Task {
             try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled, canAdvanceFullyRead else { return }
-            // Gone offline meanwhile: kept for when it is back.
-            guard matrixService.canSendReadMarkers else {
-                keepOffline(eventId)
-                return
-            }
+            // Gone offline or locked meanwhile: kept for later.
+            guard !Task.isCancelled, mayAdvanceFullyRead, isWatched, matrixService.canSendReadMarkers else { return }
             await viewModel.sendFullyReadReceipt(upTo: eventId)
-            if !Task.isCancelled, viewModel.acknowledgedFullyReadEventID == eventId {
-                lastFullyReadEventId = eventId
-                if offlineFullyReadEventId == eventId { offlineFullyReadEventId = nil }
-            }
+            if !Task.isCancelled, viewModel.acknowledgedFullyReadEventID == eventId { fullyRead.wasSent(eventId) }
         }
-    }
-
-    /// Keeps the furthest of what was read offline.
-    private func keepOffline(_ eventId: String) {
-        if let kept = offlineFullyReadEventId,
-           let later = viewModel.messages.last(where: { $0.eventID == kept || $0.eventID == eventId }),
-           later.eventID == kept {
-            return
-        }
-        offlineFullyReadEventId = eventId
     }
 
     // MARK: - Edit Last Message
