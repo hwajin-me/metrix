@@ -515,6 +515,40 @@ struct SyncRecoveryTests {
 
     // MARK: - Has the server answered since?
 
+    @Test("The first answers bring the top of the list, and how many bring it whole", .timeLimit(.minutes(1)), arguments: [1, 20, 21, 100, 101, 250])
+    func wholeList(count: Int) async throws {
+        let bench = try await Bench()
+        bench.server.roomCount = count
+        bench.server.syncDelay = 0.2
+        _ = try await bench.manager.startSync(client: bench.client)
+        let service = try #require(bench.manager.syncService)
+        let rooms = RoomListManager()
+        try await rooms.start(syncService: service)
+        #expect(!rooms.hasWholeList(answers: 0))
+        // Again after a pause: it begins with the top once more.
+        for round in 0..<2 {
+            if round == 1 {
+                bench.manager.sleep()
+                #expect(await Self.reaches { bench.manager.isSleeping && bench.services.alive == 0 } != nil)
+            }
+            let before = bench.server.syncRequests.count { $0.last != nil }
+            func asked() -> [Int] { Array(bench.server.syncRequests.compactMap(\.last).dropFirst(round == 0 ? 0 : before).prefix(5)) }
+            if round == 1 { bench.manager.wake() }
+            #expect(await Self.reaches { asked().count == 5 && bench.manager.answers.given >= 5 } != nil)
+            for (index, last) in asked().enumerated() {
+                #expect(RoomListManager.isWhole(rooms: UInt32(count), answers: index + 1) == (last + 1 >= count),
+                        "round \(round), answer \(index + 1) to \(last)")
+            }
+        }
+        #expect(await Self.reaches { rooms.hasWholeList(answers: 5) } != nil)
+        #expect(count <= 20 || !rooms.hasWholeList(answers: 1))
+        #expect(!RoomListManager.isWhole(rooms: nil, answers: 9))
+        rooms.reset()
+        #expect(!rooms.hasWholeList(answers: 5))
+        await bench.end()
+        #expect(bench.manager.answers.given == 0)
+    }
+
     @Test("A mark from before the first start holds at the first answer", .timeLimit(.minutes(1)))
     func markBeforeColdLaunch() async throws {
         let bench = try await Bench()

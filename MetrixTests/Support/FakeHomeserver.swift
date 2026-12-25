@@ -8,7 +8,7 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
     struct SendRequest: Sendable { let txn: String; let body: Data; let time: Date }
     /// What becomes of every request: answered, left waiting, or cut off.
     enum Reach: Sendable { case up, silent, down }
-    struct SyncRequest: Sendable { let connection: String; let position: String?; let timeout: Int?; let time: Date }
+    struct SyncRequest: Sendable { let connection: String; let position: String?; let timeout: Int?; let time: Date; var last: Int? }
     static let user = "@tester:localhost"
     static let bot = "@bridge:localhost"
     static let room = "!fault:localhost"
@@ -34,6 +34,12 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
     private var answered = 0
     private var probed = 0
     private var slowness: TimeInterval = 0
+    private var listed = 1
+    /// How many rooms it says the list has. There is only ever one.
+    var roomCount: Int {
+        get { lock.withLock { listed } }
+        set { lock.withLock { listed = newValue } }
+    }
     var probes: Int { lock.withLock { probed } }
     /// How much longer each answer to a sync takes.
     var syncDelay: TimeInterval {
@@ -124,7 +130,8 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
             func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
             lock.withLock {
                 syncs.append(.init(connection: json["conn_id"] as? String ?? "", position: value("pos"),
-                                   timeout: value("timeout").flatMap(Int.init), time: Date()))
+                                   timeout: value("timeout").flatMap(Int.init), time: Date(),
+                                   last: (json["lists"] as? [String: [String: Any]])?["all_rooms"].flatMap { ($0["ranges"] as? [[Int]])?.last?.last }))
             }
         }
         guard reach == .up else { return }
@@ -173,7 +180,7 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
             if first { hasSentRoom = true }
             let state = [event(type: "m.room.create", content: ["creator": Self.user, "room_version": "10"], id: "$create", stateKey: ""), event(type: "m.room.member", content: ["membership": "join"], id: "$member", stateKey: Self.user), event(type: "m.room.member", sender: Self.bot, content: ["membership": "join"], id: "$bot", stateKey: Self.bot), event(type: "m.room.power_levels", content: ["users": [Self.user: 100]], id: "$power", stateKey: "")]
             let timeline = isRooms ? pending : []; if isRooms { pending.removeAll() }
-            let lists = (json["lists"] as? [String: Any] ?? [:]).mapValues { _ in ["count": 1, "ops": [["op": "SYNC", "range": [0, 0], "room_ids": [Self.room]]]] as [String: Any] }
+            let lists = (json["lists"] as? [String: Any] ?? [:]).mapValues { _ in ["count": roomCount, "ops": [["op": "SYNC", "range": [0, 0], "room_ids": [Self.room]]]] as [String: Any] }
             var rooms: [String: Any] = [:]
             if isRooms, first || !timeline.isEmpty {
                 rooms[Self.room] = ["name": "Fault room", "initial": first, "required_state": first ? state : [], "timeline": timeline, "joined_count": 2, "invited_count": 0, "notification_count": 0, "highlight_count": 0, "prev_batch": "empty"] as [String: Any]

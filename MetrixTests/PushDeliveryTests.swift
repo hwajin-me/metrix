@@ -114,13 +114,47 @@ struct PushDeliveryTests {
         #expect(!summary { $0.isOptimisticallyCleared = true })
     }
 
-    /// `.running` with the rooms of the last visit called everything read.
-    @MainActor @Test func nothingIsReadBeforeTheServerAnswers() {
-        #expect(!MatrixService.hasAnswered(nil, since: synced))
-        #expect(!MatrixService.hasAnswered(synced - 1, since: synced))
-        #expect(!MatrixService.hasAnswered(synced, since: synced))
-        #expect(MatrixService.hasAnswered(synced + 1, since: synced))
-        #expect(!MatrixService().hasSynced(since: .distantPast))
+    /// Asked only once the sync ran again, its first answer was missed, and
+    /// the next can take half a minute.
+    @Test func whatWasReadElsewhereIsKnownAtTheFirstAnswer() {
+        let answers = SyncAnswers()
+        var questions = SyncQuestions(), clock = synced
+        func ask() { clock += 1; questions.ask(SyncQuestion(asked: clock, mark: answers.mark())) }
+        // A cold launch.
+        ask()
+        #expect(questions.answered(answers.hasAnswered) == nil)
+        var service = answers.begin()
+        #expect(questions.answered(answers.hasAnswered) == nil)
+        answers.count(from: service)
+        #expect(questions.answered(answers.hasAnswered)?.asked == clock)
+        questions.close(questions.open[0])
+        // In front, something read elsewhere: the answer after the next.
+        ask()
+        answers.count(from: service)
+        #expect(questions.answered(answers.hasAnswered) == nil)
+        answers.count(from: service)
+        #expect(questions.answered(answers.hasAnswered)?.asked == clock)
+        questions.close(questions.open[0])
+        // The server is lost, and a new service started.
+        ask()
+        service = answers.begin()
+        answers.count(from: service)
+        #expect(questions.answered(answers.hasAnswered)?.asked == clock)
+        // Asked again before the answer: the old one still gets its own.
+        questions = SyncQuestions()
+        ask()
+        let first = clock
+        for _ in 0..<3 { answers.count(from: service); ask() }
+        #expect(questions.open.count == 2 && questions.answered(answers.hasAnswered)?.asked == first)
+        questions.close(questions.open[0])
+        #expect(questions.open.map(\.asked) == [clock])
+        for _ in 0..<2 { answers.count(from: service) }
+        #expect(questions.answered(answers.hasAnswered)?.asked == clock)
+        // The latest answers those before it.
+        ask()
+        for _ in 0..<2 { answers.count(from: service) }
+        questions.close(questions.answered(answers.hasAnswered)!)
+        #expect(questions.open.isEmpty)
     }
 
     /// A long list of rooms comes in several answers.
@@ -137,6 +171,10 @@ struct PushDeliveryTests {
         var asked: Date?
         _ = DeliveredNotifications.read([banner], before: synced, owner: me) { asked = $1; return true }
         #expect(asked == sent)
+        // A sender's clock that is ahead: no room would ever be as new.
+        let early = self.banner("c", ["metrixSent": (synced + 3_600).timeIntervalSince1970])
+        _ = DeliveredNotifications.read([early], before: synced, owner: me) { asked = $1; return true }
+        #expect(asked == early.date)
     }
 
     /// What marks a banner as a call or a thread survives a stricter preview.
@@ -170,6 +208,17 @@ struct PushDeliveryTests {
         #expect(!tells(mode: .mute, mention: true))
         #expect(!tells(mode: .mentionsAndKeywordsOnly))
         #expect(tells(mode: .mentionsAndKeywordsOnly, mention: true))
+    }
+
+    @MainActor @Test func theWaitEndsWhenTheRoomWasSeen() async {
+        var looks = 0
+        // Opened during the wait, and left again.
+        #expect(await PushWait.wait(isWatching: { looks += 1; return looks == 2 }, hasLeft: { false }) == nil)
+        #expect(looks == 2)
+        let left = await PushWait.wait(isWatching: { false }, hasLeft: { true })
+        #expect(left.map { $0 < .seconds(1) } == true)
+        let full = await PushWait.wait(isWatching: { false }, hasLeft: { false })
+        #expect(full.map { $0 >= PushWait.longest } == true)
     }
 
     @Test func aMessageReadDuringTheWaitIsNotToldOf() {

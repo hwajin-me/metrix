@@ -114,13 +114,12 @@ public final class MatrixService: MatrixServiceProtocol {
     /// Event IDs the sync has brought, by room, for the icon badge.
     public var syncedEventIDs: [String: [String]] { roomListManager.syncedEventIDs }
     public var settledEventIDs: [String: [String]] { roomListManager.settledEventIDs }
-    /// When the server last answered the sync of this session, nil while that
-    /// is not known. `.running` is no answer: on a slow network the rooms are
-    /// still those of the last visit then.
-    public var lastSyncAnswer: Date? { nil }
-    /// Whether the rooms hold what the server had at `began`.
-    public func hasSynced(since began: Date) -> Bool { Self.hasAnswered(lastSyncAnswer, since: began) }
-    nonisolated static func hasAnswered(_ answer: Date?, since began: Date) -> Bool { answer.map { $0 > began } ?? false }
+    /// Whether ``rooms`` has come from the server whole since the sync was last
+    /// started: the first answers bring only the top of the list. An answer
+    /// takes a moment longer to be in the rooms.
+    public var hasWholeRoomList: Bool {
+        syncState == .running && roomListManager.hasWholeList(answers: syncManager.answers.given)
+    }
     public var spaces: [RelayInterface.RoomSummary] { spaceListManager.spaces }
 
     public var isSyncing: Bool { syncState == .syncing || syncState == .running }

@@ -330,17 +330,14 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     }
 
     private func pushFailed(_ event: RoomNotificationEvent) async -> Bool {
-        guard !isWatching(event.roomId),
-              let id = Self.canonicalEventID(messageEventId: event.messageEventId, bridgeEventID: event.bridgeEventID)
+        guard let id = Self.canonicalEventID(messageEventId: event.messageEventId, bridgeEventID: event.bridgeEventID)
         else { return false }
         let arrived = Date.now
-        let start = ContinuousClock.now
         // Leaving ends the wait: a push that failed in front does not come
         // again, and one still on its way finds the message claimed.
-        while ContinuousClock.now - start < PushWait.longest, UIApplication.shared.applicationState != .background {
-            do { try await Task.sleep(for: .milliseconds(250)) } catch { return false }
-        }
-        let waited = ContinuousClock.now - start
+        guard let waited = await PushWait.wait(isWatching: { isWatching(event.roomId) },
+                                               hasLeft: { UIApplication.shared.applicationState == .background })
+        else { return false }
         let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
         let room = matrixService?.publishedRoom(event.roomId)
         return PushWait.tells(
@@ -377,67 +374,78 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     /// where the notification service extension counts from.
     func showBadge(without roomId: String? = nil) async {
         if let roomId { UnreadBadge.markRead(roomId) }
-        // Rooms from the disk alone are older than what the extension counted.
-        if let matrixService, matrixService.syncState == .running, var counts = unreadCounts {
+        // Rooms from the disk, or half a list, are older than what the
+        // extension counted.
+        if let matrixService, matrixService.hasWholeRoomList, var counts = unreadCounts {
             if let roomId { counts[roomId] = nil }
             let settled = matrixService.settledEventIDs
             let read = matrixService.rooms.filter { DeliveredNotifications.isRead($0) }.map { ($0.id, settled[$0.id] ?? []) }
             UnreadBadge.store(counts, countedEventIDs: matrixService.syncedEventIDs,
                               readEventIDs: Dictionary(read, uniquingKeysWith: { first, _ in first }),
-                              answered: matrixService.lastSyncAnswer)
+                              answered: answeredUntil)
         } else if roomId == nil { return }
         guard let count = UnreadBadge.current else { return }
         try? await UNUserNotificationCenter.current().setBadgeCount(count)
     }
 
-    /// Brings the icon and Notification Center in line with the rooms, once a
-    /// sync that began at `before` has settled: what was read on another
-    /// device is no longer news here. Without an answer since, nothing is
-    /// taken away: old rooms would call new messages read.
-    func reconcile(before: Date) async {
-        guard let matrixService, matrixService.hasLoadedRooms, matrixService.hasSynced(since: before),
-              case .loggedIn(let owner) = matrixService.authState else { return }
-        await showBadge()
-        let center = UNUserNotificationCenter.current()
-        let delivered = await center.deliveredNotifications()
-        // Signed out meanwhile: what is there now is not this account's.
-        guard matrixService.authState == .loggedIn(userId: owner) else { return }
-        let ids = DeliveredNotifications.read(
-            delivered.map { .init(id: $0.request.identifier, date: $0.date, content: $0.request.content) },
-            before: before, owner: owner
-        ) { id, sent in matrixService.publishedRoom(id).map { DeliveredNotifications.isRead($0, sent: sent) } ?? false }
-        if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
-    }
-
-    @ObservationIgnored private var reconcileFrom: Date?
+    @ObservationIgnored private var questions = SyncQuestions()
+    /// The rooms have everything from before this.
+    @ObservationIgnored private var answeredUntil: Date?
     @ObservationIgnored private var reconciling = false
 
-    /// The same with the app in front, where the sync goes on by itself: once
-    /// the server has answered and the rooms have had time to take it in.
+    /// What the server has now is known once it answers a sync from after this.
+    func askServer() {
+        guard let matrixService else { return }
+        let now = Date.now
+        questions.ask(SyncQuestion(asked: now, mark: matrixService.syncMark()))
+    }
+
+    /// Asks, and waits for the answer for as long as Metrix is open.
     func reconcileSoon() {
-        reconcileFrom = .now
+        askServer()
         guard !reconciling else { return }
         reconciling = true
         Task { @MainActor in
             defer { reconciling = false }
-            while let began = reconcileFrom {
-                reconcileFrom = nil
-                if await isSettled(since: began) { await reconcile(before: began) }
+            while !questions.open.isEmpty, UIApplication.shared.applicationState != .background {
+                if await !reconcile(settle: .seconds(5)) { try? await Task.sleep(for: .seconds(1)) }
             }
         }
     }
 
-    private func isSettled(since began: Date) async -> Bool {
-        // With nothing new the server answers after half a minute.
-        let limit = ContinuousClock.now + .seconds(45)
-        while matrixService?.hasSynced(since: began) != true {
-            guard UIApplication.shared.applicationState == .active, ContinuousClock.now < limit else { return false }
-            try? await Task.sleep(for: .seconds(1))
+    /// The same in the background, where there is less time. What is not
+    /// answered by then is left for the next time.
+    func reconcile(until limit: ContinuousClock.Instant) async {
+        while !questions.open.isEmpty, !Task.isCancelled, ContinuousClock.now + .seconds(2) < limit {
+            if await !reconcile(settle: .seconds(2)) { try? await Task.sleep(for: .milliseconds(250)) }
         }
-        let answered = ContinuousClock.now
-        try? await Task.sleep(for: .seconds(5))
-        // Suspended meanwhile: coming to the front asks again.
-        return UIApplication.shared.applicationState == .active && ContinuousClock.now - answered < .seconds(10)
+    }
+
+    /// Brings the icon and Notification Center in line with the rooms: what
+    /// was read on another device is no longer news here. Not before the server
+    /// has answered for the whole list: old rooms would call new messages read.
+    /// - Parameter settle: What the SDK has to put the answer into the rooms.
+    /// - Returns: Whether there was an answer to go by.
+    private func reconcile(settle: Duration) async -> Bool {
+        guard let matrixService, matrixService.hasWholeRoomList,
+              let question = questions.answered(matrixService.hasAnswered) else { return false }
+        try? await Task.sleep(for: settle)
+        // Started anew meanwhile: that answer may never have come through.
+        guard matrixService.hasWholeRoomList, matrixService.hasAnswered(since: question.mark),
+              case .loggedIn(let owner) = matrixService.authState else { return false }
+        questions.close(question)
+        answeredUntil = max(answeredUntil ?? question.asked, question.asked)
+        await showBadge()
+        let center = UNUserNotificationCenter.current()
+        let delivered = await center.deliveredNotifications()
+        // Signed out meanwhile: what is there now is not this account's.
+        guard matrixService.authState == .loggedIn(userId: owner) else { return true }
+        let ids = DeliveredNotifications.read(
+            delivered.map { .init(id: $0.request.identifier, date: $0.date, content: $0.request.content) },
+            before: question.asked, owner: owner
+        ) { id, sent in matrixService.publishedRoom(id).map { DeliveredNotifications.isRead($0, sent: sent) } ?? false }
+        if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+        return true
     }
 
     // MARK: - Calls
@@ -517,6 +525,8 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         center.removeAllDeliveredNotifications()
         center.setBadgeCount(0)
         UnreadBadge.clear()
+        questions = SyncQuestions()
+        answeredUntil = nil
         CallRinger.shared.stop()
         InAppBanners.shared.clear()
     }
