@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import RelayInterface
 import Testing
+import UserNotifications
 @testable import Metrix
 @testable import RelayKit
 
@@ -40,6 +41,33 @@ struct MacAccountKeeperTests {
         let willSignOut = try #require(service.willSignOut)
         await willSignOut()
         #expect(forgotten == 1)
+        // Again once the client is gone: until then it still reported.
+        let didSignOut = try #require(service.didSignOut)
+        didSignOut()
+        #expect(forgotten == 2)
+        withExtendedLifetime(keeper) {}
+    }
+
+    @Test func nothingIsAnnouncedWhileSigningOut() {
+        #expect(MacAccountKeeper.mayNotify(.loggedIn(userId: "@a:example.org")))
+        for state in [AuthState.unknown, .loggedOut, .loggingIn, .error("x"), .keychainUnavailable] {
+            #expect(!MacAccountKeeper.mayNotify(state))
+        }
+    }
+
+    /// Clicking a banner can launch the app: whose it is can only be told
+    /// once the saved session is back.
+    @Test func aBannerWaitsForTheSavedSession() async {
+        let service = MatrixService()
+        let keeper = MacAccountKeeper(service: service, signedIn: { _ in }, forget: {}, showBadge: { _ in }, announce: { _ in })
+        let delegate = UNUserNotificationCenter.current().delegate
+        defer { UNUserNotificationCenter.current().delegate = delegate }
+        keeper.receiveNotifications(for: service, actions: AppActions())
+        #expect(UNUserNotificationCenter.current().delegate === keeper.notificationDelegate)
+        #expect(service.authState == .unknown)
+        _ = await keeper.notificationDelegate.signedInUser()
+        // Restored: under test there never is a session.
+        #expect(service.authState == .loggedOut)
     }
 
     @Test func badgeAndVerificationFollowTheServiceWithoutAWindow() async {
@@ -139,6 +167,72 @@ struct ActivityLogRedactorTests {
         #expect(redacted[1].summary == "room-1 and room-2, in room-1")
         #expect(redacted[1].detail == "Delay: 1.0s (slot 1/2)" && redacted[1].metadata["count"] == "3")
         #expect(redacted.map(\.id) == events.map(\.id))
+    }
+
+    /// Texts as the app logs them, what must not be left, and what should.
+    @Test(arguments: [
+        ("Camera: Anna’s iPhone [external]", ["deviceName": "Anna’s iPhone"], ["Anna", "iPhone"], "Camera: device-1 [external]"),
+        ("Microphone: Anna’s AirPods", ["deviceName": "Anna’s AirPods"], ["Anna", "AirPods"], "Microphone: device-1"),
+        ("Identity: @anna:example.org:ABCDEFGHIJ, sid: PA_x, name: Anna B.", ["displayName": "Anna B."],
+         ["anna", "Anna", "example.org", "ABCDEFGHIJ"], nil),
+        ("_@anna:example.org_ABCDEFGHIJ_m.call — SFU: https://sfu.example.org/x", [:], ["anna", "example.org", "ABCDEFGHIJ"], nil),
+        ("Failed to send attachment tax 2026.pdf in x", ["fileName": "tax 2026.pdf"], ["tax", "2026"], "Failed to send attachment file-1 in x"),
+        ("The file “tax.pdf” couldn’t be opened", [:], ["tax"], "The file “file-1” couldn’t be opened"),
+        ("no media at mxc://example.org/AbCdEf", [:], ["example.org", "AbCdEf"], "no media at mxc://server-1"),
+        ("could not connect to matrix.example.org:8448", [:], ["example"], "could not connect to server-1"),
+        ("refused by 192.0.2.17:443 and 2001:db8::17", [:], ["192.0", "2001", "db8"], "refused by address-1 and address-2"),
+        ("PUT /rooms/%21abc%3Aexample.org/send/m.room.message", [:], ["abc", "example.org"], "PUT /rooms/room-1/send/m.room.message"),
+        ("device: QnV0b24, member: 7f3a9c, index: 1", [:], ["QnV0b24", "7f3a9c"], "device: device-1, member: device-2, index: 1"),
+        ("Incoming verification request from device abcDEF123", [:], ["abcDEF123"], "Incoming verification request from device device-1"),
+        ("open /Users/anna/Library/x.db failed", [:], ["anna"], "open ~ failed"),
+        ("https://user:pw@example.org/_matrix?access_token=abc", [:], ["user", "pw", "example.org", "abc"], "https://server-1"),
+        // Nothing to take out: the log must still say something.
+        ("Delay: 1.0s (slot 1/2), at 12:34:56, m.call.member and org.matrix.msc3401.call.member", [:], [],
+         "Delay: 1.0s (slot 1/2), at 12:34:56, m.call.member and org.matrix.msc3401.call.member"),
+        ("Phase: active → rebuilding, MatrixRustSDK.ClientError, M_FORBIDDEN", [:], [],
+         "Phase: active → rebuilding, MatrixRustSDK.ClientError, M_FORBIDDEN"),
+    ] as [(String, [String: String], [String], String?)])
+    func whatTheAppLogs(text: String, metadata: [String: String], secrets: [String], expected: String?) throws {
+        let event = ActivityEvent(category: .call, severity: .info, source: "S", summary: "x", detail: text, metadata: metadata)
+        let redacted = ActivityLogRedactor.redact([event], rooms: [:])
+        let all = String(decoding: try JSONEncoder().encode(redacted), as: UTF8.self)
+        for secret in secrets { #expect(!all.contains(secret), "\(secret) in \(all)") }
+        if let expected { #expect(redacted[0].detail == expected) }
+    }
+
+    @Test func aRoomsNameInItsTextsIsKeptBesideThem() {
+        let log = ActivityLog()
+        log.know(room: "!one:example.org", as: "Old Name")
+        log.log(category: .timeline, severity: .info, source: "S", summary: "Suspending timeline for Old Name", roomId: "!one:example.org")
+        // Renamed since, or left: the room list does not know that name.
+        let redacted = ActivityLogRedactor.redact(log.events, rooms: ["!one:example.org": "New Name"])
+        #expect(redacted[0].summary == "Suspending timeline for room-1")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aFullLogIsExportedBesideTheMainActor() async throws {
+        let rooms = Dictionary(uniqueKeysWithValues: (0..<500).map { ("!\($0):example.org", "Room number \($0)") })
+        let events = (0..<10_000).map { index in
+            ActivityEvent(category: .timeline, severity: .info, source: "S",
+                          summary: "\(index) diff(s) in Room number \(index % 500): 1 → 2 items",
+                          detail: "@user\(index):example.org at https://example.org/\(index)", roomId: "!\(index % 500):example.org")
+        }
+        var longest = Duration.zero, isDone = false
+        let watch = Task {
+            var last = ContinuousClock.now
+            while !isDone {
+                try? await Task.sleep(for: .milliseconds(5))
+                longest = max(longest, ContinuousClock.now - last)
+                last = .now
+            }
+        }
+        let start = ContinuousClock.now
+        let data = try #require(await ActivityLogRedactor.export(events, rooms: rooms))
+        let took = ContinuousClock.now - start
+        isDone = true
+        await watch.value
+        Attachment.record("10,000 events in \(took), main actor held for \(longest) at most", named: "export-time.txt")
+        #expect(longest < took / 2)
+        #expect(!String(decoding: data, as: UTF8.self).contains("Room number"))
     }
 
     @Test func aFormerNameIsKnownToo() {

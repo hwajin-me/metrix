@@ -39,6 +39,7 @@ struct ActivityLogView: View {
     @State private var selectedRoomId: String?
     @State private var isAutoScrollEnabled = true
     @State private var export: ActivityLogExport?
+    @State private var isExporting = false
 
     private func filteredEvents(names: [String: String]) -> [ActivityEvent] {
         activityLog.events.filter { event in
@@ -265,13 +266,13 @@ struct ActivityLogView: View {
 
         ToolbarItemGroup {
             Menu("Export", systemImage: "square.and.arrow.up") {
-                Button("Export Without Names and IDs") { exportEvents(filteredEvents, redacted: true) }
-                Button("Export With Names and IDs") { exportEvents(filteredEvents, redacted: false) }
+                Button("Export With Known Names Replaced") { exportEvents(filteredEvents, redacted: true) }
+                Button("Export Everything") { exportEvents(filteredEvents, redacted: false) }
             } primaryAction: {
                 exportEvents(filteredEvents, redacted: true)
             }
-                .disabled(filteredEvents.isEmpty)
-                .help("Export filtered events as JSON, without the names of people and rooms")
+                .disabled(filteredEvents.isEmpty || isExporting)
+                .help("Export filtered events as JSON. Names, IDs and addresses Metrix recognizes are replaced. Read the file before you share it.")
                 .keyboardShortcut("s", modifiers: .command)
         }
 
@@ -349,14 +350,14 @@ struct ActivityLogView: View {
 
     /// Encodes the currently filtered events as JSON and asks where to save them.
     private func exportEvents(_ filteredEvents: [ActivityEvent], redacted: Bool) {
-        let events = redacted ? ActivityLogRedactor.redact(filteredEvents, rooms: Dictionary(
-            matrixService.rooms.lazy.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })) : filteredEvents
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-
-        guard let data = try? encoder.encode(events) else { return }
-        export = ActivityLogExport(data: data)
+        guard !isExporting else { return }
+        isExporting = true
+        let rooms = Dictionary(matrixService.rooms.lazy.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        Task {
+            defer { isExporting = false }
+            guard let data = await ActivityLogRedactor.export(filteredEvents, rooms: redacted ? rooms : nil) else { return }
+            export = ActivityLogExport(data: data)
+        }
     }
 
     static func color(for severity: ActivityEvent.Severity) -> Color {

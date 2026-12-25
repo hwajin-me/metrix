@@ -1064,6 +1064,7 @@ public final class MatrixService: MatrixServiceProtocol {
             await self.forgetShareTargets()
             // Room and user names from this session have no place in the next.
             self._activityLog.clear()
+            self._activityLog.forgetRooms()
         }
     }
 
