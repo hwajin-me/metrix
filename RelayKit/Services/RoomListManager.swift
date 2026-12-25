@@ -229,8 +229,9 @@ final class RoomListManager {
         let entriesListener = SDKListener<[RoomListEntriesUpdate]> { entries.append($0) }
         let session = resets
         let allRooms = try await rls.allRooms()
-        // Signed out meanwhile: subscribing now would outlive the session.
-        guard session == resets else { throw CancellationError() }
+        // Signed out, given up, or another service's list since: subscribing
+        // now would outlive the session, or replace the newer list.
+        guard session == resets, !Task.isCancelled, roomListService === rls else { throw CancellationError() }
         let handle = allRooms.entriesWithDynamicAdapters(pageSize: UInt32(Self.roomsPerPage), listener: entriesListener)
         _ = handle.controller().setFilter(kind: .all(filters: [.nonLeft, .nonSpace]))
         entriesHandle = handle
@@ -304,8 +305,9 @@ final class RoomListManager {
         let entriesListener = SDKListener<[RoomListEntriesUpdate]> { entries.append($0) }
         let session = resets
         let allRooms = try await rls.allRooms()
-        // Signed out meanwhile: subscribing now would outlive the session.
-        guard session == resets else { throw CancellationError() }
+        // Signed out, given up, or another service's list since: subscribing
+        // now would outlive the session, or replace the newer list.
+        guard session == resets, !Task.isCancelled, roomListService === rls else { throw CancellationError() }
         let handle = allRooms.entriesWithDynamicAdapters(pageSize: UInt32(Self.roomsPerPage), listener: entriesListener)
         _ = handle.controller().setFilter(kind: .all(filters: [.nonLeft, .nonSpace]))
         entriesHandle = handle

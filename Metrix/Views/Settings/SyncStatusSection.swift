@@ -49,6 +49,10 @@ struct SyncStatusSection: View {
                     Text("Not yet")
                 }
             }
+            if (matrixService as? MatrixService)?.isSyncStopOverdue == true {
+                Text("The last connection has not ended, so no new one can start. If this stays, quit Metrix and open it again.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if let last = (matrixService as? MatrixService)?.syncDiagnostics, let reason = last.reason {
                 LabeledContent("Last Reconnect", value: Self.text(of: reason))
                 LabeledContent("Tries", value: last.tries, format: .number)

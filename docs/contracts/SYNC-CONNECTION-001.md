@@ -10,36 +10,51 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 - **Precondition:** signed in, and the server has not refused the session.
 - **Input:** network state, route, sleep and waking, the SDK's sync state, the room list's state, a retry timer.
 - **States:** idle → active ⇄ sleeping, active → offline → rebuilding → active. Every input is handled in turn.
-- **Ownership:** `SyncManager` owns the one sync service there is, and at most one rebuild.
+- **Ownership:** `SyncManager` owns every sync service started until it has stopped, never more than one, and at most one rebuild.
 - **Persistence:** none of its own; the SDK keeps its position.
-- **Privacy:** the Sync Status shows a reason, a count and times. An exported log has no names or IDs unless asked for.
+- **Privacy:** the Sync Status shows a reason, a count and times. An exported log has known names, IDs and addresses replaced unless asked otherwise.
 
 | Rule | Test | Status |
 |---|---|---|
 | Live and "last synced" need an answer of the server, not only a service that says it runs | `silentServer`, `silentFirstStart`, `onlyStatesAfterAnAnswerCount` | tested |
 | Until then a rebuild stays "reconnecting", and send queues stay off after an outage | `silentServer` | partly: not the queues |
-| A failed probe of `/versions` does not keep the sync away | `blockedProbe` | tested |
-| A route that changes during a rebuild restarts the sync once when that ends; one still without an answer ends at once | `routeChangeRestartsOnce`, `routeChangeDuringRebuild`, `active` | tested |
-| The same during the first start | none | untested |
-| A rebuild ends within 60 s: torn down, and tried again after the usual wait | `hungRebuild` | tested with 1 s |
-| Never two rebuilds; one that was given up changes nothing when it goes on | `hungRebuild`, `randomEvents`, `randomDecisions` | tested |
-| Some event leaves every state; whatever came before, waking brings the sync back | `randomDecisions`, `randomEvents` | tested with three seeds |
+| Queues turned off late, after the recovery, are turned on again | none | untested |
+| A probe of `/versions` that is refused does not keep the sync away | `blockedProbe` | tested |
+| Never two services at once: the next is built once the last has really stopped, also one that hung while starting | `hungStop`, `hungRebuild`, `hungStopAtSignOut`, `randomEvents` | tested; the hanging is put before the SDK's calls |
+| A stop never follows a start within 250 ms, which the SDK can lose | `sleepDuringFirstStart` | tested with the SDK |
+| Signing out ends after 10 s at most, stopped or not | `hungStopAtSignOut` | tested with 0.5 s |
+| A route that changes during a rebuild or the first start restarts the sync once; a rebuild still without an answer ends at once | `routeChangeRestartsOnce`, `routeChangeDuringRebuild`, `routeChangeDuringFirstStart`, `active` | partly: from the reported route on, not the system's report |
+| The rooms of a service that was replaced do not replace the newer ones | `overtakenRoomList` | partly: the room list, not the whole first set-up |
+| A rebuild ends within its limit: torn down, and tried again after the usual wait | `hungRebuild` | tested with 1 s |
+| One that was given up starts no service and changes nothing when it goes on | `hungRebuild` | tested before the start, in it, and in the callback |
+| A server slower than the limit is reached: each rebuild in a row that is too slow doubles it, up to four times | `slowServer`, `rebuildLimits` | tested with 1 s; the SDK's own time limits still apply |
+| No decision starts a rebuild beside another, and something leaves every state | `everyDecision`, `randomEvents` | tested: every decision, and six seeds with the SDK |
 | The Mac sleeping during the first start begins it again on waking | `sleepDuringFirstStart` | tested with the notification, not a sleeping Mac |
 | Signing out forgets failures, reason and times | `stopForgetsFailures` | tested |
-| The SDK stopping is waited for 10 s at most | none | untested |
-| The first reason of an outage counts, and time asleep does not | `onlyTheFirstReasonOfAnOutageCounts` | tested |
-| An exported log names no room, person, device or server | `namesAndAddressesStayBehind`, `aFormerNameIsKnownToo` | partly: names of people outside direct chats, in free text, are not known |
+| The first reason of an outage counts, and time asleep does not | `onlyTheFirstReasonOfAnOutageCounts`, `earlyAnswerRecovers` | tested |
+| An exported log has stand-ins for the names, IDs and addresses the app knows or recognizes | `whatTheAppLogs`, `namesAndAddressesStayBehind`, `aRoomsNameInItsTextsIsKeptBesideThem`, `aFormerNameIsKnownToo` | tested for the texts listed there |
+| Exporting does not hold up the app | `aFullLogIsExportedBesideTheMainActor` | tested with 10,000 events |
 
-**Timeouts:** probe 2 s, running 15 s, rebuild 60 s in all, stopping 10 s.
+**Timeouts:** probe 2 s, running 15 s, rebuild 60 s in all (then 120 s, 240 s), stopping 10 s, waiting for a stop before a build 10 s.
 **Retry:** after 1 s, the window doubling to 64 s, at random within its upper half; at least as long as the server asks, up to 60 s.
-Back to the start after 30 s of answers.
+Back to the start after 30 s of running.
 **Signposts:** subsystem `us.myong.metrix.performance`, category `Sync`: interval `rebuild`, event `firstAnswer`.
+
+## When the SDK's stop never returns
+
+The app goes on, but starts no other service: two on one client share a position and the databases, so messages could be
+lost or keys used twice. The state is offline (after signing out and in again: stopped), each try ends after 10 s, and the
+Sync Status says that the last connection has not ended. It clears by itself when the old service ends, which one request
+of it failing is enough for. Otherwise only quitting the app helps; nothing can end the SDK's call from outside.
 
 ## Limits
 
 1. The first start shows what is on disk before there is an answer; it says "Connecting" until then.
 2. After waking, the state stays live while the rebuild runs, with "reconnecting" beside it, so that no banner flashes.
-3. A call into the SDK cannot be ended from outside: one that hangs is left behind and may hold on to memory.
+3. While a service is still stopping, a second one that is never started may be built to show the rooms kept on disk.
 4. Another Wi-Fi with the same router address is not seen as another route.
-5. Recovery on one Mac with the server beside it (`recoveryTimes`): 0.07 s after waking, 1.1 s after the server's
+5. The exported log is not free of personal details for certain: a name in free text that nothing says is one stays, such
+   as a display name of someone without a direct chat, or a file named only in another program's words. The menu says so.
+   A log copied to the clipboard has everything.
+6. Recovery on one Mac with the server beside it (`recoveryTimes`): 0.06 to 0.3 s after waking, 1.1 s after the server's
    return, nearly all of it the wait before the first retry. A real network adds its own.

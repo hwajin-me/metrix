@@ -92,6 +92,73 @@ final class SyncManager {
     /// The longest a rebuild may take, whatever it waits for: a call into the
     /// SDK that never returns would otherwise end the sync for good.
     @ObservationIgnored var rebuildLimit: Duration = .seconds(60)
+    /// Rebuilds in a row that took too long. Each gives the next more time, or
+    /// a server that is always slower than the limit would never be reached.
+    @ObservationIgnored private var overlongRebuilds = 0
+
+    /// Twice as long after each that was not enough, four times at most.
+    nonisolated static func rebuildLimit(_ first: Duration, after overlong: Int) -> Duration {
+        first * (1 << min(max(overlong, 0), 2))
+    }
+
+    /// Services started and not yet stopped. The next is only built once there
+    /// is none: two on one client share its position and its databases.
+    @ObservationIgnored private(set) var servicesAlive = 0
+    @ObservationIgnored private var aliveSince = ContinuousClock.now
+    /// The SDK loses a stop that comes right after the start: the service then
+    /// syncs on, and `stop()` returns only once a request of it fails. Seen in
+    /// 3 of 12 tries without a wait, in none of 84 after 2 ms or more.
+    private static let leastAlive: Duration = .milliseconds(250)
+    /// A service did not stop in time, and none can follow until it does.
+    private(set) var isStopOverdue = false
+    /// The SDK's own; others in tests, where it is to hang.
+    @ObservationIgnored var startService: @MainActor (SyncService) async -> Void = { await $0.start() }
+    @ObservationIgnored var beforeStart: @MainActor () async -> Void = { await ApiLink.shared.ready() }
+    @ObservationIgnored var stopService: @MainActor (SyncService) async -> Void = { await $0.stop() }
+    /// How long the SDK may take to stop before the event loop goes on.
+    @ObservationIgnored var stopLimit: Duration = .seconds(10)
+
+    /// The one place a service is stopped. Waits no longer than `deadline`;
+    /// the service counts as alive until it really has stopped.
+    private func end(_ service: SyncService, by deadline: ContinuousClock.Instant? = nil) async {
+        var hasEnded = false
+        await awaitWithDeadline(deadline ?? .now + stopLimit) { [self] in
+            let early = Self.leastAlive - (ContinuousClock.now - aliveSince)
+            if early > .zero { try? await Task.sleep(for: early) }
+            await stopService(service)
+            hasEnded = true
+            servicesAlive -= 1
+            if servicesAlive == 0 { isStopOverdue = false }
+        }
+        // A shorter wait, as before iOS suspends the app, says nothing yet.
+        if !hasEnded, deadline == nil { noteOverdueStop() }
+    }
+
+    private func noteOverdueStop() {
+        guard !isStopOverdue, servicesAlive > 0 else { return }
+        isStopOverdue = true
+        activityLog.log(category: .sync, severity: .error, source: "SyncManager",
+                        summary: "The last sync service has not stopped — no new one until it has")
+    }
+
+    /// Waits for every service to have stopped, or throws after a while: the
+    /// caller tries again later, and still never has two.
+    private func waitUntilNoneAlive() async throws {
+        let deadline = ContinuousClock.now + stopLimit
+        while servicesAlive > 0 {
+            guard ContinuousClock.now < deadline else {
+                noteOverdueStop()
+                throw StillStopping()
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    struct StillStopping: LocalizedError {
+        var errorDescription: String? {
+            String(localized: "The last connection has not ended yet. If this stays, quit Metrix and open it again.")
+        }
+    }
     /// The route changed while a rebuild, or the first start, was under way.
     @ObservationIgnored private var routeChangedMeanwhile = false
     /// The server did not answer when asked before the last rebuild.
@@ -172,28 +239,35 @@ final class SyncManager {
             let online = path.status == .satisfied
             Task { @MainActor [weak self, weak monitor] in
                 guard let self, let monitor, self.pathMonitor === monitor else { return }
-                switch self.routeChange.observe(online ? kind : nil) {
-                case .keep: return
-                case .cancel: self.pathDebounce?.cancel(); return
-                case .wait: break
-                }
-                self.pathDebounce?.cancel()
-                let generation = self.observerGeneration
-                self.pathDebounce = Task { [weak self] in
-                    guard let wait = self?.pathWait else { return }
-                    do { try await Task.sleep(for: wait) } catch { return }
-                    guard let self, !Task.isCancelled, self.routeChange.commit(kind),
-                          self.observerGeneration == generation, !self.suspended,
-                          self.networkMonitor.isConnected else { return }
-                    if let inputContinuation = self.inputContinuation {
-                        inputContinuation.yield(.networkChanged)
-                    } else {
-                        self.routeChangedMeanwhile = true
-                    }
-                }
+                self.routeObserved(online ? kind : nil)
             }
         }
         monitor.start(queue: DispatchQueue(label: "relay.sync.path"))
+    }
+
+    /// The route there is, or none, each time the system reports it.
+    func routeObserved(_ route: String?) {
+        switch routeChange.observe(route) {
+        case .keep: return
+        case .cancel: pathDebounce?.cancel(); return
+        case .wait: break
+        }
+        guard let route else { return }
+        pathDebounce?.cancel()
+        let generation = observerGeneration
+        pathDebounce = Task { [weak self] in
+            guard let wait = self?.pathWait else { return }
+            do { try await Task.sleep(for: wait) } catch { return }
+            // A service started since is on the new route already.
+            guard let self, !Task.isCancelled, self.routeChange.commit(route),
+                  self.observerGeneration == generation, !self.suspended,
+                  self.networkMonitor.isConnected else { return }
+            if let inputContinuation = self.inputContinuation {
+                inputContinuation.yield(.networkChanged)
+            } else {
+                self.routeChangedMeanwhile = true
+            }
+        }
     }
 
     private func launchRebuild(wake: Bool) {
@@ -216,11 +290,13 @@ final class SyncManager {
             // Over without a result, which nothing else would notice.
             if self.phase == .rebuilding, !self.suspended { await self.rebuildFailed() }
         }
-        rebuildWatchdog = Task { [weak self, rebuildLimit] in
-            do { try await Task.sleep(for: rebuildLimit) } catch { return }
+        let limit = Self.rebuildLimit(rebuildLimit, after: overlongRebuilds)
+        rebuildWatchdog = Task { [weak self] in
+            do { try await Task.sleep(for: limit) } catch { return }
             guard let self, !Task.isCancelled, self.rebuildGeneration == generation else { return }
             self.activityLog.log(category: .sync, severity: .warning, source: "SyncManager",
-                                 summary: "Rebuild took too long — starting over")
+                                 summary: "Rebuild took longer than \(limit) — starting over")
+            self.overlongRebuilds += 1
             await self.rebuildFailed()
         }
     }
@@ -391,6 +467,11 @@ final class SyncManager {
     private var standbyService: SyncService?
     /// The client it reads for: another's kept rooms are never shown.
     private weak var standbyClient: AnyObject?
+
+    /// Whether it is the service in use, or the one that reads from disk.
+    func isCurrent(_ service: SyncService) -> Bool {
+        service === syncService || service === standbyService
+    }
 
     /// The service whose room list to show: the running one, or else one
     /// that only reads what is kept on disk.
@@ -654,7 +735,7 @@ final class SyncManager {
         if suspended || pendingWake {
             if let previous = syncService {
                 syncService = nil
-                await previous.stop()
+                await end(previous)
             }
             return suspendInitialSync()
         }
@@ -666,7 +747,7 @@ final class SyncManager {
             transitionPhase(to: .active)
             // Goes on without an answer, to show what is kept on disk: until
             // there is one it is still syncing, not running.
-            if answered { syncState = .running }
+            if answered { publishLive() }
             followRouteChange()
             return .started
         } else {
@@ -741,10 +822,11 @@ final class SyncManager {
         suspensionGeneration &+= 1
         requiresSignIn = false
 
-        if let syncService {
-            await syncService.stop()
+        overlongRebuilds = 0
+        if let previous = syncService {
+            syncService = nil
+            await end(previous)
         }
-        syncService = nil
         standbyService = nil
         standbyClient = nil
         client = nil
@@ -1194,9 +1276,7 @@ final class SyncManager {
             transitionPhase(to: .sleeping)
         }
         if let previous {
-            await awaitWithDeadline(deadline) {
-                await previous.stop()
-            }
+            await end(previous, by: deadline)
         }
         if let pendingInitialStart {
             await awaitWithDeadline(deadline) {
@@ -1212,9 +1292,7 @@ final class SyncManager {
         }
         if let straggler = syncService {
             syncService = nil
-            await awaitWithDeadline(deadline) {
-                await straggler.stop()
-            }
+            await end(straggler, by: deadline)
         }
     }
 
@@ -1247,9 +1325,6 @@ final class SyncManager {
 
     // MARK: - Actions
 
-    /// How long the SDK may take to stop before it is left to itself.
-    private static let stopLimit: Duration = .seconds(10)
-
     /// Stops the sync service and publishes `.offline`. Used when the
     /// network becomes unavailable or the SDK reports an error/offline
     /// state.
@@ -1262,14 +1337,21 @@ final class SyncManager {
 
         // Bounded: the event loop waits for this, and a call into the SDK
         // that hangs would keep every later event from being seen.
-        let deadline = ContinuousClock.now + Self.stopLimit
         // Disable send queues so the SDK stops trying to deliver messages
-        if let client { await awaitWithDeadline(deadline) { await client.enableAllSendQueues(enable: false) } }
+        if let client {
+            var isLate = false
+            await awaitWithDeadline(.now + stopLimit) { [self] in
+                await client.enableAllSendQueues(enable: false)
+                // Overtaken by the recovery, which had turned them on.
+                if isLate, phase == .active { await client.enableAllSendQueues(enable: true) }
+            }
+            isLate = true
+        }
 
         guard session == stops else { return }
         let previous = syncService
         syncService = nil
-        if let previous { await awaitWithDeadline(deadline) { await previous.stop() } }
+        if let previous { await end(previous) }
         // Another teardown or a rebuild since: its state is the true one.
         guard session == stops, generation == rebuildGeneration else { return }
         transitionPhase(to: .offline)
@@ -1293,7 +1375,7 @@ final class SyncManager {
         let previous = syncService
         syncService = nil
         transitionPhase(to: .sleeping)
-        if let previous { await awaitWithDeadline(.now + Self.stopLimit) { await previous.stop() } }
+        if let previous { await end(previous) }
 
         activityLog.log(
             category: .sync, severity: .info, source: "SyncManager",
@@ -1431,8 +1513,7 @@ final class SyncManager {
                 return
             }
             transitionPhase(to: .active)
-            syncState = .running
-            diagnostics.recovered()
+            publishLive()
             followRouteChange()
         } catch is CancellationError {
             // Shutdown in progress — don't overwrite state
@@ -1457,7 +1538,7 @@ final class SyncManager {
             } else {
                 activityLog.log(
                     category: .sync, severity: .warning, source: "SyncManager",
-                    summary: "Rebuild failed (server unreachable)",
+                    summary: "Rebuild failed",
                     detail: error.localizedDescription
                 )
                 await rebuildFailed()
@@ -1488,6 +1569,8 @@ final class SyncManager {
         offlineMode: Bool = false
     ) async throws {
         let session = stops
+        // Before it is built, which reads the position the last one leaves.
+        try await waitUntilNoneAlive()
         // The room list asks for one message per room unless told otherwise,
         // and of several that arrive together only the last would be notified.
         var builder = client.syncService().withRoomListTimelineLimit(limit: Self.messagesPerRoom)
@@ -1495,18 +1578,22 @@ final class SyncManager {
             builder = builder.withOfflineMode()
         }
         let service = try await builder.finish()
+        await beforeStart()
+        // Given up or stopped during either wait. Nothing is waited for from
+        // here to the start, so what holds now holds then.
         try Task.checkCancellation()
         guard session == stops, !suspended else { throw CancellationError() }
+        guard servicesAlive == 0 else { throw StillStopping() }
 
         invalidateObserver()
         wireSdkStateObserver(for: service)
-
-        await ApiLink.shared.ready()
-        await service.start()
+        servicesAlive += 1
+        await startService(service)
+        aliveSince = .now
         guard session == stops, !Task.isCancelled, !suspended else {
             // Stopped while this was starting, when `stop()` had no service
             // to stop yet.
-            await service.stop()
+            await end(service)
             throw CancellationError()
         }
         syncService = service
@@ -1587,6 +1674,12 @@ final class SyncManager {
         }
     }
 
+    private func publishLive() {
+        syncState = .running
+        overlongRebuilds = 0
+        diagnostics.recovered()
+    }
+
     private func noteAnswer() {
         let isFirst = !answered
         answered = true
@@ -1594,10 +1687,7 @@ final class SyncManager {
         if isFirst || lastSyncedAt.map({ Date.now.timeIntervalSince($0) >= 5 }) ?? true { lastSyncedAt = .now }
         guard isFirst else { return }
         PerformanceSignposts.sync.emitEvent(PerformanceSignposts.SyncName.firstAnswer)
-        if phase == .active {
-            syncState = .running
-            diagnostics.recovered()
-        }
+        if phase == .active { publishLive() }
     }
 
     /// Schedules a retry using truncated binary exponential backoff.

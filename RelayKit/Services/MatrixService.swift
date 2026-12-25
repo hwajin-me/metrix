@@ -87,6 +87,8 @@ public final class MatrixService: MatrixServiceProtocol {
     public internal(set) var authState: AuthState = .unknown
     public var lastSyncedAt: Date? { syncManager.lastSyncedAt }
     public var syncDiagnostics: SyncDiagnostics { syncManager.diagnostics }
+    /// The last connection does not end, so none can follow.
+    public var isSyncStopOverdue: Bool { syncManager.isStopOverdue }
     public var syncState: SyncState { syncManager.syncState }
     public var rooms: [RelayInterface.RoomSummary] { roomListManager.rooms }
     public func publishedRoom(_ id: String) -> RelayInterface.RoomSummary? {
@@ -1605,7 +1607,10 @@ public final class MatrixService: MatrixServiceProtocol {
         callsAreNews: Bool = false
     ) async throws {
         func checkReady() throws {
-            guard self.client === client, !Task.isCancelled, !self.syncManager.suspended else {
+            // The service may have been replaced, as after a change of route:
+            // its rebuild does the rest, with the new one.
+            guard self.client === client, !Task.isCancelled, !self.syncManager.suspended,
+                  syncService.map({ self.syncManager.isCurrent($0) }) ?? true else {
                 throw CancellationError()
             }
         }
@@ -1789,7 +1794,12 @@ public final class MatrixService: MatrixServiceProtocol {
             guard !syncManager.suspended else { return }
             try await completeInitialSyncSetup(client: client, syncService: syncService)
         } catch is CancellationError {
-            // Logout cancelled the sync — don't overwrite state
+            // Logout cancelled the sync — don't overwrite state. Still signed
+            // in, the service was taken down meanwhile: until the next one is
+            // up, what is on disk is shown.
+            if currentClient === client, syncGeneration == generation, !Task.isCancelled, !syncManager.suspended {
+                await showRoomsKeptOnDisk(of: client)
+            }
         } catch {
             _activityLog.log(
                 category: .sync, severity: .error, source: "MatrixService",

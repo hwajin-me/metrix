@@ -32,6 +32,14 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
     private var probeStatus: Int?
     private var syncs: [SyncRequest] = []
     private var answered = 0
+    private var probed = 0
+    private var slowness: TimeInterval = 0
+    var probes: Int { lock.withLock { probed } }
+    /// How much longer each answer to a sync takes.
+    var syncDelay: TimeInterval {
+        get { lock.withLock { slowness } }
+        set { lock.withLock { slowness = newValue } }
+    }
     var syncRequests: [SyncRequest] { lock.withLock { syncs } }
     /// Answers to the room list's sync.
     var roomAnswers: Int { lock.withLock { answered } }
@@ -120,6 +128,7 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
             }
         }
         guard reach == .up else { return }
+        if path.hasSuffix("/versions") { lock.withLock { probed += 1 } }
         if path.hasSuffix("/versions"), let versionsStatus {
             reply(connection, status: versionsStatus, html: true, then: then)
             return
@@ -178,7 +187,7 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
             }
             let components = URLComponents(string: "http://localhost" + target)
             let timeout = Double(components?.queryItems?.first { $0.name == "timeout" }?.value ?? "1000") ?? 1000
-            queue.asyncAfter(deadline: .now() + (first || !timeline.isEmpty ? 0 : min(1, max(0.01, timeout / 1000)))) {
+            queue.asyncAfter(deadline: .now() + syncDelay + (first || !timeline.isEmpty ? 0 : min(1, max(0.01, timeout / 1000)))) {
                 guard self.reach == .up else { return }
                 if isRooms { self.lock.withLock { self.answered += 1 } }
                 self.reply(connection, json: response, then: then)

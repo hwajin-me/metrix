@@ -8,11 +8,29 @@ import Testing
 /// SYNC-CONNECTION-001 with the real SDK against a server on this Mac.
 @MainActor @Suite(.serialized)
 struct SyncRecoveryTests {
+    /// Something that does not return until it is let go, as a call into the SDK
+    /// that hangs: deaf to cancellation.
+    private final class Gate {
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private var isOpen = false
+        var reached = 0
+        func pass() async {
+            reached += 1
+            if !isOpen { await withCheckedContinuation { waiting.append($0) } }
+        }
+        func open() { isOpen = true; waiting.forEach { $0.resume() }; waiting = [] }
+    }
+
+    /// The services really running, counted where the SDK is called.
+    private final class Services { var alive = 0, most = 0, started = 0 }
+
     private struct Bench {
         let server: FakeHomeserver
         let monitor = NetworkMonitor(monitorsPath: false)
         let manager: SyncManager
         let client: ClientProxy
+        let services = Services()
+        let log = ActivityLog()
 
         @MainActor init() async throws {
             server = try FakeHomeserver()
@@ -24,9 +42,26 @@ struct SyncRecoveryTests {
                 .slidingSyncVersionBuilder(versionBuilder: .native).build()
             try await sdk.login(username: "tester", password: "test", initialDeviceName: nil, deviceId: "TESTDEVICE")
             client = try ClientProxy(client: sdk)
-            manager = SyncManager(networkMonitor: monitor, activityLog: ActivityLog())
+            manager = SyncManager(networkMonitor: monitor, activityLog: log)
             // Real sleep notifications are none of this one's business.
             manager.workspaceCenter = NotificationCenter()
+            hang()
+        }
+
+        /// Lets the calls into the SDK wait first, if anything is given for that.
+        @MainActor func hang(start: ((Int) async -> Void)? = nil, stop: ((Int) async -> Void)? = nil) {
+            manager.startService = { [services] service in
+                services.started += 1; services.alive += 1; services.most = max(services.most, services.alive)
+                await start?(services.started)
+                await service.start()
+            }
+            var stops = 0
+            manager.stopService = { [services] service in
+                stops += 1
+                await stop?(stops)
+                await service.stop()
+                services.alive -= 1
+            }
         }
 
         @MainActor func start() async throws {
@@ -44,6 +79,11 @@ struct SyncRecoveryTests {
         }
 
         @MainActor func end() async {
+            // What happened, for a test that failed.
+            let start = log.events.first?.timestamp ?? .now
+            Attachment.record(log.events.map {
+                String(format: "%.2f ", $0.timestamp.timeIntervalSince(start)) + $0.summary + ($0.detail.map { " | " + $0 } ?? "")
+            }.joined(separator: "\n"), named: "log.txt")
             await manager.stop()
             monitor.stop()
             server.stop()
@@ -93,8 +133,12 @@ struct SyncRecoveryTests {
         let bench = try await Bench()
         try await bench.start()
         bench.server.versionsStatus = 503
+        let probes = bench.server.probes
         await bench.loseServer(.up)
         #expect(await Self.reaches { bench.manager.syncState == .running } != nil)
+        // Really asked, and really refused, on the way back.
+        #expect(bench.server.probes > probes)
+        #expect(await !SyncManager.responds(at: bench.client.homeserver, quick: true))
         await bench.end()
     }
 
@@ -128,79 +172,6 @@ struct SyncRecoveryTests {
         await bench.end()
     }
 
-    @Test("A new route during a rebuild ends the wait on the old one", .timeLimit(.minutes(1)))
-    func routeChangeDuringRebuild() async throws {
-        let bench = try await Bench()
-        try await bench.start()
-        // The rebuild after waking waits on a route that leads nowhere.
-        bench.server.reach = .silent
-        let asked = bench.server.syncRequests.count
-        bench.manager.sleep()
-        bench.manager.wake()
-        #expect(await Self.reaches { bench.server.syncRequests.count > asked } != nil)
-        #expect(bench.manager.isRebuilding)
-        let again = bench.server.syncRequests.count
-        bench.manager.receive(.networkChanged)
-        // Still silent: only a second rebuild asks again.
-        #expect(await Self.reaches(within: .seconds(8)) { bench.server.syncRequests.count > again + 1 } != nil)
-        await bench.end()
-    }
-
-    @Test("A route that changes as a rebuild succeeds restarts it once", .timeLimit(.minutes(1)))
-    func routeChangeRestartsOnce() async throws {
-        let bench = try await Bench()
-        try await bench.start()
-        var rebuilds = 0
-        bench.manager.onSyncServiceRestarted = { [manager = bench.manager] _ in
-            rebuilds += 1
-            guard rebuilds == 1 else { return }
-            manager.receive(.networkChanged)
-            manager.receive(.networkChanged)
-            // As long as it takes for the server to answer meanwhile.
-            try await Task.sleep(for: .milliseconds(500))
-        }
-        bench.manager.sleep()
-        bench.manager.wake()
-        #expect(await Self.reaches { rebuilds == 2 } != nil)
-        try await Task.sleep(for: .seconds(2))
-        #expect(rebuilds == 2)
-        #expect(bench.manager.syncState == .running && !bench.manager.isRebuilding)
-        await bench.end()
-    }
-
-    @Test("A rebuild that hangs is given up, tried again, and changes nothing when it goes on", .timeLimit(.minutes(1)))
-    func hungRebuild() async throws {
-        let bench = try await Bench()
-        try await bench.start()
-        bench.manager.rebuildLimit = .seconds(1)
-        let gate = AsyncStream<Void>.makeStream()
-        var running = 0, most = 0, calls = 0, late = false
-        bench.manager.onSyncServiceRestarted = { _ in
-            calls += 1
-            guard calls == 1 else {
-                running += 1; most = max(most, running)
-                try await Task.sleep(for: .milliseconds(50))
-                running -= 1
-                return
-            }
-            // Deaf to its cancellation, as a call into the SDK is.
-            await Task.detached { for await _ in gate.stream { return } }.value
-            late = true
-            throw URLError(.timedOut)
-        }
-        bench.manager.sleep()
-        bench.manager.wake()
-        #expect(await Self.reaches { calls >= 2 && bench.manager.syncState == .running && !bench.manager.isRebuilding } != nil)
-        let restarts = bench.manager.completedRebuildGeneration
-        gate.continuation.yield()
-        #expect(await Self.reaches { late } != nil)
-        try await Task.sleep(for: .seconds(2))
-        #expect(bench.manager.syncState == .running && !bench.manager.isReconnecting)
-        #expect(bench.manager.completedRebuildGeneration == restarts)
-        #expect(most == 1)
-        await bench.end()
-    }
-
     @Test("Signing out forgets the failures of the account before", .timeLimit(.minutes(1)))
     func stopForgetsFailures() async throws {
         let bench = try await Bench()
@@ -215,43 +186,224 @@ struct SyncRecoveryTests {
         await bench.end()
     }
 
-    @Test("The Mac sleeping during the first start begins it again on waking", .timeLimit(.minutes(1)))
-    func sleepDuringFirstStart() async throws {
-        let monitor = NetworkMonitor(monitorsPath: false)
-        let manager = SyncManager(networkMonitor: monitor, activityLog: ActivityLog())
-        let center = NotificationCenter()
-        manager.workspaceCenter = center
-        var isBuilding = false
-        let start = Task {
-            try await manager.startInitialSync {
-                isBuilding = true
-                try await Task.sleep(for: .seconds(30))
-            }
-        }
-        #expect(await Self.reaches { isBuilding } != nil)
-        center.post(name: NSWorkspace.willSleepNotification, object: nil)
-        #expect(manager.suspended)
-        center.post(name: NSWorkspace.didWakeNotification, object: nil)
-        #expect(!manager.suspended)
-        let outcome = try await start.value
-        #expect(outcome == .suspended)
-        #expect(manager.isEventLoopRunning)
-        await manager.stop()
-        monitor.stop()
+    @Test("A new route during a rebuild ends the wait on the old one", .timeLimit(.minutes(1)))
+    func routeChangeDuringRebuild() async throws {
+        let bench = try await Bench()
+        bench.manager.routeObserved("en0 192.0.2.1")
+        try await bench.start()
+        // The rebuild after waking waits on a route that leads nowhere.
+        bench.server.reach = .silent
+        let started = bench.services.started
+        bench.manager.sleep()
+        bench.manager.wake()
+        #expect(await Self.reaches { bench.services.started == started + 1 } != nil)
+        bench.manager.routeObserved("en1 198.51.100.1")
+        // Still silent: only a second rebuild starts another service.
+        #expect(await Self.reaches(within: .seconds(8)) { bench.services.started == started + 2 } != nil)
+        #expect(bench.services.most == 1)
+        await bench.end()
     }
 
-    @Test("Whatever comes in whatever order, waking brings the sync back", .timeLimit(.minutes(3)), arguments: [1, 2, 3] as [UInt64])
+    @Test("A route that changes as a rebuild succeeds restarts it once", .timeLimit(.minutes(1)))
+    func routeChangeRestartsOnce() async throws {
+        let bench = try await Bench()
+        bench.manager.routeObserved("en0 192.0.2.1")
+        try await bench.start()
+        var rebuilds = 0
+        bench.manager.onSyncServiceRestarted = { [manager = bench.manager] _ in
+            rebuilds += 1
+            guard rebuilds == 1 else { return }
+            manager.routeObserved("en1 198.51.100.1")
+            manager.routeObserved("en1 198.51.100.1")
+            // Until the change has settled; the server answers meanwhile.
+            try await Task.sleep(for: .milliseconds(2_600))
+        }
+        bench.manager.sleep()
+        bench.manager.wake()
+        #expect(await Self.reaches { rebuilds == 2 } != nil)
+        try await Task.sleep(for: .seconds(3))
+        #expect(rebuilds == 2 && bench.services.most == 1)
+        #expect(bench.manager.syncState == .running && !bench.manager.isRebuilding)
+        await bench.end()
+    }
+
+    @Test("A route that changes during the first start restarts it once", .timeLimit(.minutes(1)))
+    func routeChangeDuringFirstStart() async throws {
+        let bench = try await Bench()
+        bench.manager.routeObserved("en0 192.0.2.1")
+        var rebuilds = 0
+        bench.manager.onSyncServiceRestarted = { _ in rebuilds += 1 }
+        bench.hang(start: { [manager = bench.manager] count in
+            guard count == 1 else { return }
+            manager.routeObserved("en1 198.51.100.1")
+            try? await Task.sleep(for: .milliseconds(2_600))
+        })
+        _ = try await bench.manager.startSync(client: bench.client)
+        #expect(await Self.reaches { rebuilds == 1 && bench.manager.syncState == .running && !bench.manager.isRebuilding } != nil)
+        try await Task.sleep(for: .seconds(2))
+        #expect(rebuilds == 1 && bench.services.started == 2 && bench.services.most == 1)
+        await bench.end()
+    }
+
+    enum Hang: CaseIterable { case beforeStart, start, callback }
+
+    @Test("A rebuild that hangs is given up, tried again, and changes nothing when it goes on",
+          .timeLimit(.minutes(1)), arguments: Hang.allCases)
+    func hungRebuild(_ hang: Hang) async throws {
+        let bench = try await Bench()
+        try await bench.start()
+        bench.manager.rebuildLimit = .seconds(1)
+        bench.manager.stopLimit = .milliseconds(500)
+        let gate = Gate()
+        switch hang {
+        case .beforeStart:
+            var calls = 0
+            bench.manager.beforeStart = { calls += 1; if calls == 1 { await gate.pass() } }
+        case .start:
+            bench.hang(start: { if $0 == 2 { await gate.pass() } })
+        case .callback:
+            var calls = 0
+            bench.manager.onSyncServiceRestarted = { _ in
+                calls += 1
+                if calls == 1 { await gate.pass(); throw URLError(.timedOut) }
+            }
+        }
+        func isLive() -> Bool { bench.manager.syncState == .running && !bench.manager.isReconnecting && !bench.manager.isSleeping }
+        bench.manager.sleep()
+        bench.manager.wake()
+        #expect(await Self.reaches { gate.reached == 1 } != nil)
+        if hang == .start {
+            // Whether that one runs is not known: no other may start beside it.
+            try await Task.sleep(for: .seconds(4))
+            #expect(bench.services.started == 2 && !isLive())
+            gate.open()
+            #expect(await Self.reaches { isLive() } != nil)
+        } else {
+            #expect(await Self.reaches { isLive() } != nil)
+            let started = bench.services.started, restarts = bench.manager.completedRebuildGeneration
+            gate.open()
+            try await Task.sleep(for: .seconds(2))
+            #expect(isLive() && bench.services.started == started)
+            #expect(bench.manager.completedRebuildGeneration == restarts)
+        }
+        #expect(bench.services.most == 1 && bench.services.alive == 1)
+        await bench.end()
+    }
+
+    @Test("No service follows one that has not stopped", .timeLimit(.minutes(1)))
+    func hungStop() async throws {
+        let bench = try await Bench()
+        try await bench.start()
+        bench.manager.stopLimit = .milliseconds(500)
+        let gate = Gate()
+        bench.hang(stop: { if $0 == 1 { await gate.pass() } })
+        let started = bench.services.started
+        bench.manager.sleep()
+        bench.manager.wake()
+        #expect(await Self.reaches { bench.manager.isStopOverdue } != nil)
+        try await Task.sleep(for: .seconds(4))
+        #expect(bench.services.started == started)
+        #expect(bench.manager.syncState == .offline)
+        gate.open()
+        #expect(await Self.reaches { bench.manager.syncState == .running && !bench.manager.isRebuilding } != nil)
+        #expect(!bench.manager.isStopOverdue && bench.services.most == 1)
+        await bench.end()
+    }
+
+    @Test("Signing out ends although the service does not, and the next start waits for it", .timeLimit(.minutes(1)))
+    func hungStopAtSignOut() async throws {
+        let bench = try await Bench()
+        try await bench.start()
+        bench.manager.stopLimit = .milliseconds(500)
+        let gate = Gate()
+        bench.hang(stop: { if $0 == 1 { await gate.pass() } })
+        let hasStopped = Gate()
+        Task { await bench.manager.stop(); await hasStopped.pass() }
+        #expect(await Self.reaches(within: .seconds(5)) { hasStopped.reached == 1 } != nil)
+        hasStopped.open()
+        guard hasStopped.reached == 1 else { gate.open(); return }
+        let started = bench.services.started
+        await #expect(throws: SyncManager.StillStopping.self) { _ = try await bench.manager.startSync(client: bench.client) }
+        #expect(bench.services.started == started)
+        gate.open()
+        await bench.manager.stop()
+        _ = try await bench.manager.startSync(client: bench.client)
+        #expect(await Self.reaches { bench.manager.syncState == .running } != nil)
+        #expect(bench.services.most == 1)
+        await bench.end()
+    }
+
+    @Test("A server slower than the limit is reached all the same", .timeLimit(.minutes(1)))
+    func slowServer() async throws {
+        let bench = try await Bench()
+        try await bench.start()
+        bench.manager.rebuildLimit = .seconds(1)
+        bench.server.syncDelay = 2.5
+        let synced = bench.manager.lastSyncedAt
+        bench.manager.sleep()
+        bench.manager.wake()
+        #expect(await Self.reaches(within: .seconds(30)) {
+            bench.manager.syncState == .running && !bench.manager.isRebuilding && bench.manager.lastSyncedAt != synced
+        } != nil)
+        // Not at the first try.
+        #expect(bench.manager.diagnostics.tries > 1)
+        await bench.end()
+    }
+
+    @Test("The limit of a rebuild grows, but not for ever")
+    func rebuildLimits() {
+        let limits = (0...50).map { SyncManager.rebuildLimit(.seconds(60), after: $0) }
+        #expect(limits.prefix(3) == [.seconds(60), .seconds(120), .seconds(240)])
+        #expect(limits.dropFirst(3).allSatisfy { $0 == .seconds(240) })
+    }
+
+    @Test("An answer that comes before the first start is done counts as recovery", .timeLimit(.minutes(1)))
+    func earlyAnswerRecovers() async throws {
+        let bench = try await Bench()
+        // Returns once the server has answered.
+        bench.manager.startService = { [manager = bench.manager] service in
+            await service.start()
+            _ = await Self.reaches { manager.lastSyncedAt != nil }
+        }
+        bench.manager.onPendingOnlineRestore = { [manager = bench.manager, client = bench.client] in
+            _ = try? await manager.startSync(client: client)
+        }
+        bench.manager.enterPendingOnlineRestore()
+        #expect(await Self.reaches { bench.manager.syncState == .running } != nil)
+        #expect(bench.manager.diagnostics.reason == .startFailed && bench.manager.diagnostics.recoveredAt != nil)
+        await bench.end()
+    }
+
+    @Test("The Mac sleeping during the first start begins it again on waking", .timeLimit(.minutes(1)))
+    func sleepDuringFirstStart() async throws {
+        let bench = try await Bench()
+        let center = bench.manager.workspaceCenter
+        var wasSuspended = false
+        bench.hang(start: { [manager = bench.manager] count in
+            guard count == 1 else { return }
+            center.post(name: NSWorkspace.willSleepNotification, object: nil)
+            wasSuspended = manager.suspended
+            center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        })
+        let outcome = try await bench.manager.startSync(client: bench.client)
+        #expect(outcome == .suspended && wasSuspended)
+        #expect(await Self.reaches { bench.manager.syncState == .running && !bench.manager.isRebuilding } != nil)
+        // The one from before the sleep is gone, a new one is live.
+        #expect(bench.services.started == 2 && bench.services.alive == 1 && bench.services.most == 1)
+        #expect(bench.server.roomAnswers > 0)
+        await bench.end()
+    }
+
+    @Test("Whatever comes in whatever order, the sync comes back and is never there twice",
+          .timeLimit(.minutes(3)), arguments: [1, 2, 3, 4, 5, 6] as [UInt64])
     func randomEvents(seed: UInt64) async throws {
         var random = SeededGenerator(state: seed)
         let bench = try await Bench()
         try await bench.start()
-        var running = 0, most = 0
-        bench.manager.onSyncServiceRestarted = { _ in
-            running += 1; most = max(most, running)
-            defer { running -= 1 }
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        for _ in 0..<60 {
+        // The SDK takes its time, so that events meet a start or a stop under way.
+        bench.hang(start: { _ in try? await Task.sleep(for: .milliseconds(40)) },
+                   stop: { _ in try? await Task.sleep(for: .milliseconds(40)) })
+        for _ in 0..<80 {
             switch Int.random(in: 0..<8, using: &random) {
             case 0: bench.manager.sleep()
             case 1: bench.manager.wake()
@@ -264,15 +416,33 @@ struct SyncRecoveryTests {
             }
             try await Task.sleep(for: .milliseconds(Int.random(in: 0...120, using: &random)))
         }
+        // Only what a person's Mac would do: awake, with a network and a server.
         bench.server.reach = .up
         bench.manager.receive(.networkOnline)
-        bench.manager.sleep()
-        bench.manager.wake()
-        // Sixty events may have raised the wait between tries to its longest.
+        try await Task.sleep(for: .milliseconds(200))
+        if bench.manager.isSleeping || bench.manager.suspended { bench.manager.wake() }
         #expect(await Self.reaches(within: .seconds(80)) {
             bench.manager.syncState == .running && !bench.manager.isRebuilding && !bench.manager.isSleeping
         } != nil, "seed \(seed)")
-        #expect(most <= 1, "seed \(seed)")
+        #expect(bench.services.most == 1 && bench.services.alive == 1, "seed \(seed)")
+        await bench.end()
+        #expect(bench.services.alive == 0, "seed \(seed)")
+    }
+
+    @Test("A room list that was overtaken by a newer one does not replace it", .timeLimit(.minutes(1)))
+    func overtakenRoomList() async throws {
+        let bench = try await Bench()
+        let old = try await bench.client.syncService().finish()
+        let new = try await bench.client.syncService().finish()
+        let rooms = RoomListManager()
+        let first = Task { try await rooms.restart(syncService: old) }
+        let second = Task { try await rooms.restart(syncService: new) }
+        await #expect(throws: CancellationError.self) { try await first.value }
+        try await second.value
+        let given = Task { try await rooms.restart(syncService: new) }
+        given.cancel()
+        await #expect(throws: CancellationError.self) { try await given.value }
+        rooms.reset()
         await bench.end()
     }
 }
@@ -289,46 +459,28 @@ private nonisolated struct SeededGenerator: RandomNumberGenerator {
 }
 
 extension SyncManagerTests {
-    /// What the state machine does with each action, without the waiting.
-    private static func next(_ phase: SyncManager.LifecyclePhase, _ action: SyncManager.Action) -> SyncManager.LifecyclePhase {
-        switch action {
-        case .tearDownForOffline, .tearDownForOfflineAndReconnect, .publishTerminated, .goOffline: .offline
-        case .tearDownForSleep: .sleeping
-        case .rebuildAfterWake, .rebuildAfterOnline, .restartOnNewNetwork: .rebuilding
-        case .retryPendingRestore: .active
-        case .ignore, .publishRunning, .suppressDuringRebuild, .rememberNewNetwork: phase
-        }
-    }
-
-    @Test("Random events never start a second rebuild, and some event leaves every state")
-    func randomDecisions() {
+    @Test("Every decision: no second rebuild beside one, and something leaves every state")
+    func everyDecision() {
         typealias Input = SyncManager.ConnectivityInput
         typealias Phase = SyncManager.LifecyclePhase
         let inputs: [Input] = [.networkOnline, .networkOffline, .networkChanged, .systemWillSleep, .systemDidWake,
                                .reconnectTimerFired, .sdkState(.idle), .sdkState(.running), .sdkState(.terminated),
                                .sdkState(.error), .sdkState(.offline)]
-        var random = SeededGenerator(state: 42)
-        for phase in [Phase.active, .sleeping, .offline, .rebuilding, .pendingRestore] {
-            var now = phase
-            for step in 0..<20_000 {
-                let input = inputs.randomElement(using: &random)!
-                let action = SyncManager.action(for: input, in: now)
-                if now == .rebuilding {
-                    #expect(![.rebuildAfterWake, .rebuildAfterOnline, .restartOnNewNetwork].contains(action),
-                            "step \(step): \(input) starts a second rebuild")
-                }
-                now = Self.next(now, action)
-                // A rebuild ends by itself, one way or the other.
-                if now == .rebuilding, Int.random(in: 0..<4, using: &random) == 0 {
-                    now = Bool.random(using: &random) ? .active : .offline
-                }
-            }
-            // From wherever it is, waking or the retry timer leads back.
-            let wakes = Self.next(phase, SyncManager.action(for: .systemDidWake, in: phase))
-            #expect([.rebuilding, .active].contains(wakes), "\(phase)")
-            if phase != .sleeping, phase != .active, phase != .rebuilding {
-                #expect(SyncManager.action(for: .reconnectTimerFired, in: phase) != .ignore, "\(phase)")
-            }
+        let starts: [SyncManager.Action] = [.rebuildAfterWake, .rebuildAfterOnline, .restartOnNewNetwork, .retryPendingRestore]
+        for input in inputs {
+            #expect(!starts.contains(SyncManager.action(for: input, in: .rebuilding)), "\(input) starts a second rebuild")
+        }
+        // What the Mac itself brings when all is well again.
+        let returns: [(Phase, [Input])] = [
+            (.sleeping, [.systemDidWake]), (.offline, [.networkOnline, .systemDidWake, .reconnectTimerFired, .networkChanged]),
+            (.pendingRestore, [.networkOnline, .systemDidWake, .reconnectTimerFired]),
+        ]
+        for (phase, ways) in returns {
+            for input in ways { #expect(starts.contains(SyncManager.action(for: input, in: phase)), "\(input) in \(phase)") }
+        }
+        // A service that ends is never just left ended.
+        for state in [SyncServiceState.offline, .error, .terminated] {
+            #expect(SyncManager.action(for: .sdkState(state), in: .active) == .tearDownForOfflineAndReconnect)
         }
     }
 
