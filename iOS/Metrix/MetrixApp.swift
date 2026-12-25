@@ -70,7 +70,8 @@ struct MetrixApp: App {
         matrixService.keepStoresOpen { [weak callManager] in (callManager?.hasActiveCall ?? false) || CallCenter.shared.hasSystemCall }
         // Before launch ends, as iOS asks for the handlers by then.
         BackgroundFetch.shared.register(service: matrixService)
-        BackgroundFetch.shared.onSynced = { [weak notifications] in await notifications?.reconcile(before: $0) }
+        BackgroundFetch.shared.onSyncing = { [weak notifications] in notifications?.askServer() }
+        BackgroundFetch.shared.onSynced = { [weak notifications] in await notifications?.reconcile(until: $0) }
         ScheduledMessages.shared.onQueueChange = { BackgroundFetch.shared.schedule() }
         _matrixService = State(initialValue: matrixService)
         _appActions = State(initialValue: appActions)
@@ -338,8 +339,17 @@ struct MetrixApp: App {
                     if let old, let counts, old.keys.contains(where: { counts[$0] == nil }) { notifications.reconcileSoon() }
                 }
                 // No push says so when iOS holds it back or Metrix was force quit.
-                .onChange(of: scenePhase == .active && matrixService.syncState == .running, initial: true) { _, isSyncing in
-                    if isSyncing { notifications.reconcileSoon() }
+                // Asked before the new sync is answered: a start in the front, and
+                // each time the server is lost. The first answer after counts then.
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+                    // The sync wakes here, before the scene is active.
+                    notifications.askServer()
+                }
+                .onChange(of: scenePhase, initial: true) { old, phase in
+                    if phase == .active || phase == old { notifications.reconcileSoon() }
+                }
+                .onChange(of: matrixService.syncState == .running) { _, isRunning in
+                    if !isRunning { notifications.reconcileSoon() }
                 }
                 // Joining a call, or opening its room, answers the ring.
                 .onChange(of: callManager.hasActiveCall) { _, active in
