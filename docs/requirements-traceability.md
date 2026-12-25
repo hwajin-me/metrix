@@ -20,9 +20,9 @@ A name like `Suite.test` is the function `test` in `Suite.swift`; a file name wi
 | Status | Rows |
 |---|---|
 | met and tested | 101 |
-| met but untested | 95 |
+| met but untested | 96 |
 | partly | 81 |
-| missing | 37 |
+| missing | 36 |
 | needs a device | 27 |
 | not applicable | 7 |
 | all | 348 |
@@ -440,7 +440,7 @@ Calls and media (sections 27, 28, 34) have no IDs of their own in the audits bey
 | CI-12 | Integration Test | - | `.github/workflows/ci.yml` | `.github/workflows/ci.yml` | met and tested | Fake homeserver only |
 | CI-13 | Regression Test | - | `.github/workflows/ci.yml` | `.github/workflows/ci.yml` | met and tested |  |
 | CI-14 | Database Migration Test | - | `ContentArchive.swift` | `ContentArchiveTests.migratedWritersMergeInEitherOrder` | partly |  |
-| CI-15 | Address Sanitizer | - | - | - | missing |  |
+| CI-15 | Address Sanitizer | - | `.github/workflows/weekly.yml` | - | met but untested | Weekly; 170 tests without a report by hand on 2026-12-26, not yet run on GitHub |
 | CI-16 | Thread Sanitizer | - | `.github/workflows/weekly.yml` | - | partly | Weekly, six suites |
 | CI-17 | Memory Leak Check | - | - | - | missing |  |
 | CI-18 | API Compatibility Check | - | - | - | not applicable | No public SDK |

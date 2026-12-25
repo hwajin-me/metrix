@@ -1,6 +1,6 @@
 name: Weekly checks
 
-# Too slow for every push: an optimised build, and the thread sanitizer on the
+# Too slow for every push: an optimised build, and the sanitizers on the
 # suites where connections, sync and keys change state at the same time.
 on:
   schedule:
@@ -26,8 +26,12 @@ jobs:
             -destination 'generic/platform=macOS' -configuration Release \
             CODE_SIGNING_ALLOWED=NO build
 
-  thread-sanitizer:
-    name: Thread sanitizer
+  sanitizer:
+    name: ${{ matrix.kind }} sanitizer
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [Thread, Address]
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -39,11 +43,11 @@ jobs:
       - run: |
           set -o pipefail
           tests=()
-          for suite in ApiTunnelTests LiveMessageTests SyncManagerTests CallDeparturesTests \
-                       CallMembershipTrackerTests RoomRefreshGateTests; do
+          for suite in ApiTunnelTests LiveMessageTests SyncManagerTests SyncRecoveryTests CallDeparturesTests \
+                       CallMembershipTrackerTests RoomRefreshGateTests RepeatedEventsTests PushDeliveryTests; do
             tests+=("-only-testing:MetrixTests/$suite")
           done
           xcodebuild -project Metrix.xcodeproj -scheme Metrix \
-            -destination 'platform=macOS' -enableThreadSanitizer YES \
-            CODE_SIGNING_ALLOWED=NO test "${tests[@]}" | tee tsan.log
-          ! grep -q 'WARNING: ThreadSanitizer' tsan.log
+            -destination 'platform=macOS' -enable${{ matrix.kind }}Sanitizer YES \
+            CODE_SIGNING_ALLOWED=NO test "${tests[@]}" | tee sanitizer.log
+          ! grep -qE 'WARNING: ThreadSanitizer|ERROR: AddressSanitizer' sanitizer.log
