@@ -57,8 +57,10 @@ struct CallReconnectTests {
         call.state = state
         call.roomMembershipChanged(joined: true)
         #expect(call.state == state)
+        #expect(call.endReason == nil)
         call.roomMembershipChanged(joined: false)
         #expect(call.state == .disconnected)
+        #expect(call.endReason == "You are no longer in this room.")
     }
 
     @Test func removalChangesNothingAfterTheCall() {

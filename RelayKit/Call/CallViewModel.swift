@@ -34,6 +34,7 @@ final class CallViewModel: CallViewModelProtocol {
     var state: CallState = .idle {
         didSet { followAudio() }
     }
+    private(set) var endReason: String?
     private(set) var participants: [CallParticipant] = []
     private(set) var isLocalCameraEnabled: Bool = false
     private(set) var isLocalMicrophoneEnabled: Bool = false
@@ -1033,6 +1034,7 @@ final class CallViewModel: CallViewModelProtocol {
             category: .call, severity: .info, source: "CallViewModel",
             summary: "No longer in the room: ending the call", roomId: roomID
         )
+        endReason = CallEncryptionError.notInRoom.errorDescription
         state = .disconnected
         Task { await disconnect() }
     }

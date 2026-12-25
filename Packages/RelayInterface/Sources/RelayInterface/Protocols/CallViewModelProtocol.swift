@@ -111,6 +111,9 @@ public protocol CallViewModelProtocol: AnyObject, Observable {
     /// The current connection state of the call.
     var state: CallState { get }
 
+    /// Why the call ended, when the person did not end it and should be told.
+    var endReason: String? { get }
+
     /// All remote participants currently in the call.
     var participants: [CallParticipant] { get }
 

@@ -28,6 +28,7 @@ final class CallManager {
     @ObservationIgnored var onBeginCall: ((_ roomId: String, _ video: Bool) -> Void)?
     @ObservationIgnored var onEndCall: (() -> Void)?
     @ObservationIgnored var onDidEndCall: (() -> Void)?
+    @ObservationIgnored var onUnexpectedEnd: ((_ reason: String) -> Void)?
     let internalRTC = InternalRTC()
     var activeCallViewModel: (any CallViewModelProtocol)?
     var isRinging = false
@@ -95,6 +96,7 @@ final class CallManager {
         attempt += 1
         isPreparingCredentials = false
         let viewModel = activeCallViewModel
+        if let reason = viewModel?.endReason { onUnexpectedEnd?(reason) }
         let task = Task { @MainActor in
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 var finished = false

@@ -38,6 +38,26 @@ struct CallKitTests {
         await manager.endCall()
     }
 
+    @Test func whyACallEndedIsToldOnce() async {
+        let manager = CallManager()
+        var told: [String] = []
+        manager.onUnexpectedEnd = { told.append($0) }
+        _ = manager.begin(roomId: "room")
+        let model = PreviewCallViewModel()
+        manager.activeCallViewModel = model
+        await manager.endCall()
+        #expect(told.isEmpty)
+
+        _ = manager.begin(roomId: "room")
+        model.endReason = "You are no longer in this room."
+        manager.activeCallViewModel = model
+        // The view and CallKit both end it.
+        async let first: Void = manager.endCall()
+        async let second: Void = manager.endCall()
+        _ = await (first, second)
+        #expect(told == ["You are no longer in this room."])
+    }
+
     @Test func teardownCallbackWaitsForEndingCall() async {
         let manager = CallManager()
         _ = manager.begin(roomId: "room")

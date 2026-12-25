@@ -24,6 +24,7 @@ import SwiftUI
 @MainActor
 final class PreviewCallViewModel: CallViewModelProtocol {
     var state: CallState = .idle
+    var endReason: String?
     var participants: [CallParticipant] = []
     var isLocalCameraEnabled: Bool = false
     var isLocalMicrophoneEnabled: Bool = false
