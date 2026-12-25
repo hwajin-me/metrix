@@ -36,7 +36,7 @@ struct ApiTunnelServerTests {
         let token: String
         private let service: LiveKitCredentialService
 
-        init(_ name: String) async throws {
+        init(_ name: String, direct: Bool = false) async throws {
             let password = UUID().uuidString, home = try value("METRIX_API_TLS")
             var body: [String: Any] = ["username": name, "password": password, "inhibit_login": true], status = 0
             for _ in 0..<2 where status != 200 {
@@ -59,7 +59,10 @@ struct ApiTunnelServerTests {
             link.connect { [service] in service }
             for _ in 0..<300 where !link.isUp { try await Task.sleep(for: .milliseconds(50)) }
             try #require(link.isUp)
-            client = try await ClientBuilder().homeserverUrl(url: home).inMemoryStore().proxy(url: proxy)
+            client = direct
+                ? try await ClientBuilder().homeserverUrl(url: value("METRIX_API_HOME")).sqliteStore(config: Self.store())
+                    .slidingSyncVersionBuilder(versionBuilder: .native).autoEnableCrossSigning(autoEnableCrossSigning: true).build()
+                : try await ClientBuilder().homeserverUrl(url: home).sqliteStore(config: Self.store()).proxy(url: proxy)
                 .addRootCertificates(certificates: [try Data(contentsOf: URL(fileURLWithPath: value("METRIX_API_CA")))])
                 .slidingSyncVersionBuilder(versionBuilder: .native).autoEnableCrossSigning(autoEnableCrossSigning: true).build()
             try await client.login(username: name, password: password, initialDeviceName: "sdk", deviceId: nil)
@@ -89,6 +92,20 @@ struct ApiTunnelServerTests {
             for _ in 0..<300 where !link.isUp { try await Task.sleep(for: .milliseconds(50)) }
             try #require(link.isUp)
             await sync.start()
+        }
+
+        /// As in the app.
+        static func store() throws -> SqliteStoreBuilder {
+            let base = FileManager.default.temporaryDirectory.appendingPathComponent("metrix-api-" + UUID().uuidString)
+            let data = base.appendingPathComponent("data"), cache = base.appendingPathComponent("cache")
+            for folder in [data, cache] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+            return SqliteStoreBuilder(dataPath: data.path, cachePath: cache.path).key(key: Data(repeating: 7, count: 32))
+        }
+
+        /// What the app does once its connection is back.
+        func resume() async {
+            await sync.start()
+            await client.enableAllSendQueues(enable: true)
         }
 
         func close() async {
@@ -152,5 +169,97 @@ struct ApiTunnelServerTests {
         #expect(try await wait(25) { !b.link.isUp })
         await a.close()
         await b.close()
+    }
+
+    /// The media server goes away under the gateway, with messages being sent.
+    /// `METRIX_API_LIVEKIT_CONTROL` is a program that takes `start` and `stop`.
+    @Test(.timeLimit(.minutes(4)), .enabled(if: ProcessInfo.processInfo.environment["METRIX_API_LIVEKIT_CONTROL"] != nil),
+          arguments: [false, true])
+    func messagesSurviveARestartOfTheMediaServer(encrypted: Bool) async throws {
+        func server(_ word: String) async throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: try Self.value("METRIX_API_LIVEKIT_CONTROL"))
+            process.arguments = [word]
+            try process.run()
+            while process.isRunning { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(process.terminationStatus == 0)
+        }
+        let suffix = String(UUID().uuidString.prefix(8)).lowercased()
+        async let first = Person("v" + suffix)
+        async let second = Person("w" + suffix)
+        let (a, b) = try await (first, second)
+        let id = try await a.client.createRoom(request: CreateRoomParameters(
+            name: "restart", isEncrypted: encrypted, visibility: .private, preset: .privateChat, invite: [b.user]))
+        try #require(await wait(10) { (try? await b.client.joinRoomById(roomId: id)) != nil })
+        let mine = try await a.timeline(id), theirs = try await b.timeline(id)
+        #expect(await mine.send(text: "before"))
+        #expect(try await wait(15) { theirs.messages.contains { $0.body == "before" } })
+
+        #expect(await mine.send(text: "going"))
+        try await server("stop")
+        for index in 0..<3 { _ = await mine.send(text: "down \(index)") }
+        #expect(try await wait(60) { !a.link.isUp && !b.link.isUp })
+        try await server("start")
+        let clock = ContinuousClock(), start = clock.now
+        #expect(try await wait(90) { a.link.isUp && b.link.isUp })
+        let back = start.duration(to: clock.now)
+        await a.resume()
+        await b.resume()
+        #expect(await mine.send(text: "after"))
+        let sent = ["before", "going", "down 0", "down 1", "down 2", "after"]
+        func seen(_ model: TimelineViewModel) -> [String] { model.messages.map(\.body).filter(sent.contains) }
+        #expect(try await wait(60) { seen(theirs).count >= sent.count }, "\(seen(theirs))")
+        _ = try await wait(20) { seen(mine) == sent }
+        try await Task.sleep(for: .seconds(3))
+        // Each once, and in order.
+        #expect(seen(theirs) == sent)
+        #expect(seen(mine) == sent, "\(mine.messages.map { "\($0.id) \($0.body) \(String(describing: $0.sendState))" })")
+        print("LIVE tunnel back after \(back) all after \(start.duration(to: clock.now)) encrypted=\(encrypted)")
+        await a.close()
+        await b.close()
+    }
+
+    /// Several messages sent at once, on a direct connection and with the
+    /// app's kind of store: one's own list shows each once and in order. The
+    /// SDK's own list does not always; see `RepeatedEvents`.
+    /// `METRIX_API_ROUNDS` repeats it more often.
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true]) func messagesSentAtOnceAreListedOnce(afterAPause: Bool) async throws {
+        let a = try await Person("x" + String(UUID().uuidString.prefix(8)).lowercased(), direct: true)
+        let rounds = Int(ProcessInfo.processInfo.environment["METRIX_API_ROUNDS"] ?? "") ?? 6
+        var repaired = 0
+        for round in 0..<rounds {
+            let id = try await a.client.createRoom(request: CreateRoomParameters(
+                name: "at once", isEncrypted: false, visibility: .private, preset: .privateChat, invite: []))
+            try #require(await wait(10) { (try? a.client.getRoom(roomId: id)) != nil })
+            let mine = try await a.timeline(id)
+            try #require(await mine.send(text: "before"))
+            #expect(try await wait(10) { mine.messages.contains { $0.body == "before" && $0.eventID.hasPrefix("$") } })
+            let sent = ["before"] + (0..<6).map { "m\($0)" }
+            if afterAPause { await a.sync.stop(); await a.client.enableAllSendQueues(enable: false) }
+            for text in sent.dropFirst() { #expect(await mine.send(text: text)) }
+            if afterAPause {
+                await a.sync.start()
+                try await Task.sleep(for: .seconds(1))
+                await a.client.enableAllSendQueues(enable: true)
+            }
+            func seen() -> [String] { mine.messages.map(\.body).filter(sent.contains) }
+            var worst: [String] = []
+            // Right, and still right a while later.
+            var since: ContinuousClock.Instant?
+            let end = ContinuousClock.now + .seconds(25)
+            while ContinuousClock.now < end {
+                let now = seen(), isRight = now == sent && mine.messages.allSatisfy { !sent.contains($0.body) || $0.eventID.hasPrefix("$") }
+                let ids = mine.messages.map(\.eventID)
+                #expect(Set(ids).count == ids.count)
+                if !isRight { since = nil; if now.count >= sent.count - 1 { worst = now } }
+                else if since == nil { since = .now }
+                if let since, ContinuousClock.now - since > .seconds(1.5) { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(seen() == sent, "round \(round)")
+            if mine.repairs > 0 { repaired += 1; print("LIVE at once: round", round, "repairs", mine.repairs, worst) }
+        }
+        print("LIVE at once: afterAPause=\(afterAPause) rounds=\(rounds) repaired=\(repaired)")
+        await a.close()
     }
 }
