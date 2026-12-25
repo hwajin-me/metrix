@@ -93,10 +93,10 @@ struct LiveMessageTests {
 
     // MARK: Pairing
 
-    private final class Room { var joined: Set<String> = ["@a:x", "@b:x"], left: Set<String> = [], events: [[String: String]] = [] }
+    private final class Room { var joined: Set<String> = ["@a:x", "@b:x"], left: Set<String> = [], events: [[String: String]] = [], now = ContinuousClock.now }
 
     private func keyring(_ room: Room, id: String = "!r") -> ChatKeyring {
-        ChatKeyring(room: id) { room.events.append($0); return true } members: { .init(joined: room.joined, left: room.left) }
+        ChatKeyring(room: id) { room.events.append($0); return true } members: { .init(joined: room.joined, left: room.left) } clock: { room.now }
     }
 
     @Test func bothSidesPair() async throws {
@@ -137,7 +137,7 @@ struct LiveMessageTests {
         room.joined.remove("@c:x")
         // Not at once: posts are spaced out. Until then there is no key to use.
         #expect(await a.current() == nil)
-        try await Task.sleep(for: .seconds(3.1))
+        room.now += .seconds(3)
         let second = try #require(await a.current())
         #expect(second != first)
         #expect(room.events.count == 2 && room.events[0]["secret"] != room.events[1]["secret"])

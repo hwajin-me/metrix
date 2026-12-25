@@ -27,6 +27,7 @@ final class ChatKeyring {
     private let post: (_ content: [String: String]) async -> Bool
     /// Nil when it cannot be told right now.
     private let members: () async -> Members?
+    private let clock: () -> ContinuousClock.Instant
 
     private var privateKey = Curve25519.KeyAgreement.PrivateKey()
     private var secret = ChatKeyring.random()
@@ -35,17 +36,20 @@ final class ChatKeyring {
     private var readers: Set<String>?
     private var left: Set<String> = []
     private var posting: Task<Void, Never>?
-    private var nextPost = ContinuousClock.now
+    private var nextPost: ContinuousClock.Instant
     private var spacing = 3
     private var others: [String: [(key: String, secret: Data)]] = [:]
 
     /// Called when another device's event arrives.
     var changed: (() -> Void)?
 
-    init(room: String, post: @escaping ([String: String]) async -> Bool, members: @escaping () async -> Members?) {
+    init(room: String, post: @escaping ([String: String]) async -> Bool, members: @escaping () async -> Members?,
+         clock: @escaping () -> ContinuousClock.Instant = { .now }) {
         self.room = room
         self.post = post
         self.members = members
+        self.clock = clock
+        nextPost = clock()
     }
 
     private static func random() -> Data { SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) } }
@@ -88,9 +92,10 @@ final class ChatKeyring {
     /// shrink again after a quiet minute.
     private func send(to before: Members) async {
         if let posting { return await posting.value }
-        guard nextPost <= .now else { return }
-        if nextPost.duration(to: .now) > .seconds(60) { spacing = 3 }
-        nextPost = .now.advanced(by: .seconds(spacing))
+        let now = clock()
+        guard nextPost <= now else { return }
+        if nextPost.duration(to: now) > .seconds(60) { spacing = 3 }
+        nextPost = now.advanced(by: .seconds(spacing))
         spacing = min(spacing * 2, 60)
         let sent = generation
         let content = ["key": publicKey, "secret": secret.base64EncodedString()]
