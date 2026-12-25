@@ -43,8 +43,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     private(set) var hasReachedEnd = true
     var firstUnreadMessageId: String?
     @ObservationIgnored var publishLive: ((LiveMessage, Data?) -> Void)?
-    /// A member's identity is no longer the one accepted before.
-    @ObservationIgnored var onIdentityChange: ((String) -> Void)?
+    /// A member's identity is no longer the one accepted before, or is again.
+    @ObservationIgnored var onIdentityChange: (() -> Void)?
+    @ObservationIgnored private var identityStretch = UUID()
     @ObservationIgnored private var liveRows = LiveRows()
     @ObservationIgnored private var liveExpiry: Task<Void, Never>?
 
@@ -1854,16 +1855,17 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             // Dropped on the spot if the timeline was suspended meanwhile.
             guard !Task.isCancelled else { return }
             identityHandle = handle
+            identityStretch = UUID()
+            onIdentityChange?()
         } catch {
             // An unencrypted room has no identities to watch.
             if !Task.isCancelled { identityHandle = nil }
         }
     }
 
-    /// False until changes are being watched.
-    func identityHolds(_ user: String) -> Bool {
-        identityHandle != nil && !identityChanges.contains { $0.userId == user }
-    }
+    /// Names the stretch of watching in which no identity changed. Nil while a
+    /// change is not accepted, or changes are not being watched.
+    var settledIdentities: UUID? { identityHandle != nil && identityChanges.isEmpty ? identityStretch : nil }
 
     private func apply(identityChanges changes: [IdentityStatusChange]) async {
         // All are listed before any name is looked up, so a "pinned" that comes
@@ -1879,9 +1881,12 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 } else {
                     identityChanges.append(entry)
                 }
-                onIdentityChange?(change.userId)
+                identityStretch = UUID()
+                onIdentityChange?()
             case .pinned, .verified:
+                guard identityChanges.contains(where: { $0.userId == change.userId }) else { continue }
                 identityChanges.removeAll { $0.userId == change.userId }
+                onIdentityChange?()
             }
         }
         for change in changes {

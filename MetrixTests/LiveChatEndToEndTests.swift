@@ -18,6 +18,7 @@ struct LiveChatEndToEndTests {
         let device: String
         let credentials: LiveKitCredentialService
         var bridge: ChatKeyBridge?
+        var stretch = UUID()
         var chat: RealtimeChat?
         var got: [(String, LiveMessage, Data)] = []
 
@@ -60,15 +61,15 @@ struct LiveChatEndToEndTests {
 
         func open(_ room: MatrixRustSDK.Room) throws {
             let url = try #require(ProcessInfo.processInfo.environment["METRIX_LIVEKIT"])
-            let bridge = try ChatKeyBridge(room: room)
-            bridge.keyring.changed = { [weak self] in self?.chat?.keysChanged() }
+            let bridge = try ChatKeyBridge(room: room, trust: { [weak self] in self?.stretch })
+            bridge.keyring.changed = { [weak self] in self?.chat?.keysChanged($0) }
             bridge.start()
             self.bridge = bridge
             let credentials = credentials
             let access = RealtimeChat.Access(
                 isEncrypted: { room.encryptionState() == .encrypted ? true : room.encryptionState() == .notEncrypted ? false : nil },
                 isMember: { (try? await room.member(userId: $0)).map { $0.membership == .join } },
-                identityHolds: { _ in true }, keyring: { [weak bridge] in bridge?.keyring })
+                identitiesHold: { true }, keyring: { [weak bridge] in bridge?.keyring })
             chat = RealtimeChat(roomID: room.id(), sender: user, access: access, credentials: { member in
                 (url, try await Self.token(credentials, room: room.id(), member: member, url: url))
             }, receive: { _ in }, receiveMessage: { [weak self] in self?.got.append(($0, $1, $2)) })
@@ -108,7 +109,7 @@ struct LiveChatEndToEndTests {
             #expect(tasks.count == 2)
             #expect(await Self.ends(tasks.last))
             if let peer {
-                peer.bridge?.keyring.renew()
+                peer.stretch = UUID()
                 // Posts are spaced out, so the first try can be too soon.
                 for _ in 0..<40 where await peer.bridge?.keyring.current() == nil { try? await Task.sleep(for: .milliseconds(500)) }
                 #expect(await Self.ends(tasks.first))

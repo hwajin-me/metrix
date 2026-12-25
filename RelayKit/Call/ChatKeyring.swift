@@ -7,26 +7,34 @@ import Foundation
 /// event. The SDK lets only devices signed by their owner's identity read
 /// that (`identityBasedStrategy`). Two devices derive their shared key from both
 /// key pairs and both secrets, so each proves that it could read the other's
-/// event. A homeserver can add an event for a device it made up, but never
-/// learns the secret that device would need, so it gains nothing.
+/// event. A homeserver can add an event for a device it made up, but that
+/// device lacks the secret it would need.
+///
+/// The SDK does share room keys with a replaced identity nobody had verified.
+/// So nothing is posted or used while any member's identity is unsettled.
 ///
 /// What this does not stop is a member, who can read everyone's secret, working
 /// together with the homeserver to pass as another member.
 @MainActor
 final class ChatKeyring {
     struct Members {
-        var joined: Set<String>
+        /// Joined or invited: those the SDK may share room keys with.
+        var present: Set<String>
         var left: Set<String> = []
     }
 
     private static let maximumKeysPerUser = 16
     private static let maximumKeys = 1024
+    private static let maximumPostsPerHour = 20
 
     private let room: String
-    /// Posts the event, encrypted. False if it could not be sent.
+    /// Posts the event, encrypted. False if it may not have been sent.
     private let post: (_ content: [String: String]) async -> Bool
     /// Nil when it cannot be told right now.
     private let members: () async -> Members?
+    /// Names one unbroken stretch in which no member's identity changed. Nil
+    /// while a change is not accepted, or changes are not being watched.
+    private let trust: () -> UUID?
     private let clock: () -> ContinuousClock.Instant
 
     private var privateKey = Curve25519.KeyAgreement.PrivateKey()
@@ -35,19 +43,24 @@ final class ChatKeyring {
     /// Everyone who may have read the present secret. Nil until it is posted.
     private var readers: Set<String>?
     private var left: Set<String> = []
+    private var stretch: UUID?
+    private var checked: ContinuousClock.Instant?
     private var posting: Task<Void, Never>?
+    private var posts: [ContinuousClock.Instant] = []
     private var nextPost: ContinuousClock.Instant
     private var spacing = 3
-    private var others: [String: [(key: String, secret: Data)]] = [:]
+    /// Oldest first.
+    private var others: [(user: String, key: String, secret: Data)] = []
 
     /// Called when another device's event arrives.
-    var changed: (() -> Void)?
+    var changed: ((_ user: String) -> Void)?
 
     init(room: String, post: @escaping ([String: String]) async -> Bool, members: @escaping () async -> Members?,
-         clock: @escaping () -> ContinuousClock.Instant = { .now }) {
+         trust: @escaping () -> UUID?, clock: @escaping () -> ContinuousClock.Instant = { .now }) {
         self.room = room
         self.post = post
         self.members = members
+        self.trust = trust
         self.clock = clock
         nextPost = clock()
     }
@@ -56,76 +69,106 @@ final class ChatKeyring {
 
     private var publicKey: String { privateKey.publicKey.rawRepresentation.base64EncodedString() }
 
+    /// This device's public key if its event is posted. Does not look at members.
+    var posted: String? { readers != nil && trust() == stretch ? publicKey : nil }
+
     /// Starts over, so that whoever read the last secret cannot use it again.
-    func renew() {
+    private func renew() {
         generation += 1
         privateKey = .init()
         secret = Self.random()
         readers = nil
         left = []
+        checked = nil
     }
 
-    /// This device's public key, once its event is posted and as long as
-    /// everyone who could read that is still a member.
+    /// Starts over if someone who could read the secret has left, or an
+    /// identity has changed since.
+    private func retire(_ now: Members, _ stretch: UUID) {
+        guard let readers else { return }
+        guard readers.isSubset(of: now.present), now.left.isSubset(of: left), stretch == self.stretch else { return renew() }
+        self.readers = readers.union(now.present)
+        checked = clock()
+    }
+
+    /// This device's public key, posted if need be, once it is certain that
+    /// everyone who could read the secret still may.
     func current() async -> String? {
         await posting?.value
-        guard let now = await members() else { return nil }
-        if let readers {
-            if readers.isSubset(of: now.joined), now.left.isSubset(of: left) {
-                self.readers = readers.union(now.joined)
-                return publicKey
-            }
-            renew()
-        }
-        await send(to: now)
-        return readers == nil ? nil : publicKey
+        guard let stretch = trust(), let now = await members(), trust() == stretch else { return nil }
+        retire(now, stretch)
+        if readers == nil { await send(to: now, stretch) }
+        return posted
+    }
+
+    /// The same without posting, looking at members every two seconds at most.
+    func isCurrent() async -> Bool {
+        guard posted != nil else { return false }
+        if let checked, checked.duration(to: clock()) < .seconds(2) { return true }
+        guard let stretch = trust(), let now = await members(), trust() == stretch else { return false }
+        retire(now, stretch)
+        return posted != nil
     }
 
     /// For a device that could not read the event: it had not joined, had not
-    /// signed in, or was not listening.
-    func repeatPost() async {
-        guard readers != nil, posting == nil, let now = await members() else { return }
-        await send(to: now)
+    /// signed in, or was not listening. False if it is too soon.
+    func repeatPost() async -> Bool {
+        guard posting == nil, await isCurrent(), let stretch, let now = await members(), posted != nil else { return false }
+        return await send(to: now, stretch)
     }
 
-    /// At growing intervals, so that nobody can make this fill the room. They
-    /// shrink again after a quiet minute.
-    private func send(to before: Members) async {
-        if let posting { return await posting.value }
+    /// At growing intervals that shrink again after a quiet minute, and no more
+    /// than a fixed number each hour: these events stay in the room.
+    @discardableResult
+    private func send(to before: Members, _ stretch: UUID) async -> Bool {
+        if let posting { await posting.value; return false }
         let now = clock()
-        guard nextPost <= now else { return }
+        posts.removeAll { $0.duration(to: now) > .seconds(3600) }
+        guard nextPost <= now, posts.count < Self.maximumPostsPerHour else { return false }
         if nextPost.duration(to: now) > .seconds(60) { spacing = 3 }
         nextPost = now.advanced(by: .seconds(spacing))
         spacing = min(spacing * 2, 60)
-        let sent = generation
+        posts.append(now)
+        let sent = generation, isFirst = readers == nil
+        if !isFirst { readers?.formUnion(before.present) }
         let content = ["key": publicKey, "secret": secret.base64EncodedString()]
         let task = Task {
-            let known = readers
-            guard await post(content), let after = await members(), generation == sent else { return }
-            if known == nil { left = before.left }
-            readers = (known ?? []).union(before.joined).union(after.joined)
+            let ok = await post(content)
+            let after = ok ? await members() : nil
+            guard generation == sent else { return }
+            // It may have been read all the same, by nobody knows whom, or
+            // sending it may have shown that an identity changed.
+            guard let after, trust() == stretch else {
+                if isFirst || trust() != stretch { renew() }
+                return
+            }
+            if isFirst {
+                left = before.left
+                self.stretch = stretch
+            }
+            readers = (readers ?? []).union(before.present).union(after.present)
         }
         posting = task
         await task.value
         posting = nil
+        return true
     }
 
     /// `content` holds a secret: it must never be logged.
     func receive(from user: String, content: [String: Any]) {
         guard let key = content["key"] as? String, key != publicKey, Data(base64Encoded: key)?.count == 32,
               let secret = (content["secret"] as? String).flatMap({ Data(base64Encoded: $0) }), secret.count == 32 else { return }
-        var known = others[user] ?? []
-        known.removeAll { $0.key == key }
-        if known.count >= Self.maximumKeysPerUser { known.removeFirst() }
-        guard others.values.reduce(0, { $0 + $1.count }) < Self.maximumKeys else { return }
-        known.append((key, secret))
-        others[user] = known
-        changed?()
+        others.removeAll { $0.user == user && $0.key == key }
+        if others.filter({ $0.user == user }).count >= Self.maximumKeysPerUser,
+           let oldest = others.firstIndex(where: { $0.user == user }) { others.remove(at: oldest) }
+        if others.count >= Self.maximumKeys { others.removeFirst() }
+        others.append((user, key, secret))
+        changed?(user)
     }
 
     /// Nil when that device's event has not been seen here.
     func pair(with user: String, key: String) -> ChatPair? {
-        guard readers != nil, let other = others[user]?.first(where: { $0.key == key }),
+        guard posted != nil, let other = others.first(where: { $0.user == user && $0.key == key }),
               let raw = Data(base64Encoded: key), let peer = try? Curve25519.KeyAgreement.PublicKey(rawRepresentation: raw),
               let agreed = try? privateKey.sharedSecretFromKeyAgreement(with: peer) else { return nil }
         let halves = [(publicKey, secret), (key, other.secret)].sorted { $0.0 < $1.0 }

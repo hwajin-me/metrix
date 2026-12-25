@@ -93,10 +93,11 @@ struct LiveMessageTests {
 
     // MARK: Pairing
 
-    private final class Room { var joined: Set<String> = ["@a:x", "@b:x"], left: Set<String> = [], events: [[String: String]] = [], now = ContinuousClock.now }
+    private final class Room { var present: Set<String> = ["@a:x", "@b:x"], left: Set<String> = [], events: [[String: String]] = [], now = ContinuousClock.now
+        var stretch: UUID? = UUID(), answers = true }
 
     private func keyring(_ room: Room, id: String = "!r") -> ChatKeyring {
-        ChatKeyring(room: id) { room.events.append($0); return true } members: { .init(joined: room.joined, left: room.left) } clock: { room.now }
+        ChatKeyring(room: id) { room.events.append($0); return room.answers } members: { .init(present: room.present, left: room.left) } trust: { room.stretch } clock: { room.now }
     }
 
     @Test func bothSidesPair() async throws {
@@ -128,13 +129,53 @@ struct LiveMessageTests {
         #expect(two.open(try #require(one.seal(["k": "v"], from: end, to: end)), from: end, to: end) == nil)
     }
 
+    /// The SDK shares room keys even with a replaced identity, so nothing may
+    /// be posted or used until the change is accepted, and then all is new.
+    @Test func unsettledIdentitiesStopEverything() async throws {
+        let room = Room(), a = keyring(room)
+        let first = try #require(await a.current())
+        a.receive(from: "@b:x", content: ["key": keyData(), "secret": keyData()])
+        room.stretch = nil
+        room.now += .seconds(100)
+        #expect(await a.current() == nil)
+        #expect(await a.repeatPost() == false)
+        #expect(await a.isCurrent() == false)
+        #expect(room.events.count == 1)
+        room.stretch = UUID()
+        #expect(a.posted == nil)
+        #expect(try #require(await a.current()) != first)
+    }
+
+    /// A post that was not confirmed may have been read all the same.
+    @Test func unconfirmedPostIsNotReused() async throws {
+        let room = Room(), a = keyring(room)
+        room.answers = false
+        #expect(await a.current() == nil)
+        room.answers = true
+        room.now += .seconds(3)
+        #expect(await a.current() != nil)
+        #expect(room.events[0]["secret"] != room.events[1]["secret"])
+    }
+
+    @Test func postsAreLimitedEachHour() async throws {
+        let room = Room(), a = keyring(room)
+        _ = await a.current()
+        for _ in 0..<50 {
+            room.now += .seconds(61)
+            _ = await a.repeatPost()
+        }
+        #expect(room.events.count == 20)
+    }
+
+    private func keyData() -> String { Data((0..<32).map { _ in UInt8.random(in: 0...255) }).base64EncodedString() }
+
     @Test func leavingRetiresTheSecret() async throws {
         let room = Room(), a = keyring(room)
         let first = try #require(await a.current())
-        room.joined.insert("@c:x")
+        room.present.insert("@c:x")
         #expect(await a.current() == first)
         #expect(room.events.count == 1)
-        room.joined.remove("@c:x")
+        room.present.remove("@c:x")
         // Not at once: posts are spaced out. Until then there is no key to use.
         #expect(await a.current() == nil)
         room.now += .seconds(3)

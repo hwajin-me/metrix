@@ -19,7 +19,9 @@ struct LiveChatServerTests {
         var postsFail = false
         var posts = 0
         var keyring: ChatKeyring?
-        var changed: Set<String> = []
+        /// Members whose new identity has not been accepted here.
+        var changed: Set<String> = [] { didSet { stretch = UUID(); chat?.identityChanged() } }
+        var stretch = UUID()
     }
 
     /// `livekit-server --dev` always uses the key `devkey` with this secret.
@@ -50,13 +52,15 @@ struct LiveChatServerTests {
                 other.keyring?.receive(from: user, content: content)
             }
             return true
-        } members: { [weak client] in client.map { .init(joined: $0.members) } }
-        keyring.changed = { [weak client] in client?.chat?.keysChanged() }
+        } members: { [weak client] in
+            client.map { .init(present: $0.members) }
+        } trust: { [weak client] in client.flatMap { $0.changed.isEmpty ? $0.stretch : nil } }
+        keyring.changed = { [weak client] in client?.chat?.keysChanged($0) }
         client.keyring = keyring
         board.clients[user] = client
         let access = RealtimeChat.Access(
             isEncrypted: mode ?? { encrypted }, isMember: { client.members.contains($0) },
-            identityHolds: { !client.changed.contains($0) }, keyring: { keyring })
+            identitiesHold: { client.changed.isEmpty }, keyring: { keyring })
         client.chat = RealtimeChat(roomID: room, sender: user, access: access, credentials: { member in
             (url, try Self.token(room: room, identity: #require(ChatPacket.identity(user, member))))
         }, receive: { _ in }, receiveMessage: { client.got.append(($0, $1, $2, .now)) })
@@ -135,7 +139,6 @@ struct LiveChatServerTests {
         // old identity cannot read new key events, so it stays out.
         b.reads = false
         a.changed = ["@b:x"]
-        a.chat?.identityChanged("@b:x")
         a.changed = []
         try await Task.sleep(for: .seconds(8))
         a.chat?.publish(LiveMessage(body: "secret"))

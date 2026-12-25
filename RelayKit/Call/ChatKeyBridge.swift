@@ -6,7 +6,8 @@ import MatrixRustSDK
 /// Unlike ``CallWidgetBridge`` this is no Element Call widget. It may send and
 /// receive one event type and nothing else. Events go out as any message does,
 /// under the client's own rules for who may read them. The SDK leaves this type
-/// out of timelines, so nobody sees it.
+/// out of timelines. A device that may not read them sees an event it cannot
+/// decrypt.
 @MainActor
 final class ChatKeyBridge {
     nonisolated static let eventType = "us.myong.metrix.chat.key.v1"
@@ -23,23 +24,23 @@ final class ChatKeyBridge {
 
     private(set) var keyring: ChatKeyring!
 
-    init(room: MatrixRustSDK.Room) throws {
+    init(room: MatrixRustSDK.Room, trust: @escaping () -> UUID?) throws {
         self.room = room
         let pair = try makeWidgetDriver(settings: WidgetSettings(
             widgetId: id, initAfterContentLoad: false, rawUrl: "https://metrix.invalid/chat"))
         driver = pair.driver
         handle = pair.handle
         keyring = ChatKeyring(room: room.id(), post: { [weak self] content in await self?.post(content) ?? false },
-                              members: { await Self.members(of: room) })
+                              members: { await Self.members(of: room) }, trust: trust)
     }
 
     private static func members(of room: MatrixRustSDK.Room) async -> ChatKeyring.Members? {
         guard let list = try? await room.members() else { return nil }
-        var members = ChatKeyring.Members(joined: [])
+        var members = ChatKeyring.Members(present: [])
         while let chunk = list.nextChunk(chunkSize: 500) {
             for member in chunk {
                 switch member.membership {
-                case .join: members.joined.insert(member.userId)
+                case .join, .invite: members.present.insert(member.userId)
                 case .leave, .ban: members.left.insert(member.userId)
                 default: break
                 }
@@ -94,11 +95,15 @@ final class ChatKeyBridge {
             self?.finish(request, false)
         }
         defer { timeout.cancel() }
-        return await withCheckedContinuation { continuation in
+        let sent = await withCheckedContinuation { continuation in
             waiting[request] = continuation
             if isReady { Task { [handle] in _ = await handle?.send(msg: json) } }
             else { queued.append(json) }
         }
+        // Sending can be what shows that an identity changed. The report comes
+        // separately, so leave it time to arrive.
+        if sent { try? await Task.sleep(for: .milliseconds(300)) }
+        return sent
     }
 
     private func finish(_ request: String, _ sent: Bool) { waiting.removeValue(forKey: request)?.resume(returning: sent) }

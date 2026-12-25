@@ -3116,8 +3116,8 @@ public final class MatrixService: MatrixServiceProtocol {
     private func chatKeyring(_ id: String, room: MatrixRustSDK.Room, owner: ClientProxy) -> ChatKeyring? {
         if chatKeyBridgeOwner !== owner { stopChatKeyBridges() }
         if let bridge = chatKeyBridges[id] { return bridge.keyring }
-        guard let bridge = try? ChatKeyBridge(room: room) else { return nil }
-        bridge.keyring.changed = { [weak self] in self?.liveChats[id]?.keysChanged() }
+        guard let bridge = try? ChatKeyBridge(room: room, trust: { [weak self] in self?.timelineViewModels[id]?.settledIdentities }) else { return nil }
+        bridge.keyring.changed = { [weak self] user in self?.liveChats[id]?.keysChanged(user) }
         bridge.start()
         chatKeyBridges[id] = bridge
         chatKeyBridgeOwner = owner
@@ -3140,8 +3140,6 @@ public final class MatrixService: MatrixServiceProtocol {
         for id in Set(liveChats.keys).subtracting(visible) { stopLiveChat(id) }
         for id in visible where liveChats[id] == nil {
             guard let room = room(id: id) else { continue }
-            // Identities are not watched while a conversation is closed.
-            chatKeyBridges[id]?.keyring.renew()
             let access = RealtimeChat.Access(
                 isEncrypted: {
                     switch room.encryptionState() {
@@ -3151,7 +3149,7 @@ public final class MatrixService: MatrixServiceProtocol {
                     }
                 },
                 isMember: { user in (try? await room.member(userId: user)).map { $0.membership == .join } },
-                identityHolds: { [weak self] user in self?.timelineViewModels[id]?.identityHolds(user) == true },
+                identitiesHold: { [weak self] in self?.timelineViewModels[id]?.settledIdentities != nil },
                 keyring: { [weak self, weak owner] in
                     guard let self, let owner, self.client === owner else { return nil }
                     return self.chatKeyring(id, room: room, owner: owner)
@@ -3249,9 +3247,9 @@ public final class MatrixService: MatrixServiceProtocol {
             guard let self, let owner, self.client === owner else { return }
             self.liveChats[roomId]?.publish(message, picture: picture)
         }
-        vm.onIdentityChange = { [weak self, weak owner] user in
+        vm.onIdentityChange = { [weak self, weak owner] in
             guard let self, let owner, self.client === owner else { return }
-            self.liveChats[roomId]?.identityChanged(user)
+            self.liveChats[roomId]?.identityChanged()
         }
         vm.onIncomingMedia = { [weak self, weak owner, weak queue = incomingMedia] event, replacing in
             if let self, let owner, self.client === owner, event.isRemote, event.origin == .sync {
