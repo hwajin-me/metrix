@@ -42,7 +42,8 @@ enum DeliveredNotifications {
         delivered.filter { banner in
             guard banner.date < before, isMessage(banner), let room = roomId(of: banner.content) else { return false }
             let user = banner.content.userInfo["userId"] as? String
-            let sent = (banner.content.userInfo["metrixSent"] as? Double).map(Date.init(timeIntervalSince1970:))
+            // By the sender's server, whose clock may be ahead.
+            let sent = (banner.content.userInfo["metrixSent"] as? Double).map { min(Date(timeIntervalSince1970: $0), banner.date) }
             return (user == nil || user == owner) && isRead(room, sent)
         }.map(\.id)
     }

@@ -117,13 +117,12 @@ public final class MatrixService: MatrixServiceProtocol {
     /// Event IDs the sync has brought, by room, for the icon badge.
     public var syncedEventIDs: [String: [String]] { roomListManager.syncedEventIDs }
     public var settledEventIDs: [String: [String]] { roomListManager.settledEventIDs }
-    /// When the server last answered the sync of this session, nil while that
-    /// is not known. `.running` is no answer: on a slow network the rooms are
-    /// still those of the last visit then.
-    public var lastSyncAnswer: Date? { nil }
-    /// Whether the rooms hold what the server had at `began`.
-    public func hasSynced(since began: Date) -> Bool { Self.hasAnswered(lastSyncAnswer, since: began) }
-    nonisolated static func hasAnswered(_ answer: Date?, since began: Date) -> Bool { answer.map { $0 > began } ?? false }
+    /// Whether ``rooms`` has come from the server whole since the sync was last
+    /// started: the first answers bring only the top of the list. An answer
+    /// takes a moment longer to be in the rooms.
+    public var hasWholeRoomList: Bool {
+        syncState == .running && roomListManager.hasWholeList(answers: syncManager.answers.given)
+    }
     public var spaces: [RelayInterface.RoomSummary] { spaceListManager.spaces }
 
     public var isSyncing: Bool { syncState == .syncing || syncState == .running }
@@ -1116,29 +1115,42 @@ public final class MatrixService: MatrixServiceProtocol {
         // old client while logout is still tearing down.
         // Not from the client: started offline, there is none yet.
         let account = signedInAccount
-        await signingOut {
+        await signingOut { deadline in
             // Offline neither gets through, and iOS may close Metrix before
             // they give up, with the session still there.
             let leaving = self.client
-            _ = await BackgroundFetchPolicy.syncBefore(.now + Self.signOutLimit) {
-                await self.removePusher()
-                guard !Task.isCancelled else { return false }
-                try? await leaving?.logout()
-                return true
-            }
-            self.auth.clearSession()
-            await self.teardown()
-            // After the sync has stopped, which writes to it.
-            if let account { await MessageRevisions.shared.forget(account: account) }
-            await self.forgetShareTargets()
+            await Self.wait(until: min(.now + Self.pusherLimit, deadline)) { await self.removePusher() }
+            await Self.wait(until: deadline - Self.stopTime) { try? await leaving?.logout() }
+            await self.eraseAccount(account, by: deadline)
             // Room and user names from this session have no place in the next.
             self._activityLog.clear()
             self._activityLog.forgetRooms()
         }
     }
 
-    /// Well inside the time iOS gives an app that was left.
-    static let signOutLimit: Duration = .seconds(15)
+    /// For all of a sign-out, well inside the 30 s iOS gives an app that was
+    /// left. Of these the sync has the last to stop in.
+    static let signOutLimit: Duration = .seconds(20), stopTime: Duration = .seconds(8)
+    static let pusherLimit: Duration = .seconds(4), callsLimit: Duration = .seconds(5)
+
+    private static func wait(until deadline: ContinuousClock.Instant, for work: @escaping @MainActor () async -> Void) async {
+        _ = await BackgroundFetchPolicy.syncBefore(deadline) { await work(); return true }
+    }
+
+    /// The session first: closed by iOS after that, Metrix starts signed out.
+    /// The databases only once no sync has them open; if it does not stop, the
+    /// next sign-in, which waits for it, deletes them.
+    func eraseAccount(_ account: String?, by deadline: ContinuousClock.Instant) async {
+        auth.forgetSession()
+        if let account { await MessageRevisions.shared.forget(account: account) }
+        let isFree = await stopUsingStores(by: deadline)
+        await teardown()
+        if isFree { auth.deleteFiles(true) }
+        // What the sync still wrote before it stopped.
+        if let account { await MessageRevisions.shared.forget(account: account) }
+        await forgetShareTargets()
+    }
+
     @ObservationIgnored private var logoutInFlight: Task<Void, Never>?
 
     /// Shows the login screen while `work` still runs on the old client. A
@@ -1149,7 +1161,7 @@ public final class MatrixService: MatrixServiceProtocol {
     /// Runs once the client is gone, and before a sign-in may go on.
     @ObservationIgnored public var didSignOut: (@MainActor () -> Void)?
 
-    private func signingOut(_ work: @escaping @MainActor () async -> Void) async {
+    private func signingOut(_ work: @escaping @MainActor (_ deadline: ContinuousClock.Instant) async -> Void) async {
         if case let .loggedIn(userId: account) = authState {
             ScheduledMessages.shared.removeAccount(account)
             ConversationPreferences.forget(account: account)
@@ -1166,8 +1178,9 @@ public final class MatrixService: MatrixServiceProtocol {
         let task = Task {
             await previous?.value
             // Calls and fetches tied to the account end before the client goes.
-            await self.willSignOut?()
-            await work()
+            let deadline = ContinuousClock.now + Self.signOutLimit
+            if let willSignOut = self.willSignOut { await Self.wait(until: .now + Self.callsLimit, for: willSignOut) }
+            await work(deadline)
             self.didSignOut?()
         }
         logoutInFlight = task
@@ -1266,13 +1279,7 @@ public final class MatrixService: MatrixServiceProtocol {
     /// missing key.
     public func signOutAndResetLocalData() async {
         let account = signedInAccount
-        await signingOut {
-            await self.teardown()
-            if let account { await MessageRevisions.shared.forget(account: account) }
-            AuthenticationService.resetAllLocalData()
-            self.auth.clearSession()
-            await self.forgetShareTargets()
-        }
+        await signingOut { await self.eraseAccount(account, by: $0) }
     }
 
     /// Removes what the share sheet and the share extension know about this
@@ -1284,8 +1291,7 @@ public final class MatrixService: MatrixServiceProtocol {
         roomCacheWriteTask = nil
         shareAvatarData = [:]
         lastWrittenShareableRooms = nil
-        PendingShareStore.removeAll()
-        await intentDonation.removeAllDonations()
+        await deleteShares()
     }
 
     // MARK: - Clear Local Data
@@ -1295,15 +1301,19 @@ public final class MatrixService: MatrixServiceProtocol {
         PendingShareStore.removeRoomCache()
         AuthenticationService.resetCacheData()
     }
+    @ObservationIgnored lazy var deleteShares: () async -> Void = { [intentDonation] in
+        PendingShareStore.removeAll()
+        await intentDonation.removeAllDonations()
+    }
 
     /// Stops sync, and says whether no service of this client is left. If one
     /// is, the client stays, and nothing on disk may be deleted or opened anew.
-    private func stopUsingStores() async -> Bool {
+    private func stopUsingStores(by deadline: ContinuousClock.Instant? = nil) async -> Bool {
         tearDowns += 1
         defer { tearDowns -= 1 }
         cancelSyncStart()
         do {
-            try await syncManager.stopAndWait()
+            try await syncManager.stopAndWait(by: deadline)
             return true
         } catch {
             _activityLog.log(
@@ -1323,7 +1333,11 @@ public final class MatrixService: MatrixServiceProtocol {
 
     public func clearLocalData() async {
         await finishSignOut()
-        guard await stopUsingStores() else {
+        let session = sessionGeneration
+        let isFree = await stopUsingStores()
+        // Signed out meanwhile, and perhaps signing in again: not this one's to end.
+        guard session == sessionGeneration else { return }
+        guard isFree else {
             errorReporter.report(.localDataInUse)
             startSyncIfNeeded()
             return
@@ -1537,7 +1551,10 @@ public final class MatrixService: MatrixServiceProtocol {
             category: .auth, severity: .warning, source: "MatrixService",
             summary: "Session refused — trying newer tokens from the Keychain"
         )
-        guard await stopUsingStores() else {
+        let session = sessionGeneration
+        let isFree = await stopUsingStores()
+        guard session == sessionGeneration else { return .blocked }
+        guard isFree else {
             startSyncIfNeeded()
             return .blocked
         }

@@ -24,8 +24,10 @@ public nonisolated struct SyncMark: Sendable, Equatable {
 /// ``SyncManager/lastSyncedAt``.
 ///
 /// The room list has one request out at a time, asked once the last is
-/// answered. So an answer has everything from before the answer before it, or
-/// before the service was started, whichever was later.
+/// answered. So an answer is to a question asked after the answer before it,
+/// or after the service was started, whichever was later. It has the news of
+/// the rooms it asked about, no others: a new service begins with the top of
+/// the list and asks for more each time, see ``RoomListManager/isWhole(rooms:answers:)``.
 nonisolated final class SyncAnswers: Sendable {
     private struct State {
         var time = 0
@@ -35,6 +37,8 @@ nonisolated final class SyncAnswers: Sendable {
         var asked = 0
         /// The latest question that has been answered.
         var answered = -1
+        /// Answers to this service.
+        var given = 0
     }
     private let state = Mutex(State())
 
@@ -43,15 +47,19 @@ nonisolated final class SyncAnswers: Sendable {
         state.withLock {
             $0.time += 1; $0.service += 1
             $0.asked = $0.time
+            $0.given = 0
             $0.isRunning = true
             return $0.service
         }
     }
 
-    func count(from service: Int) {
+    /// - Parameter startsOver: The service came back after an error, and has
+    ///   asked for the top of the list only.
+    func count(from service: Int, startsOver: Bool = false) {
         state.withLock {
             guard $0.isRunning, service == $0.service else { return }
             $0.answered = $0.asked
+            $0.given = startsOver ? 1 : $0.given + 1
             $0.time += 1
             $0.asked = $0.time
         }
@@ -59,8 +67,11 @@ nonisolated final class SyncAnswers: Sendable {
 
     /// Nothing holds until the next service is answered.
     func end() {
-        state.withLock { $0.isRunning = false; $0.answered = -1 }
+        state.withLock { $0.isRunning = false; $0.answered = -1; $0.given = 0 }
     }
+
+    /// How many the service now running has had.
+    var given: Int { state.withLock(\.given) }
 
     func mark() -> SyncMark { SyncMark(time: state.withLock(\.time)) }
 

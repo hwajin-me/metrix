@@ -47,9 +47,11 @@ final class MacAccountKeeper {
         // account can reach the next one.
         service.willSignOut = { [weak self, weak service] in
             self?.forgetAccount()
-            await calls.endCall()
-            await PendingRoomLeaves.shared.finish()
-            await service?.cancelManagedFetch()
+            // Side by side: the time for all of them is short.
+            async let call: Void = calls.endCall()
+            async let leaves: Void = PendingRoomLeaves.shared.finish()
+            async let fetch: Void? = service?.cancelManagedFetch()
+            _ = await (call, leaves, fetch)
         }
         // Again: what was under way until the client was gone may have left more.
         service.didSignOut = { [weak self] in self?.forgetAccount() }

@@ -22,9 +22,11 @@ Status: **tested** = an automated test fails when the rule is broken; **partly**
 | Queues turned off late, after the recovery, are turned on again | none | untested |
 | A probe of `/versions` that is refused does not keep the sync away | `blockedProbe` | tested |
 | Never two services at once: the next is built once the last has really stopped, also one that hung while starting | `hungStop`, `hungRebuild`, `hungStopAtSignOut`, `randomEvents` | tested; the hanging is put before the SDK's calls |
-| The databases are not deleted, nor opened by another client, while a service lives: clearing local data stops first and waits, at most 10 s | `storesInUse`, `clearWithHungStop` | tested, without real files |
+| The databases are not deleted, nor opened by another client, while a service lives: clearing local data and signing out stop first and wait, at most 10 s | `storesInUse`, `clearWithHungStop`, `signOutOrder` | tested, without real files |
 | The same for newer tokens from the Keychain, which are tried again once the service has ended | `recoverWithHungStop` | partly: not the retry |
 | Every sign-in, and every client on disk, waits for it as well | `clearWithHungStop`, `builderWaitsForStores` | partly: the wait, not each way to sign in |
+| Signing out during the wait, and starting to sign in: the wait's end changes nothing for that sign-in, nor does one with a code delete its databases | `signInDuringClear`, `qrDuringSignIn` | tested |
+| The room list counts as whole once the SDK has asked for all of it since the service was started | `wholeList` | tested with the SDK, 1 to 250 rooms |
 | The banner says so, in any state, and offers no retry | `aStuckSyncIsToldInAnyState` | partly: that it shows, on the Mac |
 | `hasAnswered(since:)` holds at the second answer after the mark, or the first of a service started after it; not once stopped, nor for another account | `markBeforeColdLaunch`, `markDuringRequest`, `markAcrossPause`, `markAcrossRebuild`, `markAcrossStop`, `answersOfServices`, `markOfAnotherAccount` | tested with the SDK |
 | The SDK tells of every answer, also an empty one, and of none on attaching | `everyAnswerIsTold` | tested with the SDK |
@@ -73,6 +75,9 @@ the thread the SDK calls. The room list has one request out at a time, so the se
 made after it. An answer the SDK has but has not told of yet, for a moment, counts as after the mark:
 a mark taken just then can hold one answer early. Two answers told of as one only make it hold later. A mark taken before
 the session is restored holds for whichever account that is.
+
+It says nothing of which rooms were asked about: a new service begins with the top of the list. `hasWholeRoomList` says
+when all of it has been asked for and answered. The rooms get an answer a moment later still, so wait a little after both.
 
 ## Limits
 

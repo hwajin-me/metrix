@@ -6,6 +6,17 @@ import RelayInterface
 nonisolated enum PushWait {
     static let longest: Duration = .seconds(5)
 
+    /// How long it was, less when Metrix is left. Nil when the person had the
+    /// room in front of them meanwhile, also if they no longer do.
+    @MainActor static func wait(isWatching: () -> Bool, hasLeft: () -> Bool) async -> Duration? {
+        let start = ContinuousClock.now
+        while true {
+            if isWatching() || Task.isCancelled { return nil }
+            if hasLeft() || ContinuousClock.now - start >= longest { return ContinuousClock.now - start }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+
     /// A wait much longer than asked for was a suspension: the message is
     /// from an earlier visit.
     static func tells(waited: Duration, isWatching: Bool, isDelivered: Bool, isRead: Bool,

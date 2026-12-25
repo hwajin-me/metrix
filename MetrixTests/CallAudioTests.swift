@@ -13,6 +13,7 @@ struct CallAudioTests {
         var done: [Action] = []
         var failing: Set<Action> = []
         var engineRuns = true
+        var awaitsPermission = false
         var muted: Bool?
         var report: (@MainActor (Event) -> Void)?
 
@@ -385,6 +386,19 @@ struct CallAudioTests {
         for _ in 0..<500 where !audio.isPaused { try? await Task.sleep(for: .milliseconds(5)) }
         #expect(device.done == [.start, .restart(recording: true), .stop])
         #expect(audio.isPaused)
+    }
+
+    @Test func theCheckWaitsForTheMicrophonePermission() async {
+        let device = Device()
+        let audio = CallAudio(device: device, checkAfter: .milliseconds(1))
+        device.awaitsPermission = true
+        device.engineRuns = false
+        audio.join(audio.begin(isMuted: { false }) {})
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(device.done == [.start])
+        device.awaitsPermission = false
+        for _ in 0..<500 where !audio.isPaused { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(device.done == [.start, .restart(recording: true), .stop])
     }
 
     @Test func aWaitingCheckEndsWithTheCall() async {

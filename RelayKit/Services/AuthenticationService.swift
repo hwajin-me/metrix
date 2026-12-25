@@ -323,10 +323,19 @@ final class AuthenticationService {
     /// the same directories, so none may be opened or deleted until then.
     var waitForStores: () async throws -> Void = {}
 
-    /// For signing in, which starts with nothing on disk.
-    func clearStores() async throws {
+    /// The files and the Keychain themselves; tests must not delete them.
+    var deleteFiles: (_ withSearchIndex: Bool) -> Void = { $0 ? resetAllLocalData() : resetLocalSessionData() }
+    var deleteSession = {
+        SessionSaveOrder.shared.barrier { KeychainService.delete() }
+        KeychainService.deleteStoreKey()
+    }
+
+    /// For signing in, which starts with nothing on disk. `check` throws if
+    /// what is there after the wait is another sign-in's.
+    func clearStores(check: () throws -> Void = {}) async throws {
         try await waitForStores()
-        Self.resetLocalSessionData()
+        try check()
+        deleteFiles(false)
     }
 
     // MARK: - Builder Helpers
@@ -791,12 +800,17 @@ final class AuthenticationService {
     /// Also invalidates the current session delegate so any lingering
     /// SDK callbacks from the old client cannot write stale tokens.
     func clearSession() {
-        sessionDelegate.invalidate(revoked: true)
-        SessionSaveOrder.shared.barrier { KeychainService.delete() }
+        forgetSession()
         // Everything, not only the stores: the search index holds decrypted
-        // text, and the next account must not inherit it, nor the key.
-        Self.resetAllLocalData()
-        KeychainService.deleteStoreKey()
+        // text, and the next account must not inherit it.
+        deleteFiles(true)
+    }
+
+    /// Without the databases, which a sync may still use. Nobody can read them
+    /// any more, as their key goes too, and the next sign-in deletes them.
+    func forgetSession() {
+        sessionDelegate.invalidate(revoked: true)
+        deleteSession()
         activityLog?.log(
             category: .auth, severity: .info, source: "AuthenticationService",
             summary: "Session cleared"

@@ -114,6 +114,37 @@ final class RoomListManager {
     /// Whether the initial room list has been loaded.
     private(set) var hasLoadedRooms = false
 
+    /// Rooms the server says the list has, spaces and all.
+    @ObservationIgnored private var serverCount: UInt32?
+    @ObservationIgnored private var loadingHandle: RoomListLoadingStateResult?
+
+    /// Whether so many answers to one service cover a list of `rooms`: the SDK
+    /// asks for 20 first, then for a hundred more each time.
+    nonisolated static func isWhole(rooms: UInt32?, answers: Int) -> Bool {
+        guard let rooms, answers > 0 else { return false }
+        return rooms <= 20 || answers > (Int(rooms) + 99) / 100
+    }
+
+    /// The whole list has come since the service was started, and is in ``rooms``,
+    /// but for what the SDK is just handing over.
+    func hasWholeList(answers: Int) -> Bool {
+        hasLoadedRooms && restartTarget == 0 && roomEntries.count < pagesAsked * Self.roomsPerPage
+            && Self.isWhole(rooms: serverCount, answers: answers)
+    }
+
+    private func observeCount(of list: RoomList) {
+        serverCount = nil
+        let session = resets
+        let listener = SDKListener<RoomListLoadingState> { [weak self] state in
+            Task { @MainActor [weak self] in
+                guard let self, session == self.resets, case .loaded(let count) = state else { return }
+                self.serverCount = count
+            }
+        }
+        loadingHandle = try? list.loadingState(listener: listener)
+        if case .loaded(let count) = loadingHandle?.state { serverCount = count }
+    }
+
     /// The current state of the room list service.
     private(set) var roomListServiceState: RoomListServiceState?
 
@@ -238,6 +269,7 @@ final class RoomListManager {
         _ = handle.controller().setFilter(kind: .all(filters: [.nonLeft, .nonSpace]))
         entriesHandle = handle
         pagesAsked = 1
+        observeCount(of: allRooms)
 
         #if os(iOS)
         // Only once the first rooms are in, so the list does not show
@@ -285,6 +317,7 @@ final class RoomListManager {
         entriesTask = nil
         entriesHandle = nil
         serviceStateHandle = nil
+        serverCount = nil
 
         let rls = syncService.roomListService()
         roomListService = rls
@@ -314,6 +347,7 @@ final class RoomListManager {
         _ = handle.controller().setFilter(kind: .all(filters: [.nonLeft, .nonSpace]))
         entriesHandle = handle
         pagesAsked = 1
+        observeCount(of: allRooms)
 
         #if !os(iOS)
         hasLoadedRooms = true
@@ -363,6 +397,8 @@ final class RoomListManager {
         nextExpiry = nil
         entriesHandle = nil
         serviceStateHandle = nil
+        loadingHandle = nil
+        serverCount = nil
         roomListService = nil
         roomEntries = []
         departedRooms = [:]

@@ -10,6 +10,9 @@ import UIKit
 @MainActor
 protocol CallAudioDevice: AnyObject {
     var engineRuns: Bool { get }
+    /// Whether the person has yet to say if the microphone may be used. The
+    /// engine cannot record then, and trying blocks until they have.
+    var awaitsPermission: Bool { get }
     /// - Parameter muted: What a microphone started by this begins with.
     func perform(_ action: CallAudioPolicy.Action, muted: Bool) throws
     /// Tells of interruptions, resets and routes from now on.
@@ -112,8 +115,11 @@ final class CallAudio {
     private func checkSoon() {
         check?.cancel()
         check = Task { [weak self, checkAfter] in
-            try? await Task.sleep(for: checkAfter)
-            guard !Task.isCancelled, let self else { return }
+            repeat {
+                try? await Task.sleep(for: checkAfter)
+                guard !Task.isCancelled, self != nil else { return }
+            } while self?.device.awaitsPermission == true
+            guard let self else { return }
             handle(.engineChecked(running: device.engineRuns))
         }
     }
@@ -121,6 +127,7 @@ final class CallAudio {
 
 private final class LiveKitAudioDevice: CallAudioDevice {
     var engineRuns: Bool { AudioManager.shared.isEngineRunning }
+    var awaitsPermission: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined }
 
     func perform(_ action: CallAudioPolicy.Action, muted: Bool) throws {
         let audio = AudioManager.shared
@@ -142,7 +149,7 @@ private final class LiveKitAudioDevice: CallAudioDevice {
             // A rebuild that failed inside WebRTC has forgotten that anyone
             // recorded. Asking for it unmutes, so only while nothing can run,
             // and with the call's own mute set before it can.
-            if recording, !audio.engineAvailability.isInputAvailable {
+            if recording, !awaitsPermission, !audio.engineAvailability.isInputAvailable {
                 defer { audio.isMicrophoneMuted = muted }
                 try audio.startLocalRecording()
             }
