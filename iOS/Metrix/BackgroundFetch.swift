@@ -345,9 +345,10 @@ final class BackgroundFetch {
                 // Only this task's sync can establish readiness for its scheduled sends.
                 self.onSyncing?()
                 let synced = await service.fetchInBackground(until: min(workDeadline, .now + .seconds(20)), history: false, holdStores: false)
-                if synced, !Task.isCancelled { await self.onSynced?(min(workDeadline, .now + .seconds(10))) }
                 guard !Task.isCancelled, ContinuousClock.now < workDeadline else { return synced && !history }
+                // Before the banners, which may wait for another answer.
                 if synced { await ScheduledMessages.shared.sendDue(service: service) }
+                if synced, !Task.isCancelled { await self.onSynced?(min(workDeadline, .now + .seconds(10))) }
                 guard history else { return synced }
                 guard !Task.isCancelled, ContinuousClock.now < workDeadline else { return false }
                 guard !service.historyFetcher.isPaused else { return true }

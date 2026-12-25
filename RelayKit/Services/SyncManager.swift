@@ -1674,7 +1674,7 @@ final class SyncManager {
         let number = answers.begin()
         answersHandle = service.roomListService().state(listener: SDKListener<RoomListServiceState> { [weak self, answers] state in
             guard Self.isAnswer(state) else { return }
-            answers.count(from: number)
+            answers.count(from: number, startsOver: state == .recovering)
             Task { @MainActor [weak self] in
                 guard let self, generation == self.observerGeneration else { return }
                 self.noteAnswer()

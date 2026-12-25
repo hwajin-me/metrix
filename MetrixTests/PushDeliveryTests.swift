@@ -114,6 +114,17 @@ struct PushDeliveryTests {
         #expect(!summary { $0.isOptimisticallyCleared = true })
     }
 
+    /// After an error the same service asks for the top of the list again.
+    @Test func aRecoveredServiceHasOnlyTheTopOfTheList() {
+        let answers = SyncAnswers(), service = answers.begin()
+        for _ in 0..<4 { answers.count(from: service) }
+        #expect(answers.given == 4)
+        answers.count(from: service, startsOver: true)
+        #expect(answers.given == 1)
+        answers.count(from: service)
+        #expect(answers.given == 2)
+    }
+
     /// Asked only once the sync ran again, its first answer was missed, and
     /// the next can take half a minute.
     @Test func whatWasReadElsewhereIsKnownAtTheFirstAnswer() {

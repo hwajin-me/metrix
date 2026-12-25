@@ -199,9 +199,11 @@ struct MetrixApp: App {
                 }
                 .task {
                     matrixService.willSignOut = { [callManager] in
-                        await callManager.endCall()
-                        await PendingRoomLeaves.shared.finish()
-                        await BackgroundFetch.shared.cancelForAccountChange()
+                        // Side by side: the time for all of them is short.
+                        async let call: Void = callManager.endCall()
+                        async let leaves: Void = PendingRoomLeaves.shared.finish()
+                        async let fetch: Void = BackgroundFetch.shared.cancelForAccountChange()
+                        _ = await (call, leaves, fetch)
                     }
                 }
                 .onChange(of: matrixService.authState) { old, state in

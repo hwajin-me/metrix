@@ -53,11 +53,13 @@ nonisolated final class SyncAnswers: Sendable {
         }
     }
 
-    func count(from service: Int) {
+    /// - Parameter startsOver: The service came back after an error, and has
+    ///   asked for the top of the list only.
+    func count(from service: Int, startsOver: Bool = false) {
         state.withLock {
             guard $0.isRunning, service == $0.service else { return }
             $0.answered = $0.asked
-            $0.given += 1
+            $0.given = startsOver ? 1 : $0.given + 1
             $0.time += 1
             $0.asked = $0.time
         }

@@ -8,6 +8,7 @@ Open on the branch `rtc-api`, taken from the contracts, the reviews and a readin
 |---|---|---|
 | Matrix SDK 26.6.6 can list an event twice, swap two or drop one in the sender's own list after sending several at once. The app hides repeats and restores order; a missing one is not restored | Rarely a sent message is not shown until the conversation is opened again. Others and the server have it. An SDK update is made on another branch (`sdk-update`) | [TIMELINE-REPEATS-001](contracts/TIMELINE-REPEATS-001.md) |
 | The SDK's stop can fail to return; no new sync is then started | A banner says the last connection has not ended; on a healthy network only quitting helps. Signing in and clearing data are refused meanwhile | [SYNC-CONNECTION-001](contracts/SYNC-CONNECTION-001.md) |
+| Signing out tells the server first and then removes the session. If Metrix is quit or closed within about 12 s, before that, it is signed in again at the next start | Leave Metrix open for about 20 s after signing out; if it is signed in again, sign out once more | [PUSH-DELIVERY-001](contracts/PUSH-DELIVERY-001.md) |
 | Another Wi-Fi with the same router address is not seen as a route change | The sync may take longer to notice | same |
 | Send queues turned off late are meant to be turned on again; no test | A risk that a message waits to be sent | same |
 
