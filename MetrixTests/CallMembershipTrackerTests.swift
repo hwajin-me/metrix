@@ -173,6 +173,49 @@ struct CallMembershipTrackerTests {
         #expect(result.unknown == ["@who:c.org"])
     }
 
+    @Test("A look-up that never ends holds nothing up", .timeLimit(.minutes(1)))
+    func aLookUpThatNeverEndsDoesNotHoldTheCall() async {
+        let targets = ["@alice:a.org": ["PHONE"], "@slow:b.org": ["MAC"], "@slower:c.org": ["PC"]]
+        let (never, hold) = AsyncStream.makeStream(of: Void.self)
+        defer { hold.finish() }
+        let result = await CallMembershipTracker.joined(targets, within: .seconds(1)) { user in
+            // Like the SDK's: does not end when cancelled.
+            if user != "@alice:a.org" { await Task.detached { for await _ in never {} }.value }
+            return true
+        }
+        #expect(result.targets == ["@alice:a.org": ["PHONE"]])
+        #expect(result.outside.isEmpty)
+        #expect(result.unknown == ["@slow:b.org", "@slower:c.org"])
+    }
+
+    @Test("An answer after the limit is passed on", .timeLimit(.minutes(1)))
+    func aLateAnswerIsPassedOn() async {
+        let (answer, give) = AsyncStream.makeStream(of: Void.self)
+        let (heard, tell) = AsyncStream.makeStream(of: String.self)
+        let result = await CallMembershipTracker.joined(["@gone:b.org": ["MAC"]], within: .milliseconds(50)) { _ in
+            for await _ in answer {}
+            return false
+        } late: { user, joined in tell.yield("\(user) \(joined)") }
+        #expect(result.unknown == ["@gone:b.org"])
+        give.finish()
+        var late = heard.makeAsyncIterator()
+        #expect(await late.next() == "@gone:b.org false")
+    }
+
+    @Test("Someone outside who announces a device again is looked up again")
+    func whoComesBackIsLookedUpAgain() {
+        var tracker = CallMembershipTracker()
+        tracker.apply(event: member("@alice:a.org", "PHONE"))
+        tracker.setJoined(false, user: "@alice:a.org")
+        let events = [member("@alice:a.org", "PHONE"), member("@bob:b.org", "MAC")]
+        tracker.apply(events: events)
+        #expect(tracker.returning(in: events) == ["@alice:a.org"])
+        #expect(targets(tracker) == ["@bob:b.org": ["MAC"]])
+        let changed = tracker.setJoined(true, user: "@alice:a.org")
+        #expect(changed && targets(tracker)["@alice:a.org"] == ["PHONE"])
+        #expect(tracker.returning(in: events).isEmpty)
+    }
+
     @Test("What was looked up holds until they join again")
     func lookedUpRemovalHolds() {
         var tracker = CallMembershipTracker()

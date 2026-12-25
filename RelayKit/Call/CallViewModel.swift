@@ -1526,6 +1526,7 @@ final class CallViewModel: CallViewModelProtocol {
                     keyIndex: index,
                     toMembers: targets
                 )
+                if self.hangUps == call { self.rotationRetries = 0 }
                 await self.sendNewerKeys(than: index, to: targets, call: call)
                 // On record already, before the send: written again here it
                 // could undo a rotation's newer record.
@@ -1538,8 +1539,9 @@ final class CallViewModel: CallViewModelProtocol {
                     )
                 }
             } catch {
-                // Not sent after all: the next update tries again.
+                // Not sent after all: tried again shortly, and at the next update.
                 if self.hangUps == call, self.callMembers == targets { self.callMembers = before }
+                self.retryRotation(call: call)
                 let description = error.localizedDescription
                 await MainActor.run {
                     self.activityLog?.log(

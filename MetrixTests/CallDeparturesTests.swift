@@ -145,7 +145,7 @@ struct CallDeparturesTests {
 
         /// Until `value` has arrived, and a little longer.
         func settle(at value: String? = nil) async {
-            for _ in 0..<400 where value != nil && content != value { try? await Task.sleep(for: .milliseconds(5)) }
+            for _ in 0..<3000 where value != nil && content != value { try? await Task.sleep(for: .milliseconds(5)) }
             try? await Task.sleep(for: .milliseconds(30))
         }
     }
