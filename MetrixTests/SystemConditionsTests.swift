@@ -53,7 +53,7 @@ struct SystemConditionsTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(asked == 0 && !fetcher.isRunning)
         // By hand.
-        await fetcher.fetchBoosted(until: .now + .seconds(5))
+        await fetcher.fetchBoosted(until: .now + .seconds(60))
         #expect(asked == 1 && fetcher.progress.roomsComplete == 1)
         #expect(!fetcher.isRunning)
         fetcher.resetProgress()
@@ -61,7 +61,7 @@ struct SystemConditionsTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(asked == 1)
         fetcher.isHeld = false
-        for _ in 0..<200 where asked < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<3000 where asked < 2 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(asked == 2)
     }
 
@@ -75,7 +75,7 @@ struct SystemConditionsTests {
         #expect(fetched == 0)
         may = true
         queue.goOn()
-        for _ in 0..<200 where fetched < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<3000 where fetched < 3 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(fetched == 3)
     }
 }

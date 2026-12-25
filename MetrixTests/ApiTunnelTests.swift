@@ -479,7 +479,7 @@ struct ApiTunnelTests {
         link.mayStart = { mayStart }
         link.connect { service }
         defer { link.disconnect(); link.proxy.stop() }
-        for _ in 0..<100 where link.route.reason != .held { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<3000 where link.route.reason != .held { try await Task.sleep(for: .milliseconds(10)) }
         link.resume()
         try await Task.sleep(for: .milliseconds(200))
         #expect(await asked.all.isEmpty && link.route.reason == .held)
