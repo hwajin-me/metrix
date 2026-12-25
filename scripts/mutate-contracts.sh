@@ -31,9 +31,13 @@ copy=$(mktemp -d "${TMPDIR:-/tmp}/metrix-mutations.XXXXXX")
 app=us.myong.mutation
 # The system keeps the settings of the app under test in ~/Library/Preferences
 # all the same: they go again, unless there were some before.
-made=
-defaults read "$app" >/dev/null 2>&1 || made=1
-trap 'rm -rf "$copy"; [[ -z $made ]] || defaults delete "$app" >/dev/null 2>&1 || true' EXIT
+settings=$HOME/Library/Preferences/$app.plist
+made=; [[ -e $settings ]] || made=1
+clean() {
+  rm -rf "$copy"
+  if [[ -n $made ]]; then defaults delete "$app" >/dev/null 2>&1 || true; rm -f "$settings"; fi
+}
+trap clean EXIT
 # What git knows, and new files; never build products or secrets.
 (cd "$root" && git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf -) | tar -xf - -C "$copy"
 cp "$root/Secrets.xcconfig.example" "$copy/Secrets.xcconfig"
