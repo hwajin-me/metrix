@@ -3118,9 +3118,12 @@ public final class MatrixService: MatrixServiceProtocol {
         if chatKeyBridgeOwner !== owner { stopChatKeyBridges() }
         if let bridge = chatKeyBridges[id] { return bridge.keyring }
         guard let bridge = try? ChatKeyBridge(room: room, trust: { [weak self] in self?.timelineViewModels[id]?.settledIdentities },
-                                              identities: { [weak self, weak owner] users in
-            guard let self, let owner, self.client === owner else { return nil }
-            return await self.acceptedIdentities(of: users, in: id, owner: owner)
+                                              member: { [weak self, weak owner] user in
+            guard let self, let owner, self.client === owner, let member = try? await room.member(userId: user) else { return nil }
+            return await self.keyHolder(user, isPresent: member.membership == .join, in: id, owner: owner)
+        }, isTrusted: { [weak owner] user, device in
+            guard let owner, let credentials = Self.chatCredentials(owner) else { return nil }
+            return await credentials.isTrusted(user: user, device: device, encryption: owner.encryption())
         }) else { return nil }
         bridge.keyring.changed = { [weak self] user in self?.liveChats[id]?.keysChanged(user) }
         bridge.start()
@@ -3136,26 +3139,17 @@ public final class MatrixService: MatrixServiceProtocol {
         return pins
     }
 
-    private func acceptedIdentities(of users: Set<String>, in id: String, owner: ClientProxy) async -> [String: String]? {
-        let encryption = owner.encryption(), pins = pins(owner)
-        var keys: [String: String] = [:], isSettled = true
-        for user in users where user != owner.userID {
-            do {
-                guard let identity = try await encryption.userIdentity(userId: user, fallbackToServer: false),
-                      let key = identity.masterKey() else {
-                    // The SDK also answers nil when its store fails.
-                    if pins.isKnown(user) { return nil }
-                    continue
-                }
-                if identity.isVerified() { pins.accept(user, key) }
-                if identity.hasVerificationViolation() || !pins.matches(user, key) {
-                    timelineViewModels[id]?.noteIdentityChange(user, wasVerified: identity.hasVerificationViolation())
-                    isSettled = false
-                }
-                keys[user] = key
-            } catch { return nil }
+    /// Nil if the user's identity changed without being accepted.
+    private func keyHolder(_ user: String, isPresent: Bool, in id: String, owner: ClientProxy) async -> ChatKeyring.Member? {
+        let pins = pins(owner)
+        guard let found = try? await owner.encryption().userIdentity(userId: user, fallbackToServer: true),
+              let key = found.masterKey() else { return nil }
+        if found.isVerified() { pins.accept(user, key) }
+        guard !found.hasVerificationViolation(), pins.matches(user, key) else {
+            timelineViewModels[id]?.noteIdentityChange(user, wasVerified: found.hasVerificationViolation())
+            return nil
         }
-        return isSettled ? keys : nil
+        return .init(isPresent: isPresent, identity: key)
     }
 
     private func stopChatKeyBridges() {
@@ -3194,7 +3188,7 @@ public final class MatrixService: MatrixServiceProtocol {
                     return self.chatKeyring(id, room: room, owner: owner)
                 }
             )
-            liveChats[id] = RealtimeChat(roomID: id, sender: owner.userID, access: access) { [weak owner] member in
+            liveChats[id] = RealtimeChat(roomID: id, sender: owner.userID, device: owner.deviceID, access: access) { [weak owner] member in
                 guard let owner, let credentials = Self.chatCredentials(owner) else { throw LiveKitCredentialError.serverError }
                 return try await credentials.chatCredentials(roomID: id, member: member)
             } receive: { [weak self, weak owner] packet in

@@ -126,6 +126,7 @@ final class RealtimeChat: NSObject, RoomDelegate {
     private let socket = makeLiveKitRoom()
     private let member = UUID().uuidString
     private let sender: String
+    private let device: String
     private let roomID: String
     private let access: Access
     private var connection: Task<Void, Never>?
@@ -150,10 +151,8 @@ final class RealtimeChat: NSObject, RoomDelegate {
     private var ownKey: String?
     /// When each may next be asked for a key that did not arrive.
     private var asked: [String: ContinuousClock.Instant] = [:]
-    /// Those whose key event has not been seen here, with their sender.
+    /// Those whose half of the pairing has not arrived, with their sender.
     private var unseen: [String: String] = [:]
-    /// How often the event was posted again for each user.
-    private var repeats: [String: Int] = [:]
     /// This user's other devices, which need nothing from here.
     private var ownDevices = Set<String>()
     private var outgoing: Task<Void, Never>?
@@ -164,12 +163,13 @@ final class RealtimeChat: NSObject, RoomDelegate {
     /// Devices refused lately, so that repeated hellos cost no more lookups.
     private var refused: [String: ContinuousClock.Instant] = [:]
 
-    init(roomID: String, sender: String, access: Access,
+    init(roomID: String, sender: String, device: String, access: Access,
          credentials: @escaping (_ member: String) async throws -> (String, String),
          receive: @escaping (ChatPacket) -> Void,
          receiveMessage: @escaping (_ sender: String, LiveMessage, _ picture: Data) async -> Void) {
         self.roomID = roomID
         self.sender = sender
+        self.device = device
         self.access = access
         self.receive = receive
         self.receiveMessage = receiveMessage
@@ -244,7 +244,6 @@ final class RealtimeChat: NSObject, RoomDelegate {
         early.removeAll()
         unseen.removeAll()
         asked.removeAll()
-        repeats.removeAll()
         ownKey = nil
         rotation?.cancel()
         rotation = nil
@@ -269,10 +268,8 @@ final class RealtimeChat: NSObject, RoomDelegate {
     /// `asks` wants a hello back.
     private func hello(to identities: [String], asks: Bool, missing: Bool = false) async {
         guard socket.connectionState == .connected, access.introduces(), let encrypted = currentMode() else { return }
-        // Without a key until there is someone to post it for, which a hello
-        // from another user shows.
-        let key = encrypted ? access.keyring()?.posted : nil
-        let header = LiveFrame.Header(kind: .hello, sender: sender, member: member, key: key,
+        let key = encrypted ? access.keyring()?.ready : nil
+        let header = LiveFrame.Header(kind: .hello, sender: sender, member: member, device: encrypted ? device : nil, key: key,
                                       missing: missing ? true : nil, asks: asks)
         await publish(LiveFrame(header: header), to: identities)
     }
@@ -323,7 +320,7 @@ final class RealtimeChat: NSObject, RoomDelegate {
         greet()
     }
 
-    /// `user` posted a key event, so their devices may be let in now.
+    /// A half arrived from one of the user's devices, which may be let in now.
     func keysChanged(_ user: String) {
         guard mode == true else { return }
         let identities = unseen.filter { $0.value == user }.map(\.key)
@@ -341,11 +338,8 @@ final class RealtimeChat: NSObject, RoomDelegate {
         // introducing ourselves. It may also have reconnected without our
         // seeing it leave, and need our challenge again.
         if header.asks == true, await access.isMember(header.sender) == true { await hello(to: [identity], asks: false) }
-        if encrypted, header.missing == true, header.sender != sender, repeats[header.sender, default: 0] < 6,
-           await access.isMember(header.sender) == true, let keyring = access.keyring(), await keyring.repeatPost() {
-            repeats[header.sender, default: 0] += 1
-            // It could not be confirmed, so the keyring has started over.
-            if keyring.posted == nil { return identityChanged() }
+        if encrypted, header.missing == true, let device = header.device, peers[identity] != nil {
+            _ = await access.keyring()?.share(with: header.sender, device: device)
         }
         if let peer = peers[identity], !encrypted || peer.key == header.key {
             if header.asks == true { await challenge(identity) }
@@ -365,8 +359,11 @@ final class RealtimeChat: NSObject, RoomDelegate {
                   let mine = await keyring.current() else { return refuse(identity, seconds: 2) }
             guard receive != nil, currentMode() == true else { return }
             adopt(mine)
-            // It has our key now, and answers with its own.
-            guard let key = header.key else { return }
+            if let device = header.device, device.utf8.count <= 255 {
+                _ = await keyring.share(with: header.sender, device: device)
+            }
+            // It knows our key now, and answers with its own.
+            guard receive != nil, currentMode() == true, ownKey == mine, let key = header.key else { return }
             pair = keyring.pair(with: header.sender, key: key)
             if pair == nil {
                 refuse(identity, seconds: 1)
@@ -476,7 +473,7 @@ final class RealtimeChat: NSObject, RoomDelegate {
         guard await settleKey() else { return }
         // Checked again after the waits above.
         guard receive != nil, currentMode() == encrypted,
-              !encrypted || (access.identitiesHold() && access.keyring()?.posted == ownKey) else { return }
+              !encrypted || (access.identitiesHold() && access.keyring()?.ready == ownKey) else { return }
         let targets = peers.filter { members[$0.value.sender] == true && (!encrypted || $0.value.answer != nil) }.keys
             .map { Participant.Identity(from: $0) }
         guard !targets.isEmpty else { return }
@@ -567,7 +564,7 @@ final class RealtimeChat: NSObject, RoomDelegate {
             }
             // Opened first: a newer key could arrive during the checks.
             guard access.identitiesHold(), let opened = peers[identity]?.opener.open(frame, room: roomID),
-                  await access.keyring()?.isCurrent() == true, access.keyring()?.posted == ownKey else { return }
+                  await access.keyring()?.isCurrent(ownKey) == true else { return }
             payload = opened
         } else {
             guard frame.header.epoch == nil else { return }

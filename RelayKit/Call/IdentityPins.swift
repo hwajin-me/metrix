@@ -8,10 +8,8 @@ import Foundation
 /// the keys as well. The first key seen here is accepted, even if the SDK knew
 /// another before.
 ///
-/// This narrows the gap without closing it. A homeserver that replaces an
-/// identity while a key event is being sent, hides the report, and puts the
-/// identity back before the next check is not noticed. That needs a change to
-/// the SDK.
+/// This narrows the gap without closing it: the keys come from the homeserver,
+/// and one that lies at the right moments is not noticed.
 @MainActor
 final class IdentityPins {
     private let store: UserDefaults
@@ -23,8 +21,6 @@ final class IdentityPins {
         name = "chat.identities." + Self.hash(account)
         pins = store.dictionary(forKey: name) as? [String: String] ?? [:]
     }
-
-    func isKnown(_ user: String) -> Bool { pins[Self.hash(user)] != nil }
 
     /// False if another key was accepted before.
     func matches(_ user: String, _ key: String) -> Bool {

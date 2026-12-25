@@ -91,78 +91,135 @@ struct LiveMessageTests {
         #expect(LiveFrame.unpack(try LiveFrame.pack(.init(body: ""), picture: nil)) == nil)
     }
 
+    // MARK: Device trust
+
+    private func signed(_ object: [String: Any], user: String, by key: Curve25519.Signing.PrivateKey) throws -> [String: Any] {
+        let text = try #require(DeviceTrust.canonical(object))
+        var out = object
+        out["signatures"] = [user: ["ed25519:" + name(key): unpadded(try key.signature(for: Data(text.utf8)))]]
+        out["unsigned"] = ["device_display_name": "x"]
+        return out
+    }
+    private func unpadded(_ data: Data) -> String { data.base64EncodedString().replacingOccurrences(of: "=", with: "") }
+    private func name(_ key: Curve25519.Signing.PrivateKey) -> String { unpadded(key.publicKey.rawRepresentation) }
+
+    @Test func onlyCrossSignedDevices() throws {
+        let user = "@a:x", master = Curve25519.Signing.PrivateKey(), own = Curve25519.Signing.PrivateKey()
+        let stranger = Curve25519.Signing.PrivateKey()
+        func response(selfSignedBy: Curve25519.Signing.PrivateKey, deviceSignedBy: Curve25519.Signing.PrivateKey) throws -> Data {
+            let signing = try signed(["user_id": user, "usage": ["self_signing"], "keys": ["ed25519:" + name(own): name(own)]],
+                                     user: user, by: selfSignedBy)
+            let device = try signed(["user_id": user, "device_id": "D", "algorithms": ["m.olm.v1"],
+                                     "keys": ["ed25519:D": "k", "curve25519:D": "c"]], user: user, by: deviceSignedBy)
+            return try JSONSerialization.data(withJSONObject: ["self_signing_keys": [user: signing],
+                                                               "device_keys": [user: ["D": device]]])
+        }
+        func check(_ data: Data, device: String = "D", key: Curve25519.Signing.PrivateKey? = nil) -> Bool {
+            DeviceTrust.isSigned(user: user, device: device, masterKey: name(key ?? master), response: data)
+        }
+        let good = try response(selfSignedBy: master, deviceSignedBy: own)
+        #expect(check(good))
+        #expect(!check(good, device: "E"))
+        #expect(!check(good, key: stranger))
+        #expect(!check(try response(selfSignedBy: stranger, deviceSignedBy: own)))
+        #expect(!check(try response(selfSignedBy: master, deviceSignedBy: stranger)))
+        #expect(!check(Data("{}".utf8)))
+    }
+
+    @Test func canonicalOrderIsByCodePoint() {
+        #expect(DeviceTrust.canonical(["b": "1", "B": "2", "a10": "3", "a9": "4", "é": "\n/"])
+            == #"{"B":"2","a10":"3","a9":"4","b":"1","é":"\n/"}"#)
+        #expect(DeviceTrust.canonical(["a": 1.5]) == nil)
+    }
+
     // MARK: Pairing
 
-    private final class Room { var present: Set<String> = ["@a:x", "@b:x"], left: Set<String> = [], events: [[String: String]] = [], now = ContinuousClock.now
-        var stretch: UUID? = UUID(), answers = true, identities: [String: String]? = [:], onPost: (() -> Void)? }
+    private final class Room {
+        var given: [(content: [String: String], user: String, device: String)] = []
+        var members: [String: ChatKeyring.Member] = ["@a:x": .init(isPresent: true, identity: "a"), "@b:x": .init(isPresent: true, identity: "b"),
+                                                     "@c:x": .init(isPresent: true, identity: "c")]
+        var stretch: UUID? = UUID(), signed: Bool? = true, now = ContinuousClock.now
+        var onGive: (() -> Void)?
+    }
 
-    private func keyring(_ room: Room, id: String = "!r") -> ChatKeyring {
-        ChatKeyring(room: id) { room.events.append($0); room.onPost?(); return room.answers } members: { 
-            room.identities.map { .init(present: room.present, left: room.left, identities: $0) }
-        } trust: { room.stretch } clock: { room.now }
+    private func keyring(_ room: Room) -> ChatKeyring {
+        ChatKeyring(room: "!r", give: { room.given.append(($0, $1, $2)); room.onGive?(); return true },
+                    member: { room.members[$0] }, isTrusted: { _, _ in room.signed }, trust: { room.stretch }, clock: { room.now })
     }
 
     @Test func bothSidesPair() async throws {
         let room = Room(), a = keyring(room), b = keyring(room)
         let keyA = try #require(await a.current()), keyB = try #require(await b.current())
+        #expect(await a.share(with: "@b:x", device: "B"))
+        #expect(await b.share(with: "@a:x", device: "A"))
+        #expect(room.given.map(\.device) == ["B", "A"])
         #expect(a.pair(with: "@b:x", key: keyB) == nil)
-        a.receive(from: "@b:x", content: room.events[1])
-        b.receive(from: "@a:x", content: room.events[0])
+        a.receive(from: "@b:x", content: room.given[1].content)
+        b.receive(from: "@a:x", content: room.given[0].content)
         let one = try #require(a.pair(with: "@b:x", key: keyB)), two = try #require(b.pair(with: "@a:x", key: keyA))
         let endA = ChatPair.End(sender: "@a:x", member: "1"), endB = ChatPair.End(sender: "@b:x", member: "2")
         let sealed = try #require(one.seal(["k": "v"], from: endA, to: endB))
         #expect(two.open(sealed, from: endA, to: endB) == ["k": "v"])
         #expect(two.open(sealed, from: endB, to: endA) == nil)
         #expect(two.open(sealed, from: endA, to: .init(sender: "@b:x", member: "3")) == nil)
-        // An event names its sender; another user's key cannot be passed off.
         #expect(a.pair(with: "@c:x", key: keyB) == nil)
     }
 
-    /// A device made up by the homeserver knows its own secret and every
-    /// public key, but not the secret of the device it talks to.
-    @Test func bothSecretsAreNeeded() async throws {
-        let room = Room(), a = keyring(room), fake = keyring(Room())
-        let keyA = try #require(await a.current()), keyFake = try #require(await fake.current())
-        fake.receive(from: "@a:x", content: ["key": keyA, "secret": Data(count: 32).base64EncodedString()])
-        let secret = Data((0..<32).map { _ in UInt8.random(in: 0...255) }).base64EncodedString()
-        a.receive(from: "@b:x", content: ["key": keyFake, "secret": secret])
-        let one = try #require(a.pair(with: "@b:x", key: keyFake)), two = try #require(fake.pair(with: "@a:x", key: keyA))
-        let end = ChatPair.End(sender: "@a:x", member: "1")
-        #expect(two.open(try #require(one.seal(["k": "v"], from: end, to: end)), from: end, to: end) == nil)
+    @Test func onlySignedDevicesOfMembersAreGivenKeys() async throws {
+        let room = Room(), a = keyring(room)
+        _ = await a.current()
+        room.signed = false
+        #expect(await a.share(with: "@b:x", device: "B") == false)
+        room.signed = nil
+        #expect(await a.share(with: "@b:x", device: "B2") == false)
+        room.signed = true
+        room.members["@c:x"]?.isPresent = false
+        #expect(await a.share(with: "@c:x", device: "C") == false)
+        #expect(await a.share(with: "@d:x", device: "D") == false)
+        room.stretch = nil
+        #expect(await a.share(with: "@b:x", device: "B3") == false)
+        #expect(room.given.isEmpty)
     }
 
-    /// The SDK shares room keys even with a replaced identity, so nothing may
-    /// be posted or used until the change is accepted, and then all is new.
-    @Test func unsettledIdentitiesStopEverything() async throws {
+    @Test func leavingOrChangingRetiresTheSecret() async throws {
         let room = Room(), a = keyring(room)
         let first = try #require(await a.current())
-        a.receive(from: "@b:x", content: ["key": keyData(), "secret": keyData()])
+        #expect(await a.share(with: "@b:x", device: "B"))
+        #expect(await a.current() == first)
+        // Someone who was given nothing does not matter.
+        room.members["@c:x"]?.isPresent = false
+        #expect(await a.current() == first)
+        room.members["@b:x"]?.isPresent = false
+        let second = try #require(await a.current())
+        #expect(second != first)
+        room.members["@b:x"] = .init(isPresent: true, identity: "b")
+        #expect(await a.share(with: "@b:x", device: "B"))
+        room.members["@b:x"]?.identity = "new"
+        let third = try #require(await a.current())
+        #expect(third != second)
+        // Any member's change, even one accepted at once, starts over.
         room.stretch = nil
-        room.now += .seconds(100)
-        #expect(await a.current() == nil)
-        #expect(await a.repeatPost() == false)
-        #expect(await a.isCurrent() == false)
-        #expect(room.events.count == 1)
+        #expect(await a.current() == nil && a.ready == nil)
         room.stretch = UUID()
-        #expect(a.posted == nil)
-        #expect(try #require(await a.current()) != first)
+        #expect(await a.current() != third)
     }
 
-    /// The SDK reported nothing, but sending showed another identity key.
-    @Test func identityFoundChangedByPosting() async throws {
+    @Test func identityFoundChangedBySending() async throws {
         let room = Room(), a = keyring(room)
-        room.onPost = { room.identities = nil }
-        #expect(await a.current() == nil)
-        room.onPost = nil
-        room.identities = ["@b:x": "new"]
-        room.now += .seconds(3)
-        #expect(await a.current() != nil)
-        #expect(room.events[0]["secret"] != room.events[1]["secret"])
-        // Accepted elsewhere: the old identity's devices could read the last.
-        room.identities = ["@b:x": "newer"]
-        room.now += .seconds(10)
-        #expect(await a.current() != nil)
-        #expect(room.events.count == 3 && room.events[1]["secret"] != room.events[2]["secret"])
+        let first = try #require(await a.current())
+        room.onGive = { room.members["@b:x"] = nil }
+        #expect(await a.share(with: "@b:x", device: "B") == false)
+        #expect(a.ready != first)
+    }
+
+    @Test func repeatsAreSpacedOut() async throws {
+        let room = Room(), a = keyring(room)
+        _ = await a.current()
+        for _ in 0..<600 {
+            _ = await a.share(with: "@b:x", device: "B")
+            room.now += .seconds(1)
+        }
+        #expect(room.given.count <= 9)
     }
 
     @Test func pinsRememberTheAcceptedKey() throws {
@@ -175,47 +232,6 @@ struct LiveMessageTests {
         #expect(!later.matches("@b:x", "two"))
         later.accept("@b:x", "two")
         #expect(later.matches("@b:x", "two") && !later.matches("@b:x", "one"))
-    }
-
-    /// A post that was not confirmed may have been read all the same.
-    @Test func unconfirmedPostIsNotReused() async throws {
-        let room = Room(), a = keyring(room)
-        room.answers = false
-        #expect(await a.current() == nil)
-        room.answers = true
-        room.now += .seconds(3)
-        #expect(await a.current() != nil)
-        #expect(room.events[0]["secret"] != room.events[1]["secret"])
-    }
-
-    @Test func postsAreLimitedEachHour() async throws {
-        let room = Room(), a = keyring(room)
-        _ = await a.current()
-        for _ in 0..<50 {
-            room.now += .seconds(61)
-            _ = await a.repeatPost()
-        }
-        #expect(room.events.count == 11)
-    }
-
-    private func keyData() -> String { Data((0..<32).map { _ in UInt8.random(in: 0...255) }).base64EncodedString() }
-
-    @Test func leavingRetiresTheSecret() async throws {
-        let room = Room(), a = keyring(room)
-        let first = try #require(await a.current())
-        room.present.insert("@c:x")
-        #expect(await a.current() == first)
-        #expect(room.events.count == 1)
-        room.present.remove("@c:x")
-        // Not at once: posts are spaced out. Until then there is no key to use.
-        #expect(await a.current() == nil)
-        room.now += .seconds(3)
-        let second = try #require(await a.current())
-        #expect(second != first)
-        #expect(room.events.count == 2 && room.events[0]["secret"] != room.events[1]["secret"])
-        // Someone who joined and left between two checks counts as well.
-        room.left.insert("@d:x")
-        #expect(await a.current() == nil)
     }
 
     // MARK: Rows

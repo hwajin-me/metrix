@@ -41,9 +41,11 @@ nonisolated struct LiveFrame: Sendable {
         let kind: Kind
         let sender: String
         let member: String
-        /// In a hello only: the public key this device posted in the room.
+        /// In a hello only: where to send the other half of the pairing.
+        var device: String?
+        /// In a hello only: this device's public key.
         var key: String?
-        /// In a hello only: the other side's event has not been seen here.
+        /// In a hello only: the other side's half has not arrived.
         var missing: Bool?
         /// In a hello only: the sender wants one back.
         var asks: Bool?

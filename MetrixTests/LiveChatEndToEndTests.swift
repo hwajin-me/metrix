@@ -61,13 +61,12 @@ struct LiveChatEndToEndTests {
 
         func open(_ room: MatrixRustSDK.Room) throws {
             let url = try #require(ProcessInfo.processInfo.environment["METRIX_LIVEKIT"])
-            let bridge = try ChatKeyBridge(room: room, trust: { [weak self] in self?.stretch }, identities: { [client, user] users in
-                var keys: [String: String] = [:]
-                for other in users where other != user {
-                    guard let identity = try? await client.encryption().userIdentity(userId: other, fallbackToServer: false) else { continue }
-                    keys[other] = identity.masterKey()
-                }
-                return keys
+            let bridge = try ChatKeyBridge(room: room, trust: { [weak self] in self?.stretch }, member: { [client] user in
+                guard let member = try? await room.member(userId: user) else { return nil }
+                let identity = try? await client.encryption().userIdentity(userId: user, fallbackToServer: true)
+                return .init(isPresent: member.membership == .join, identity: identity?.masterKey())
+            }, isTrusted: { [client, credentials] in
+                await credentials.isTrusted(user: $0, device: $1, encryption: client.encryption())
             })
             bridge.keyring.changed = { [weak self] in self?.chat?.keysChanged($0) }
             bridge.start()
@@ -77,7 +76,7 @@ struct LiveChatEndToEndTests {
                 isEncrypted: { room.encryptionState() == .encrypted ? true : room.encryptionState() == .notEncrypted ? false : nil },
                 isMember: { (try? await room.member(userId: $0)).map { $0.membership == .join } },
                 identitiesHold: { true }, keyring: { [weak bridge] in bridge?.keyring })
-            chat = RealtimeChat(roomID: room.id(), sender: user, access: access, credentials: { member in
+            chat = RealtimeChat(roomID: room.id(), sender: user, device: device, access: access, credentials: { member in
                 (url, try await Self.token(credentials, room: room.id(), member: member, url: url))
             }, receive: { _ in }, receiveMessage: { [weak self] in self?.got.append(($0, $1, $2)) })
         }
@@ -117,8 +116,8 @@ struct LiveChatEndToEndTests {
             #expect(await Self.ends(tasks.last))
             if let peer {
                 peer.stretch = UUID()
-                // Posts are spaced out, so the first try can be too soon.
-                for _ in 0..<40 where await peer.bridge?.keyring.current() == nil { try? await Task.sleep(for: .milliseconds(500)) }
+                _ = await peer.bridge?.keyring.current()
+                _ = await peer.bridge?.keyring.share(with: user, device: device)
                 #expect(await Self.ends(tasks.first))
             }
             await sync.stop()
@@ -169,9 +168,8 @@ struct LiveChatEndToEndTests {
             try await Task.sleep(for: .seconds(2))
             #expect(a.got.isEmpty && b.got.isEmpty)
         }
-        // Key events are the only events sent here, and must not look like
-        // messages. An unsigned device sees any event as one it cannot decrypt.
-        for room in rooms where crossSigned {
+        // Exchanging keys adds nothing to the room.
+        for room in rooms {
             #expect(try await room.roomInfo().numUnreadMessages == 0)
         }
         print("LIVE e2e encrypted=\(encrypted) crossSigned=\(crossSigned) connected=\(connected)")

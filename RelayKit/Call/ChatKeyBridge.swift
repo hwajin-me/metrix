@@ -1,13 +1,13 @@
 import Foundation
 import MatrixRustSDK
 
-/// Posts and receives chat key events in one encrypted room, through the SDK's
-/// widget driver: nothing else in the SDK's API hands over custom room events.
+/// Carries chat keys between devices in Olm-encrypted messages, through the
+/// SDK's widget driver: it is the only part of the SDK's API that sends them.
 /// Unlike ``CallWidgetBridge`` this is no Element Call widget. It may send and
-/// receive one event type and nothing else. Events go out as any message does,
-/// under the client's own rules for who may read them. The SDK leaves this type
-/// out of timelines. A device that may not read them sees an event it cannot
-/// decrypt.
+/// receive one message type and nothing else.
+///
+/// In an encrypted room the driver drops messages that arrive in clear, so the
+/// sender is the user Olm authenticated.
 @MainActor
 final class ChatKeyBridge {
     nonisolated static let eventType = "us.myong.metrix.chat.key.v1"
@@ -24,40 +24,16 @@ final class ChatKeyBridge {
 
     private(set) var keyring: ChatKeyring!
 
-    /// Larger rooms use Matrix alone: every member is checked at every use.
-    private static let maximumMembers = 200
-
-    /// `identities` gives the accepted identity keys of the users, or nil if
-    /// any has changed or cannot be read.
-    init(room: MatrixRustSDK.Room, trust: @escaping () -> UUID?,
-         identities: @escaping (Set<String>) async -> [String: String]?) throws {
+    init(room: MatrixRustSDK.Room, trust: @escaping () -> UUID?, member: @escaping (String) async -> ChatKeyring.Member?,
+         isTrusted: @escaping (String, String) async -> Bool?) throws {
         self.room = room
         let pair = try makeWidgetDriver(settings: WidgetSettings(
             widgetId: id, initAfterContentLoad: false, rawUrl: "https://metrix.invalid/chat"))
         driver = pair.driver
         handle = pair.handle
-        keyring = ChatKeyring(room: room.id(), post: { [weak self] content in await self?.post(content) ?? false },
-                              members: {
-                                  guard var members = await Self.members(of: room), members.present.count <= Self.maximumMembers,
-                                        let keys = await identities(members.present) else { return nil }
-                                  members.identities = keys
-                                  return members
-                              }, trust: trust)
-    }
-
-    private static func members(of room: MatrixRustSDK.Room) async -> ChatKeyring.Members? {
-        guard let list = try? await room.members() else { return nil }
-        var members = ChatKeyring.Members(present: [])
-        while let chunk = list.nextChunk(chunkSize: 500) {
-            for member in chunk {
-                switch member.membership {
-                case .join, .invite: members.present.insert(member.userId)
-                case .leave, .ban: members.left.insert(member.userId)
-                default: break
-                }
-            }
-        }
-        return members
+        keyring = ChatKeyring(room: room.id(), give: { [weak self] content, user, device in
+            await self?.give(content, user, device) ?? false
+        }, member: member, isTrusted: isTrusted, trust: trust)
     }
 
     func start() {
@@ -75,7 +51,7 @@ final class ChatKeyBridge {
     /// Cancelling does not wake the SDK's `recv`, so this asks the driver
     /// something it always answers. The reader then ends and lets go of the
     /// handle. The driver itself only notices at its next delivery, which is
-    /// the next chat key event in this room.
+    /// the next chat key message to this device from any room.
     @discardableResult
     func stop() -> [Task<Void, Never>] {
         let ending = tasks
@@ -93,13 +69,13 @@ final class ChatKeyBridge {
     }
 
     /// `content` holds a secret: it must never be logged.
-    private func post(_ content: [String: String]) async -> Bool {
-        // The secret must never go out in clear.
+    private func give(_ content: [String: String], _ user: String, _ device: String) async -> Bool {
         guard !tasks.isEmpty, room.encryptionState() == .encrypted else { return false }
         let request = UUID().uuidString
         guard let json = Self.encode([
-            "api": "fromWidget", "widgetId": id, "requestId": request, "action": "send_event",
-            "data": ["type": Self.eventType, "content": content] as [String: Any],
+            "api": "fromWidget", "widgetId": id, "requestId": request, "action": "send_to_device",
+            "data": ["type": Self.eventType, "encrypted": true,
+                     "messages": [user: [device: content.merging(["room_id": room.id()]) { $1 }]]] as [String: Any],
         ]) else { return false }
         let timeout = Task { [weak self] in
             try await Task.sleep(for: .seconds(20))
@@ -119,7 +95,7 @@ final class ChatKeyBridge {
         guard var message = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] else { return }
         if message["api"] as? String == "fromWidget" {
             guard let request = message["requestId"] as? String, let answer = message["response"] as? [String: Any] else { return }
-            return finish(request, answer["event_id"] is String)
+            return finish(request, answer["error"] == nil)
         }
         guard message["api"] as? String == "toWidget", message["response"] == nil,
               let action = message["action"] as? String else { return }
@@ -127,9 +103,9 @@ final class ChatKeyBridge {
         var response: [String: Any] = [:]
         switch action {
         case "capabilities":
-            response = ["capabilities": ["send", "receive"].map { "org.matrix.msc2762.\($0).event:\(Self.eventType)" }]
+            response = ["capabilities": ["send", "receive"].map { "org.matrix.msc3819.\($0).to_device:\(Self.eventType)" }]
         case "supported_api_versions":
-            response = ["supported_versions": ["0.0.1", "0.0.2", "org.matrix.msc2762"]]
+            response = ["supported_versions": ["0.0.1", "0.0.2", "org.matrix.msc3819"]]
         default: break
         }
         message["response"] = response
@@ -140,8 +116,9 @@ final class ChatKeyBridge {
             let waiting = queued
             queued = []
             for json in waiting { _ = await handle?.send(msg: json) }
-        } else if action == "send_event", !tasks.isEmpty, data["type"] as? String == Self.eventType,
-                  let sender = data["sender"] as? String, let content = data["content"] as? [String: Any] {
+        } else if action == "send_to_device", !tasks.isEmpty, data["type"] as? String == Self.eventType,
+                  let sender = data["sender"] as? String, let content = data["content"] as? [String: Any],
+                  content["room_id"] as? String == room.id() {
             keyring.receive(from: sender, content: content)
         }
     }
@@ -154,7 +131,7 @@ final class ChatKeyBridge {
 
 nonisolated private final class ChatKeyCapabilities: WidgetCapabilitiesProvider {
     func acquireCapabilities(capabilities: WidgetCapabilities) -> WidgetCapabilities {
-        let key = WidgetEventFilter.messageLikeWithType(eventType: ChatKeyBridge.eventType)
+        let key = WidgetEventFilter.toDevice(eventType: ChatKeyBridge.eventType)
         return WidgetCapabilities(read: capabilities.read.filter { $0 == key }, send: capabilities.send.filter { $0 == key },
                                   requiresClient: false, updateDelayedEvent: false, sendDelayedEvent: false,
                                   downloadFiles: false)

@@ -13,11 +13,10 @@ struct LiveChatServerTests {
         var chat: RealtimeChat?
         var got: [(String, LiveMessage, Data, ContinuousClock.Instant)] = []
         var members: Set<String> = ["@a:x", "@b:x"]
-        /// Whether others' key events can be read here, as the SDK allows only
-        /// to devices signed by their owner's identity.
-        var reads = true
-        var postsFail = false
-        var posts = 0
+        /// Whether this device is signed by its owner's identity.
+        var signed = true
+        var checksFail = false
+        var given = 0
         var keyring: ChatKeyring?
         /// Members whose new identity has not been accepted here.
         var changed: Set<String> = [] { didSet { stretch = UUID(); chat?.identityChanged() } }
@@ -39,14 +38,14 @@ struct LiveChatServerTests {
         return body + "." + part(Data(code))
     }
 
-    /// Stands in for the encrypted room: it carries key events to everyone in it.
+    /// Stands in for Olm: it carries each half to one device.
     private final class Board {
         var clients: [String: Client] = [:]
         var folder: URL?
         private var read = Set<String>()
 
-        func share(_ content: [String: String], from user: String) {
-            guard let folder, let data = try? JSONEncoder().encode(["user": user].merging(content) { $1 }) else { return }
+        func share(_ content: [String: String], from user: String, to other: String) {
+            guard let folder, let data = try? JSONEncoder().encode(["user": user, "to": other].merging(content) { $1 }) else { return }
             try? data.write(to: folder.appendingPathComponent(UUID().uuidString), options: .atomic)
         }
 
@@ -56,10 +55,9 @@ struct LiveChatServerTests {
                 for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where !read.contains(name) {
                     guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
                           let content = try? JSONDecoder().decode([String: String].self, from: data),
-                          let user = content["user"] else { continue }
+                          let user = content["user"], let to = content["to"] else { continue }
                     read.insert(name)
-                    guard clients[user] == nil else { continue }
-                    for client in clients.values { client.keyring?.receive(from: user, content: content) }
+                    if clients[user] == nil { clients[to]?.keyring?.receive(from: user, content: content) }
                 }
                 try? await Task.sleep(for: .milliseconds(50))
             }
@@ -69,24 +67,23 @@ struct LiveChatServerTests {
     private func connect(_ client: Client, user: String, room: String, encrypted: Bool = false,
                          mode: (() -> Bool?)? = nil, board: Board = Board()) throws {
         let url = try #require(ProcessInfo.processInfo.environment["METRIX_LIVEKIT"])
-        let keyring = ChatKeyring(room: room) { [weak client] content in
-            guard let client, !client.postsFail else { return false }
-            client.posts += 1
-            board.share(content, from: user)
-            for (name, other) in board.clients where name != user && other.reads && client.members.contains(name) {
-                other.keyring?.receive(from: user, content: content)
-            }
+        let keyring = ChatKeyring(room: room, give: { [weak client] content, to, _ in
+            client?.given += 1
+            board.share(content, from: user, to: to)
+            board.clients[to]?.keyring?.receive(from: user, content: content)
             return true
-        } members: { [weak client] in
-            client.map { .init(present: $0.members) }
-        } trust: { [weak client] in client.flatMap { $0.changed.isEmpty ? $0.stretch : nil } }
+        }, member: { [weak client] user in
+            client.map { .init(isPresent: $0.members.contains(user), identity: user) }
+        }, isTrusted: { [weak client] user, _ in
+            client?.checksFail == true ? nil : board.clients[user]?.signed ?? true
+        }, trust: { [weak client] in client.flatMap { $0.changed.isEmpty ? $0.stretch : nil } })
         keyring.changed = { [weak client] in client?.chat?.keysChanged($0) }
         client.keyring = keyring
         board.clients[user] = client
         let access = RealtimeChat.Access(
             isEncrypted: mode ?? { encrypted }, isMember: { client.members.contains($0) },
             identitiesHold: { client.changed.isEmpty }, keyring: { keyring })
-        client.chat = RealtimeChat(roomID: room, sender: user, access: access, credentials: { member in
+        client.chat = RealtimeChat(roomID: room, sender: user, device: "D" + user, access: access, credentials: { member in
             (url, try Self.token(room: room, identity: #require(ChatPacket.identity(user, member))))
         }, receive: { _ in }, receiveMessage: { client.got.append(($0, $1, $2, .now)) })
     }
@@ -161,15 +158,15 @@ struct LiveChatServerTests {
         #expect(b.got[1].1.body == "after")
 
         // The change is accepted before anyone sends anything. A device of the
-        // old identity cannot read new key events, so it stays out.
-        b.reads = false
+        // old identity is not signed by the new one, so it stays out.
+        b.signed = false
         a.changed = ["@b:x"]
         a.changed = []
         try await Task.sleep(for: .seconds(8))
         a.chat?.publish(LiveMessage(body: "secret"))
         b.chat?.publish(LiveMessage(body: "forged"))
         try await Task.sleep(for: .seconds(1))
-        #expect(a.posts > 1)
+        #expect(a.given > 1)
         #expect(b.got.count == 2)
         #expect(a.got.isEmpty)
     }
@@ -180,12 +177,12 @@ struct LiveChatServerTests {
         let board = Board()
         let a = try #require(people["@a:x"]), b = try #require(people["@b:x"])
         defer { a.chat?.stop(); b.chat?.stop() }
-        a.postsFail = true
+        a.checksFail = true
         try connect(a, user: "@a:x", room: room, encrypted: true, board: board)
         try connect(b, user: "@b:x", room: room, encrypted: true, board: board)
         try await Task.sleep(for: .seconds(4))
         #expect(a.chat?.readyPeers == 0)
-        a.postsFail = false
+        a.checksFail = false
         try #require(await wait(25) { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 })
     }
 
@@ -202,11 +199,11 @@ struct LiveChatServerTests {
     }
 
     /// Many devices in one encrypted room: all pair up, every message reaches
-    /// everyone once, and the room is not filled with key events.
+    /// everyone once, and keys are not sent over and over.
     ///
     /// LiveKit cannot run some thirty connections in one process, so a larger
-    /// crowd is split: `METRIX_LIVE_PART=0/4`, with key events going through
-    /// the folder `METRIX_LIVE_FOLDER`.
+    /// crowd is split: `METRIX_LIVE_PART=0/4`, with keys going through the
+    /// folder `METRIX_LIVE_FOLDER`.
     @Test(.timeLimit(.minutes(2))) func manyDevices() async throws {
         let environment = ProcessInfo.processInfo.environment
         let count = Int(environment["METRIX_LIVE_DEVICES"] ?? "") ?? 8
@@ -240,13 +237,13 @@ struct LiveChatServerTests {
         for (name, person) in zip(names, people) { person.chat?.publish(LiveMessage(body: "\(name)-last")) }
         _ = try await wait(10) { people.allSatisfy { $0.got.filter { $0.1.body.hasSuffix("last") }.count == count - 1 } }
         let last = people.reduce(0) { $0 + $1.got.filter { $0.1.body.hasSuffix("last") }.count }
-        let received = people.map { $0.got.filter { !$0.1.body.hasSuffix("last") }.count }, posts = people.reduce(0) { $0 + $1.posts }
-        print("LIVE devices=\(count) here=\(people.count) paired=\(isPaired) \(paired) posts=\(posts) messages=\(received.reduce(0, +))/\(expected * people.count) in \(took) after=\(last)/\((count - 1) * people.count)")
+        let received = people.map { $0.got.filter { !$0.1.body.hasSuffix("last") }.count }, given = people.reduce(0) { $0 + $1.given }
+        print("LIVE devices=\(count) here=\(people.count) paired=\(isPaired) \(paired) given=\(given) messages=\(received.reduce(0, +))/\(expected * people.count) in \(took) after=\(last)/\((count - 1) * people.count)")
         #expect(isPaired, "ready: \(people.map { $0.chat?.readyPeers ?? -1 }.sorted())")
         // Matrix delivers what was missed; nobody may stay cut off.
         #expect(received.reduce(0, +) * 100 >= expected * people.count * 99)
         #expect(last == (count - 1) * people.count)
-        #expect(posts <= people.count * 3)
+        #expect(given <= people.count * (count - 1) * 3)
     }
 
     /// Each arrival gets everyone a new key; earlier members keep reading.
@@ -296,16 +293,16 @@ struct LiveChatServerTests {
         #expect(try await wait(5) { b.got.map(\.1.body) == ["sealed"] })
     }
 
-    /// A device that cannot read key events, such as one a homeserver made up,
-    /// gets nothing even though everyone receives its own event.
+    /// An unsigned device, such as one a homeserver made up, gets nothing even
+    /// though it gives its own half to everyone.
     @Test(.timeLimit(.minutes(1))) func untrustedDeviceGetsNothing() async throws {
         let a = Client(), b = Client(), room = "!" + UUID().uuidString, board = Board()
-        b.reads = false
+        b.signed = false
         try connect(a, user: "@a:x", room: room, encrypted: true, board: board)
         try connect(b, user: "@b:x", room: room, encrypted: true, board: board)
         defer { a.chat?.stop(); b.chat?.stop() }
-        // Both have posted because each saw the other connect.
-        try #require(await wait { a.posts > 0 && b.posts > 0 })
+        // The other side is trusted and was given a half, so they are connected.
+        try #require(await wait { b.given > 0 })
         try await Task.sleep(for: .seconds(5))
         a.chat?.publish(LiveMessage(body: "secret"))
         b.chat?.publish(LiveMessage(body: "forged"))
