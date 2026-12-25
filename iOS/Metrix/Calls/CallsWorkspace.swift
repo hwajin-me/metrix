@@ -35,6 +35,14 @@ final class CallRecents {
         }
     }
 
+    func remove(id: UUID, account: String) {
+        let updated = latest(account: account).filter { $0.id != id }
+        records[account] = updated
+        if let data = try? JSONEncoder().encode(updated) {
+            UserDefaults.standard.set(data, forKey: key(account))
+        }
+    }
+
     func remove(account: String) {
         cachedReads.removeValue(forKey: account)
         records.removeValue(forKey: account)
@@ -49,13 +57,14 @@ final class CallRecents {
 
 struct CallsWorkspace: View {
     let openConversation: (String) -> Void
-    let newChat: () -> Void
+    let returnToChatList: () -> Void
     @Environment(\.matrixService) private var service
     @Environment(\.callManager) private var callManager
     @Environment(\.errorReporter) private var errors
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var page = Page.recent
+    @State private var recentFilter = RecentFilter.all
     @State private var search = ""
     @State private var dialContacts: [DialContact] = []
     @State private var number = ""
@@ -63,148 +72,188 @@ struct CallsWorkspace: View {
     @State private var enrolling = false
     @State private var showDialError = false
 
-    private enum Page: CaseIterable, Hashable {
+    private enum Page: Hashable {
         case chats, recent, contacts, dial
+    }
 
-        var title: LocalizedStringKey {
-            switch self {
-            case .chats: "New Chat"
-            case .recent: "Recent"
-            case .contacts: "Contacts"
-            case .dial: "Dial"
-            }
-        }
+    private enum RecentFilter: String, CaseIterable, Identifiable {
+        case all = "All"
+        case missed = "Missed"
+        var id: Self { self }
+    }
 
-        var icon: String {
-            switch self {
-            case .chats: "bubble.left"
-            case .recent: "clock.arrow.circlepath"
-            case .contacts: "person.crop.rectangle"
-            case .dial: "circle.grid.3x3"
+    private var tabSelection: Binding<Page> {
+        Binding(
+            get: { page },
+            set: { target in
+                if target == .chats {
+                    returnToChatList()
+                } else {
+                    page = target
+                }
             }
-        }
+        )
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            switch page {
-            case .chats: chats
-            case .recent: recents
-            case .contacts: contacts
-            case .dial: dial
+        TabView(selection: tabSelection) {
+            Tab("New Chat", systemImage: "bubble.left", value: Page.chats) {
+                NavigationStack {
+                    ContentUnavailableView {
+                        Label("Messages", systemImage: "bubble.left.and.bubble.right")
+                    } actions: {
+                        Button("Return to Messages", action: returnToChatList)
+                    }
+                    .navigationTitle("Calls")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { callsToolbar }
+                    .onAppear { returnToChatList() }
+                }
+            }
+            Tab("Recent", systemImage: "clock.arrow.circlepath", value: Page.recent) {
+                NavigationStack {
+                    recents
+                        .navigationTitle("Calls")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { callsToolbar }
+                }
+            }
+            Tab("Contacts", systemImage: "person.crop.rectangle", value: Page.contacts) {
+                NavigationStack {
+                    contacts
+                        .navigationTitle("Calls")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { callsToolbar }
+                }
+            }
+            Tab("Dial", systemImage: "circle.grid.3x3", value: Page.dial) {
+                NavigationStack {
+                    dial
+                        .navigationTitle("Calls")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { callsToolbar }
+                }
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { navigation }
+        .callPresentation(callManager)
         .alert("Phone Call Could Not Be Opened", isPresented: $showDialError) {
             Button("OK", role: .cancel) {}
         }
     }
 
-    private var navigation: some View {
-        GlassEffectContainer {
-            HStack(spacing: 4) {
-                ForEach(Page.allCases, id: \.self) { target in
-                    Button {
-                        select(target)
-                    } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: target.icon).font(.body.weight(.semibold))
-                            Text(target.title).font(.caption2.weight(.medium))
-                        }
-                        .foregroundStyle(page == target ? Color.accentColor : Color.primary)
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .background(page == target ? Color.accentColor.opacity(0.13) : Color.clear,
-                                    in: .rect(cornerRadius: 17))
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(page == target ? .isSelected : [])
-                }
-            }
-            .padding(5)
-            .glassEffect(.regular, in: .rect(cornerRadius: 23))
+    @ToolbarContentBuilder
+    private var callsToolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Messages", systemImage: "bubble.left.and.bubble.right", action: returnToChatList)
+                .accessibilityIdentifier("calls.close")
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 5)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
     private func select(_ target: Page) {
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) { page = target }
-    }
-
-    private var chats: some View {
-        List {
-            Section {
-                Button("Start a Conversation", systemImage: "square.and.pencil", action: newChat)
-            }
-            Section("Direct Conversations") {
-                ForEach(directRooms) { room in
-                    HStack {
-                        Button { openConversation(room.id) } label: {
-                            Label(room.name, systemImage: "bubble.left")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(.borderless)
-                        Button("Voice Call", systemImage: "phone") { call(room) }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .disabled(callManager.isBusy)
-                    }
-                }
-            }
+        if target == .chats {
+            returnToChatList()
+        } else {
+            page = target
         }
-        .listStyle(.insetGrouped)
-    }
-
-    private var directRooms: [RoomSummary] {
-        service.rooms.filter { $0.isOneToOne && !$0.isInvited }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     private var recents: some View {
-        let recent = service.userId().map { CallRecents.shared.latest(account: $0) } ?? []
+        let account = service.userId()
+        let recent = account.map { CallRecents.shared.latest(account: $0) } ?? []
+        let shown = recentFilter == .missed ? recent.filter { $0.incoming && !$0.connected } : recent
         return List {
             if callManager.internalRTC.isBusy {
                 Section {
                     Button("Nearby Call in Progress", systemImage: "waveform") { select(.dial) }
                 }
             }
+            if !recent.isEmpty {
+                Section {
+                    Picker("Filter", selection: $recentFilter) {
+                        ForEach(RecentFilter.allCases) { filter in
+                            Text(filter.rawValue).tag(filter)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                    .listRowBackground(Color.clear)
+                }
+            }
             if recent.isEmpty {
                 ContentUnavailableView("No Recent Metrix Calls", systemImage: "clock.arrow.circlepath")
-            }
-            ForEach(recent) { entry in
-                HStack(spacing: 12) {
-                    Image(systemName: entry.incoming ? "arrow.down.left" : "arrow.up.right")
-                        .foregroundStyle(entry.connected ? Color.secondary : Color.orange)
-                        .frame(width: 24)
-                        .accessibilityLabel(entry.incoming ? "Incoming" : "Outgoing")
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(entry.title).font(.body.weight(.medium))
-                        HStack(spacing: 5) {
-                            Text(entry.connected ? (entry.incoming ? "Incoming" : "Outgoing") : "Not Connected")
-                            Text(entry.date, format: .dateTime.month().day().hour().minute())
-                        }
-                        .font(.caption).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    if let roomID = entry.roomID, let room = service.rooms.first(where: { $0.id == roomID && !$0.isInvited }) {
-                        Button("Message", systemImage: "bubble.left") { openConversation(room.id) }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                        Button("Call Again", systemImage: "phone.arrow.up.right") { call(room) }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .disabled(callManager.isBusy)
-                    } else if entry.roomID == nil {
-                        Button("New Nearby Call", systemImage: "waveform") { select(.dial) }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
+            } else if shown.isEmpty {
+                ContentUnavailableView("No Missed Calls", systemImage: "phone.down")
+            } else {
+                Section {
+                    ForEach(shown) { entry in
+                        recentRow(entry, account: account)
                     }
                 }
             }
         }
         .listStyle(.insetGrouped)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: recentFilter)
+    }
+
+    @ViewBuilder
+    private func recentRow(_ entry: CallRecent, account: String?) -> some View {
+        let room = entry.roomID.flatMap { id in service.rooms.first(where: { $0.id == id && !$0.isInvited }) }
+        HStack(spacing: UIArea.calls.gap(12)) {
+            Image(systemName: entry.incoming ? "arrow.down.left" : "arrow.up.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(entry.connected ? Color.accentColor : Color.orange)
+                .frame(width: 32, height: 32)
+                .background(
+                    (entry.connected ? Color.accentColor : Color.orange).opacity(0.14),
+                    in: RoundedRectangle(cornerRadius: Radius.medium, style: .continuous)
+                )
+                .accessibilityLabel(entry.incoming ? "Incoming" : "Outgoing")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.title)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(!entry.connected && entry.incoming ? Color.orange : Color.primary)
+                HStack(spacing: 5) {
+                    Text(entry.connected ? (entry.incoming ? "Incoming" : "Outgoing") : "Not Connected")
+                    Text("·")
+                    Text(entry.date, format: .dateTime.month().day().hour().minute())
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let room {
+                Button("Message", systemImage: "bubble.left") { openConversation(room.id) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                Button("Call Again", systemImage: "phone.arrow.up.right") { call(room) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .disabled(callManager.isBusy)
+            } else if entry.roomID == nil {
+                Button("New Nearby Call", systemImage: "waveform") { select(.dial) }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            if let account {
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    CallRecents.shared.remove(id: entry.id, account: account)
+                }
+            }
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            if let room {
+                Button("Call", systemImage: "phone") { call(room) }
+                    .tint(.green)
+                    .disabled(callManager.isBusy)
+                Button("Message", systemImage: "bubble.left") { openConversation(room.id) }
+                    .tint(.accentColor)
+            }
+        }
     }
 
     private struct DialContact: Identifiable {
@@ -217,30 +266,21 @@ struct CallsWorkspace: View {
         let directory = ContactsDirectory.shared
         let enabled = directory.enabled && directory.isAuthorized && directory.linkFields.contains(.phoneNumbers)
         let people = enabled ? dialContacts : []
+        let filtered = people.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }
         return List {
             if people.isEmpty {
                 ContentUnavailableView("No Linked Contacts", systemImage: "person.crop.rectangle",
                                        description: Text("Enable Contacts and Phone Numbers in Metrix Settings."))
+            } else if filtered.isEmpty {
+                ContentUnavailableView.search(text: search)
             } else {
-                TextField("Find a Contact", text: $search)
-                ForEach(people.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { person in
-                    HStack {
-                        Label(person.name, systemImage: "person.crop.circle")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Menu("Choose Number", systemImage: "phone") {
-                            ForEach(person.numbers, id: \.self) { phone in
-                                Button(phone) {
-                                    number = phone
-                                    select(.dial)
-                                }
-                            }
-                        }
-                        .labelStyle(.iconOnly)
-                    }
+                ForEach(filtered) { person in
+                    contactRow(person)
                 }
             }
         }
         .listStyle(.insetGrouped)
+        .searchable(text: $search, prompt: "Find a Contact")
         .task(id: enabled ? directory.revision : nil) {
             dialContacts = enabled ? directory.people().compactMap { person in
                 let numbers = Set(directory.phoneNumbers(for: person.id).compactMap(normalizedNumber)).sorted()
@@ -249,81 +289,142 @@ struct CallsWorkspace: View {
         }
     }
 
+    private func contactRow(_ person: DialContact) -> some View {
+        HStack(spacing: UIArea.calls.gap(12)) {
+            AvatarView(name: person.name, mxcURL: nil, size: UIArea.list.size(34))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(person.name).font(.body.weight(.medium))
+                Text(person.numbers.count == 1 ? person.numbers[0] : "\(person.numbers.count) numbers")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Menu("Choose Number", systemImage: "phone") {
+                ForEach(person.numbers, id: \.self) { phone in
+                    Menu(phone) {
+                        Button("Open in Dial", systemImage: "circle.grid.3x3") {
+                            number = phone
+                            select(.dial)
+                        }
+                        Button("Call in Phone", systemImage: "phone.arrow.up.right") {
+                            dialPhone(phone)
+                        }
+                        .disabled(callManager.isBusy)
+                    }
+                }
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+        }
+    }
+
     private var dial: some View {
         ScrollView {
-            VStack(spacing: 20) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Phone Dial").font(.headline)
-                    HStack {
-                        Text(number.isEmpty ? "Enter a number" : number)
-                            .font(.title2.monospacedDigit())
-                            .foregroundStyle(number.isEmpty ? .secondary : .primary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.6)
-                            .accessibilityIdentifier("calls.dial.number")
-                        Spacer()
-                        Button("Delete Digit", systemImage: "delete.left") {
-                            if !number.isEmpty { number.removeLast() }
-                        }
-                        .labelStyle(.iconOnly)
-                        .disabled(number.isEmpty)
-                    }
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
-                        ForEach(["1", "2", "3", "4", "5", "6", "7", "8", "9", "+", "0"], id: \.self) { digit in
-                            Button {
-                                if digit == "+" && !number.isEmpty { return }
-                                if number.filter(\.isNumber).count < 15 { number += digit }
-                            } label: {
-                                Text(digit).font(.title3.monospacedDigit())
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(.fill.tertiary, in: .rect(cornerRadius: 11))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    Button("Call in Phone", systemImage: "phone.arrow.up.right") {
-                        guard let url = URL(string: "tel:" + number) else { return }
-                        openURL(url) { if !$0 { showDialError = true } }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!(3...15).contains(number.filter(\.isNumber).count) || callManager.isBusy)
-                }
-                .padding(14)
-                .background(.fill.quaternary, in: .rect(cornerRadius: 20))
-
+            VStack(spacing: UIArea.calls.gap(16)) {
+                dialPad
                 nearby
-                    .padding(14)
-                    .background(.fill.quaternary, in: .rect(cornerRadius: 20))
+                    .padding(UIArea.calls.gap(16))
+                    .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: Radius.extraLarge, style: .continuous))
             }
-            .padding(16)
+            .padding(UIArea.calls.gap(16))
         }
+    }
+
+    private var dialPad: some View {
+        VStack(alignment: .leading, spacing: UIArea.calls.gap(14)) {
+            Text("Phone Dial").font(.headline)
+            HStack {
+                Text(number.isEmpty ? "Enter a number" : number)
+                    .font(.title2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(number.isEmpty ? .secondary : .primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .contentTransition(.numericText())
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: number)
+                    .accessibilityIdentifier("calls.dial.number")
+                Spacer()
+            }
+            .frame(minHeight: 36)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: UIArea.calls.gap(10)), count: 3),
+                      spacing: UIArea.calls.gap(10)) {
+                ForEach(["1", "2", "3", "4", "5", "6", "7", "8", "9", "+", "0"], id: \.self) { digit in
+                    Button {
+                        appendDigit(digit)
+                    } label: {
+                        Text(digit)
+                            .font(.title3.weight(.medium).monospacedDigit())
+                            .frame(maxWidth: .infinity, minHeight: 50)
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.roundedRectangle(radius: Radius.large))
+                    .accessibilityLabel(digit)
+                }
+                Button {
+                    if !number.isEmpty { number.removeLast() }
+                } label: {
+                    Image(systemName: "delete.left")
+                        .font(.title3)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.roundedRectangle(radius: Radius.large))
+                .accessibilityLabel("Delete Digit")
+                .disabled(number.isEmpty)
+            }
+            .sensoryFeedback(.impact(weight: .light), trigger: number)
+            Button("Call in Phone", systemImage: "phone.arrow.up.right") {
+                dialPhone(number)
+            }
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.capsule)
+            .frame(maxWidth: .infinity)
+            .disabled(!(3...15).contains(number.filter(\.isNumber).count) || callManager.isBusy)
+        }
+        .padding(UIArea.calls.gap(16))
+        .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: Radius.extraLarge, style: .continuous))
+    }
+
+    private func appendDigit(_ digit: String) {
+        if digit == "+" && !number.isEmpty { return }
+        if number.filter(\.isNumber).count < 15 { number += digit }
+    }
+
+    private func dialPhone(_ value: String) {
+        guard let url = URL(string: "tel:" + value) else { return }
+        openURL(url) { if !$0 { showDialError = true } }
     }
 
     private var nearby: some View {
         let rtc = callManager.internalRTC
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: UIArea.calls.gap(10)) {
             Label("Nearby Voice", systemImage: "waveform").font(.headline)
             if rtc.isBusy {
                 Text(rtc.status).font(.subheadline).foregroundStyle(.secondary)
                 if !rtc.code.isEmpty {
                     Text(rtc.code).monospaced().textSelection(.enabled).privacySensitive()
                     ShareLink(item: rtc.code) { Label("Share Pairing Code", systemImage: "square.and.arrow.up") }
+                        .buttonStyle(.glass)
                 }
                 if rtc.awaitingAnswer {
                     Button("Answer", systemImage: "phone.fill") { CallCenter.shared.answerNearby() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.glassProminent)
                 }
                 if rtc.connected {
                     Button(rtc.muted ? "Unmute" : "Mute", systemImage: rtc.muted ? "mic.slash" : "mic") {
                         rtc.setMuted(!rtc.muted)
                     }
+                    .buttonStyle(.glass)
                 }
                 Button("End Nearby Call", systemImage: "phone.down.fill", role: .destructive) { rtc.stop() }
+                    .buttonStyle(.glass)
             } else {
                 Text("Call another Metrix device on the same local network using a one-time code.")
                     .font(.caption).foregroundStyle(.secondary)
                 if rtc.status != "Ready" { Text(rtc.status).font(.caption).foregroundStyle(.secondary) }
                 Button("Create Pairing Code", systemImage: "waveform") { beginNearby(nil) }
+                    .buttonStyle(.glass)
                     .disabled(callManager.isBusy || enrolling)
                 SecureField("Enter Pairing Code", text: $inviteCode)
                     .textInputAutocapitalization(.never)
@@ -334,10 +435,12 @@ struct CallsWorkspace: View {
                     inviteCode = ""
                     beginNearby(code)
                 }
+                .buttonStyle(.glassProminent)
                 .disabled(inviteCode.isEmpty || callManager.isBusy || enrolling)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: rtc.isBusy)
     }
 
     private func beginNearby(_ code: String?) {

@@ -43,6 +43,38 @@ struct MatrixServiceDeliveryTests {
         #expect(MatrixService.retiredRooms(cached: ["y"] + cache + ["x"], prepared: ["y"], capacity: 16) == ["28"])
     }
 
+    @Test func prewarmCancellationProtectsClaimedSelectedAndVisibleRooms() {
+        let running: Set<String> = ["selected", "claimed", "visible", "speculative1", "speculative2"]
+        let prepared: Set<String> = ["selected", "claimed", "visible", "speculative1", "speculative3"]
+
+        let cancelled = MatrixService.cancellablePrewarmRooms(
+            running: running,
+            wanted: [],
+            claimed: ["claimed"],
+            visible: ["visible"],
+            preserving: ["selected"]
+        )
+        #expect(cancelled == ["speculative1", "speculative2"])
+
+        let obsolete = MatrixService.obsoletePreparedRooms(
+            prepared: prepared,
+            wanted: ["speculative1"],
+            claimed: ["claimed"],
+            visible: ["visible"],
+            preserving: ["selected"]
+        )
+        #expect(obsolete == ["speculative3"])
+
+        let obsoleteOnBackground = MatrixService.obsoletePreparedRooms(
+            prepared: prepared,
+            wanted: [],
+            claimed: ["claimed"],
+            visible: ["visible"],
+            preserving: ["selected"]
+        )
+        #expect(obsoleteOnBackground == ["speculative1", "speculative3"])
+    }
+
     @Test func emptyReceiptBatch() {
         #expect(MatrixService.receiptBatch(keys: [], cursor: 42).isEmpty)
     }

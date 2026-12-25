@@ -163,7 +163,13 @@ struct RoomListView: View {
         }
         #if os(iOS)
         .environment(\.visibleConversations, preparation)
-        .background { ConversationPreparation(rooms: preparation) }
+        .background {
+            ConversationPreparation(
+                rooms: preparation,
+                orderedVisible: pinned.map(\.id) + rows.map(\.id),
+                activeRoomId: selectedRoomId
+            )
+        }
         // Nor under a finger: a row that moved would lose its tap.
         .gesture(TouchHold { down in
             holds.touch(down) { feed.hold(holds.isHeld) }
@@ -1511,6 +1517,10 @@ final class VisibleConversations {
         if visible[token] != roomID { visible[token] = roomID }
     }
 
+    var visibleSet: Set<String> {
+        scrolling ? [] : Set(visible.values)
+    }
+
     var candidates: [String] {
         scrolling ? [] : Set(visible.values).sorted()
     }
@@ -1535,19 +1545,53 @@ struct ConversationVisibility: ViewModifier {
 }
 
 private struct ConversationPreparation: View {
+    private struct PreparationKey: Equatable {
+        let account: String?
+        let isActiveScene: Bool
+        let ids: [String]
+    }
+
     let rooms: VisibleConversations
+    let orderedVisible: [String]
+    let activeRoomId: String?
     @Environment(\.scenePhase) private var scene
     @Environment(\.matrixService) private var service
 
     var body: some View {
-        let ids = scene == .active ? Array(rooms.candidates.prefix(2)) : []
+        let account = service.userId()
+        let isActiveScene = scene == .active
+        let preserving: Set<String> = activeRoomId.map { [$0] } ?? []
+        let ids: [String] = {
+            guard isActiveScene, account != nil else { return [] }
+            let onScreen = rooms.visibleSet
+            let visibleInOrder = orderedVisible.filter { onScreen.contains($0) }
+                + onScreen.subtracting(orderedVisible).sorted()
+            let validRooms = Set(service.rooms.lazy.filter { $0.membership == .joined && !$0.isSpace }.map(\.id))
+            let prior = RecentRooms.ids(account: account)
+            return ConversationPrefetchPlanner.candidates(
+                visibleInOrder: visibleInOrder,
+                priorRooms: prior,
+                validRooms: validRooms,
+                activeRoomId: activeRoomId,
+                limit: 4
+            )
+        }()
         Color.clear.allowsHitTesting(false)
-            .task(id: ids) {
-                guard !ids.isEmpty else { return }
+            .task(id: PreparationKey(account: account, isActiveScene: isActiveScene, ids: ids)) {
+                guard isActiveScene, account != nil, !ids.isEmpty else {
+                    service.cancelPrewarming(preserving: preserving)
+                    return
+                }
                 do { try await Task.sleep(for: .milliseconds(350)) }
                 catch { return }
-                guard !Task.isCancelled else { return }
-                await service.prewarmTimelines(roomIds: ids)
+                guard !Task.isCancelled, scene == .active, service.userId() == account else {
+                    service.cancelPrewarming(preserving: preserving)
+                    return
+                }
+                await service.prewarmTimelines(roomIds: ids, preserving: preserving)
+            }
+            .onDisappear {
+                service.cancelPrewarming(preserving: preserving)
             }
     }
 }

@@ -680,6 +680,8 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// Loads the timelines of these rooms ahead of time, within the room the
     /// timeline cache has left, so they open at once. Used on iPhone and iPad.
     func prewarmTimelines(roomIds: [String]) async
+    func prewarmTimelines(roomIds: [String], preserving: Set<String>) async
+    func cancelPrewarming(preserving roomIds: Set<String>)
 
     // MARK: Notification Settings (synced via push rules)
 
@@ -1051,6 +1053,10 @@ public extension MatrixServiceProtocol {
     func ringForCall(roomId: String, isVideo: Bool) async throws -> Bool { false }
     func awaitRemoteDecline(roomId: String, since: Date) async -> Bool { false }
     func prewarmTimelines(roomIds: [String]) async {}
+    func prewarmTimelines(roomIds: [String], preserving: Set<String>) async {
+        await prewarmTimelines(roomIds: roomIds)
+    }
+    func cancelPrewarming(preserving roomIds: Set<String>) {}
     func signOutDevices(ids: [String], password: String?) async throws -> DeviceSignOutResult { .signedOut }
     func enableRecovery() async throws -> String { "" }
     func recover(recoveryKey: String) async throws {}

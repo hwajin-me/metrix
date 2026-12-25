@@ -205,6 +205,7 @@ struct MetrixApp: App {
                 .onChange(of: matrixService.authState) { old, state in
                     // A session that ended without a sign-out (revoked elsewhere).
                     if case let .loggedIn(userId: account) = old, old != state {
+                        TimelineControllerPool.shared.clearAll()
                         if state == .loggedOut {
                             ScheduledMessages.shared.removeAccount(account)
                             CallRecents.shared.remove(account: account)

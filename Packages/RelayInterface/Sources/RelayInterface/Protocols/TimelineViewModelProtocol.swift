@@ -84,6 +84,10 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
     /// Paginates backward to load older messages from the room history.
     func loadMoreHistory() async
 
+    /// Silently prefetches older messages ahead of the viewport without
+    /// surfacing background pagination errors to the user.
+    func prefetchMoreHistory() async
+
     /// Paginates forward to load newer messages toward the live edge.
     ///
     /// Only meaningful when the timeline is focused on a specific event. When forward
@@ -230,6 +234,7 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
 }
 
 public extension TimelineViewModelProtocol {
+    func prefetchMoreHistory() async { await loadMoreHistory() }
     var lastChangedMessageIDs: Set<String>? { nil }
     var historyPageVersion: UInt { messagesVersion }
     func beginUnreadTracking(count: Int) {}

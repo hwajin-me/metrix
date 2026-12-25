@@ -31,11 +31,14 @@ struct MainView: View {
     @Environment(AppActions.self) private var appActions
     @Environment(\.callManager) private var callManager
     @Environment(ConversationFocus.self) private var conversationFocus
+    @Environment(\.scrollAnchorStore) private var scrollAnchorStore
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var selectedRoomId: String?
     @State private var checkedRoom: String?
+    @State private var mountedPool = MountedConversationPool(capacity: 4)
+    @State private var mountedModels: [String: any TimelineViewModelProtocol] = [:]
     @Bindable private var uploads = UploadsRequest.shared
     @State private var showingSpaces = false
     /// Opened by the grabber, the Spaces rise out of it.
@@ -89,166 +92,225 @@ struct MainView: View {
     }
 
     var body: some View {
-        NavigationSplitView(preferredCompactColumn: $compactColumn) {
-            Group {
-                if showingCalls {
-                    CallsWorkspace(openConversation: { room in
-                        setShowingCalls(false)
-                        compactColumn = .detail
-                        selectedRoomId = room
-                    }, newChat: {
-                        setShowingCalls(false)
-                        CreationAction.message.perform(appActions)
-                    })
-                    .transition(.opacity)
-                } else {
-                    RoomListColumn(
-                        selectedRoomId: $selectedRoomId,
-                        selectedSpaceId: $selectedSpaceId,
-                        searchJump: $searchJump,
-                        isSearching: $isSearching
-                    )
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if sizeClass == .compact, !isSearching, AppearanceLayout.shared[.showHandle] {
-                            SpacesSwipeZone(namespace: transition) {
-                                spacesFromGrabber = true
-                                showingSpaces = true
-                            }
-                        }
-                    }
-                    .transition(.opacity)
+        directoryAndSettingsSheets
+    }
+
+    private var sidebarColumn: some View {
+        RoomListColumn(
+            selectedRoomId: $selectedRoomId,
+            selectedSpaceId: $selectedSpaceId,
+            searchJump: $searchJump,
+            isSearching: $isSearching
+        )
+        // Swiped up from above the bottom bar, the Spaces, as the
+        // avatar at the top opens them: within the thumb's reach.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // Not while searching: what is swiped there is the results.
+            if sizeClass == .compact, !isSearching, AppearanceLayout.shared[.showHandle] {
+                SpacesSwipeZone(namespace: transition) {
+                    spacesFromGrabber = true
+                    showingSpaces = true
                 }
             }
-            .navigationTitle(showingCalls ? "Calls" : spaceTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { listToolbar }
-            .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 460)
+        }
+        .navigationTitle(spaceTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { listToolbar }
+        // On iPad, where the list is a column of its own.
+        .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 460)
+    }
+
+    private var splitView: some View {
+        NavigationSplitView(preferredCompactColumn: $compactColumn) {
+            sidebarColumn
         } detail: {
             NavigationStack {
                 conversation
             }
         }
-        .task {
-            UploadCancellationHook.cancel = { [weak service = matrixService as? MatrixService] in
-                guard let service, !UploadTracker.shared.running.isEmpty else {
-                    for activity in Activity<UploadActivityAttributes>.activities {
-                        await activity.end(nil, dismissalPolicy: .immediate)
+    }
+
+    private var primaryPresentations: some View {
+        splitView
+            .task {
+                UploadCancellationHook.cancel = { [weak service = matrixService as? MatrixService] in
+                    guard let service, !UploadTracker.shared.running.isEmpty else {
+                        for activity in Activity<UploadActivityAttributes>.activities {
+                            await activity.end(nil, dismissalPolicy: .immediate)
+                        }
+                        return
                     }
-                    return
+                    await service.cancelUploads()
                 }
-                await service.cancelUploads()
             }
-        }
-        .sheet(item: $shownDashboard, onDismiss: openDashboardSettings) { space in
-            SpaceDashboardSheet(space: space, selectedRoomId: $selectedRoomId) { dashboardSettings = space }
-        }
-        .sheet(isPresented: $uploads.isShown) {
-            UploadsSheet(service: matrixService as? MatrixService)
-                .presentationDetents([.medium, .large])
-        }
-        .sheet(isPresented: $showingSpaces, onDismiss: performSpaceAction) {
-            SpacePickerSheet(selected: $selectedSpaceId) { action in
-                spaceAction = action
+            .sheet(item: $shownDashboard, onDismiss: openDashboardSettings) { space in
+                SpaceDashboardSheet(space: space, selectedRoomId: $selectedRoomId) { dashboardSettings = space }
+            }
+            .sheet(isPresented: $uploads.isShown) {
+                UploadsSheet(service: matrixService as? MatrixService)
+                    .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showingSpaces, onDismiss: performSpaceAction) {
+                SpacePickerSheet(selected: $selectedSpaceId) { action in
+                    spaceAction = action
+                    showingSpaces = false
+                }
+                .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+                .presentationDragIndicator(.visible)
+                .modifier(RisesFromGrabber(isOn: spacesFromGrabber, namespace: transition))
+            }
+            .fullScreenCover(isPresented: $showingCalls) {
+                CallsWorkspace(openConversation: { room in
+                    setShowingCalls(false)
+                    compactColumn = .detail
+                    selectedRoomId = room
+                }, returnToChatList: {
+                    setShowingCalls(false)
+                    compactColumn = .sidebar
+                    if sizeClass == .compact { selectedRoomId = nil }
+                })
+                .modifier(ZoomsFromCalls(isOn: !reduceMotion, namespace: transition))
+            }
+            .callPresentation(callManager, isEnabled: !showingCalls)
+    }
+
+    private var workspaceObservers: some View {
+        primaryPresentations
+            .onChange(of: searchJump?.id) {
+                if searchJump != nil {
+                    setShowingCalls(false)
+                    compactColumn = .detail
+                }
+            }
+            .onChange(of: selectedSpaceId) {
+                setShowingCalls(false)
+                syncMountedConversations()
+            }
+            .onChange(of: separateRoomId) { syncMountedConversations() }
+            .onChange(of: CombinedSpaces.shared.groups) { leaveCombinedIfGone() }
+            .onChange(of: matrixService.spaces.map(\.id)) { leaveCombinedIfGone() }
+            .onChange(of: matrixService.rooms.map(\.id)) { syncMountedConversations() }
+            .onChange(of: matrixService.userId()) { syncMountedConversations() }
+            .onChange(of: (matrixService as? MatrixService)?.timelineCacheRevision) { syncMountedConversations() }
+            .onChange(of: showingCalls) { _, visible in
+                if !visible { syncMountedConversations() }
+            }
+    }
+
+    private var sessionAndSelectionObservers: some View {
+        workspaceObservers
+            .onChange(of: matrixService.authState) { _, state in
+                handleAuthStateChange(state)
+            }
+            .onChange(of: selectedRoomId, initial: true) { _, roomId in
+                checkedRoom = nil
+                if searchJump?.roomID != roomId { searchJump = nil }
+                conversationFocus.roomId = roomId
+                syncMountedConversations()
+            }
+            // A room left stays loaded, within the timeline cache, so it opens
+            // again at once.
+            .onChange(of: selectedRoomId) {
+                openThread = nil
+            }
+    }
+
+    private var routingObservers: some View {
+        sessionAndSelectionObservers
+            // Initial too: a share picked up at launch sets it before this view exists.
+            .onChange(of: appActions.profileDestination) { _, target in
+                guard let target else { return }
+                appActions.profileDestination = nil
+                _ = closeSheets()
                 showingSpaces = false
-            }
-            .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
-            .presentationDragIndicator(.visible)
-            .modifier(RisesFromGrabber(isOn: spacesFromGrabber, namespace: transition))
-        }
-        .callPresentation(callManager)
-        .onChange(of: searchJump?.id) {
-            if searchJump != nil {
                 setShowingCalls(false)
                 compactColumn = .detail
+                selectedSpaceId = target.space
+                selectedRoomId = target.room
             }
-        }
-        .onChange(of: selectedSpaceId) { setShowingCalls(false) }
-        .onChange(of: CombinedSpaces.shared.groups) { leaveCombinedIfGone() }
-        .onChange(of: matrixService.spaces.map(\.id)) { leaveCombinedIfGone() }
-        .onChange(of: selectedRoomId, initial: true) { _, roomId in
-            checkedRoom = nil
-            if searchJump?.roomID != roomId { searchJump = nil }
-            conversationFocus.roomId = roomId
-        }
-        // A room left stays loaded, within the timeline cache, so it opens
-        // again at once.
-        .onChange(of: selectedRoomId) {
-            openThread = nil
-        }
-        // Initial too: a share picked up at launch sets it before this view exists.
-        .onChange(of: appActions.profileDestination) { _, target in
-            guard let target else { return }
-            appActions.profileDestination = nil
-            _ = closeSheets()
-            showingSpaces = false
-            setShowingCalls(false)
-            compactColumn = .detail
-            selectedSpaceId = target.space
-            selectedRoomId = target.room
-        }
-        .onChange(of: appActions.pendingRoomId, initial: true) { _, roomId in
-            guard let roomId else { return }
-            appActions.pendingRoomId = nil
-            if showingCalls {
-                setShowingCalls(false)
-                compactColumn = .detail
+            .onChange(of: appActions.pendingRoomId, initial: true) { _, roomId in
+                guard let roomId else { return }
+                appActions.pendingRoomId = nil
+                if showingCalls {
+                    setShowingCalls(false)
+                    compactColumn = .detail
+                }
+                selectedRoomId = roomId
             }
-            selectedRoomId = roomId
-        }
-        // Initial too: a link may have launched the app, or waited for sign-in.
-        .onChange(of: matrixService.pendingDeepLink, initial: true) { _, link in
-            if let link { handleDeepLink(link) }
-        }
-        .messageUserPrompt($linkedUserId) { messageUser($0) }
-        .onChange(of: matrixService.shouldPresentVerificationSheet) { _, shouldPresent in
-            guard shouldPresent else { return }
-            matrixService.shouldPresentVerificationSheet = false
-            Task {
-                if let viewModel = try? await matrixService.makeSessionVerificationViewModel(acceptingIncomingRequest: true) {
-                    matrixService.pendingVerificationRequest = nil
-                    incomingVerificationItem = VerificationItem(viewModel: viewModel)
+            // Initial too: a link may have launched the app, or waited for sign-in.
+            .onChange(of: matrixService.pendingDeepLink, initial: true) { _, link in
+                if let link { handleDeepLink(link) }
+            }
+            .messageUserPrompt($linkedUserId) { messageUser($0) }
+            .onChange(of: matrixService.shouldPresentVerificationSheet) { _, shouldPresent in
+                guard shouldPresent else { return }
+                matrixService.shouldPresentVerificationSheet = false
+                Task {
+                    if let viewModel = try? await matrixService.makeSessionVerificationViewModel(acceptingIncomingRequest: true) {
+                        matrixService.pendingVerificationRequest = nil
+                        incomingVerificationItem = VerificationItem(viewModel: viewModel)
+                    }
                 }
             }
-        }
-        .sheet(item: $incomingVerificationItem) { item in
-            VerificationSheet(viewModel: item.viewModel)
-        }
-        .sheet(isPresented: Bindable(appActions).showNewMessage) {
-            NewMessageSheet(selectedRoomId: $selectedRoomId)
-        }
-        .sheet(isPresented: Bindable(appActions).showCreateRoom) {
-            CreateEntitySheet(kind: .room, selectedRoomId: $selectedRoomId)
-        }
-        .sheet(isPresented: Bindable(appActions).showCreateSpace) {
-            CreateEntitySheet(kind: .space)
-        }
-        .sheet(item: $leaveSpaceItem) { item in
-            LeaveSpaceSheet(spaceName: item.name, spaceId: item.id, children: item.children)
-        }
-        .sheet(item: $spaceSettingsItem) { item in
-            SpaceSettingsSheet(spaceId: item.id, details: item.details)
-        }
-        .sheet(item: $spaceInviteItem) { item in
-            InviteToSpaceSheet(spaceId: item.id, spaceName: item.name)
-        }
-        .sheet(isPresented: Bindable(appActions).showJoinRoom) {
-            JoinRoomSheet(selectedRoomId: $selectedRoomId)
-        }
-        .sheet(isPresented: Bindable(appActions).showRoomDirectory) {
-            NavigationStack {
-                RoomDirectoryView(selectedRoomId: $selectedRoomId)
+    }
+
+    private var creationAndSpaceSheets: some View {
+        routingObservers
+            .sheet(item: $incomingVerificationItem) { item in
+                VerificationSheet(viewModel: item.viewModel)
             }
-        }
-        .sheet(isPresented: $showingSettings, onDismiss: { settingsStart = nil }) { [settingsStart] in
-            // Captured, so the page is the one set along with showing it.
-            SettingsSheet(start: settingsStart)
-        }
-        .sheet(item: $previewingLinkedRoom) { room in
-            RoomPreviewView(
-                room: room,
-                onJoin: { join(room) },
-                onClose: { previewingLinkedRoom = nil }
-            )
+            .sheet(isPresented: Bindable(appActions).showNewMessage) {
+                NewMessageSheet(selectedRoomId: $selectedRoomId)
+            }
+            .sheet(isPresented: Bindable(appActions).showCreateRoom) {
+                CreateEntitySheet(kind: .room, selectedRoomId: $selectedRoomId)
+            }
+            .sheet(isPresented: Bindable(appActions).showCreateSpace) {
+                CreateEntitySheet(kind: .space)
+            }
+            .sheet(item: $leaveSpaceItem) { item in
+                LeaveSpaceSheet(spaceName: item.name, spaceId: item.id, children: item.children)
+            }
+            .sheet(item: $spaceSettingsItem) { item in
+                SpaceSettingsSheet(spaceId: item.id, details: item.details)
+            }
+    }
+
+    private var directoryAndSettingsSheets: some View {
+        creationAndSpaceSheets
+            .sheet(item: $spaceInviteItem) { item in
+                InviteToSpaceSheet(spaceId: item.id, spaceName: item.name)
+            }
+            .sheet(isPresented: Bindable(appActions).showJoinRoom) {
+                JoinRoomSheet(selectedRoomId: $selectedRoomId)
+            }
+            .sheet(isPresented: Bindable(appActions).showRoomDirectory) {
+                NavigationStack {
+                    RoomDirectoryView(selectedRoomId: $selectedRoomId)
+                }
+            }
+            .sheet(isPresented: $showingSettings, onDismiss: { settingsStart = nil }) { [settingsStart] in
+                // Captured, so the page is the one set along with showing it.
+                SettingsSheet(start: settingsStart)
+            }
+            .sheet(item: $previewingLinkedRoom) { room in
+                RoomPreviewView(
+                    room: room,
+                    onJoin: { join(room) },
+                    onClose: { previewingLinkedRoom = nil }
+                )
+            }
+    }
+
+    private func handleAuthStateChange(_ state: AuthState) {
+        if state == .loggedOut {
+            showingCalls = false
+            mountedPool.syncAccount(nil)
+            mountedModels.removeAll()
+            scrollAnchorStore.removeAll()
+            TimelineControllerPool.shared.clearAll()
+        } else {
+            syncMountedConversations()
         }
     }
 
@@ -283,29 +345,26 @@ struct MainView: View {
                 .accessibilityIdentifier("spaces.open")
         }
         .sharedBackgroundVisibility(.hidden)
-        if showingCalls {
+        if let dashboardSpace {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Messages", systemImage: "bubble.left.and.bubble.right") { setShowingCalls(false) }
-                    .accessibilityIdentifier("calls.close")
-            }
-        } else {
-            if let dashboardSpace {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Space Dashboard", systemImage: "square.grid.2x2") { shownDashboard = dashboardSpace }
-                        .accessibilityIdentifier("space.dashboard")
-                }
-            }
-            if sizeClass == .compact {
-                DefaultToolbarItem(kind: .search, placement: .bottomBar)
-                ToolbarSpacer(.fixed, placement: .bottomBar)
-                ToolbarItem(placement: .bottomBar) { callsButton }
-                ToolbarItem(placement: .bottomBar) { composeButton }
-            } else {
-                ToolbarItem(placement: .topBarTrailing) { callsButton }
-                ToolbarItem(placement: .topBarTrailing) { composeButton }
+                Button("Space Dashboard", systemImage: "square.grid.2x2") { shownDashboard = dashboardSpace }
+                    .accessibilityIdentifier("space.dashboard")
             }
         }
+        if sizeClass == .compact {
+            DefaultToolbarItem(kind: .search, placement: .bottomBar)
+            ToolbarSpacer(.fixed, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) { callsButton }
+                .matchedTransitionSource(id: Self.callsTransitionID, in: transition)
+            ToolbarItem(placement: .bottomBar) { composeButton }
+        } else {
+            ToolbarItem(placement: .topBarTrailing) { callsButton }
+                .matchedTransitionSource(id: Self.callsTransitionID, in: transition)
+            ToolbarItem(placement: .topBarTrailing) { composeButton }
+        }
     }
+
+    static let callsTransitionID = "calls"
 
     private var callsButton: some View {
         Button("Calls", systemImage: callManager.internalRTC.isBusy ? "phone.fill" : "phone") {
@@ -317,7 +376,71 @@ struct MainView: View {
     private func setShowingCalls(_ visible: Bool) {
         guard showingCalls != visible else { return }
         if visible { isSearching = false }
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) { showingCalls = visible }
+        showingCalls = visible
+    }
+
+    private func syncMountedConversations() {
+        let account = matrixService.userId()
+        let accountEvicted = mountedPool.syncAccount(account)
+        if !accountEvicted.isEmpty {
+            mountedModels.removeAll()
+            TimelineControllerPool.shared.clearAll()
+        }
+        let service = matrixService as? MatrixService
+        var staleRooms = Set<String>()
+        if let service {
+            for id in mountedPool.mountedIDs {
+                guard let mounted = mountedModels[id],
+                      service.cachedTimelineViewModel(roomId: id) === mounted else {
+                    staleRooms.insert(id)
+                    continue
+                }
+            }
+        }
+        let validRooms = Set(
+            matrixService.rooms.lazy
+                .filter { $0.membership == .joined && !$0.isInvited && !$0.isSpace }
+                .map(\.id)
+        )
+        let activeSingleRoomId = combinedConversations == nil ? selectedRoomId : nil
+        let hasMountedActive = activeSingleRoomId.flatMap { mountedModels[$0] } != nil
+        let result = mountedPool.reconcile(
+            activeRoomId: activeSingleRoomId,
+            validRooms: validRooms,
+            staleRooms: staleRooms,
+            hasMountedModel: hasMountedActive
+        )
+        for id in result.evicted {
+            mountedModels.removeValue(forKey: id)
+            if let account {
+                TimelineControllerPool.shared.evict(account: account, roomId: id)
+            }
+        }
+        if let activeSingleRoomId, validRooms.contains(activeSingleRoomId) {
+            RecentRooms.note(activeSingleRoomId, account: account)
+            if result.needsModelAccess,
+               let model = matrixService.makeTimelineViewModel(roomId: activeSingleRoomId) {
+                mountedModels[activeSingleRoomId] = model
+            }
+        }
+        let retainedIDs = Set(mountedPool.mountedIDs)
+        mountedModels = mountedModels.filter { retainedIDs.contains($0.key) }
+    }
+
+    private func resolvedActiveModel(for roomId: String) -> (any TimelineViewModelProtocol)? {
+        if let mounted = mountedModels[roomId] {
+            if let service = matrixService as? MatrixService {
+                if service.cachedTimelineViewModel(roomId: roomId) === mounted {
+                    return mounted
+                }
+            } else {
+                return mounted
+            }
+        }
+        if let cached = (matrixService as? MatrixService)?.cachedTimelineViewModel(roomId: roomId) {
+            return cached
+        }
+        return matrixService.makeTimelineViewModel(roomId: roomId)
     }
 
     private func openDashboardSettings() {
@@ -355,24 +478,53 @@ struct MainView: View {
             // Another person's is another view: no draft carries over.
             .id(Set(together.map(\.id)))
         } else if let selectedRoomId, let summary = currentRoom, !summary.isInvited,
-           let viewModel = matrixService.makeTimelineViewModel(roomId: selectedRoomId) {
-            TimelineView(
-                roomId: selectedRoomId,
-                roomName: summary.name,
-                roomAvatarURL: summary.conversationPicture,
-                viewModel: viewModel,
-                focusedMessageId: $focusedMessageId,
-                searchJump: $searchJump,
-                onUserTap: { profile in
-                    roomInfo = RoomInfoSelection(roomId: selectedRoomId, profile: profile)
+                  let activeModel = resolvedActiveModel(for: selectedRoomId) {
+            activeConversationView(selectedRoomId: selectedRoomId, summary: summary, activeModel: activeModel)
+        } else if let summary = currentRoom, summary.isInvited {
+            RoomPreviewView(
+                room: DirectoryRoom(roomId: summary.id, name: summary.name, avatarURL: summary.conversationPicture),
+                onJoin: {
+                    Task {
+                        do { try await matrixService.acceptInvite(roomId: summary.id) }
+                        catch { errorReporter.report(.roomJoinFailed(error.readableDescription)) }
+                    }
                 },
-                onRoomTap: { link in handleRoomTap(link) },
-                isOneToOne: summary.isOneToOne,
-                onOpenThread: { rootEventId in
-                    openThread = ThreadSelection(roomId: selectedRoomId, rootEventId: rootEventId)
-                }
+                onClose: { selectedRoomId = nil }
             )
-            .id(selectedRoomId)
+        } else if let selectedRoomId {
+            if errorReporter.needsSignIn {
+                SessionExpiredNotice()
+            } else if checkedRoom != selectedRoomId && matrixService.isNetworkConnected {
+                ProgressView("Loading conversation…")
+                    .task(id: selectedRoomId) {
+                        await matrixService.refreshNow()
+                        guard !Task.isCancelled, self.selectedRoomId == selectedRoomId else { return }
+                        checkedRoom = selectedRoomId
+                    }
+            } else {
+                ContentUnavailableView {
+                    Label("Conversation not loaded", systemImage: "bubble.left.and.bubble.right")
+                } description: {
+                    Text("Check your connection and make sure you’re still a member.")
+                } actions: {
+                    Button("Try Again") { checkedRoom = nil }.disabled(!matrixService.isNetworkConnected)
+                }
+            }
+        } else {
+            ContentUnavailableView(
+                "No Conversation Selected",
+                systemImage: "bubble.left.and.bubble.right",
+                description: Text("Pick a conversation, or start a new one.")
+            )
+        }
+    }
+
+    private func activeConversationView(
+        selectedRoomId: String,
+        summary: RoomSummary,
+        activeModel: any TimelineViewModelProtocol
+    ) -> some View {
+        mountedTimelineStack(selectedRoomId: selectedRoomId, activeModel: activeModel)
             .conversationHeader(for: summary, onAvatar: {
                 let peer = summary.isOneToOne ? summary.directUserId.map {
                     UserProfile(userId: $0, displayName: summary.name, avatarURL: summary.conversationPicture)
@@ -411,42 +563,63 @@ struct MainView: View {
                     onLeave: { if self.selectedRoomId == info.roomId { self.selectedRoomId = nil } }
                 )
             }
-        } else if let summary = currentRoom, summary.isInvited {
-            RoomPreviewView(
-                room: DirectoryRoom(roomId: summary.id, name: summary.name, avatarURL: summary.conversationPicture),
-                onJoin: {
-                    Task {
-                        do { try await matrixService.acceptInvite(roomId: summary.id) }
-                        catch { errorReporter.report(.roomJoinFailed(error.readableDescription)) }
-                    }
-                },
-                onClose: { selectedRoomId = nil }
-            )
-        } else if let selectedRoomId {
-            if errorReporter.needsSignIn {
-                SessionExpiredNotice()
-            } else if checkedRoom != selectedRoomId && matrixService.isNetworkConnected {
-                ProgressView("Loading conversation…")
-                    .task(id: selectedRoomId) {
-                        await matrixService.refreshNow()
-                        guard !Task.isCancelled, self.selectedRoomId == selectedRoomId else { return }
-                        checkedRoom = selectedRoomId
-                    }
-            } else {
-                ContentUnavailableView {
-                    Label("Conversation not loaded", systemImage: "bubble.left.and.bubble.right")
-                } description: {
-                    Text("Check your connection and make sure you’re still a member.")
-                } actions: {
-                    Button("Try Again") { checkedRoom = nil }.disabled(!matrixService.isNetworkConnected)
-                }
+    }
+
+    private func mountedTimelineStack(
+        selectedRoomId: String,
+        activeModel: any TimelineViewModelProtocol
+    ) -> some View {
+        let displayedIDs: [String] = mountedPool.mountedIDs.contains(selectedRoomId)
+            ? mountedPool.mountedIDs
+            : mountedPool.mountedIDs + [selectedRoomId]
+        return ZStack {
+            ForEach(displayedIDs, id: \.self) { roomId in
+                mountedTimelineRow(roomId: roomId, selectedRoomId: selectedRoomId, activeModel: activeModel)
             }
-        } else {
-            ContentUnavailableView(
-                "No Conversation Selected",
-                systemImage: "bubble.left.and.bubble.right",
-                description: Text("Pick a conversation, or start a new one.")
+        }
+    }
+
+    @ViewBuilder
+    private func mountedTimelineRow(
+        roomId: String,
+        selectedRoomId: String,
+        activeModel: any TimelineViewModelProtocol
+    ) -> some View {
+        let isSelected = roomId == selectedRoomId
+        let vm: (any TimelineViewModelProtocol)? = {
+            if isSelected { return activeModel }
+            guard let mounted = mountedModels[roomId] else { return nil }
+            if let service = matrixService as? MatrixService,
+               service.cachedTimelineViewModel(roomId: roomId) !== mounted {
+                return nil
+            }
+            return mounted
+        }()
+        if let roomSummary = matrixService.rooms.first(where: { $0.id == roomId }),
+           !roomSummary.isInvited,
+           let vm {
+            TimelineView(
+                roomId: roomId,
+                roomName: roomSummary.name,
+                roomAvatarURL: roomSummary.conversationPicture,
+                viewModel: vm,
+                focusedMessageId: isSelected ? $focusedMessageId : .constant(nil),
+                searchJump: isSelected ? $searchJump : .constant(nil),
+                onUserTap: { profile in
+                    roomInfo = RoomInfoSelection(roomId: roomId, profile: profile)
+                },
+                onRoomTap: { link in handleRoomTap(link) },
+                isOneToOne: roomSummary.isOneToOne,
+                onOpenThread: { rootEventId in
+                    openThread = ThreadSelection(roomId: roomId, rootEventId: rootEventId)
+                },
+                isActive: isSelected && !showingCalls && !showingSpaces && !showingSettings
             )
+            .id(MountedTimelineIdentity(roomId: roomId, modelID: ObjectIdentifier(vm)))
+            .opacity(isSelected ? 1 : 0)
+            .allowsHitTesting(isSelected)
+            .accessibilityHidden(!isSelected)
+            .zIndex(isSelected ? 1 : 0)
         }
     }
 
@@ -851,6 +1024,19 @@ private struct SpaceDashboardSheet: View {
                         .accessibilityIdentifier("dashboard.close")
                 }
             }
+        }
+    }
+}
+
+private struct ZoomsFromCalls: ViewModifier {
+    let isOn: Bool
+    let namespace: Namespace.ID
+
+    func body(content: Content) -> some View {
+        if isOn {
+            content.navigationTransition(.zoom(sourceID: MainView.callsTransitionID, in: namespace))
+        } else {
+            content
         }
     }
 }

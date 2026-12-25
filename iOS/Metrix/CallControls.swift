@@ -77,9 +77,9 @@ struct CallMenu: View {
 extension View {
     /// Shows the active call over everything, as the Mac shows it in a
     /// window of its own.
-    func callPresentation(_ callManager: CallManager) -> some View {
+    func callPresentation(_ callManager: CallManager, isEnabled: Bool = true) -> some View {
         fullScreenCover(isPresented: Binding(
-            get: { callManager.hasActiveCall },
+            get: { isEnabled && callManager.hasActiveCall },
             set: { presented in
                 if !presented { Task { await callManager.endCall() } }
             }

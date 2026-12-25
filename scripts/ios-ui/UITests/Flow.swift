@@ -1062,7 +1062,10 @@ extension Flow {
         hit(app.buttons["Contacts"], "contacts")
         XCTAssertTrue(element("No Linked Contacts").waitForExistence(timeout: 5))
         hit(app.buttons["New Chat"], "newChatTab")
-        XCTAssertTrue(app.buttons["Start a Conversation"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 8))
+        XCTAssertFalse(app.navigationBars["New Message"].exists)
+        hit(app.buttons["calls.open"], "callsAgain")
+        XCTAssertTrue(app.navigationBars["Calls"].waitForExistence(timeout: 8))
         hit(app.buttons["calls.close"], "closeCalls")
         XCTAssertTrue(app.navigationBars["Messages"].waitForExistence(timeout: 8))
     }

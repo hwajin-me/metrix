@@ -194,7 +194,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         }
         guard sdkTimeline == nil else { return }
 
-        isLoading = true
+        isLoading = messages.isEmpty
         let generation = setupGeneration
         do {
             try await setupTimeline(focus: .live(hideThreadedEvents: true))
@@ -286,7 +286,16 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     private(set) var historyPageVersion: UInt = 0
 
     func loadMoreHistory() async {
-        guard let sdkTimeline, !isLoadingMore, !hasReachedStart,
+        await paginateHistory(silent: false)
+    }
+
+    func prefetchMoreHistory() async {
+        await paginateHistory(silent: true)
+    }
+
+    private func paginateHistory(silent: Bool) async {
+        guard let sdkTimeline, !isSuspended, !isLoadingMore, !hasReachedStart,
+              (!silent || !paginationPermanentlyFailed),
               backPaginationGeneration != setupGeneration else { return }
         // A live timeline reports its own progress; a thread or one focused
         // on an event does not.
@@ -301,16 +310,18 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         do {
             let hitStart = try await sdkTimeline.paginateBackwards(numEvents: 100)
             guard generation == setupGeneration else { return }
+            paginationPermanentlyFailed = false
             historyPageVersion &+= 1
-            if !reportsStatus { hasReachedStart = hitStart }
+            if hitStart || !reportsStatus { hasReachedStart = hitStart }
         } catch {
             activityLog?.log(
                 category: .timeline, severity: .error, source: "TimelineViewModel",
                 summary: "Failed to load earlier messages in \(roomLabel)",
                 detail: error.localizedDescription, roomId: roomId
             )
-            // Not in a room opened since.
-            if generation == setupGeneration {
+            // Not in a room opened since, and never interrupt active reading
+            // on silent proactive prefetch.
+            if !silent, generation == setupGeneration {
                 errorReporter.report(.messageLoadFailed(error.localizedDescription))
             }
         }
@@ -385,7 +396,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             let prepared = try await prepareTimeline(focus: focus)
             guard asked == focusRequest, generation == setupGeneration else { return }
             guard !Task.isCancelled, !isSuspended else { isLoading = false; return }
-            teardownTimeline()
+            teardownTimeline(preserveMessages: true)
             isLoading = true
             swapped = true
             try await setupTimeline(focus: focus, prepared: prepared)
@@ -431,12 +442,18 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             let prepared = try await prepareTimeline(focus: focus)
             guard request == focusRequest, generation == setupGeneration, !isSuspended else { return }
             try Task.checkCancellation()
-            teardownTimeline()
+            teardownTimeline(preserveMessages: true)
             isLoading = true
             try await setupTimeline(focus: focus, prepared: prepared)
             timelineFocus = .live
             hasReachedEnd = true
             observeTypingNotifications()
+            let liveGeneration = setupGeneration
+            await waitForInitialDiffs(timeout: .seconds(5))
+            guard liveGeneration == setupGeneration, !Task.isCancelled, !isSuspended else { return }
+            await rebuildMessages()
+            guard liveGeneration == setupGeneration, !Task.isCancelled, !isSuspended else { return }
+            if !messages.isEmpty { isLoading = false }
         } catch {
             guard request == focusRequest, !isSuspended else { return }
             isLoading = false
@@ -1264,8 +1281,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     var shouldBeLive: Bool { !isSuspended || needsResume }
 
     /// Tears down the current timeline: cancels observation tasks, releases SDK handles,
-    /// and clears the in-memory timeline items and messages.
-    private func teardownTimeline() {
+    /// and clears the in-memory timeline items. When `preserveMessages` is true, already
+    /// loaded rows stay visible until the replacement timeline delivers its diffs.
+    private func teardownTimeline(preserveMessages: Bool = false) {
         isLoadingFuture = false
         // A load cut short leaves no spinner; the next one shows its own.
         isLoading = false
@@ -1289,7 +1307,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         pendingPatches = []
         lastChangedMessageIDs = nil
         trackingLiveTimeline = false
-        if !messages.isEmpty {
+        if !preserveMessages, !messages.isEmpty {
             messages = []
             messagesVersion &+= 1
         }
