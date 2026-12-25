@@ -120,6 +120,13 @@ public protocol CallViewModelProtocol: AnyObject, Observable {
     /// Whether the local user's microphone is active.
     var isLocalMicrophoneEnabled: Bool { get }
 
+    /// Whether the call goes on without sound, as while a phone call or Siri
+    /// has it. The microphone's own setting is not affected.
+    var isAudioPaused: Bool { get }
+
+    /// Tries to bring the sound back after ``isAudioPaused``.
+    func resumeAudio()
+
     /// The identity of the local participant, set after connection.
     var localParticipantID: String? { get }
 
