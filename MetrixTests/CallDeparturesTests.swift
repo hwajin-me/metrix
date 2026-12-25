@@ -41,6 +41,12 @@ struct CallDeparturesTests {
         departures.leave("a", claim: departures.claim("a"), lifetime: .milliseconds(50), send: server.withdraw)
         await departures.finished("a")
         #expect(server.asked > 0)
+        // Late, but not never.
+        let late = Server()
+        late.refusals = .max
+        departures.leave("a", claim: departures.claim("a"), lifetime: .zero, send: late.withdraw)
+        await departures.finished("a")
+        #expect(late.asked == 1)
     }
 
     @Test func stopsWhenRefused() async {
@@ -122,7 +128,7 @@ struct CallDeparturesTests {
         func stall(_ value: String) { stalling.insert(value) }
 
         func deliver(_ value: String) async {
-            while stalled[value] == nil { await Task.yield() }
+            await sending(value)
             stalled.removeValue(forKey: value)?.resume()
         }
 
@@ -132,7 +138,16 @@ struct CallDeparturesTests {
             arrivals += 1
         }
 
-        func settle() async { try? await Task.sleep(for: .milliseconds(30)) }
+        /// Until the request for `value` is on its way.
+        func sending(_ value: String) async {
+            while stalled[value] == nil { await Task.yield() }
+        }
+
+        /// Until `value` has arrived, and a little longer.
+        func settle(at value: String? = nil) async {
+            for _ in 0..<400 where value != nil && content != value { try? await Task.sleep(for: .milliseconds(5)) }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
     }
 
     private func call(_ name: String, in room: RoomState) -> (claim: Int, announce: Task<Void, any Error>) {
@@ -151,7 +166,7 @@ struct CallDeparturesTests {
         let room = RoomState()
         room.stall("first")
         let first = call("first", in: room)
-        await room.settle()
+        await room.sending("first")
         hangUp(first.claim, in: room)
         await departures.finished("a")
         let second = call("second", in: room)
@@ -161,7 +176,7 @@ struct CallDeparturesTests {
         await room.deliver("first")
         try await first.announce.value
         hangUp(first.claim, in: room)
-        await room.settle()
+        await room.settle(at: "second")
         #expect(room.content == "second")
     }
 
@@ -169,7 +184,7 @@ struct CallDeparturesTests {
         let room = RoomState()
         room.stall("first")
         let first = call("first", in: room)
-        await room.settle()
+        await room.sending("first")
         hangUp(first.claim, in: room)
         let second = call("second", in: room)
         try await second.announce.value
@@ -177,7 +192,7 @@ struct CallDeparturesTests {
         await departures.finished("a")
         await room.deliver("first")
         try await first.announce.value
-        await room.settle()
+        await room.settle(at: "left")
         #expect(room.content == "left")
     }
 
@@ -185,12 +200,12 @@ struct CallDeparturesTests {
         let room = RoomState()
         room.stall("first")
         let first = call("first", in: room)
-        await room.settle()
+        await room.sending("first")
         hangUp(first.claim, in: room)
         await departures.finished("a")
         await room.deliver("first")
         try await first.announce.value
-        await room.settle()
+        await room.settle(at: "left")
         #expect(room.content == "left")
     }
 
@@ -200,12 +215,12 @@ struct CallDeparturesTests {
         try await first.announce.value
         room.stall("left")
         hangUp(first.claim, in: room)
-        await room.settle()
+        await room.sending("left")
         let second = call("second", in: room)
         // Does not wait for ever.
         try await second.announce.value
         await room.deliver("left")
-        await room.settle()
+        await room.settle(at: "second")
         #expect(room.content == "second")
         #expect(room.arrivals == 4)
     }
@@ -224,7 +239,7 @@ struct CallDeparturesTests {
         let room = RoomState()
         room.stall("first")
         let first = call("first", in: room)
-        await room.settle()
+        await room.sending("first")
         departures.stopAll()
         await room.deliver("first")
         try await first.announce.value

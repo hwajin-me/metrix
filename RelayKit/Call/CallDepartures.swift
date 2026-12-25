@@ -73,7 +73,8 @@ final class CallDepartures {
         leaving[membership] = Task { [wait] in
             await previous?.value
             var attempt = 0
-            while !Task.isCancelled, ContinuousClock.now < end {
+            // Once at least, however late this gets to run.
+            while !Task.isCancelled, attempt == 0 || ContinuousClock.now < end {
                 do {
                     try await send()
                     return
