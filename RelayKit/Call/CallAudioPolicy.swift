@@ -9,8 +9,9 @@ struct CallAudioPolicy {
         case activated, deactivated
         /// CallKit's call is over; then LiveKit has the session again.
         case released, restored
-        /// The microphone is live, and the call has ended.
-        case joined, left
+        /// The call starts to connect, its microphone is live, and it has
+        /// ended.
+        case began, joined, left
         case interrupted
         case interruptionEnded(shouldResume: Bool)
         /// The app came to the front.
@@ -40,6 +41,7 @@ struct CallAudioPolicy {
 
     private(set) var isPaused = false
     private var owner = Owner.nobody
+    private var present = false
     private var joined = false
     /// Whether the session is on, or ours to switch on again.
     private var granted = false
@@ -56,26 +58,39 @@ struct CallAudioPolicy {
         switch event {
         case .prepared:
             begin(.callKit)
+            return forgetReceiver()
+        case .began:
+            present = true
+            guard owner == .nobody else { return [] }
+            begin(.liveKit)
+            // The engine is the app's, not the call's: the last call may have
+            // left it stopped.
+            return forgetReceiver() + [.start]
         case .joined:
             joined = true
-            if owner == .nobody { begin(.liveKit) }
         case .restored:
             guard owner != .liveKit else { return [] }
-            begin(joined ? .liveKit : .nobody)
+            begin(present ? .liveKit : .nobody)
         case .released:
             guard owner == .callKit else { return [] }
             begin(.nobody)
             return [.stop]
         case .left:
+            present = false
             joined = false
             if owner == .liveKit { begin(.nobody) }
-            guard onReceiver else { return [] }
-            onReceiver = false
-            return [.useSpeaker]
         default:
             return isIdle ? [] : during(event)
         }
         return []
+    }
+
+    /// Not when the call ends: voices still come in until the room has let go,
+    /// and would come from the loudspeaker.
+    private mutating func forgetReceiver() -> [Action] {
+        guard onReceiver else { return [] }
+        onReceiver = false
+        return [.useSpeaker]
     }
 
     private mutating func begin(_ owner: Owner) {

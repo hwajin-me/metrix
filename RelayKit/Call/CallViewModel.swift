@@ -101,7 +101,7 @@ final class CallViewModel: CallViewModelProtocol {
     private var isAnnounced = false
     @ObservationIgnored
     private var roomWatch: TaskHandle?
-    /// This call's place in ``CallAudio`` while connected.
+    /// This call's place in ``CallAudio``.
     @ObservationIgnored
     private var audioID: UUID?
 
@@ -1053,18 +1053,18 @@ final class CallViewModel: CallViewModelProtocol {
         await Self.runWithTimeout(seconds: 2) { await CallDepartures.shared.finished(membership) }
     }
 
-    /// Looks after the sound for as long as the call is connected, however it
-    /// ends.
+    /// Looks after the sound from connecting to the end, however it ends.
     private func followAudio() {
-        if state == .connected {
-            guard audioID == nil else { return }
-            audioID = CallAudio.shared.join { [weak self] in
-                Task { await self?.refreshAudioInputs() }
-            }
-        } else if let id = audioID {
+        guard state == .connecting || state == .connected else {
+            if let id = audioID { CallAudio.shared.leave(id) }
             audioID = nil
-            CallAudio.shared.leave(id)
+            return
         }
+        let id = audioID ?? CallAudio.shared.begin { [weak self] in
+            Task { await self?.refreshAudioInputs() }
+        }
+        audioID = id
+        if state == .connected { CallAudio.shared.join(id) }
     }
 
     func toggleMicrophone() async throws {

@@ -40,15 +40,21 @@ final class CallAudio {
         self.checkAfter = checkAfter
     }
 
-    /// The call's microphone is live.
+    /// A call starts to connect.
     ///
     /// - Returns: What to end it with, so that a call that ends late does not
     ///   end the next one's sound.
-    func join(onRouteChange: @escaping () -> Void) -> UUID {
+    func begin(onRouteChange: @escaping () -> Void) -> UUID {
         let id = UUID()
         call = (id, onRouteChange)
-        handle(.joined)
+        handle(.began)
         return id
+    }
+
+    /// The call's microphone is live.
+    func join(_ id: UUID) {
+        guard call?.id == id else { return }
+        handle(.joined)
     }
 
     func leave(_ id: UUID) {
