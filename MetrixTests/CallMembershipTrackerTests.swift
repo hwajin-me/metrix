@@ -95,6 +95,57 @@ struct CallMembershipTrackerTests {
         #expect(tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "METRIX", now: now).isEmpty)
     }
 
+    private func room(_ user: String, _ membership: String) -> [String: Any] {
+        ["type": "m.room.member", "state_key": user, "sender": "@admin:a.org", "content": ["membership": membership]]
+    }
+
+    private func targets(_ tracker: CallMembershipTracker) -> [String: [String]] {
+        tracker.targets(ownUserId: "@me:m.org", ownDeviceId: "METRIX", now: now)
+    }
+
+    @Test("Who is kicked, banned or gone gets no more keys", arguments: ["leave", "ban", "invite", "knock"])
+    func whoLeavesTheRoomGetsNoKeys(membership: String) {
+        var tracker = CallMembershipTracker()
+        tracker.apply(events: [member("@alice:a.org", "PHONE"), member("@alice:a.org", "MAC"), member("@bob:b.org", "BOBMAC")])
+        tracker.apply(event: room("@alice:a.org", membership))
+        #expect(targets(tracker) == ["@bob:b.org": ["BOBMAC"]])
+    }
+
+    @Test("Leaving the room is reported once, as a departure")
+    func aLeaverIsADeparture() {
+        var tracker = CallMembershipTracker()
+        tracker.apply(event: member("@alice:a.org", "PHONE"))
+        // Being joined already, or leaving without a call, changes nothing.
+        let joined = tracker.apply(event: room("@alice:a.org", "join"))
+        let other = tracker.apply(event: room("@bob:b.org", "leave"))
+        let left = tracker.apply(event: room("@alice:a.org", "leave"))
+        let again = tracker.apply(event: room("@alice:a.org", "ban"))
+        #expect(!joined && !other && left && !again)
+    }
+
+    @Test("A call event of someone not in the room brings nobody back")
+    func aLeaversCallEventsWait() {
+        var tracker = CallMembershipTracker()
+        tracker.apply(event: room("@alice:a.org", "leave"))
+        let changed = tracker.apply(event: member("@alice:a.org", "PHONE"))
+        #expect(!changed)
+        #expect(targets(tracker).isEmpty)
+    }
+
+    @Test("Joining the room and the call again works, whichever comes first", arguments: [true, false])
+    func aRejoinWorks(roomFirst: Bool) {
+        var tracker = CallMembershipTracker()
+        tracker.apply(events: [member("@alice:a.org", "PHONE"), room("@alice:a.org", "leave")])
+        // The old membership is not taken up again by joining the room alone.
+        var alone = tracker
+        alone.apply(event: room("@alice:a.org", "join"))
+        #expect(targets(alone).isEmpty)
+        let events = [room("@alice:a.org", "join"), member("@alice:a.org", "MAC")]
+        let changed = tracker.apply(events: roomFirst ? events : events.reversed())
+        #expect(changed)
+        #expect(targets(tracker) == ["@alice:a.org": ["MAC"]])
+    }
+
     @Test("A lapsed membership no longer receives keys")
     func expiredIsExcluded() {
         var tracker = CallMembershipTracker()

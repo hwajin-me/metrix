@@ -39,11 +39,16 @@ nonisolated struct CallMembershipTracker {
     /// them. One state key can carry several devices in the legacy format.
     private(set) var membersByStateKey: [String: [Member]] = [:]
 
+    /// Users known not to be joined in the room. The server keeps the call
+    /// events of someone it removed, and they cannot withdraw them any more.
+    private var outside: Set<String> = []
+
     /// Applies one state event. Returns whether the membership changed.
     ///
     /// Events of other types are ignored. An empty content is a departure.
     @discardableResult
     mutating func apply(event: [String: Any]) -> Bool {
+        if (event["type"] as? String) == "m.room.member" { return apply(roomMember: event) }
         guard (event["type"] as? String) == CallEncryptionService.callMemberEventType,
               let stateKey = event["state_key"] as? String,
               let sender = event["sender"] as? String,
@@ -62,7 +67,19 @@ nonisolated struct CallMembershipTracker {
         } else {
             membersByStateKey[stateKey] = members
         }
-        return previous != members
+        return previous != members && !outside.contains(sender)
+    }
+
+    /// Someone who leaves the room leaves the call. What they announce while
+    /// outside is kept, but counts only once they are joined: the two events
+    /// may come in either order.
+    private mutating func apply(roomMember event: [String: Any]) -> Bool {
+        guard let user = event["state_key"] as? String,
+              let membership = (event["content"] as? [String: Any])?["membership"] as? String else { return false }
+        let announced = membersByStateKey.filter { $0.value.contains { $0.userId == user } }
+        if membership == "join" { return outside.remove(user) != nil && !announced.isEmpty }
+        for key in announced.keys { membersByStateKey[key] = nil }
+        return outside.insert(user).inserted && !announced.isEmpty
     }
 
     /// Applies a batch, as delivered by the widget driver's `update_state`.
@@ -80,7 +97,7 @@ nonisolated struct CallMembershipTracker {
     /// call, which need the key as much as anyone.
     func targets(ownUserId: String, ownDeviceId: String, now: Date = .now) -> [String: [String]] {
         var byUser: [String: Set<String>] = [:]
-        for member in membersByStateKey.values.joined() {
+        for member in membersByStateKey.values.joined() where !outside.contains(member.userId) {
             if member.userId == ownUserId, member.deviceId == ownDeviceId { continue }
             if let expiresAt = member.expiresAt, expiresAt <= now { continue }
             byUser[member.userId, default: []].insert(member.deviceId)
