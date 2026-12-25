@@ -186,6 +186,15 @@ struct ActivityLogRedactorTests {
         ("Incoming verification request from device abcDEF123", [:], ["abcDEF123"], "Incoming verification request from device device-1"),
         ("open /Users/anna/Library/x.db failed", [:], ["anna"], "open ~ failed"),
         ("https://user:pw@example.org/_matrix?access_token=abc", [:], ["user", "pw", "example.org", "abc"], "https://server-1"),
+        // Hosts that begin as event types and bundle IDs do, and in other scripts.
+        ("im.example.org, us.example.net:8448, io.example.com, net.example.org, m.example.org", [:], ["example"],
+         "server-1, server-2, server-3, server-4, server-5"),
+        ("bücher.example, xn--bcher-kva.example, пример.рф, example.xn--p1ai, 예시.한국 and example.org에서", [:],
+         ["bücher", "bcher", "пример", "example", "예시"], "server-1, server-2, server-3, server-4, server-5 and server-6에서"),
+        ("@anna:bücher.example joined, @anna:example.org에서", [:], ["anna", "cher", "example"], "user-1 joined, user-2에서"),
+        ("1https://matrix.example.org/x", [:], ["example"], "1https://server-1"),
+        ("m.room.message, com.apple.main-thread, io.element.call.reaction, us.myong.metrix", [:], [],
+         "m.room.message, com.apple.main-thread, io.element.call.reaction, us.myong.metrix"),
         // Nothing to take out: the log must still say something.
         ("Delay: 1.0s (slot 1/2), at 12:34:56, m.call.member and org.matrix.msc3401.call.member", [:], [],
          "Delay: 1.0s (slot 1/2), at 12:34:56, m.call.member and org.matrix.msc3401.call.member"),
@@ -198,6 +207,30 @@ struct ActivityLogRedactorTests {
         let all = String(decoding: try JSONEncoder().encode(redacted), as: UTF8.self)
         for secret in secrets { #expect(!all.contains(secret), "\(secret) in \(all)") }
         if let expected { #expect(redacted[0].detail == expected) }
+    }
+
+    /// 40,000 characters without a break took half a minute.
+    @Test(arguments: ["a", "a.", "@", "a@", "!", "#a", "“", "1:", "::", "f", "A", "-", "/Users", "https", "participantId: ["])
+    func aLongTextTakesNoTime(run: String) {
+        let text = String(repeating: run, count: 40_000 / run.count)
+        let event = ActivityEvent(category: .call, severity: .info, source: "S", summary: text)
+        var redacted: [ActivityEvent] = []
+        let took = ContinuousClock().measure { redacted = ActivityLogRedactor.redact([event], rooms: [:]) }
+        #expect(took < .seconds(1), "\(run): \(took)")
+        #expect(redacted[0].summary.hasSuffix("… (\(text.count) characters)") && redacted[0].summary.count < 4_100)
+    }
+
+    @Test("What the cut through a long text goes through is not left in part")
+    func theCutLeavesNoPart() {
+        // The name, an ID and a quoted file lie across the cut in turn.
+        for secret in ["Anna Berg", "@anna:example.org", "“Anna 2026.pdf”"] {
+            for before in 1..<secret.count {
+                let text = String(repeating: "x ", count: ActivityLogRedactor.longest / 2).dropLast(before) + secret + " and more"
+                let event = ActivityEvent(category: .call, severity: .info, source: "S", summary: String(text))
+                let summary = ActivityLogRedactor.redact([event], rooms: ["!one:example.org": "Anna Berg"])[0].summary.prefix { $0 != "…" }
+                #expect(!summary.localizedCaseInsensitiveContains("a"), "\(secret), \(before)")
+            }
+        }
     }
 
     @Test func aRoomsNameInItsTextsIsKeptBesideThem() {

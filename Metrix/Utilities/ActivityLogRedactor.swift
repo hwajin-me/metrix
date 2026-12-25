@@ -104,12 +104,32 @@ nonisolated struct ActivityLogRedactor {
         switch id.first { case "@": "user"; case "$": "event"; default: "room" }
     }
 
+    /// Letters and digits of any script, and the letters beyond ASCII.
+    private static let letters = #"\p{L}\p{M}\p{N}"#, foreign = #"[[\p{L}\p{M}]--[\x00-\x7F]]"#
+    /// A server in an ID. A word that follows at once, as in Korean, is not of it.
+    private static let server = #"(?:[A-Za-z0-9.\-]*\#(foreign)[\#(letters).\-]*\.[\#(letters)]+|[A-Za-z0-9.\-]+)"#
+
+    /// Event types and bundle IDs look like hosts read backwards. Only those
+    /// known stay; `m.` is the specification's, unless it ends as a host does.
+    private static let vendors: Set<String> = [
+        "org.matrix", "io.element", "im.vector", "im.ponies", "com.apple", "com.beeper", "com.famedly", "us.myong",
+    ]
+    private static let endings: Set<String> = ["com", "org", "net", "info", "dev", "app", "chat", "xyz", "cloud", "social", "online", "site"]
+
+    private static func isIdentifier(_ text: String) -> Bool {
+        let labels = text.prefix { $0 != ":" }.split(separator: ".")
+        guard let first = labels.first, let last = labels.last, labels.count > 1 else { return false }
+        if first == "m" { return last.count > 2 && !endings.contains(String(last)) }
+        return labels.count > 2 && vendors.contains("\(first).\(labels[1])")
+            || first.first?.isUppercase == true && first.contains(where: \.isLowercase)
+    }
+
     /// In this order: what an earlier one replaced, a later one leaves alone.
     private static let patterns: [Pattern] = [
         // The Mac's user is often called what the person is.
         Pattern(#"/Users/[^/\s]+[^\s"'<>)\]”]*"#) { _, _ in "~" },
         // Any address, mxc:// too. What follows the host can name anything.
-        Pattern(#"([A-Za-z][A-Za-z0-9+.\-]*)://([^\s/"'<>)\]”?#]*)[^\s"'<>)\]”]*"#) { redactor, match in
+        Pattern(#"(?<![A-Za-z0-9+.\-])([A-Za-z0-9+.\-]+)://([^\s/"'<>)\]”?#]*)[^\s"'<>)\]”]*"#) { redactor, match in
             match[1] + "://" + (match[2].isEmpty ? "…" : redactor.mark(match[2], "server"))
         },
         Pattern(#"matrix:(?:r|u|roomid|e)/[^\s"'<>)\]”]+"#) { _, _ in "matrix:…" },
@@ -119,15 +139,15 @@ nonisolated struct ActivityLogRedactor {
             return redactor.mark(id, kind(ofID: id))
         },
         // A person as calls name them: with a device after the server.
-        Pattern(#"(@[^\s:"',()\[\]<>]*:[A-Za-z0-9.\-]+(?::[0-9]{2,5}(?![A-Za-z0-9]))?)(?::([A-Za-z0-9_+/=\-]+)|_([A-Za-z0-9+/=\-]+)(?=_m\.call))?"#) { redactor, match in
+        Pattern(#"(@[^\s:"',()\[\]<>]*:\#(server)(?::[0-9]{2,5}(?![A-Za-z0-9]))?)(?::([A-Za-z0-9_+/=\-]+)|_([A-Za-z0-9+/=\-]+)(?=_m\.call))?"#) { redactor, match in
             let device = match[2].isEmpty ? match[3] : match[2]
             return redactor.mark(match[1], "user") + (device.isEmpty ? "" : ":" + redactor.mark(device, "device"))
         },
         // Rooms, aliases and events, with a server or, as newer ones, without.
-        Pattern(#"[!#$][^\s:"',()\[\]<>]+:[A-Za-z0-9.\-]+(?::[0-9]{2,5})?|[!$][A-Za-z0-9_\-]{20,}"#) { redactor, match in
+        Pattern(#"[!#$][^\s:"',()\[\]<>]+:\#(server)(?::[0-9]{2,5})?|[!$][A-Za-z0-9_\-]{20,}"#) { redactor, match in
             redactor.mark(match[0], kind(ofID: match[0]))
         },
-        Pattern(#"\b(participantIds?: \[)([^\]]*)\]"#) { _, match in match[1] + "…]" },
+        Pattern(#"\b(participantIds?: \[)([^\]]*)(?:\]|$)"#) { _, match in match[1] + "…]" },
         Pattern(#"\b((?i:from device |device(?: ?id)?: |member(?:\.id)?: |membershipID: |widgetId: |identity: |participantIds?: ))([A-Za-z0-9+/=_\-]{4,})"#) { redactor, match in
             match[1] + redactor.mark(match[2], "device")
         },
@@ -145,11 +165,8 @@ nonisolated struct ActivityLogRedactor {
             redactor.mark(match[0], "address")
         },
         // A host by itself, but not an event type or a class.
-        Pattern(#"(?<![\w.@/\-])(?:[A-Za-z0-9\-]+\.)+[a-z]{2,24}(?::[0-9]+)?(?![\w\-]|\.[A-Za-z0-9])"#) { redactor, match in
-            let first = match[0].prefix { $0 != "." }
-            let isIdentifier = ["m", "org", "io", "com", "us", "net", "im"].contains(first)
-                || (first.first?.isUppercase == true && first.contains(where: \.isLowercase))
-            return isIdentifier ? nil : redactor.mark(match[0], "server")
+        Pattern(#"(?<![\w.@/\-])(?:[\#(letters)\-]+\.)+(?:xn--[a-z0-9\-]{2,59}|[a-z]{2,24}|\#(foreign){2,24})(?::[0-9]+)?(?![A-Za-z0-9_\-]|\.[\#(letters)])"#) { redactor, match in
+            isIdentifier(match[0]) ? nil : redactor.mark(match[0], "server")
         },
     ]
 
@@ -160,8 +177,25 @@ nonisolated struct ActivityLogRedactor {
         "\(Self.open)\(standIn(for: value, kind: kind))\(Self.close)"
     }
 
+    /// More of one text is left out: a few of the patterns take four times as
+    /// long for one twice as long.
+    static let longest = 4_000
+
     private mutating func redact(_ text: String) -> String {
         if let known = done[text] { return known }
+        let result: String
+        if let cut = text.index(text.startIndex, offsetBy: Self.longest, limitedBy: text.endIndex), cut < text.endIndex {
+            // A name the cut goes through is not known any more: the end goes too.
+            let name = [names, firstNames].flatMap { $0.values.joined() }.map(\.count).max() ?? 0
+            result = redactWhole(String(text[..<cut])).dropLast(max(256, name)) + "… (\(text.count) characters)"
+        } else {
+            result = redactWhole(text)
+        }
+        done[text] = result
+        return result
+    }
+
+    private mutating func redactWhole(_ text: String) -> String {
         var result = text.replacing("\u{E000}", with: "").replacing("\u{E001}", with: "")
         result = replace(firstNames, in: result)
         for pattern in Self.patterns {
@@ -180,9 +214,7 @@ nonisolated struct ActivityLogRedactor {
             }
             result = changed + whole.substring(from: end)
         }
-        result = replace(names, in: result).replacing("\u{E000}", with: "").replacing("\u{E001}", with: "")
-        done[text] = result
-        return result
+        return replace(names, in: result).replacing("\u{E000}", with: "").replacing("\u{E001}", with: "")
     }
 
     /// Whole words only: a room called "a" is not every a.
