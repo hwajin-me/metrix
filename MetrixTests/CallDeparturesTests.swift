@@ -4,7 +4,7 @@ import Testing
 @testable import RelayKit
 
 /// Withdrawing a call membership: docs/contracts/RTC-CONNECTION-001.md.
-@MainActor
+@MainActor @Suite(.timeLimit(.minutes(2)))
 struct CallDeparturesTests {
     private final class Server {
         var asked = 0
@@ -70,7 +70,7 @@ struct CallDeparturesTests {
         server.refusals = .max
         departures.leave("a", claim: departures.claim("a"), send: server.withdraw)
         departures.leave("other", claim: departures.claim("other"), send: {})
-        while server.asked < 2 { await Task.yield() }
+        while server.asked < 2 { try? await Task.sleep(for: .milliseconds(1)) }
         await departures.stop("a")
         let asked = server.asked
         try? await Task.sleep(for: .milliseconds(30))
@@ -81,7 +81,7 @@ struct CallDeparturesTests {
         let server = Server()
         server.stalls = true
         departures.leave("a", claim: departures.claim("a"), send: server.withdraw)
-        while server.asked < 1 { await Task.yield() }
+        while server.asked < 1 { try? await Task.sleep(for: .milliseconds(1)) }
         var stopped = false
         let stop = Task { await departures.stop("a"); stopped = true }
         try? await Task.sleep(for: .milliseconds(20))
@@ -96,7 +96,7 @@ struct CallDeparturesTests {
         server.stalls = true
         let claim = departures.claim("a")
         departures.leave("a", claim: claim, send: server.withdraw)
-        while server.asked < 1 { await Task.yield() }
+        while server.asked < 1 { try? await Task.sleep(for: .milliseconds(1)) }
         departures.leave("a", claim: claim, send: server.withdraw)
         server.stalls = false
         await departures.finished("a")
@@ -108,7 +108,7 @@ struct CallDeparturesTests {
         server.refusals = .max
         departures.leave("a", claim: departures.claim("a"), send: server.withdraw)
         departures.leave("b", claim: departures.claim("b"), send: server.withdraw)
-        while server.asked < 2 { await Task.yield() }
+        while server.asked < 2 { try? await Task.sleep(for: .milliseconds(1)) }
         departures.stopAll()
         try? await Task.sleep(for: .milliseconds(10))
         let asked = server.asked
@@ -140,12 +140,14 @@ struct CallDeparturesTests {
 
         /// Until the request for `value` is on its way.
         func sending(_ value: String) async {
-            while stalled[value] == nil { await Task.yield() }
+            while stalled[value] == nil { try? await Task.sleep(for: .milliseconds(1)) }
         }
 
         /// Until `value` has arrived, and a little longer.
         func settle(at value: String? = nil) async {
-            for _ in 0..<3000 where value != nil && content != value { try? await Task.sleep(for: .milliseconds(5)) }
+            // However long it takes: with the whole suite running, one turn of
+            // the main actor can take seconds. The suite has a time limit.
+            while let value, content != value { try? await Task.sleep(for: .milliseconds(5)) }
             try? await Task.sleep(for: .milliseconds(30))
         }
     }
@@ -220,7 +222,9 @@ struct CallDeparturesTests {
         // Does not wait for ever.
         try await second.announce.value
         await room.deliver("left")
-        await room.settle(at: "second")
+        // First, second, the late withdrawal, second again.
+        while room.arrivals < 4 { try await Task.sleep(for: .milliseconds(5)) }
+        await room.settle()
         #expect(room.content == "second")
         #expect(room.arrivals == 4)
     }

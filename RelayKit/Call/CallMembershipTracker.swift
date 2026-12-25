@@ -75,6 +75,7 @@ nonisolated struct CallMembershipTracker {
     private mutating func apply(roomMember event: [String: Any]) -> Bool {
         guard let user = event["state_key"] as? String,
               let membership = (event["content"] as? [String: Any])?["membership"] as? String else { return false }
+        if membership == "join" { joins[user, default: 0] += 1 }
         return setJoined(membership == "join", user: user)
     }
 
@@ -89,6 +90,18 @@ nonisolated struct CallMembershipTracker {
         guard outside.insert(user).inserted else { return false }
         removed.insert(user)
         return !announced.isEmpty
+    }
+
+    /// How often each user was seen to join. Taken before a look-up and given
+    /// to ``lookedUpOutside(_:joinsBefore:)`` with its answer.
+    private(set) var joins: [String: Int] = [:]
+
+    /// A look-up said `user` is not in the room. No longer so if they have
+    /// joined since it began.
+    @discardableResult
+    mutating func lookedUpOutside(_ user: String, joinsBefore: [String: Int]) -> Bool {
+        guard joins[user] == joinsBefore[user] else { return false }
+        return setJoined(false, user: user)
     }
 
     /// Who has left the room since this was last asked, in the call or not.

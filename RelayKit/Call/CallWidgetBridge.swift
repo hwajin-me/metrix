@@ -368,13 +368,14 @@ final class CallWidgetBridge: @unchecked Sendable {
     ) async throws {
         await awaitReady()
         let room = self.room
+        let joinsBefore = state.withLock { $0.membership.joins }
         let known = await CallMembershipTracker.joined(toMembers) {
             try await room.member(userId: $0).membership == .join
         } late: { [weak self] user, joined in
-            if !joined { Task { @MainActor in self?.noteMembership(false, of: user) } }
+            if !joined { Task { @MainActor in self?.noteLookUp { $0.lookedUpOutside(user, joinsBefore: joinsBefore) } } }
         }
         let (toMembers, holderRemoved) = state.withLock { s in
-            for user in known.outside { s.membership.setJoined(false, user: user) }
+            for user in known.outside { s.membership.lookedUpOutside(user, joinsBefore: joinsBefore) }
             let holderRemoved = s.takeRemovedKeyHolders()
             // One removed while the others were looked up is left out as well.
             let members = toMembers.filter { !s.membership.isOutside($0.key) }
@@ -386,11 +387,11 @@ final class CallWidgetBridge: @unchecked Sendable {
         if !toMembers.isEmpty { try await deliverEncryptionKey(key, keyIndex: keyIndex, toMembers: toMembers) }
     }
 
-    /// Takes in what the SDK said about `user` outside of a send.
-    private func noteMembership(_ joined: Bool, of user: String) {
+    /// Takes in what the SDK said about someone outside of a send.
+    private func noteLookUp(_ apply: @Sendable (inout CallMembershipTracker) -> Bool) {
         let (changed, holderRemoved) = state.withLock { s in
             guard !s.isShutdown else { return (false, false) }
-            return (s.membership.setJoined(joined, user: user), s.takeRemovedKeyHolders())
+            return (apply(&s.membership), s.takeRemovedKeyHolders())
         }
         guard changed || holderRemoved else { return }
         Task { @MainActor [weak self] in self?.reportMembership(holderRemoved: holderRemoved) }
@@ -636,7 +637,7 @@ final class CallWidgetBridge: @unchecked Sendable {
             for user in returning {
                 Task { [weak self, room] in
                     guard (try? await room.member(userId: user).membership) == .join else { return }
-                    self?.noteMembership(true, of: user)
+                    self?.noteLookUp { $0.setJoined(true, user: user) }
                 }
             }
             let logAction = action
