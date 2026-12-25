@@ -579,7 +579,9 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
                 let original = limit.flatMap(NotificationPreview.init(rawValue:)) ?? .nameAndMessage
                 guard let owner, owner == self.matrixService?.userId() else { return false }
                 if call { return NotificationPreview.current != .nothing || original == .nothing }
-                return InAppNotificationStyle.current != .off && !NotificationPreview.current.tightens(original)
+                // Behind a locked screen the app is in front, but not in sight.
+                return (InAppNotificationStyle.current != .off || !PlatformActions.isAppActive)
+                    && !NotificationPreview.current.tightens(original)
             }
             guard allowed else { return [] }
         }

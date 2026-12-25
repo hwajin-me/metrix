@@ -554,6 +554,11 @@ public final class MatrixService: MatrixServiceProtocol {
                 }
             }
         }
+        #if os(macOS)
+        keychainRetryObservers.append(NotificationCenter.default.addObserver(
+            forName: ScreenAttendance.didChange, object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { () -> Void in self?.updateLiveChats() } })
+        #endif
         #if os(iOS)
         syncManager.managedByStoreSuspension = true
         storeSuspension.client = { [weak self] in self?.client }
@@ -3382,8 +3387,17 @@ public final class MatrixService: MatrixServiceProtocol {
         for id in Array(liveChats.keys) { stopLiveChat(id) }
     }
 
+    /// Being in a live chat tells the others that the conversation is open.
+    private var isAttended: Bool {
+        #if os(macOS)
+        ScreenAttendance.shared.isAttended
+        #else
+        true
+        #endif
+    }
+
     private func updateLiveChats() {
-        guard historyFetcher.isForeground, logoutInFlight == nil, let owner = client else { stopLiveChats(); return }
+        guard historyFetcher.isForeground, isAttended, logoutInFlight == nil, let owner = client else { stopLiveChats(); return }
         let visible = Set(visibleTimelines.values)
         for id in Set(liveChats.keys).subtracting(visible) { stopLiveChat(id) }
         for id in visible where liveChats[id] == nil {

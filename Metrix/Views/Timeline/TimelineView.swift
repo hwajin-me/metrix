@@ -22,6 +22,9 @@ import enum RelayKit.ConversationPreferences
 import class RelayKit.ContentArchive
 import class RelayKit.MessageRevisions
 import class RelayKit.MatrixService
+#if os(macOS)
+import class RelayKit.ScreenAttendance
+#endif
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -236,7 +239,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @Environment(\.scenePhase) private var typingScenePhase
     #if os(macOS)
     @Environment(\.controlActiveState) private var windowActivity
-    private var canReadInWindow: Bool { windowActivity == .key }
+    private var canReadInWindow: Bool { windowActivity == .key && ScreenAttendance.shared.isAttended }
     #else
     private var canReadInWindow: Bool { true }
     #endif
