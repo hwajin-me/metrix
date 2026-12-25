@@ -161,8 +161,9 @@ struct LiveChatEndToEndTests {
             try await Task.sleep(for: .seconds(2))
             #expect(a.got.isEmpty && b.got.isEmpty)
         }
-        // Key events are the only events sent here, and must not look like messages.
-        for room in rooms {
+        // Key events are the only events sent here, and must not look like
+        // messages. An unsigned device sees any event as one it cannot decrypt.
+        for room in rooms where crossSigned {
             #expect(try await room.roomInfo().numUnreadMessages == 0)
         }
         print("LIVE e2e encrypted=\(encrypted) crossSigned=\(crossSigned) connected=\(connected)")
