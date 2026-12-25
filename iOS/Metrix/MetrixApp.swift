@@ -231,13 +231,14 @@ struct MetrixApp: App {
                         RoomBehaviorStore.shared.removeAll()
                         AlertStore.shared.forgetAccount()
                         RecentSearches.shared.removeAll()
+                        // At once: the rest can take long, and Metrix be closed.
+                        push.signedOut()
                         notifications.clearForSignOut()
                         Task {
-                            // Until the pusher and the session are gone, a push
-                            // still brings a banner.
+                            // Until the session is gone, a push that was on its
+                            // way still brings a banner.
                             await matrixService.finishSignOut()
                             if case .loggedIn = matrixService.authState { return }
-                            push.signedOut()
                             notifications.clearForSignOut()
                         }
                     }

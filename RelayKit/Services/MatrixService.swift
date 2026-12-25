@@ -1048,16 +1048,31 @@ public final class MatrixService: MatrixServiceProtocol {
 
     // MARK: - Logout
 
+    /// The account whose data is on this device, readable or not.
+    private var signedInAccount: String? {
+        switch authState {
+        case .loggedIn(let id), .localDataUnreadable(let id): id
+        default: nil
+        }
+    }
+
     public func logout() async {
         // Set authState first so SwiftUI immediately switches to LoginView.
         // This prevents ContentView from seeing syncState == .idle (after
         // syncManager.stop()) and re-triggering startSyncIfNeeded() on the
         // old client while logout is still tearing down.
         // Not from the client: started offline, there is none yet.
-        let account: String? = if case .loggedIn(let id) = authState { id } else { nil }
+        let account = signedInAccount
         await signingOut {
-            await self.removePusher()
-            try? await self.client?.logout()
+            // Offline neither gets through, and iOS may close Metrix before
+            // they give up, with the session still there.
+            let leaving = self.client
+            _ = await BackgroundFetchPolicy.syncBefore(.now + Self.signOutLimit) {
+                await self.removePusher()
+                guard !Task.isCancelled else { return false }
+                try? await leaving?.logout()
+                return true
+            }
             self.auth.clearSession()
             await self.teardown()
             // After the sync has stopped, which writes to it.
@@ -1068,6 +1083,8 @@ public final class MatrixService: MatrixServiceProtocol {
         }
     }
 
+    /// Well inside the time iOS gives an app that was left.
+    static let signOutLimit: Duration = .seconds(15)
     @ObservationIgnored private var logoutInFlight: Task<Void, Never>?
 
     /// Shows the login screen while `work` still runs on the old client. A
@@ -1098,7 +1115,12 @@ public final class MatrixService: MatrixServiceProtocol {
         }
         logoutInFlight = task
         authState = .loggedOut
+        #if os(iOS)
+        // Leaving Metrix does not stop it half way.
+        await withStores { await finishSignOut() }
+        #else
         await finishSignOut()
+        #endif
     }
 
     /// Returns once no sign-out is running.
@@ -1186,8 +1208,10 @@ public final class MatrixService: MatrixServiceProtocol {
     /// search index goes too: it holds decrypted message text under the same
     /// missing key.
     public func signOutAndResetLocalData() async {
+        let account = signedInAccount
         await signingOut {
             await self.teardown()
+            if let account { await MessageRevisions.shared.forget(account: account) }
             AuthenticationService.resetAllLocalData()
             self.auth.clearSession()
             await self.forgetShareTargets()

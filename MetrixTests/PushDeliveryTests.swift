@@ -221,13 +221,19 @@ struct PushDeliveryTests {
             defaults.set(true, forKey: MessageRevisions.key(account))
             try await versions.record([row], room: room, account: account)
         }
+        let seen = Date.now
         await versions.forget(account: "me")
+        // On its way when the account left.
+        try await versions.record([row], room: room, account: "me", now: seen)
         #expect(try await versions.load(account: "me", room: room, event: "$a").isEmpty)
         #expect(try await versions.load(account: "you", room: room, event: "$a").count == 1)
         for file in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
         where file.lastPathComponent.hasPrefix(ContentArchive.hash("me")) {
             #expect(try Data(contentsOf: file).range(of: Data("deleted since".utf8)) == nil)
         }
+        // Signed in again.
+        try await versions.record([row], room: room, account: "me")
+        #expect(try await versions.load(account: "me", room: room, event: "$a").count == 1)
     }
 
     // MARK: - Privacy manifests
