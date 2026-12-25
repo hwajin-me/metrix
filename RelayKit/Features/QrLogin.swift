@@ -92,7 +92,9 @@ extension MatrixService {
         // Before anything touches the disk, which a sign-out still clears.
         await finishSignOut()
         try requireSignedOut()
-        let (client, userId) = try await auth.signInWithQr(server: server) { handler in
+        // Again after waiting for the last sync to end: another sign-in may be
+        // under way since, with stores of its own.
+        let (client, userId) = try await auth.signInWithQr(server: server, check: requireSignedOut) { handler in
             try await run(handler)
             try requireSignedOut()
         }
@@ -153,9 +155,9 @@ extension MatrixService {
 extension AuthenticationService {
     /// - Returns: The signed-in client, its session kept.
     func signInWithQr(
-        server: String, run: (LoginWithQrCodeHandler) async throws -> Void
+        server: String, check: () throws -> Void, run: (LoginWithQrCodeHandler) async throws -> Void
     ) async throws -> (ClientProxy, String) {
-        try await clearStores()
+        try await clearStores(check: check)
         let client = try await makeBuilder().serverNameOrHomeserverUrl(server).buildClient()
         try Self.requireSecureHomeserver(client.homeserver())
         guard try await client.isLoginWithQrCodeSupported() else { throw QrLinkError.notSupported }

@@ -441,6 +441,78 @@ struct SyncRecoveryTests {
         await bench.end()
     }
 
+    @Test("Signing out: the session goes at once, the databases only once no sync has them", .timeLimit(.minutes(1)))
+    func signOutOrder() async throws {
+        for hangs in [true, false] {
+            let (service, bench, gate) = try await signedIn()
+            var erased: [String] = []
+            service.auth.deleteSession = { erased.append("session, \(bench.services.alive) alive") }
+            service.auth.deleteFiles = { _ in erased.append("databases, \(bench.services.alive) alive") }
+            service.deleteShares = {}
+            if !hangs { gate.open() }
+            let began = ContinuousClock.now
+            await service.eraseAccount(bench.client.userID, by: .now + .milliseconds(400))
+            #expect(ContinuousClock.now - began < .seconds(2))
+            #expect(erased == ["session, 1 alive"] + (hangs ? [] : ["databases, 0 alive"]))
+            #expect(service.client == nil && service.isSyncStopOverdue == hangs)
+            // Whoever signs in next waits for it, and deletes them.
+            if hangs { await #expect(throws: SyncManager.StillStopping.self) { try await service.auth.clearStores() } }
+            gate.open()
+            #expect(await Self.reaches { bench.services.alive == 0 } != nil)
+            if hangs {
+                try await service.auth.clearStores()
+                #expect(erased.last == "databases, 0 alive")
+            }
+            await bench.end()
+        }
+    }
+
+    @Test("A sign-in begun while local data waits to be cleared is left alone", .timeLimit(.minutes(1)))
+    func signInDuringClear() async throws {
+        for recovers in [false, true] {
+            let (service, bench, gate) = try await signedIn()
+            bench.manager.stopLimit = .seconds(10)
+            var deleted = 0
+            service.deleteCaches = { deleted += 1 }
+            service.auth.deleteSession = {}
+            service.auth.deleteFiles = { _ in }
+            service.deleteShares = {}
+            let session = try bench.client.session()
+            let newer = try JSONEncoder().encode(StoredSession(
+                accessToken: "newer", refreshToken: nil, userId: session.userId, deviceId: session.deviceId,
+                homeserverUrl: session.homeserverUrl))
+            if recovers {
+                service.auth.sessionDelegate = KeychainSessionDelegate(write: { _ in true }, read: { .found(newer) }, order: SessionSaveOrder())
+            }
+            let hasEnded = Gate()
+            Task {
+                if recovers { #expect(await service.recoverWithKeychainTokens() == .blocked) } else { await service.clearLocalData() }
+                await hasEnded.pass()
+            }
+            #expect(await Self.reaches { gate.reached == 1 } != nil)
+            await service.eraseAccount(session.userId, by: .now + .milliseconds(100))
+            service.authState = .loggingIn
+            gate.open()
+            #expect(await Self.reaches { hasEnded.reached == 1 } != nil)
+            hasEnded.open()
+            #expect(deleted == 0 && service.authState == .loggingIn)
+            await bench.end()
+        }
+    }
+
+    @Test("A code to sign in with deletes nothing if another sign-in began while it waited")
+    func qrDuringSignIn() async {
+        let service = MatrixService()
+        service.authState = .loggedOut
+        var deleted = 0
+        service.auth.deleteFiles = { _ in deleted += 1 }
+        service.auth.waitForStores = { service.authState = .loggingIn }
+        await #expect(throws: RoomToolError.self) {
+            try await service.signInShowingQrCode(homeserver: "http://127.0.0.1:1") { _ in }
+        }
+        #expect(deleted == 0 && service.authState == .loggingIn)
+    }
+
     // MARK: - Has the server answered since?
 
     @Test("A mark from before the first start holds at the first answer", .timeLimit(.minutes(1)))

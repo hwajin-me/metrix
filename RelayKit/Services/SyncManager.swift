@@ -158,9 +158,10 @@ final class SyncManager {
 
     /// Stops, and throws if a service still uses the databases after that:
     /// then they are not to be deleted, nor opened by another client.
-    func stopAndWait() async throws {
-        let deadline = ContinuousClock.now + stopLimit
-        await stop()
+    func stopAndWait(by limit: ContinuousClock.Instant? = nil) async throws {
+        let most = ContinuousClock.now + stopLimit
+        let deadline = min(most, limit ?? most)
+        await stop(by: deadline)
         try await waitUntilNoneAlive(by: deadline)
     }
 
@@ -806,7 +807,7 @@ final class SyncManager {
 
     /// Stops the sync service, tears down the event loop, and resets all
     /// state. Called during logout to fully tear down the sync layer.
-    func stop() async {
+    func stop(by deadline: ContinuousClock.Instant? = nil) async {
         initialStartGeneration &+= 1
         initialStartTask?.cancel()
         initialStartTask = nil
@@ -837,7 +838,7 @@ final class SyncManager {
         overlongRebuilds = 0
         if let previous = syncService {
             syncService = nil
-            await end(previous)
+            await end(previous, by: deadline)
         }
         standbyService = nil
         standbyClient = nil
