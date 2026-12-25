@@ -11,6 +11,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  checks:
+    name: Secrets and release scripts
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Look for secrets
+        run: |
+          scripts/check-secrets.sh --test
+          scripts/check-secrets.sh
+
+      - name: Test the release scripts
+        run: |
+          python3 scripts/test-ios-push-export.py
+          bash scripts/test-release-numbers.sh
+
   build:
     name: Build and test
     # Metrix is built locally with Xcode 27; the runner's latest stable Xcode
@@ -54,7 +72,7 @@ jobs:
           suites=(FailedSendTests ContentArchiveTests PushContractTests SyncManagerTests
                   IncomingMediaTests DemoScaleTests
                   TimelineTableRefreshTests NotificationPreviewTests HistoryFetcherTests PendingRoomLeavesTests
-                  StoreSuspensionTests CallKitTests)
+                  StoreSuspensionTests CallKitTests ApiTunnelTests CallDeparturesTests)
           focused=()
           remaining=()
           for suite in "${suites[@]}"; do
