@@ -13,14 +13,14 @@ struct CallAudioTests {
         var done: [Action] = []
         var failing: Set<Action> = []
         var engineRuns = true
-        var report: ((Event) -> Void)?
+        var report: (@MainActor (Event) -> Void)?
 
         func perform(_ action: Action) throws {
             done.append(action)
             if failing.contains(action) { throw CancellationError() }
         }
 
-        func watch(_ report: ((Event) -> Void)?) { self.report = report }
+        func watch(_ report: @escaping @MainActor (Event) -> Void) { self.report = report }
     }
 
     /// A policy that has been through `events`.
@@ -94,6 +94,34 @@ struct CallAudioTests {
         #expect(policy.isPaused)
         #expect(policy.apply(.foreground) == [])
         #expect(policy.apply(.activated) == [.start, .checkEngine])
+    }
+
+    /// WebRTC remembers an interruption until its end or until the app comes to
+    /// the front, and then switches the session off, whatever happened between.
+    @Test(arguments: [
+        [.interrupted, .prepared, .began, .activated, .joined],
+        [.prepared, .interrupted, .began, .activated, .joined],
+        [.prepared, .began, .activated, .joined, .deactivated, .interrupted, .activated],
+        [.began, .joined, .interrupted, .resume],
+        [.began, .joined, .interrupted, .servicesReset],
+        [.began, .joined, .interrupted, .left, .began, .joined]
+    ] as [[Event]])
+    func comingToTheFrontRepairsWhatWebRTCStillHoldsInterrupted(events: [Event]) { // 4
+        var policy = CallAudioPolicy()
+        for event in events { _ = policy.apply(event) }
+        #expect(!policy.isPaused)
+        #expect(policy.apply(.foreground) == rebuilt)
+        #expect(policy.apply(.foreground) == [])
+    }
+
+    @Test func anEndIsRememberedWhoeverHoldsTheSession() { // 4
+        var held = policy(.prepared, .began, .activated, .joined, .interrupted, .deactivated,
+                          .interruptionEnded(shouldResume: true), .activated)
+        #expect(held.apply(.foreground) == [])
+        var front = policy(.prepared, .interrupted, .foreground, .began, .activated, .joined)
+        #expect(front.apply(.foreground) == [])
+        var between = policy(.interrupted, .foreground, .began, .joined)
+        #expect(between.apply(.foreground) == [])
     }
 
     // MARK: Media services
@@ -263,7 +291,7 @@ struct CallAudioTests {
         #expect(audio.handle(.activated) == nil)
     }
 
-    @Test func listensOnlyDuringTheCallAndLetsGoOfIt() {
+    @Test func letsGoOfTheCallWhenItEnds() {
         final class Owner {}
         let device = Device()
         let audio = CallAudio(device: device)
@@ -273,13 +301,15 @@ struct CallAudioTests {
             let owner = Owner()
             held = owner
             let call = audio.begin { _ = owner; changes += 1 }
-            #expect(held != nil && device.report != nil)
+            #expect(held != nil)
             device.report?(.routeChanged(lostHeadset: false))
             #expect(changes == 1)
             audio.leave(call)
         }
         #expect(held == nil)
-        #expect(device.report == nil)
+        device.report?(.routeChanged(lostHeadset: false))
+        device.report?(.servicesReset)
+        #expect(changes == 1)
         #expect(device.done == [.start])
     }
 
@@ -290,9 +320,11 @@ struct CallAudioTests {
         audio.leave(first)
         let second = audio.begin {}
         audio.leave(first)
-        #expect(device.report != nil)
+        audio.join(first)
+        device.report?(.interrupted)
+        #expect(audio.isPaused)
         audio.leave(second)
-        #expect(device.report == nil)
+        #expect(!audio.isPaused)
     }
 
     @Test func aWaitingCheckRebuildsADeadEngine() async { // 10

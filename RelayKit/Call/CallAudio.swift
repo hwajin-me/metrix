@@ -11,8 +11,8 @@ import UIKit
 protocol CallAudioDevice: AnyObject {
     var engineRuns: Bool { get }
     func perform(_ action: CallAudioPolicy.Action) throws
-    /// Tells of interruptions, resets and routes, until given nil.
-    func watch(_ report: ((CallAudioPolicy.Event) -> Void)?)
+    /// Tells of interruptions, resets and routes from now on.
+    func watch(_ report: @escaping @MainActor (CallAudioPolicy.Event) -> Void)
 }
 
 /// Keeps a call's sound alive. LiveKit and CallKit do most of it; this does
@@ -33,8 +33,8 @@ final class CallAudio {
     @ObservationIgnored private var call: (id: UUID, onRouteChange: () -> Void)?
     @ObservationIgnored private let log = Logger(subsystem: "RelayKit", category: "CallAudio")
 
-    /// - Parameter checkAfter: Longer than the second that WebRTC spends
-    ///   starting an engine.
+    /// - Parameter checkAfter: Time for WebRTC to begin a rebuild of its own;
+    ///   the check then waits for the thread that does it.
     init(device: any CallAudioDevice, checkAfter: Duration = .seconds(2)) {
         self.device = device
         self.checkAfter = checkAfter
@@ -68,10 +68,16 @@ final class CallAudio {
     /// - Returns: Why the sound could not be started, if so.
     @discardableResult
     func handle(_ event: CallAudioPolicy.Event) -> (any Error)? {
+        if !watching {
+            // Kept up between calls: WebRTC does not forget an interruption
+            // when a call ends either.
+            watching = true
+            device.watch { [weak self] in self?.handle($0) }
+        }
         var failure: (any Error)?
         for action in policy.apply(event) {
-            log.info("\(String(describing: event), privacy: .public): \(String(describing: action), privacy: .public)")
             guard failure == nil else { break }
+            log.info("\(String(describing: event), privacy: .public): \(String(describing: action), privacy: .public)")
             if action == .checkEngine { checkSoon(); continue }
             do {
                 try device.perform(action)
@@ -84,10 +90,6 @@ final class CallAudio {
         }
         if isPaused != policy.isPaused { isPaused = policy.isPaused }
         if policy.isIdle || policy.isPaused { check?.cancel(); check = nil }
-        if watching == policy.isIdle {
-            watching.toggle()
-            device.watch(watching ? { [weak self] in self?.handle($0) } : nil)
-        }
         if case .routeChanged = event { call?.onRouteChange() }
         return failure
     }
@@ -103,8 +105,6 @@ final class CallAudio {
 }
 
 private final class LiveKitAudioDevice: CallAudioDevice {
-    private var observers: [any NSObjectProtocol] = []
-
     var engineRuns: Bool { AudioManager.shared.isEngineRunning }
 
     func perform(_ action: CallAudioPolicy.Action) throws {
@@ -146,31 +146,19 @@ private final class LiveKitAudioDevice: CallAudioDevice {
         }
     }
 
-    func watch(_ report: ((CallAudioPolicy.Event) -> Void)?) {
-        observers.forEach(NotificationCenter.default.removeObserver)
-        observers = []
+    /// Called once: this lives as long as the app.
+    func watch(_ report: @escaping @MainActor (CallAudioPolicy.Event) -> Void) {
+        let report = Report(send: report)
         // WebRTC listens from here on at the latest, so it hears each
         // notification before this does and has reacted by then.
         AudioManager.prepare()
         #if os(macOS)
-        if let report {
-            let report = Report(send: report)
-            AudioManager.shared.onDeviceUpdate = { _ in
-                Task { @MainActor in report.send(.routeChanged(lostHeadset: false)) }
-            }
-        } else {
-            AudioManager.shared.onDeviceUpdate = nil
-        }
+        AudioManager.shared.onDeviceUpdate = { _ in report(.routeChanged(lostHeadset: false)) }
         #else
-        guard let report else { return }
-        let sends = Report(send: report)
         func observe(_ name: Notification.Name, _ read: @escaping @Sendable (Notification) -> CallAudioPolicy.Event?) {
-            // Never waits for the main thread, which may itself be waiting for
-            // the thread that posts this.
-            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { note in
-                guard let event = read(note) else { return }
-                Task { @MainActor in sends.send(event) }
-            })
+            _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { note in
+                read(note).map(report.callAsFunction)
+            }
         }
         observe(AVAudioSession.interruptionNotification, Self.interruption)
         observe(AVAudioSession.routeChangeNotification, Self.route)
@@ -180,10 +168,14 @@ private final class LiveKitAudioDevice: CallAudioDevice {
         #endif
     }
 
-    /// Carries the report through callbacks that come on any thread; it is
-    /// only called on the main actor.
-    private struct Report: @unchecked Sendable {
-        let send: (CallAudioPolicy.Event) -> Void
+    /// Reports from callbacks on any thread, in order. It never waits for the
+    /// main thread, which may itself be waiting for the thread that calls.
+    private nonisolated struct Report: Sendable {
+        let send: @MainActor (CallAudioPolicy.Event) -> Void
+
+        func callAsFunction(_ event: CallAudioPolicy.Event) {
+            DispatchQueue.main.async { MainActor.assumeIsolated { send(event) } }
+        }
     }
 
     #if os(iOS)
@@ -241,8 +233,8 @@ public enum SystemCallAudio {
 
     public static func restore() throws {
         AudioManager.shared.audioSession.isAutomaticConfigurationEnabled = true
-        defer { CallAudio.shared.handle(.restored) }
         try AudioManager.shared.setEngineAvailability(.default)
+        CallAudio.shared.handle(.restored)
     }
 }
 #endif

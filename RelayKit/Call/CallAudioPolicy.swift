@@ -53,6 +53,9 @@ struct CallAudioPolicy {
     private var joined = false
     /// Whether the session is on, or ours to switch on again.
     private var granted = false
+    /// Mirrors what WebRTC remembers, which outlasts a call: at the end of an
+    /// interruption, or when the app comes to the front during one, it switches
+    /// the session off, even if the sound has long been back.
     private var interrupted = false
     private var onReceiver = false
     /// Rebuilt since the engine last ran.
@@ -63,6 +66,13 @@ struct CallAudioPolicy {
     var isIdle: Bool { owner == .nobody }
 
     mutating func apply(_ event: Event) -> [Action] {
+        defer {
+            switch event {
+            case .interrupted: interrupted = true
+            case .interruptionEnded, .foreground: interrupted = false
+            default: break
+            }
+        }
         switch event {
         case .prepared:
             begin(.callKit)
@@ -105,7 +115,6 @@ struct CallAudioPolicy {
         self.owner = owner
         granted = owner == .liveKit
         isPaused = false
-        interrupted = false
         repaired = false
         borrowed = false
     }
@@ -153,14 +162,11 @@ struct CallAudioPolicy {
     private mutating func whileGranted(_ event: Event) -> [Action] {
         switch event {
         case .interrupted:
-            interrupted = true
             guard !isPaused else { return [] }
             isPaused = true
             return [.stop]
         case .interruptionEnded(let shouldResume):
-            interrupted = false
-            // Sound that already runs again needs it too: WebRTC switches the
-            // session off whenever an interruption ends.
+            // Also sound that already runs again: see `interrupted`.
             return shouldResume || !isPaused ? restart() : []
         case .foreground:
             guard interrupted || isPaused else { return [] }
@@ -187,7 +193,6 @@ struct CallAudioPolicy {
 
     private mutating func restart() -> [Action] {
         isPaused = false
-        interrupted = false
         repaired = false
         return joined ? [.restart(recording: true), .checkEngine] : [.restart(recording: false)]
     }

@@ -429,7 +429,11 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         if let test = localTest {
             localTest = nil
             test.stop(reason == .failed ? "CallKit failed" : "Ended")
-            if audioOwned { audioOwned = false; try? SystemCallAudio.restore() }
+            if audioOwned {
+                audioOwned = false
+                SystemCallAudio.release()
+                try? SystemCallAudio.restore()
+            }
             return
         }
         if audioOwned {
