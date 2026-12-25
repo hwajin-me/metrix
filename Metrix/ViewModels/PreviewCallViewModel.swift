@@ -24,9 +24,12 @@ import SwiftUI
 @MainActor
 final class PreviewCallViewModel: CallViewModelProtocol {
     var state: CallState = .idle
+    var endReason: String?
     var participants: [CallParticipant] = []
     var isLocalCameraEnabled: Bool = false
     var isLocalMicrophoneEnabled: Bool = false
+    var isReconnecting: Bool = false
+    var isAudioPaused: Bool = false
     var localParticipantID: String? = nil
     var videoTrackRevision: UInt = 0
     var connectingPhase: String? = nil
@@ -92,6 +95,8 @@ final class PreviewCallViewModel: CallViewModelProtocol {
     func toggleCamera() async throws {
         isLocalCameraEnabled.toggle()
     }
+
+    func resumeAudio() { isAudioPaused = false }
 
     func toggleMicrophone() async throws {
         isLocalMicrophoneEnabled.toggle()

@@ -59,6 +59,9 @@ struct CallEncryptionService {
 
     // MARK: - Call Membership Signaling
 
+    /// Names this device's membership among a room's state events.
+    var stateKey: String { "_\(userID)_\(deviceID)_m.call" }
+
     /// Sends the MatrixRTC call membership state event so that Element-X and
     /// other MatrixRTC clients can discover our participation in the call.
     ///
@@ -81,7 +84,6 @@ struct CallEncryptionService {
             throw CallEncryptionError.callMemberEventFailed
         }
 
-        let stateKey = "_\(userID)_\(deviceID)_m.call"
         let serviceURL = sfuServiceURL.trimmingCharacters(in: .init(charactersIn: "/"))
         let membership = membershipId ?? "\(userID):\(deviceID)"
         // `created_ts` makes each heartbeat a distinct event (Synapse can
@@ -133,7 +135,7 @@ struct CallEncryptionService {
         guard let sdkRoom else {
             throw CallEncryptionError.callMemberEventFailed
         }
-        let stateKey = "_\(userID)_\(deviceID)_m.call"
+        guard sdkRoom.membership() == .joined else { throw CallEncryptionError.notInRoom }
         _ = try await sdkRoom.sendStateEventRaw(
             eventType: Self.callMemberEventType,
             stateKey: stateKey,
@@ -460,11 +462,14 @@ struct CallEncryptionService {
 
 enum CallEncryptionError: LocalizedError {
     case callMemberEventFailed
+    case notInRoom
 
     var errorDescription: String? {
         switch self {
         case .callMemberEventFailed:
             return "Failed to send call membership state event."
+        case .notInRoom:
+            return "You are no longer in this room."
         }
     }
 }
