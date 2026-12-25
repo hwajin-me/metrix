@@ -208,15 +208,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     /// during incremental cache lookups in the mapper.  `nil` entries
     /// represent non-event items (e.g. date dividers) that have no ID.
     private var timelineItemIDs: [String?] = []
-    @ObservationIgnored private var repeatedEvents = RepeatedEvents()
-    @ObservationIgnored private var hasRepeats = false
-    private enum Repair { case none, loading, emptied }
-    /// Whether the room's store was emptied and nothing has come since.
-    @ObservationIgnored private var repair = Repair.none
-    @ObservationIgnored private var lastDiffs = ContinuousClock.now
-    /// How often the room was loaded again for that.
-    @ObservationIgnored private(set) var repairs = 0
-    @ObservationIgnored private var repairTask: Task<Void, Never>?
+    /// The SDK's list has an event more than once; see ``RepeatedEvents``.
+    @ObservationIgnored private(set) var hasRepeats = false
+    /// It had one's own messages out of order.
+    @ObservationIgnored private(set) var isReordered = false
     private var observationTask: Task<Void, Never>?
     private var paginationTask: Task<Void, Never>?
     private var typingTask: Task<Void, Never>?
@@ -306,7 +301,6 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     isolated deinit {
-        repairTask?.cancel()
         retryExpiry?.cancel()
         openingTimeline?.cancel()
         observationTask?.cancel()
@@ -1453,9 +1447,6 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         timelineItemIDs = []
         patchState = .init()
         pendingPatches = []
-        repair = .none
-        repairTask?.cancel()
-        repairTask = nil
         lastChangedMessageIDs = nil
         pendingChangedIndices = IndexSet()
         rebuildGeneration &+= 1
@@ -1611,9 +1602,6 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         timelineItemIDs = []
         patchState = .init()
         pendingPatches = []
-        repair = .none
-        repairTask?.cancel()
-        repairTask = nil
         lastChangedMessageIDs = nil
         trackingLiveTimeline = false
         if !preserveMessages, !messages.isEmpty {
@@ -2228,7 +2216,6 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
     // swiftlint:disable:next cyclomatic_complexity
     private func applyDiffs(_ diffs: [TimelineDiff]) {
-        lastDiffs = .now
         let itemCountBefore = timelineItems.count
         let state = PerformanceSignposts.timeline.beginInterval(
             PerformanceSignposts.TimelineName.applyDiffs,
@@ -2570,63 +2557,6 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     /// Applies a mapping result to the view model's published state.
-    /// See ``RepeatedEvents``. One repair at a time.
-    private func repairRepeats() {
-        guard repairTask == nil else { return }
-        repairTask = Task { [weak self] in
-            await self?.loadAgain()
-            if !Task.isCancelled { self?.repairTask = nil }
-        }
-    }
-
-    private func loadAgain() async {
-        while let delay = repeatedEvents.repairDelay() {
-            try? await Task.sleep(for: delay)
-            // Not while something is being sent: what the SDK puts into the
-            // emptied store by itself would hide the rest from it.
-            guard await isQuiet(), !Task.isCancelled, !isSuspended, let timeline = sdkTimeline else { return }
-            let generation = setupGeneration
-            let shown = messages.suffix(20).map(\.eventID).filter { $0.hasPrefix("$") }
-            activityLog?.log(
-                category: .timeline, severity: .warning, source: "TimelineViewModel",
-                summary: "A message was listed twice; loading the conversation again", roomId: roomId
-            )
-            repairs += 1
-            repair = .loading
-            var loaded = false
-            do {
-                try await room.clearEventCacheStorage()
-                hasReachedStart = false
-                loaded = await paginateBackwardsWithRetry(timeline, numEvents: 50)
-                // Its changes come on their own way.
-                try? await Task.sleep(for: .milliseconds(300))
-            } catch {
-                activityLog?.log(
-                    category: .timeline, severity: .error, source: "TimelineViewModel",
-                    summary: "The conversation could not be loaded again",
-                    detail: error.localizedDescription, roomId: roomId
-                )
-            }
-            guard !Task.isCancelled, generation == setupGeneration else { return }
-            repair = .emptied
-            await rebuildMessages()
-            guard loaded else { return }
-            let ids = Set(messages.map(\.eventID))
-            if !hasRepeats, repair == .none, ids.isSuperset(of: shown) { return }
-        }
-    }
-
-    /// Waits until nothing is being sent and nothing has changed for a moment.
-    private func isQuiet() async -> Bool {
-        for _ in 0..<150 {
-            guard !Task.isCancelled else { return false }
-            if ContinuousClock.now - lastDiffs > .milliseconds(700),
-               !messages.contains(where: { $0.sendState == .notSentYet }) { return true }
-            try? await Task.sleep(for: .milliseconds(200))
-        }
-        return false
-    }
-
     private func applyMappingResult(_ mapping: TimelineMessageMapper.MappingResult) {
         // Keep the mapper’s incremental result for ordinary receipts and echoes.
         // Bridge acknowledgements can change a different row from the SDK patch.
@@ -2641,21 +2571,18 @@ final class TimelineViewModel: TimelineViewModelProtocol {
             }
         }
 
-        // What was shown stays until the room is there again.
-        switch repair {
-        case .none: break
-        case .loading: return
-        case .emptied:
-            guard !projected.isEmpty || messages.isEmpty else { return }
-            repair = .none
-            // Compared as a whole.
-            hasRepeats = true
-        }
         let hadRepeats = hasRepeats
         hasRepeats = RepeatedEvents.drop(from: &projected)
-        if hasRepeats { repairRepeats() }
+        if hasRepeats, !hadRepeats {
+            activityLog?.log(
+                category: .timeline, severity: .debug, source: "TimelineViewModel",
+                summary: "The SDK listed a message twice; shown once", roomId: roomId
+            )
+        }
+        let wasReordered = isReordered
+        isReordered = RepeatedEvents.order(&projected)
         // Rows differ from the mapper's in more than what the patch changed.
-        let isPatched = !hasBridgeUpdates && !hasRepeats && !hadRepeats
+        let isPatched = !hasBridgeUpdates && !hasRepeats && !hadRepeats && !isReordered && !wasReordered
 
         let applyState = PerformanceSignposts.timeline.beginInterval(
             PerformanceSignposts.TimelineName.applyMappingResult,

@@ -1,23 +1,26 @@
-# TIMELINE-REPEATS-001: each message once, in one's own list as well
+# TIMELINE-REPEATS-001: each message once and in order, in one's own list as well
 
 Requirement: no message is presented twice, and none that the server has is missing.
 
-**Fault.** Matrix SDK 26.6.6 can list one event twice, drop another or swap two, when several
-messages are sent while a sync brings them back. Seen on a direct connection with the app's
-encrypted store in 8 of 60 tries, and with the in-memory store, where the SDK also ends in a panic
-("Remove an unknown item"). Who receives the messages sees them right. Neither the tunnel nor live
-chat is needed for it.
+**Fault.** Matrix SDK 26.6.6 can list one event twice, swap two or drop one when several messages are
+sent while a sync brings them back, above all after a broken connection. Only the sender's own list
+is wrong; the server and everyone else have it right. Neither the tunnel nor live chat is needed for it.
+
+Measured on 2026-12-26 with a small program on the SDK alone, encrypted SQLite store, direct
+connection, six messages a round:
+
+| SDK | sent at once | connection cut meanwhile |
+|---|---|---|
+| 26.6.6 | 5 of 30 rounds wrong | 7 of 90 rounds wrong, 1 of them with a message missing |
+| 26.12.21 | 0 of 60 | 0 of 60 |
+
+**The cure is the newer SDK.** Until then:
 
 | Rule | Test | State |
 |---|---|---|
-| Rows with one event ID are shown as one; equal texts of different events stay | `anEventIsShownOnce`, `equalTextsStay` | tested |
-| A repeated event makes the app empty the SDK's store of that room, which then loads again from the server | `messagesSentAtOnceAreListedOnce`, `messagesSurviveARestartOfTheMediaServer` | tested with a real server |
-| Not while a message is being sent or the list changes, as the SDK then keeps only part of the room. It waits up to 30 s for that, else until the next change | `messagesSurviveARestartOfTheMediaServer` | tested with a real server |
-| Until the room is loaded again, what was shown stays | same | partly: seen in the result only |
-| Afterwards the last 20 events shown before must be there, else once more: after 0.3 s, then four times as long each time, five times at most in a row | `repairsWaitLongerAndEnd` | partly: the waits |
+| Rows with one event ID are shown as one, at the last place; equal texts of different events stay | `anEventIsShownOnce`, `equalTextsStay`, `theLastPlaceIsTheRightOne`, `messagesSentAtOnceAreListedOnce` | tested, also with a real server |
+| One's own confirmed messages that follow each other stand in the order of the server's times, within the last 60 rows | `onesOwnMessagesFollowTheServersTimes` | tested |
+| No message is missing from one's own list | `messagesSurviveARestartOfTheMediaServer` | **not met** with 26.6.6, rarely; opening the conversation again showed it in the one case tried |
 
-**Limits.** An event that is missing or out of place without another being listed twice is not
-noticed. Who has scrolled far back loads those pages again.
-
-**Remove this** once the app uses an SDK in which the server test passes without it. 26.12.21 was
-tried on 2026-12-26: it needs changes to the app's sync, backup and timeline code first.
+**Not done on purpose:** emptying the SDK's store of the room and loading it again. It was tried and
+left conversations empty or partly shown, which is worse than the fault.

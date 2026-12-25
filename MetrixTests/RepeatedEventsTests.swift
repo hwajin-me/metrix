@@ -25,12 +25,42 @@ struct RepeatedEventsTests {
         #expect(!had && rows.count == 4)
     }
 
-    @Test func repairsWaitLongerAndEnd() {
-        var repeats = RepeatedEvents()
-        let start = ContinuousClock.now
-        let waits = (0..<6).map { _ in repeats.repairDelay(now: start) }
-        #expect(waits == [.milliseconds(300), .milliseconds(1200), .milliseconds(4800), .milliseconds(19200), .milliseconds(76800), nil])
-        // A new one much later starts over.
-        #expect(repeats.repairDelay(now: start + .seconds(121)) == .milliseconds(300))
+    /// Lists as the SDK gave them, seen in the server test.
+    @Test(arguments: [["0", "1", "2", "3", "3", "4", "5", "4", "5"], ["0", "1", "2", "3", "4", "5", "4", "5"],
+                      ["0", "1", "2", "3", "3", "4", "4", "5", "5"]])
+    func theLastPlaceIsTheRightOne(bodies: [String]) {
+        var rows = bodies.map { row("$" + $0, $0) }
+        _ = RepeatedEvents.drop(from: &rows)
+        #expect(rows.map(\.body) == ["0", "1", "2", "3", "4", "5"])
+    }
+
+    @Test func onesOwnMessagesFollowTheServersTimes() {
+        func at(_ id: String, _ time: Double, mine: Bool = true, state: TimelineMessage.SendState? = nil) -> TimelineMessage {
+            var row = TimelineMessage(id: id, senderID: mine ? "@a:x" : "@b:x", body: id,
+                                      timestamp: Date(timeIntervalSince1970: time), isOutgoing: mine)
+            row.sendState = state
+            return row
+        }
+        var rows = [at("$1", 1), at("$3", 3), at("$2", 2), at("$4", 4)]
+        let moved = RepeatedEvents.order(&rows)
+        #expect(moved && rows.map(\.id) == ["$1", "$2", "$3", "$4"])
+        let again = RepeatedEvents.order(&rows)
+        #expect(!again)
+
+        // Others' messages come from servers with clocks of their own: neither
+        // they nor what stands on their other side is moved.
+        rows = [at("$5", 5), at("$b", 1, mine: false), at("$4", 4), at("$c", 0, mine: false)]
+        let others = RepeatedEvents.order(&rows)
+        #expect(!others)
+
+        // This device's clock may be behind.
+        rows = [at("$1", 100), at("$2", 90, state: .sent), at("t3", 91, state: .notSentYet)]
+        let local = RepeatedEvents.order(&rows)
+        #expect(!local && rows.map(\.id) == ["$1", "$2", "t3"])
+
+        // Sent within one millisecond: as the SDK has them.
+        rows = [at("$2", 1), at("$1", 1)]
+        let equal = RepeatedEvents.order(&rows)
+        #expect(!equal)
     }
 }
