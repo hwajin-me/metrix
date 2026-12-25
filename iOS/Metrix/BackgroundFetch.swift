@@ -225,6 +225,8 @@ final class BackgroundFetch {
     @ObservationIgnored private var pushPending = false
     @ObservationIgnored private var pushDeadline: ContinuousClock.Instant?
     var refreshingFromPush: Bool { pushWork != nil }
+    /// After a sync in the background, with the time it began.
+    @ObservationIgnored var onSynced: ((Date) async -> Void)?
 
     private func trackLingeringPushWorker(_ worker: Task<Void, Never>) {
         let id = UUID()
@@ -242,7 +244,8 @@ final class BackgroundFetch {
             return .noData
         }
         guard PushServer.isMessageAlert(payload) ||
-              PushServer.acceptsSyncWake(payload, pushEnabled: true, backgroundEnabled: true)
+              PushServer.acceptsSyncWake(payload, pushEnabled: true, backgroundEnabled: true) ||
+              PushServer.isReadElsewhere(payload)
         else { return .noData }
         // The foreground already has a live sync loop. Don't open a second
         // background window or wait for a settle period for each banner.
@@ -290,12 +293,13 @@ final class BackgroundFetch {
             // its last step, worker drain, and store cleanup before the wake deadline.
             let syncDeadline = deadline - .seconds(5)
             let before = service.syncedEventIDs
-            var synced = false
+            var synced: Date?
             var needsForcedPause = false
             await service.withStores {
                 repeat {
                     self.pushPending = false
                     guard current(), ContinuousClock.now < syncDeadline else { break }
+                    let began = Date.now
                     let outcome = await BackgroundFetchPolicy.runBefore(syncDeadline, drain: .seconds(2)) {
                         await service.withStores {
                             let success = await service.fetchInBackground(until: syncDeadline, history: false, holdStores: false)
@@ -312,15 +316,14 @@ final class BackgroundFetch {
                         }
                         break
                     }
-                    if outcome.succeeded {
-                        synced = true
-                    }
+                    if outcome.succeeded { synced = began }
                 } while self.pushPending && ContinuousClock.now < syncDeadline
             }
             if needsForcedPause || !self.lingeringPushWorkers.isEmpty {
                 await service.pauseStoresForExpiration(timeout: .seconds(3.5))
             }
-            guard synced, current() else { return .noData }
+            guard let synced, current() else { return .noData }
+            await self.onSynced?(synced)
             self.noteRun()
             return BackgroundFetchPolicy.receivedEvents(before: before, after: service.syncedEventIDs) ? .newData : .noData
         }
@@ -338,7 +341,9 @@ final class BackgroundFetch {
         let work = Task { @MainActor () -> Bool in
             await service.withStores {
                 // Only this task's sync can establish readiness for its scheduled sends.
+                let began = Date.now
                 let synced = await service.fetchInBackground(until: min(workDeadline, .now + .seconds(20)), history: false, holdStores: false)
+                if synced, !Task.isCancelled { await self.onSynced?(began) }
                 guard !Task.isCancelled, ContinuousClock.now < workDeadline else { return synced && !history }
                 if synced { await ScheduledMessages.shared.sendDue(service: service) }
                 guard history else { return synced }

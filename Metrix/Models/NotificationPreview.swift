@@ -91,7 +91,7 @@ enum NotificationPreview: String, CaseIterable, Identifiable {
         safe.interruptionLevel = source.interruptionLevel
         safe.relevanceScore = source.relevanceScore
         for key in ["roomId", "userId", "event_id", "room_id", "metrixSender",
-                    "metrixDuplicate", FocusAudience.matchedKey] {
+                    "metrixDuplicate", "metrixCall", "metrixThread", FocusAudience.matchedKey] {
             safe.userInfo[key] = source.userInfo[key]
         }
         return safe

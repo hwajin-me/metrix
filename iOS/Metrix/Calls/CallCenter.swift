@@ -263,7 +263,12 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
                     self.pendingReports.remove(id)
                     if let reason = self.deferredEnd.removeValue(forKey: id), error == nil {
                         self.provider.reportCall(with: id, endedAt: .now, reason: reason)
-                    } else if error != nil, self.state.id == id { self.finish(reason: .failed) }
+                    } else if error != nil, self.state.id == id {
+                        // Refused, by a Focus for one: the extension has already
+                        // given its banner up for this ring.
+                        self.missed?()
+                        self.finish(reason: .failed)
+                    }
                 }
                 completion()
             }
@@ -518,23 +523,26 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
             let account = callAccount
             Task { [weak self] in
                 guard let service = self?.service, service.callSessionGeneration == generation else { return }
-                let deadline = min(payload.expiresAt, Date.now.addingTimeInterval(20))
-                if !service.isCallSessionReady(roomId: payload.roomId) {
-                    await service.prepareIncomingCall()
-                }
-                var attempts = 0
-                while !Task.isCancelled, Date.now < deadline, service.callSessionGeneration == generation {
-                    guard account == nil || service.userId() == account else { return }
-                    if service.isCallSessionReady(roomId: payload.roomId) {
-                        do {
-                            try await service.declineIncomingCall(roomId: payload.roomId, eventId: payload.eventId)
-                            return
-                        } catch {
-                            attempts += 1
-                            if attempts >= 3 { break }
-                        }
+                // The end of the call, below, lets iOS suspend Metrix.
+                await service.withStores {
+                    let deadline = min(payload.expiresAt, Date.now.addingTimeInterval(20))
+                    if !service.isCallSessionReady(roomId: payload.roomId) {
+                        await service.prepareIncomingCall()
                     }
-                    try? await Task.sleep(for: .milliseconds(attempts == 0 ? 200 : 800))
+                    var attempts = 0
+                    while !Task.isCancelled, Date.now < deadline, service.callSessionGeneration == generation {
+                        guard account == nil || service.userId() == account else { return }
+                        if service.isCallSessionReady(roomId: payload.roomId) {
+                            do {
+                                try await service.declineIncomingCall(roomId: payload.roomId, eventId: payload.eventId)
+                                return
+                            } catch {
+                                attempts += 1
+                                if attempts >= 3 { break }
+                            }
+                        }
+                        try? await Task.sleep(for: .milliseconds(attempts == 0 ? 200 : 800))
+                    }
                 }
             }
         }

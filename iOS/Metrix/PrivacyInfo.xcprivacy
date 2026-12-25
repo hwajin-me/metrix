@@ -58,6 +58,18 @@
 		</dict>
 		<dict>
 			<!--
+			  ProcessInfo.systemUptime, to tell a touch that stopped a moving
+			  list from a tap: the time between the two, within the app.
+			-->
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>35F9.1</string>
+			</array>
+		</dict>
+		<dict>
+			<!--
 			  UITextInputMode.activeInputModes, so the emoji button opens the
 			  emoji keyboard rather than the one last used.
 			-->

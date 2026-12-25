@@ -70,6 +70,7 @@ struct MetrixApp: App {
         matrixService.keepStoresOpen { [weak callManager] in (callManager?.hasActiveCall ?? false) || CallCenter.shared.hasSystemCall }
         // Before launch ends, as iOS asks for the handlers by then.
         BackgroundFetch.shared.register(service: matrixService)
+        BackgroundFetch.shared.onSynced = { [weak notifications] in await notifications?.reconcile(before: $0) }
         ScheduledMessages.shared.onQueueChange = { BackgroundFetch.shared.schedule() }
         _matrixService = State(initialValue: matrixService)
         _appActions = State(initialValue: appActions)
@@ -220,6 +221,7 @@ struct MetrixApp: App {
                 .onChange(of: matrixService.authState, initial: true) { _, state in
                     if case .loggedIn = state {
                         if isPrimary { BackgroundFetch.shared.schedule() }
+                        push.signedIn()
                         Task { await notifications.requestAuthorization() }
                     } else {
                         audioPlayback.stop()
@@ -230,6 +232,14 @@ struct MetrixApp: App {
                         AlertStore.shared.forgetAccount()
                         RecentSearches.shared.removeAll()
                         notifications.clearForSignOut()
+                        Task {
+                            // Until the pusher and the session are gone, a push
+                            // still brings a banner.
+                            await matrixService.finishSignOut()
+                            if case .loggedIn = matrixService.authState { return }
+                            push.signedOut()
+                            notifications.clearForSignOut()
+                        }
                     }
                 }
                 // Over everything while locked, and in the app switcher's
@@ -271,7 +281,7 @@ struct MetrixApp: App {
                     // and locks: taking a share empties it, and locking twice
                     // changes nothing.
                     if phase == .active {
-                        if isPrimary, push.deviceToken == nil { UIApplication.shared.registerForRemoteNotifications() }
+                        if isPrimary, push.deviceToken == nil, case .loggedIn = matrixService.authState { UIApplication.shared.registerForRemoteNotifications() }
                         takePendingShare()
                         Task { await appLock.returnedToForeground() }
                     }
@@ -285,7 +295,7 @@ struct MetrixApp: App {
                     }
                     // A push may have set the badge meanwhile: the app's
                     // count is the one that holds.
-                    showBadge(unreadCounts)
+                    Task { await notifications.showBadge() }
                 }
                 // Once both the account and Apple's device token are known,
                 // the homeserver learns where to send notifications.
@@ -320,8 +330,14 @@ struct MetrixApp: App {
                         try? await Task.sleep(for: .seconds(60))
                     }
                 }
-                .onChange(of: unreadCounts, initial: true) { _, counts in
-                    showBadge(counts)
+                .onChange(of: notifications.unreadCounts, initial: true) { old, counts in
+                    Task { await notifications.showBadge() }
+                    // Read in the list, or on another device while this one is in front.
+                    if let old, let counts, old.keys.contains(where: { counts[$0] == nil }) { notifications.reconcileSoon() }
+                }
+                // No push says so when iOS holds it back or Metrix was force quit.
+                .onChange(of: scenePhase == .active && matrixService.syncState == .running, initial: true) { _, isSyncing in
+                    if isSyncing { notifications.reconcileSoon() }
                 }
                 // Joining a call, or opening its room, answers the ring.
                 .onChange(of: callManager.hasActiveCall) { _, active in
@@ -430,38 +446,6 @@ struct MetrixApp: App {
                 try? await Task.sleep(for: .seconds(30 * min(attempt, 20)))
             }
         }
-    }
-
-    /// The messages the icon badge counts, by conversation: the unread
-    /// messages the room list shows that their notification mode lets
-    /// through. Reactions and edits are not messages, and are not counted.
-    private var unreadCounts: [String: UInt] {
-        var counts: [String: UInt] = [:]
-        for room in matrixService.rooms where room.successorRoomId == nil {
-            let mode: DefaultNotificationMode = switch room.notificationMode {
-            case .mute: .mute
-            case .mentionsAndKeywordsOnly: .mentionsAndKeywordsOnly
-            case .allMessages: .allMessages
-            case nil:
-                room.isDirect
-                    ? matrixService.defaultDirectNotificationMode
-                    : matrixService.defaultGroupNotificationMode
-            }
-            let count: UInt = switch mode {
-            case .mute: 0
-            case .mentionsAndKeywordsOnly: room.highlightCount
-            case .allMessages: room.notificationCount
-            }
-            if count > 0 { counts[room.id] = count }
-        }
-        return counts
-    }
-
-    /// Shows the number of unread messages on the icon, and leaves them
-    /// where the notification service extension counts from.
-    private func showBadge(_ counts: [String: UInt]) {
-        UnreadBadge.store(counts, countedEventIDs: matrixService.syncedEventIDs)
-        UNUserNotificationCenter.current().setBadgeCount(Int(counts.values.reduce(0, +)))
     }
 
     /// Stages what the share extension handed over in its conversation, and

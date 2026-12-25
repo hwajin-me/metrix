@@ -52,6 +52,8 @@ public struct RoomNotificationEvent: Sendable {
     /// A placeholder that this message takes the place of.
     public var removesID: String? = nil
     public var playsSound: Bool = true
+    /// A reply in a thread, which the room's unread count leaves out.
+    public var isInThread = false
 }
 
 /// Where to fetch a photo a message carries: its thumbnail where it has one.
@@ -1453,7 +1455,8 @@ private final class RoomEntry: Identifiable {
             senderAvatarURL: eventInfo.avatarURL,
             roomAvatarURL: summary.avatarURL,
             photo: eventInfo.photo,
-            removesID: decrypted && !announced.hasUndecrypted ? "utd-\(id)" : nil, playsSound: !decrypted || takesPlaceholderSound()
+            removesID: decrypted && !announced.hasUndecrypted ? "utd-\(id)" : nil, playsSound: !decrypted || takesPlaceholderSound(),
+            isInThread: eventInfo.isInThread
         ))
     }
 
@@ -1469,6 +1472,7 @@ private final class RoomEntry: Identifiable {
         var photo: NotificationPhoto?
         /// An edit: the message it changes was already announced.
         var isEdit = false
+        var isInThread = false
     }
 
     /// Preview information extracted from the latest event.
@@ -1517,7 +1521,9 @@ private final class RoomEntry: Identifiable {
         var mentions: Mentions?
         var photo: NotificationPhoto?
         var isEdit = false
+        var isInThread = false
         if case .msgLike(let msgLike) = content {
+            isInThread = msgLike.threadRoot != nil
             switch msgLike.kind {
             case .message(let mc):
                 isEdit = mc.isEdited
@@ -1534,7 +1540,7 @@ private final class RoomEntry: Identifiable {
         return LatestEventInfo(
             timestamp: timestamp, senderId: senderId,
             author: author, body: body, mentions: mentions, focusText: focusText,
-            avatarURL: avatarURL, photo: photo, isEdit: isEdit
+            avatarURL: avatarURL, photo: photo, isEdit: isEdit, isInThread: isInThread
         )
     }
 
@@ -1655,7 +1661,8 @@ private final class RoomEntry: Identifiable {
             roomAvatarURL: item.roomInfo.avatarUrl ?? summary.avatarURL,
             photo: photo,
             removesID: decrypted && !announced.hasUndecrypted ? "utd-\(id)" : nil,
-            playsSound: (item.isNoisy ?? true) && (!decrypted || takesPlaceholderSound())
+            playsSound: (item.isNoisy ?? true) && (!decrypted || takesPlaceholderSound()),
+            isInThread: ((raw?["content"] as? [String: Any])?["m.relates_to"] as? [String: Any])?["rel_type"] as? String == "m.thread"
         ))
     }
 

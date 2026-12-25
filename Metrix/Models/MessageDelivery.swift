@@ -11,6 +11,16 @@ nonisolated enum MessageDelivery {
     static let slots = 2048
     static let stride = 32
 
+    /// In front, how long the push of a message has before sync shows it.
+    static let pushWait: Duration = .seconds(5)
+
+    /// Whether sync is to show a message whose push has not claimed it by
+    /// then. Out of sight the push does, as always. A wait much longer than
+    /// asked for was a suspension: the message is from an earlier visit.
+    static func tellsItself(waited: Duration, isActive: Bool, isWatching: Bool, isDelivered: Bool) -> Bool {
+        waited < pushWait * 2 && isActive && !isWatching && !isDelivered
+    }
+
     private static let writer = DispatchQueue(label: "Metrix.NotificationReceipts", qos: .userInitiated)
 
     static func claimFromSync(owner: String, room: String, event: String,
