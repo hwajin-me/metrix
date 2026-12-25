@@ -19,16 +19,6 @@ struct RealtimeChatTests {
         #expect(ChatPacket.slot != "m.call#ROOM")
     }
 
-    @Test func previewValidation() throws {
-        let identity = "M3VnsLXrkbxIDINXO64u8PZzFyD9ZYFiQULR2dshWYs"
-        var packet = ChatPacket(sender: "@alice:example.com", member: "memberABC", event: nil, typing: nil)
-        #expect(!packet.matches(identity))
-        packet.preview = "hello"
-        #expect(packet.matches(identity))
-        packet.preview = String(repeating: "가", count: 1400)
-        #expect(!packet.matches(identity))
-    }
-
     @Test func nativeTransportDiscovery() throws {
         for key in ["transports", "rtc_transports"] {
             let data = Data("""

@@ -64,7 +64,6 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
     func beginUnreadTracking(count: Int)
 
     /// Users who are currently typing in this room.
-    var livePreview: (sender: String, body: String)? { get }
     var typingUsers: [TypingUser] { get }
 
     /// Whether the timeline is showing live messages or focused on a specific event.
@@ -235,7 +234,6 @@ public protocol TimelineViewModelProtocol: AnyObject, Observable {
 }
 
 public extension TimelineViewModelProtocol {
-    var livePreview: (sender: String, body: String)? { nil }
     func prefetchMoreHistory() async { await loadMoreHistory() }
     var lastChangedMessageIDs: Set<String>? { nil }
     var historyPageVersion: UInt { messagesVersion }

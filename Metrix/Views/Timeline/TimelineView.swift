@@ -135,7 +135,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
     @State private var reachedEndAt = Date.distantPast
     @State private var composeBarHeight: CGFloat = 0
     @State private var identityBannerHeight: CGFloat = 0
-    private var isTypingRevealed: Bool { viewModel.livePreview != nil || !viewModel.typingUsers.isEmpty }
+    private var isTypingRevealed: Bool { !viewModel.typingUsers.isEmpty }
     @State private var pendingScrollToBottom = false
     @State private var showUnreadMarker = true
     @State private var unreadMarkerDismissTask: Task<Void, Never>?
@@ -524,19 +524,7 @@ struct TimelineView: View { // swiftlint:disable:this type_body_length
             }
             .overlay(alignment: .bottom) {
                 ZStack {
-                    if let preview = viewModel.livePreview, isNearBottom {
-                        HStack(spacing: 6) {
-                            Label("Live preview", systemImage: "bolt.horizontal.fill")
-                                .foregroundStyle(.secondary)
-                            Text(verbatim: preview.sender).bold().lineLimit(1)
-                            Text(verbatim: preview.body).lineLimit(1).layoutPriority(-1)
-                        }
-                        .font(.caption)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(.regularMaterial, in: Capsule())
-                        .transition(.opacity)
-                    } else if !viewModel.typingUsers.isEmpty {
+                    if !viewModel.typingUsers.isEmpty {
                         TypingIndicatorRowView(users: viewModel.typingUsers,
                                                isAnimating: isActive && !reduceMotion && canReadInWindow && typingScenePhase == .active)
                             .transition(.opacity)

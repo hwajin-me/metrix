@@ -1,0 +1,153 @@
+import Foundation
+import MatrixRustSDK
+import Testing
+@testable import RelayKit
+
+/// Two real accounts on a disposable homeserver that has `[global.livekit]`.
+/// `TEST_RUNNER_METRIX_HOMESERVER=http://127.0.0.1:8008` and
+/// `TEST_RUNNER_METRIX_LIVEKIT=ws://127.0.0.1:7880`. Each test registers new
+/// accounts with the token in `TEST_RUNNER_METRIX_REGISTRATION_TOKEN`: only an
+/// account's first device can sign itself without being verified.
+@MainActor
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["METRIX_HOMESERVER"] != nil))
+struct LiveChatEndToEndTests {
+    private final class Person {
+        let client: Client
+        let sync: SyncService
+        let user: String
+        let device: String
+        let credentials: LiveKitCredentialService
+        var bridge: ChatKeyBridge?
+        var chat: RealtimeChat?
+        var got: [(String, LiveMessage, Data)] = []
+
+        init(_ name: String, device: String, crossSigned: Bool = true) async throws {
+            let environment = ProcessInfo.processInfo.environment
+            let home = try #require(environment["METRIX_HOMESERVER"])
+            let password = UUID().uuidString
+            try await Self.register(name, password: password, home: home)
+            client = try await ClientBuilder().homeserverUrl(url: home).inMemoryStore()
+                .slidingSyncVersionBuilder(versionBuilder: .native)
+                .autoEnableCrossSigning(autoEnableCrossSigning: crossSigned)
+                .roomKeyRecipientStrategy(strategy: .identityBasedStrategy).build()
+            try await client.login(username: name, password: password,
+                                   initialDeviceName: "test", deviceId: device)
+            await client.encryption().waitForE2eeInitializationTasks()
+            let session = try client.session()
+            user = session.userId
+            self.device = session.deviceId
+            credentials = LiveKitCredentialService(homeserver: home, accessToken: session.accessToken, userID: user,
+                                                   deviceID: session.deviceId, serverName: "localhost", activityLog: nil)
+            sync = try await client.syncService().finish()
+            await sync.start()
+        }
+
+        private static func register(_ name: String, password: String, home: String) async throws {
+            let code = try #require(ProcessInfo.processInfo.environment["METRIX_REGISTRATION_TOKEN"])
+            var body: [String: Any] = ["username": name, "password": password, "inhibit_login": true]
+            for _ in 0..<2 {
+                var request = URLRequest(url: try #require(URL(string: home + "/_matrix/client/v3/register")))
+                request.httpMethod = "POST"
+                request.httpBody = try JSONSerialization.data(withJSONObject: body)
+                let (data, response) = try await URLSession.shared.data(for: request)
+                if (response as? HTTPURLResponse)?.statusCode == 200 { return }
+                let answer = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                body["auth"] = ["type": "m.login.registration_token", "token": code,
+                                "session": answer?["session"] as? String ?? ""]
+            }
+            Issue.record("could not register \(name)")
+        }
+
+        func open(_ room: MatrixRustSDK.Room) throws {
+            let url = try #require(ProcessInfo.processInfo.environment["METRIX_LIVEKIT"])
+            let bridge = try ChatKeyBridge(room: room) { [weak self] user, content in
+                self?.chat?.receiveKey(from: user, content: content)
+            }
+            bridge.start()
+            self.bridge = bridge
+            let credentials = credentials, encryption = client.encryption()
+            let access = RealtimeChat.Access(
+                isEncrypted: { room.encryptionState() != .notEncrypted },
+                isMember: { (try? await room.member(userId: $0))?.membership == .join },
+                isTrusted: { await credentials.isTrusted(user: $0, device: $1, encryption: encryption) },
+                sendKey: { [weak bridge] in await bridge?.send($0, user: $1, device: $2) })
+            chat = RealtimeChat(roomID: room.id(), sender: user, device: device, access: access, credentials: { member in
+                (url, try await Self.token(credentials, room: room.id(), member: member, url: url))
+            }, receive: { _ in }, receiveMessage: { [weak self] in self?.got.append(($0, $1, $2)) })
+        }
+
+        /// The app refuses plain HTTP; this asks the same endpoint directly.
+        private static func token(_ service: LiveKitCredentialService, room: String, member: String, url: String) async throws -> String {
+            let base = try #require(URL(string: service.homeserver))
+            var last = ""
+            for path in ["v1/rtc/livekit/get_token", "unstable/io.element.msc4195/rtc/livekit/get_token"] {
+                var request = URLRequest(url: base.appendingPathComponent("_matrix/client/" + path))
+                request.httpMethod = "POST"
+                request.setValue("Bearer " + service.accessToken, forHTTPHeaderField: "Authorization")
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONEncoder().encode(["url": url, "room_id": room, "member_id": member,
+                                                             "slot_id": ChatPacket.slot])
+                let (data, response) = try await URLSession.shared.data(for: request)
+                if let jwt = (try? JSONDecoder().decode([String: String].self, from: data))?["jwt"] { return jwt }
+                last = "\((response as? HTTPURLResponse)?.statusCode ?? 0) " + String(decoding: data.prefix(200), as: UTF8.self)
+            }
+            print("LIVE token refused:", last)
+            throw LiveKitCredentialError.serverError
+        }
+
+        func close() async {
+            chat?.stop()
+            bridge?.stop()
+            await sync.stop()
+        }
+    }
+
+    private func wait(_ seconds: Double, until done: () async -> Bool) async throws -> Bool {
+        let end = ContinuousClock.now.advanced(by: .seconds(seconds))
+        while await !done() {
+            if ContinuousClock.now > end { return false }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return true
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [(false, true), (true, true), (true, false)])
+    func delivery(encrypted: Bool, crossSigned: Bool) async throws {
+        let suffix = String(UUID().uuidString.prefix(8)).lowercased()
+        let a = try await Person("a" + suffix, device: "A" + suffix)
+        // A device its owner never signed: no key may reach it.
+        let b = try await Person("b" + suffix, device: "B" + suffix, crossSigned: crossSigned)
+        let id = try await a.client.createRoom(request: CreateRoomParameters(
+            name: "live", isEncrypted: encrypted, visibility: .private, preset: .privateChat, invite: [b.user]))
+        try #require(await wait(10) { (try? await b.client.joinRoomById(roomId: id)) != nil })
+        var rooms: [MatrixRustSDK.Room] = []
+        for person in [a, b] {
+            try #require(await wait(10) {
+                guard let room = try? person.client.getRoom(roomId: id),
+                      let state = try? await room.latestEncryptionState() else { return false }
+                return (state == .encrypted) == encrypted
+            })
+            rooms.append(try #require(try person.client.getRoom(roomId: id)))
+        }
+        try a.open(rooms[0])
+        try b.open(rooms[1])
+        let connected = try await wait(crossSigned ? 20 : 12) { a.chat?.readyPeers == 1 && b.chat?.readyPeers == 1 }
+        #expect(connected == crossSigned)
+
+        a.chat?.publish(LiveMessage(body: "from a"))
+        let picture = Data((0..<200_000).map { UInt8(truncatingIfNeeded: $0 / 7) })
+        b.chat?.publish(LiveMessage(body: "", picture: .init(name: "p.png", mimetype: "image/png", width: 1, height: 1)),
+                        picture: picture)
+        if crossSigned {
+            #expect(try await wait(5) { b.got.count == 1 && a.got.count == 1 })
+            #expect(b.got.first?.0 == a.user && b.got.first?.1.body == "from a")
+            #expect(a.got.first?.0 == b.user && a.got.first?.2 == picture)
+        } else {
+            try await Task.sleep(for: .seconds(2))
+            #expect(a.got.isEmpty && b.got.isEmpty)
+        }
+        print("LIVE e2e encrypted=\(encrypted) crossSigned=\(crossSigned) connected=\(connected)")
+        await a.close()
+        await b.close()
+    }
+}

@@ -42,9 +42,9 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     private(set) var hasReachedStart = false
     private(set) var hasReachedEnd = true
     var firstUnreadMessageId: String?
-    @ObservationIgnored var publishLivePreview: ((String) -> Void)?
-    @ObservationIgnored private var previewExpiry: Task<Void, Never>?
-    private(set) var livePreview: (sender: String, body: String)?
+    @ObservationIgnored var publishLive: ((LiveMessage, Data?) -> Void)?
+    @ObservationIgnored private var liveRows = LiveRows()
+    @ObservationIgnored private var liveExpiry: Task<Void, Never>?
 
     private var liveTyping: [String: TypingUser] = [:]
     @ObservationIgnored private var typingExpiry: [String: Task<Void, Never>] = [:]
@@ -57,8 +57,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
     }
 
     func clearLiveHints() {
-        previewExpiry?.cancel()
-        livePreview = nil
+        liveExpiry?.cancel()
+        liveExpiry = nil
+        liveRows.removeAll()
+        showLiveRows()
         liveGeneration &+= 1
         for task in typingExpiry.values { task.cancel() }
         typingExpiry.removeAll()
@@ -66,19 +68,39 @@ final class TimelineViewModel: TimelineViewModelProtocol {
         pendingLiveEvents.removeAll()
     }
 
+    nonisolated static let livePicturePrefix = "mxc://live.metrix.invalid/"
+
+    func livePicture(_ url: String) -> Data? { liveRows.pictures[url] }
+
+    /// Shows a message from the data channel until the event itself arrives.
+    func receiveLiveMessage(_ message: LiveMessage, picture: Data, from sender: String) {
+        guard trackingLiveTimeline, !isSuspended, threadRootEventId == nil, sdkTimeline != nil else { return }
+        let durable = messages.filter { !LiveRows.isLive($0) }
+        guard liveRows.add(message, picture: picture, from: sender, after: durable) else { return }
+        liveTyping[sender] = nil
+        typingExpiry.removeValue(forKey: sender)?.cancel()
+        showLiveRows()
+        guard liveExpiry == nil else { return }
+        liveExpiry = Task { [weak self] in
+            while !Task.isCancelled, let self, !self.liveRows.isEmpty {
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled, self.liveRows.expire() { self.showLiveRows() }
+            }
+            self?.liveExpiry = nil
+        }
+    }
+
+    private func showLiveRows() {
+        let merged = liveRows.merge(into: messages.filter { !LiveRows.isLive($0) })
+        guard merged != messages else { return }
+        messages = merged
+        lastChangedMessageIDs = nil
+        messagesVersion &+= 1
+    }
+
     func receiveLiveHint(_ packet: ChatPacket) async {
         guard trackingLiveTimeline, !isSuspended, let sdkTimeline else { return }
         let sender = packet.sender
-        if let body = packet.preview {
-            guard room.encryptionState() == .notEncrypted, threadRootEventId == nil else { return }
-            previewExpiry?.cancel()
-            livePreview = (sender, body)
-            previewExpiry = Task { [weak self] in
-                try? await Task.sleep(for: .seconds(4))
-                if !Task.isCancelled { self?.livePreview = nil }
-            }
-            return
-        }
         typingExpiry.removeValue(forKey: sender)?.cancel()
         liveTyping[sender] = nil
         if packet.typing == true {
@@ -109,8 +131,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
               let row = messageMapper.mapEventItem(item, uniqueId: id), row.eventID == id,
               !messages.contains(where: { $0.eventID == id }) else { return }
         // A temporary row only. The next SDK projection replaces it atomically.
-        if livePreview?.sender == sender, livePreview?.body == row.body { livePreview = nil }
-        messages.append(row)
+        messages = liveRows.merge(into: messages.filter { !LiveRows.isLive($0) } + [row])
         lastChangedMessageIDs = nil
         messagesVersion &+= 1
     }
@@ -632,11 +653,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 try await sdkTimeline.sendReply(msg: msg, eventId: eventId)
             } else {
                 _ = try await sdkTimeline.send(msg: msg)
-                // Never project command arguments, threaded replies or encrypted text.
-                if threadRootEventId == nil, !text.hasPrefix("/"), room.encryptionState() == .notEncrypted,
-                   ChatPacket.permitsPreview(body) {
-                    publishLivePreview?(body)
-                }
+            }
+            // Not commands or thread replies: they are not plain rows here.
+            if threadRootEventId == nil, !text.hasPrefix("/") {
+                publishLive?(LiveMessage(body: body, replyTo: eventId), nil)
             }
             return true
         } catch {
@@ -1061,6 +1081,11 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                         thumbnailInfo: nil, thumbnailSource: nil, blurhash: hash, isAnimated: nil
                     )
                 )
+                // The same bytes Matrix uploads: location already removed.
+                if threadRootEventId == nil {
+                    publishLive?(LiveMessage(body: caption ?? "", replyTo: inReplyTo, picture: .init(
+                        name: imageName, mimetype: convert ? "image/png" : mime, width: width, height: height)), data)
+                }
             } else if utType.conforms(to: .movie) || utType.conforms(to: .video) {
                 try FileManager.default.createDirectory(at: uploadFolder, withIntermediateDirectories: true)
                 let videoURL = uploadFolder.appending(path: filename)
@@ -2374,9 +2399,10 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                     await ContentArchive.shared.record(rows, room: roomId, account: account, observed: observed)
                 }
             }
-            if let preview = livePreview, projected.suffix(8).contains(where: {
-                $0.senderID == preview.sender && $0.body == preview.body
-            }) { livePreview = nil }
+            if !liveRows.isEmpty {
+                projected = liveRows.merge(into: projected)
+                lastChangedMessageIDs = nil
+            }
             messages = projected
             messagesVersion &+= 1
             // Progress-only changes cannot introduce a failed send.

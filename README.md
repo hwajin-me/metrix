@@ -24,7 +24,9 @@ Sign in with an account on your Matrix homeserver, or open the demo from the sig
 
 Metrix uses native Sliding Sync (MSC4186). On homeservers with native MatrixRTC LiveKit token support, opening a conversation also connects to a separate data channel while the app is active. No microphone or camera is required. Matrix still delivers and stores messages if the channel is unavailable.
 
-The LiveKit service can see typing activity, participant identifiers and event IDs. In unencrypted rooms it can also see short text previews as soon as Matrix queues them, even if delivery later fails. These previews expire after four seconds. In encrypted rooms Metrix retrieves message content through the Matrix SDK and sends no message body over the live channel.
+Messages and pictures up to 10 MB also travel over this channel, to other Metrix users who have the same conversation open. Matrix sends them too, and its copy replaces the live one, which otherwise disappears after 30 seconds (90 for a picture). A live message can therefore be seen even if Matrix later fails to deliver it.
+
+In encrypted rooms these messages are sealed with AES-256-GCM. Each device makes its own key and sends it by Olm only to devices of joined members that are signed by their owner's identity. A new key is made whenever someone disconnects. The LiveKit service can see typing activity, participant and device identifiers, event IDs, and message sizes and times. In unencrypted rooms it can also see message contents, as the homeserver can.
 
 ## Support and license
 

@@ -1,0 +1,98 @@
+import Foundation
+import RelayInterface
+
+/// Messages shown from the data channel while their Matrix events are on the
+/// way. Each gives way to the first matching event that has not already
+/// replaced another, or disappears if none comes.
+nonisolated struct LiveRows {
+    private struct Entry {
+        let row: TimelineMessage
+        let expires: ContinuousClock.Instant
+    }
+
+    static let prefix = "live:"
+    private static let maximumRows = 30
+    private static let maximumPictureBytes = 40 * 1024 * 1024
+    /// Allows for sender and server clocks that differ a little.
+    private static let skew: TimeInterval = 15
+
+    private var entries: [Entry] = []
+    private var replacedBy = Set<String>()
+    private var seen = Set<String>()
+    private(set) var pictures: [String: Data] = [:]
+
+    var isEmpty: Bool { entries.isEmpty }
+
+    static func isLive(_ row: TimelineMessage) -> Bool { row.id.hasPrefix(prefix) }
+
+    /// Returns false when there is nothing new to show.
+    mutating func add(_ message: LiveMessage, picture: Data, from sender: String, after messages: [TimelineMessage],
+                      now: Date = .now, clock: ContinuousClock.Instant = .now) -> Bool {
+        guard entries.count < Self.maximumRows, seen.insert(sender + message.id).inserted,
+              pictures.values.reduce(picture.count, { $0 + $1.count }) <= Self.maximumPictureBytes else { return false }
+        let id = Self.prefix + message.id
+        let known = messages.last { $0.senderID == sender }
+        var media: TimelineMessage.MediaInfo?
+        if let info = message.picture {
+            let url = TimelineViewModel.livePicturePrefix + message.id
+            media = .init(mxcURL: url, filename: info.name, mimetype: info.mimetype, width: info.width,
+                          height: info.height, size: UInt64(picture.count),
+                          caption: message.body.isEmpty ? nil : message.body)
+            pictures[url] = picture
+        }
+        let reply = message.replyTo.flatMap { target in messages.last { $0.eventID == target } }
+        var row = TimelineMessage(
+            id: id, senderID: sender, senderDisplayName: known?.senderDisplayName,
+            senderAvatarURL: known?.senderAvatarURL, body: message.picture?.name ?? message.body, timestamp: now,
+            isOutgoing: false, kind: media == nil ? .text : .image, mediaInfo: media,
+            replyDetail: reply.map {
+                .init(eventID: $0.eventID, senderID: $0.senderID, senderDisplayName: $0.senderDisplayName, body: $0.body)
+            }
+        )
+        row.hasUnresolvedReply = message.replyTo != nil && reply == nil
+        entries.append(Entry(row: row, expires: clock.advanced(by: .seconds(media == nil ? 30 : 90))))
+        return true
+    }
+
+    /// The event timeline with whatever is still waiting after it.
+    mutating func merge(into messages: [TimelineMessage]) -> [TimelineMessage] {
+        guard !entries.isEmpty else { return messages }
+        let recent = messages.suffix(64)
+        var waiting: [Entry] = []
+        for entry in entries {
+            if let event = recent.first(where: { matches($0, entry.row) }) {
+                replacedBy.insert(event.eventID)
+                forget(entry.row)
+            } else {
+                waiting.append(entry)
+            }
+        }
+        entries = waiting
+        return messages + entries.map(\.row)
+    }
+
+    private func matches(_ event: TimelineMessage, _ row: TimelineMessage) -> Bool {
+        guard event.senderID == row.senderID, event.eventID.hasPrefix("$"), !replacedBy.contains(event.eventID),
+              event.timestamp > row.timestamp.addingTimeInterval(-Self.skew),
+              (event.kind == .image) == (row.kind == .image) else { return false }
+        return row.kind == .image ? event.mediaInfo?.filename == row.mediaInfo?.filename : event.body == row.body
+    }
+
+    mutating func expire(clock: ContinuousClock.Instant = .now) -> Bool {
+        let expired = entries.filter { $0.expires <= clock }
+        for entry in expired { forget(entry.row) }
+        entries.removeAll { $0.expires <= clock }
+        return !expired.isEmpty
+    }
+
+    private mutating func forget(_ row: TimelineMessage) {
+        if let url = row.mediaInfo?.mxcURL { pictures[url] = nil }
+    }
+
+    mutating func removeAll() {
+        entries.removeAll()
+        pictures.removeAll()
+        replacedBy.removeAll()
+        seen.removeAll()
+    }
+}

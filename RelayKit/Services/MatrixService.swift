@@ -3086,10 +3086,20 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     @ObservationIgnored private var liveChats: [String: RealtimeChat] = [:]
+    @ObservationIgnored private var chatKeyBridges: [String: ChatKeyBridge] = [:]
 
     private func stopLiveChat(_ id: String) {
         liveChats.removeValue(forKey: id)?.stop()
+        chatKeyBridges.removeValue(forKey: id)?.stop()
         timelineViewModels[id]?.clearLiveHints()
+    }
+
+    /// Live pictures are held in memory only, by the timeline showing them.
+    private func livePicture(_ url: String) -> Data? {
+        for model in timelineViewModels.values {
+            if let data = model.livePicture(url) { return data }
+        }
+        return nil
     }
 
     private func stopLiveChats() {
@@ -3108,12 +3118,42 @@ public final class MatrixService: MatrixServiceProtocol {
                 serverName: owner.userID.split(separator: ":").dropFirst().joined(separator: ":"),
                 activityLog: nil
             )
-            liveChats[id] = RealtimeChat(roomID: id, credentials: credentials) { [weak self, weak owner] packet in
+            guard let room = room(id: id) else { continue }
+            let bridge = try? ChatKeyBridge(room: room) { [weak self] user, content in
+                self?.liveChats[id]?.receiveKey(from: user, content: content)
+            }
+            bridge?.start()
+            chatKeyBridges[id] = bridge
+            let access = RealtimeChat.Access(
+                // Unknown counts as encrypted, so nothing leaves in clear.
+                isEncrypted: { room.encryptionState() != .notEncrypted },
+                isMember: { user in
+                    guard let member = try? await room.member(userId: user) else { return false }
+                    return member.membership == .join
+                },
+                isTrusted: { [weak owner] user, device in
+                    guard let owner else { return false }
+                    return await credentials.isTrusted(user: user, device: device, encryption: owner.encryption())
+                },
+                sendKey: { [weak bridge] content, user, device in
+                    await bridge?.send(content, user: user, device: device)
+                }
+            )
+            liveChats[id] = RealtimeChat(roomID: id, sender: owner.userID, device: owner.deviceID, access: access) { member in
+                try await credentials.chatCredentials(roomID: id, member: member)
+            } receive: { [weak self, weak owner] packet in
                 guard let self, let owner, self.client === owner, let chat = self.liveChats[id] else { return }
                 Task { [weak self, weak chat] in
                     guard let ignored = try? await owner.ignoredUsers(), !ignored.contains(packet.sender),
                           let self, let chat, self.liveChats[id] === chat else { return }
                     await self.timelineViewModels[id]?.receiveLiveHint(packet)
+                }
+            } receiveMessage: { [weak self, weak owner] sender, message, picture in
+                guard let self, let owner, self.client === owner, let chat = self.liveChats[id] else { return }
+                Task { [weak self, weak chat] in
+                    guard let ignored = try? await owner.ignoredUsers(), !ignored.contains(sender),
+                          let self, let chat, self.liveChats[id] === chat else { return }
+                    self.timelineViewModels[id]?.receiveLiveMessage(message, picture: picture, from: sender)
                 }
             }
         }
@@ -3186,9 +3226,9 @@ public final class MatrixService: MatrixServiceProtocol {
             allowsColdLiveSubmission: true
         )
         let owner = client
-        vm.publishLivePreview = { [weak self, weak owner] body in
+        vm.publishLive = { [weak self, weak owner] message, picture in
             guard let self, let owner, self.client === owner else { return }
-            self.liveChats[roomId]?.publish(preview: body)
+            self.liveChats[roomId]?.publish(message, picture: picture)
         }
         vm.onIncomingMedia = { [weak self, weak owner, weak queue = incomingMedia] event, replacing in
             if let self, let owner, self.client === owner, event.isRemote, event.origin == .sync {
@@ -4538,6 +4578,7 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     public func mediaContent(mxcURL: String, mediaSourceJSON: String?) async -> Data? {
+        if mxcURL.hasPrefix(TimelineViewModel.livePicturePrefix) { return livePicture(mxcURL) }
         guard let client = currentClient else { return nil }
         let data = await media.mediaContent(mxcURL: mxcURL, mediaSourceJSON: mediaSourceJSON, client: client)
         return !Task.isCancelled && currentClient === client ? data : nil
