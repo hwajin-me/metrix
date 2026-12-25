@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import LinkPresentation
+import RelayInterface
 import SwiftUI
 
 // LPLinkMetadata is not marked Sendable by Apple, but it is effectively
@@ -37,7 +38,9 @@ actor LinkMetadataCache {
     private let failureBackoff: Duration = .seconds(60)
 
     /// Returns cached metadata immediately, or fetches it asynchronously.
-    func metadata(for url: URL) async -> LPLinkMetadata? {
+    /// - Parameter online: Offline, a failure says nothing of the link, and
+    ///   is not remembered.
+    func metadata(for url: URL, online: Bool = true) async -> LPLinkMetadata? {
         if let cached = cache[url] { return cached }
         if let until = failedUntil[url], until > .now { return nil }
         failedUntil[url] = nil
@@ -49,7 +52,7 @@ actor LinkMetadataCache {
 
         let task = Task<LPLinkMetadata?, Never> {
             guard await URLPreviewExtractor.isSafeToFetch(url) else {
-                failedUntil[url] = .now + failureBackoff
+                if online { failedUntil[url] = .now + failureBackoff }
                 return nil
             }
             // LPMetadataProvider hides redirects and resolves again; those hops cannot be vetted here.
@@ -59,7 +62,7 @@ actor LinkMetadataCache {
                 cache[url] = metadata
                 return metadata
             } catch {
-                failedUntil[url] = .now + failureBackoff
+                if online { failedUntil[url] = .now + failureBackoff }
                 return nil
             }
         }
@@ -111,9 +114,12 @@ struct LinkPreviewView: View {
     let messageID: String
 
     @Environment(\.timelineActions) private var actions
+    @Environment(\.matrixService) private var matrixService
 
     @State private var title: String?
     @State private var image: NSImage?
+    /// Not fetched for want of a network: fetched once it is back.
+    @State private var failedOffline = false
 
     /// This instance's resolved card, mirroring ``cardCache``.
     /// `nil` before resolution (placeholder / loading).
@@ -190,7 +196,7 @@ struct LinkPreviewView: View {
                 cardBody
             }
         }
-        .task(id: url) {
+        .task(id: url.absoluteString + (failedOffline && matrixService.isNetworkConnected ? "#retry" : "")) {
             // Seed from the cache so recycled/measurement instances size
             // correctly immediately, then (re)load for display.
             card = Self.cardCache.peek(url)
@@ -275,8 +281,16 @@ struct LinkPreviewView: View {
     }
 
     private func loadMetadata() async {
-        guard let metadata = await LinkMetadataCache.shared.metadata(for: url) else {
-            resolve(.unavailable)
+        let online = matrixService.isNetworkConnected
+        guard let metadata = await LinkMetadataCache.shared.metadata(for: url, online: online) else {
+            guard !Task.isCancelled else { return }
+            // Hidden, the card could not load again: offline it stays, small.
+            if !online || !matrixService.isNetworkConnected {
+                failedOffline = true
+                resolve(.compact)
+            } else {
+                resolve(.unavailable)
+            }
             return
         }
 

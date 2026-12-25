@@ -530,7 +530,7 @@ struct MemberDetailPanel: View {
                     isIgnored = false
                 }
             } catch {
-                // Errors are silently handled; a future enhancement could surface these.
+                errorReporter.report(.moderationFailed(error.readableDescription))
             }
         }
     }

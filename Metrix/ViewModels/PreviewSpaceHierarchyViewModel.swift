@@ -44,6 +44,10 @@ final class PreviewSpaceHierarchyViewModel: SpaceHierarchyViewModelProtocol {
 
     func loadMore() async {}
 
+    func refresh(without removed: String?) async {
+        if let removed { children.removeAll { $0.roomId == removed } }
+    }
+
     func joinRoom(roomId: String) async throws {
         try? await Task.sleep(for: .milliseconds(500))
     }

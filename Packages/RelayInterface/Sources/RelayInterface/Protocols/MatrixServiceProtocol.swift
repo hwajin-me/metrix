@@ -801,7 +801,7 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     /// - Parameters:
     ///   - roomId: The Matrix room identifier.
     ///   - settings: The new power level thresholds to apply.
-    func updatePowerLevelSettings(roomId: String, settings: RoomPowerLevelSettings) async throws
+    func updatePowerLevelSettings(roomId: String, from old: RoomPowerLevelSettings, to new: RoomPowerLevelSettings) async throws
 
     // MARK: Room Access Settings
 
@@ -825,6 +825,10 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     ///   - roomId: The Matrix room identifier.
     ///   - isPublic: Whether the room should be listed in the public directory.
     func updateRoomVisibility(roomId: String, isPublic: Bool) async throws
+
+    /// Whether the server lists the room in its public directory, which its
+    /// join rule does not say.
+    func isRoomInDirectory(roomId: String) async throws -> Bool
 
     // MARK: Member Moderation
 
@@ -1195,10 +1199,11 @@ private final class PlaceholderMatrixService: MatrixServiceProtocol {
     func setRoomNotificationMode(roomId: String, mode: RoomNotificationMode) async throws {}
     func restoreDefaultRoomNotificationMode(roomId: String) async throws {}
     func setMemberPowerLevel(roomId: String, userId: String, powerLevel: Int64) async throws {}
-    func updatePowerLevelSettings(roomId: String, settings: RoomPowerLevelSettings) async throws {}
+    func updatePowerLevelSettings(roomId: String, from old: RoomPowerLevelSettings, to new: RoomPowerLevelSettings) async throws {}
     func updateJoinRule(roomId: String, rule: String) async throws {}
     func updateHistoryVisibility(roomId: String, visibility: String) async throws {}
     func updateRoomVisibility(roomId: String, isPublic: Bool) async throws {}
+    func isRoomInDirectory(roomId: String) async throws -> Bool { false }
     func kickMember(roomId: String, userId: String, reason: String?) async throws {}
     func banMember(roomId: String, userId: String, reason: String?) async throws {}
     func unbanMember(roomId: String, userId: String) async throws {}

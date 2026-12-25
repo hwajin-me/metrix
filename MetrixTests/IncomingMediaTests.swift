@@ -5,6 +5,12 @@ import Testing
 
 @MainActor
 struct IncomingMediaTests {
+    /// Waits for as long as a busy machine needs; what must hold is checked after.
+    private func wait(until done: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !done(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
     @Test func remoteLiveOrFreshSnapshotIncludesOtherDevices() {
         let now = Date.now
         func accepts(_ origin: EventItemOrigin, own: Bool = false, snapshot: Bool = false, age: Double = 0) -> Bool {
@@ -39,7 +45,7 @@ struct IncomingMediaTests {
         queue.receive(.video(content: .init(filename: "v", caption: nil, formattedCaption: nil, source: video, info: nil)))
         queue.receive(.file(content: .init(filename: "f", caption: nil, formattedCaption: nil, source: file, info: nil)))
         queue.enqueue(image)
-        for _ in 0..<100 where urls.count < 3 { try await Task.sleep(for: .milliseconds(10)) }
+        try await wait { urls.count >= 3 }
         queue.enqueue(file)
         try await Task.sleep(for: .milliseconds(40))
         #expect(peak == 2)
@@ -55,7 +61,7 @@ struct IncomingMediaTests {
         }
         defer { queue.stop() }
         queue.enqueue(try MediaSource.fromUrl(url: "mxc://example.org/retry"))
-        for _ in 0..<100 where attempts < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        try await wait { attempts >= 2 }
         #expect(attempts == 2)
     }
 
@@ -74,14 +80,14 @@ struct IncomingMediaTests {
         queue.onRecovered = { _ in recovered += 1 }
         let file = try MediaSource.fromUrl(url: "mxc://example.org/reconnect")
         queue.enqueue(file)
-        for _ in 0..<200 where failures == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        try await wait { failures > 0 }
         #expect(failures == 1)
         queue.retryDeferred()
         #expect(attempts == 3)
         online = true
         queue.retryDeferred()
         queue.retryDeferred()
-        for _ in 0..<50 where attempts < 4 { try await Task.sleep(for: .milliseconds(20)) }
+        try await wait { attempts >= 4 }
         queue.enqueue(file)
         try await Task.sleep(for: .milliseconds(50))
         #expect(attempts == 4)
@@ -102,10 +108,10 @@ struct IncomingMediaTests {
         for index in 0..<5 {
             queue.enqueue(try MediaSource.fromUrl(url: "mxc://example.org/\(index)"))
         }
-        for _ in 0..<100 where gates.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        try await wait { gates.count >= 2 }
         queue.stop()
         for gate in gates { gate.resume() }
-        for _ in 0..<100 where cancelled < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        try await wait { cancelled >= 2 }
         #expect(started == 2)
         #expect(cancelled == 2)
     }

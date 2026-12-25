@@ -34,6 +34,21 @@ struct MessageLimitsTests {
         #expect(MatrixMessageLimits.containerNesting(of: "a < b and c<d") == 0)
     }
 
+    @Test("Closing tags of another kind do not hide the nesting")
+    func strayClosesDoNotHideNesting() {
+        let hostile = String(repeating: "<blockquote></p>", count: 50)
+        #expect(MatrixMessageLimits.containerNesting(of: hostile) == 50)
+        #expect(NSAttributedString(matrixHTML: hostile + "x") == nil)
+    }
+
+    @Test("Floods of code spans or short lines do not hold up the main thread",
+          arguments: ["`a`", "a\n", "$a$ ", "- a\n"])
+    func floodsAreQuick(unit: String) {
+        let flood = String(repeating: unit, count: 60_000 / unit.utf8.count)
+        let took = ContinuousClock().measure { _ = NSAttributedString(matrixMarkdown: flood) }
+        #expect(took < .seconds(1), "took \(took)")
+    }
+
     @Test("A message nested beyond the limit falls back to its plain body")
     func deepNestingIsRefused() {
         // 2,600 levels took 1.9 s to parse before the limit, on the main thread.

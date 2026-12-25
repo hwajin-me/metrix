@@ -125,6 +125,19 @@ struct FailedSendTests {
         #expect(compose.text == "unsent words\nhttps://example.org")
     }
 
+    @Test("An edit emptied beside a staged file does not blank the message")
+    func emptiedEditIsNotSent() {
+        let compose = ComposeViewModel()
+        let message = TimelineMessage(id: "$edit", senderID: "@me:example.org", body: "original",
+                                      timestamp: .now, isOutgoing: true)
+        compose.beginEdit(message)
+        compose.attachments = [StagedAttachment(url: URL(fileURLWithPath: "/tmp/none.txt"), filename: "none.txt", thumbnail: nil)]
+        compose.text = "  "
+        compose.send(using: PreviewTimelineViewModel(), matrixService: PreviewMatrixService(), roomId: "!a:test")
+        #expect(compose.editingMessage?.id == message.id, "still being edited")
+        #expect(compose.attachments.count == 1)
+    }
+
     @Test func signOutDropsQueuedSubmissions() async {
         let service = PreviewMatrixService()
         let timeline = PreviewTimelineViewModel()

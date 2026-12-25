@@ -522,6 +522,13 @@ struct MatrixHTMLParserTests {
         #expect(result.string == "a\nb")
     }
 
+    @Test func strayClosingTagKeepsSpoilerHidden() throws {
+        let result = try #require(NSAttributedString(matrixHTML: "<span data-mx-spoiler>one</b>two</span>three"))
+        #expect(result.string == "onetwothree")
+        #expect(result.attribute(.matrixSpoiler, at: 4, effectiveRange: nil) as? Bool == true)
+        #expect(result.attribute(.matrixSpoiler, at: 7, effectiveRange: nil) == nil)
+    }
+
     @Test func malformedHTMLHandled() {
         // Unclosed tags should be handled gracefully.
         let result = NSAttributedString(matrixHTML:"<b>unclosed <i>italic")

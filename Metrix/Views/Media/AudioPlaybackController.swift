@@ -196,24 +196,13 @@ final class AudioPlaybackController {
         let completion: AVAudioPlayerNodeCompletionHandler = { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.generation == token else { return }
-                self.ticker?.cancel()
-                // A running engine keeps the output device open: it renders
-                // silence on an audio thread and holds an assertion that stops
-                // the Mac from sleeping when idle. Pausing releases both.
-                self.engine.pause()
-                self.isPlaying = false
-                #if os(iOS)
-                AudioSession.end()
-                #endif
-                // Leave the playhead at the end so the waveform reads as complete
-                // rather than snapping back the instant the sound stops.
-                self.currentTime = self.duration
+                self.finish()
             }
         }
 
         if let audioFile {
             let remaining = audioFile.length - startFrame
-            guard remaining > 0 else { return }
+            guard remaining > 0 else { finish(); return }
             var frame = startFrame
             while frame < audioFile.length {
                 let count = AVAudioFrameCount(min(audioFile.length - frame, Int64(UInt32.max)))
@@ -225,7 +214,7 @@ final class AudioPlaybackController {
             }
         } else if let buffer {
             let segment = startFrame <= 0 ? buffer : InMemoryAudio.tail(of: buffer, from: startFrame)
-            guard let segment else { return }
+            guard let segment else { finish(); return }
             node.scheduleBuffer(segment, at: nil, options: [], completionCallbackType: .dataPlayedBack, completionHandler: completion)
         }
 
@@ -247,6 +236,22 @@ final class AudioPlaybackController {
         node.play()
         isPlaying = true
         startTicking()
+    }
+
+    /// The end of the track, played to or dragged to.
+    private func finish() {
+        ticker?.cancel()
+        // A running engine keeps the output device open: it renders
+        // silence on an audio thread and holds an assertion that stops
+        // the Mac from sleeping when idle. Pausing releases both.
+        engine.pause()
+        #if os(iOS)
+        if isPlaying { AudioSession.end() }
+        #endif
+        isPlaying = false
+        // Leave the playhead at the end so the waveform reads as complete
+        // rather than snapping back the instant the sound stops.
+        currentTime = duration
     }
 
     private func startTicking() {

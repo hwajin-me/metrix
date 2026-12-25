@@ -141,6 +141,12 @@ public enum RelayError: LocalizedError, Sendable {
     /// refuses one above the user's own.
     case roleChangeFailed(String)
 
+    /// A member could not be removed, banned, ignored or unignored.
+    case moderationFailed(String)
+
+    /// A room's or space's settings could not be saved.
+    case roomSettingsFailed(String)
+
     // MARK: LocalizedError
 
     public var errorDescription: String? {
@@ -213,6 +219,10 @@ public enum RelayError: LocalizedError, Sendable {
             "Could Not Send Report"
         case .roleChangeFailed:
             "Could Not Change Role"
+        case .moderationFailed:
+            "Could Not Complete the Action"
+        case .roomSettingsFailed:
+            "Could Not Save Settings"
         }
     }
 
@@ -281,6 +291,10 @@ public enum RelayError: LocalizedError, Sendable {
         case .reportFailed(let reason):
             ErrorText.readable(reason)
         case .roleChangeFailed(let reason):
+            ErrorText.readable(reason)
+        case .moderationFailed(let reason):
+            ErrorText.readable(reason)
+        case .roomSettingsFailed(let reason):
             ErrorText.readable(reason)
         }
     }

@@ -94,10 +94,15 @@ final class VoiceRecorder {
     func start() -> Bool {
         stopTicking()
 
+        // Refused, the recorder still runs, and captures silence.
+        let permission = AVCaptureDevice.authorizationStatus(for: .audio)
+        guard permission != .denied, permission != .restricted else {
+            Self.logger.error("Microphone access is refused")
+            return false
+        }
         #if os(iOS)
         AudioSession.beginRecording()
         #endif
-        let permission = AVCaptureDevice.authorizationStatus(for: .audio)
         Self.logger.info("Starting recording; microphone authorization = \(permission.rawValue)")
 
         for candidate in Self.encoderCandidates {
@@ -145,10 +150,10 @@ final class VoiceRecorder {
 
     /// Stops recording, encodes to Ogg/Opus, and returns the result.
     ///
-    /// Encoding runs off the main actor; the captured PCM is deleted either way.
+    /// Encoding runs off the main actor; the captured PCM is deleted
+    /// once encoded, and is itself the recording when that fails.
     ///
-    /// - Returns: The recording, or `nil` if nothing usable was captured or the
-    ///   encoder failed.
+    /// - Returns: The recording, or `nil` if nothing usable was captured.
     func finish() async -> Recording? {
         guard let captured = stopCapture() else { return nil }
 
@@ -180,11 +185,16 @@ final class VoiceRecorder {
             }
         }.value
 
-        try? FileManager.default.removeItem(at: source)
         guard encoded else {
+            // What was said is not lost: sent as it was captured, larger.
             try? FileManager.default.removeItem(at: destination)
-            return nil
+            return Recording(
+                url: source, duration: captured.duration,
+                waveform: Self.downsample(captured.waveform, to: Self.waveformEntries),
+                mimeType: captured.mimeType
+            )
         }
+        try? FileManager.default.removeItem(at: source)
 
         return Recording(
             url: destination,

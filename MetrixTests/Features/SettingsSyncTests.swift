@@ -881,6 +881,21 @@ struct TuwunelTests {
         #expect(!MatrixService.disablesEncryption(["io.element.e2ee": ["default": false]]))
     }
 
+    @Test func typedRoomSettingsKeepWhatOthersChanged() {
+        var old = RoomSettings()
+        old.name = "Room"
+        old.topic = "Old"
+        var typed = old
+        typed.name = "Renamed"
+        var now = old
+        now.topic = "New"
+        now.aliases = ["#room:example.org"]
+        let result = typed.rebased(from: old, onto: now)
+        #expect(result.name == "Renamed")
+        #expect(result.topic == "New")
+        #expect(result.aliases == now.aliases)
+    }
+
     @Test func sendsOnlyChangedRoomSettings() {
         let old = MatrixService.roomSettings(["name": "A", "join_rule": "restricted", "public": false])
         var new = old

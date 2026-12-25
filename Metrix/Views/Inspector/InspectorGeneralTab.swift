@@ -38,7 +38,8 @@ struct InspectorGeneralTab: View {
     @State private var editName = ""
     @State private var editTopic = ""
     @State private var editJoinRule = "invite"
-    @State private var editIsPublic = false
+    /// The choice made, if one was.
+    @State private var editIsPublic: Bool?
     @State private var editHistoryVisibility = "shared"
     @State private var isSaving = false
     @State private var saveFailure: String?
@@ -306,7 +307,8 @@ struct InspectorGeneralTab: View {
         editName = details.name
         editTopic = details.topic ?? ""
         editJoinRule = details.joinRule ?? "invite"
-        editIsPublic = details.isPublic
+        editIsPublic = nil
+        if isSpace { Task { await viewModel.loadDirectoryVisibility() } }
         editHistoryVisibility = details.historyVisibility ?? "shared"
         isEditing = true
     }
@@ -317,10 +319,10 @@ struct InspectorGeneralTab: View {
         let trimmedName = editName.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedTopic = editTopic.trimmingCharacters(in: .whitespacesAndNewlines)
         let nameChanged = canEditName && !trimmedName.isEmpty && trimmedName != details.name
-        let topicChanged = canEditTopic && trimmedTopic != (details.topic ?? "")
+        let topicChanged = canEditTopic && trimmedTopic != (details.topic ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let joinRuleChanged =
             isSpace && canEditJoinRules && editJoinRule != (details.joinRule ?? "invite")
-        let visibilityChanged = isSpace && canEditVisibility && editIsPublic != details.isPublic
+        let visibilityChanged = isSpace && canEditVisibility && editIsPublic != nil && editIsPublic != viewModel.isInDirectory
         let historyChanged =
             isSpace && canEditHistoryVisibility
             && editHistoryVisibility != (details.historyVisibility ?? "shared")
@@ -346,7 +348,7 @@ struct InspectorGeneralTab: View {
                 if joinRuleChanged {
                     try await viewModel.updateJoinRule(editJoinRule)
                 }
-                if visibilityChanged {
+                if visibilityChanged, let editIsPublic {
                     try await viewModel.updateRoomVisibility(isPublic: editIsPublic)
                 }
                 if historyChanged {
@@ -408,14 +410,15 @@ struct InspectorGeneralTab: View {
         }
 
         // Directory Visibility
+        let listed = editIsPublic ?? viewModel.isInDirectory
         Section {
             if canEditVisibility {
-                Toggle(isOn: $editIsPublic) {
+                Toggle(isOn: Binding(get: { listed ?? false }, set: { editIsPublic = $0 })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Listed in Public Rooms Directory")
 
                         Text(
-                            editIsPublic
+                            listed == nil ? "Not known right now." : listed == true
                                 ? "This \(entityName) appears in the public directory."
                                 : "This \(entityName) is hidden from the public directory."
                         )
@@ -423,13 +426,14 @@ struct InspectorGeneralTab: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .disabled(listed == nil)
                 .padding(.vertical, 2)
             } else {
                 SecurityStatusRow(
-                    icon: details.isPublic ? "globe" : "eye.slash",
-                    color: details.isPublic ? .blue : .secondary,
-                    title: details.isPublic ? "Public Rooms Directory" : "Private",
-                    detail: details.isPublic
+                    icon: listed == true ? "globe" : "eye.slash",
+                    color: listed == true ? .blue : .secondary,
+                    title: listed == true ? "Public Rooms Directory" : "Not Listed",
+                    detail: listed == nil ? "Not known right now." : listed == true
                         ? "This \(entityName) appears in the public directory."
                         : "This \(entityName) is hidden from the public directory."
                 )
@@ -705,12 +709,13 @@ private struct InspectorAliasSection: View {
 
     private func setAsPrimary(_ alias: String) {
         isProcessing = true
+        aliasError = nil
         Task {
             defer { isProcessing = false }
             // Build the new alt aliases list: old canonical (if any) + remaining alts,
             // excluding the alias being promoted.
             var newAlt = altAliases.filter { $0 != alias }
-            if let oldCanonical = canonicalAlias {
+            if let oldCanonical = canonicalAlias, !newAlt.contains(oldCanonical) {
                 newAlt.insert(oldCanonical, at: 0)
             }
             do {
@@ -723,6 +728,7 @@ private struct InspectorAliasSection: View {
 
     private func removeAlias(_ alias: String) {
         isProcessing = true
+        aliasError = nil
         Task {
             defer { isProcessing = false }
             do {

@@ -232,7 +232,6 @@ struct InspectorPermissionsTab: View {
         isSaving = true
         Task {
             defer { isSaving = false }
-            await viewModel.reload()
             guard let current = viewModel.powerLevelSettings else {
                 saveFailure = "Unable to load current permissions."
                 return

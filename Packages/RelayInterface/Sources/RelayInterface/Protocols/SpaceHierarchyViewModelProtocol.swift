@@ -64,6 +64,11 @@ public protocol SpaceHierarchyViewModelProtocol: AnyObject, Observable {
     /// Does nothing if ``isAtEnd`` is `true` or a load is already in progress.
     func loadMore() async
 
+    /// Lists the space again after a room was added to it or taken out.
+    ///
+    /// - Parameter removed: A room just taken out, gone at once.
+    func refresh(without removed: String?) async
+
     /// Joins the room with the given identifier.
     ///
     /// After joining, the room's ``SpaceChild/isJoined`` state will be updated

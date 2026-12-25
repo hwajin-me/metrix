@@ -94,6 +94,7 @@ enum InspectorTab: String, CaseIterable, Identifiable {
 /// rooms show all six tabs, while spaces show General, Members, Notifications, and Settings.
 struct TimelineInspectorView: View {
     @Environment(\.matrixService) private var matrixService
+    @Environment(\.errorReporter) private var errorReporter
 
     let roomId: String
     let context: InspectorContext
@@ -150,6 +151,7 @@ struct TimelineInspectorView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
+            viewModel.errorReporter = errorReporter
             await viewModel.load(service: matrixService)
         }
         .onChange(of: selectedProfile) { _, profile in

@@ -24,28 +24,28 @@ public struct RoomDetails: Sendable {
     public let id: String
 
     /// The display name of the room.
-    public let name: String
+    public var name: String
 
     /// The room's topic description, if set.
-    public let topic: String?
+    public var topic: String?
 
     /// The `mxc://` URL of the room's avatar image, if set.
-    public let avatarURL: String?
+    public var avatarURL: String?
 
     /// Whether end-to-end encryption is enabled in this room.
     public let isEncrypted: Bool
 
     /// Whether the room is publicly joinable without an invitation.
-    public let isPublic: Bool
+    public var isPublic: Bool
 
     /// Whether this room is a direct message (one-to-one) conversation.
     public let isDirect: Bool
 
     /// The canonical alias for the room (e.g. `"#design:matrix.org"`), if one exists.
-    public let canonicalAlias: String?
+    public var canonicalAlias: String?
 
     /// Additional published aliases for the room beyond the canonical alias.
-    public let alternativeAliases: [String]
+    public var alternativeAliases: [String]
 
     /// The total number of members joined to this room.
     public let memberCount: UInt64
@@ -57,10 +57,10 @@ public struct RoomDetails: Sendable {
     public let pinnedEventIds: [String]
 
     /// The room's join rule (e.g. `"public"`, `"invite"`, `"knock"`, `"restricted"`).
-    public let joinRule: String?
+    public var joinRule: String?
 
     /// Who can read the room's history (e.g. `"joined"`, `"invited"`, `"shared"`, `"world_readable"`).
-    public let historyVisibility: String?
+    public var historyVisibility: String?
 
     /// The current user's capabilities within this room.
     ///
@@ -70,7 +70,7 @@ public struct RoomDetails: Sendable {
     /// The numeric power level thresholds configured for this room.
     ///
     /// When `nil`, the power level settings are not available (e.g. the SDK could not fetch them).
-    public let powerLevelSettings: RoomPowerLevelSettings?
+    public var powerLevelSettings: RoomPowerLevelSettings?
 
     /// Creates a new ``RoomDetails`` value.
     ///

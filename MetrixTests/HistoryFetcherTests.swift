@@ -9,6 +9,16 @@ struct HistoryFetcherTests {
         HistoryFetcher.Room(id: id, name: id)
     }
 
+    /// A pass that can never complete must not run every few minutes for good.
+    @Test func historyRetriesWaitLongerEachTime() {
+        #expect(MatrixService.historyRetryDelay(failures: 1, changed: true) == .seconds(5))
+        #expect(MatrixService.historyRetryDelay(failures: 2, changed: true) == .seconds(600))
+        #expect(MatrixService.historyRetryDelay(failures: 0, changed: false) == .seconds(300))
+        #expect(MatrixService.historyRetryDelay(failures: 1, changed: false) == .seconds(300))
+        #expect(MatrixService.historyRetryDelay(failures: 3, changed: false) == .seconds(1200))
+        #expect(MatrixService.historyRetryDelay(failures: 500, changed: false) == .seconds(21600))
+    }
+
     @Test("A previously archived left room requires refresh on rejoin after restart")
     func rejoiningArchivedRoom() async throws {
         let account = "@rejoin-\(UUID().uuidString):example.org"

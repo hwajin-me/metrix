@@ -40,6 +40,12 @@ final class TimelineInspectorViewModel {
     var isNotificationDefault: Bool { roomNotificationMode == nil }
     var isLoadingNotifications = true
     private var notificationGeneration = 0
+    @ObservationIgnored private var notificationTask: Task<Void, Never>?
+    @ObservationIgnored private var memberGeneration = 0
+    @ObservationIgnored var errorReporter: ErrorReporter?
+
+    /// Whether the server lists the room in its directory; `nil` until known.
+    private(set) var isInDirectory: Bool?
 
     // MARK: - Context
 
@@ -68,18 +74,22 @@ final class TimelineInspectorViewModel {
 
     func loadAllMembers(service: any MatrixServiceProtocol) async {
         matrixService = service
-        guard !isLoadingMembers else { return }
+        // The newest wins: one left behind with a closed list is cancelled,
+        // and must not keep its successor from loading.
+        memberGeneration += 1
+        let generation = memberGeneration
         isLoadingMembers = true
         memberLoadFailed = false
         memberSessionExpired = false
-        defer { isLoadingMembers = false }
+        defer { if generation == memberGeneration { isLoadingMembers = false } }
         do {
             let members = try await service.fetchJoinedMembers(roomId: roomId)
             try Task.checkCancellation()
+            guard generation == memberGeneration else { return }
             receivedFullList = true
             allMembers = members
         } catch {
-            if !Task.isCancelled {
+            if !Task.isCancelled, generation == memberGeneration {
                 memberLoadFailed = true
                 memberSessionExpired = ErrorReporter.rejectedRefresh(error.localizedDescription)
             }
@@ -88,38 +98,48 @@ final class TimelineInspectorViewModel {
 
     func loadNotificationSettings() async {
         guard let matrixService, isLoadingNotifications else { return }
-        roomNotificationMode = try? await matrixService.getRoomNotificationMode(roomId: roomId)
+        do {
+            roomNotificationMode = try await matrixService.getRoomNotificationMode(roomId: roomId)
+        } catch {
+            guard !Task.isCancelled else { return }
+            errorReporter?.report(.notificationSettingsFailed(error.readableDescription))
+        }
         isLoadingNotifications = false
+    }
+
+    /// Asks the server whether the room is in its directory.
+    func loadDirectoryVisibility() async {
+        guard let matrixService else { return }
+        if let listed = try? await matrixService.isRoomInDirectory(roomId: roomId) { isInDirectory = listed }
     }
 
     // MARK: - Notification Actions
 
     func setNotificationMode(_ mode: RoomNotificationMode) {
+        changeNotifications(to: mode) { try await $0.setRoomNotificationMode(roomId: $1, mode: mode) }
+    }
+
+    func restoreDefaultNotifications() {
+        changeNotifications(to: nil) { try await $0.restoreDefaultRoomNotificationMode(roomId: $1) }
+    }
+
+    private func changeNotifications(
+        to mode: RoomNotificationMode?,
+        _ send: @escaping (any MatrixServiceProtocol, String) async throws -> Void
+    ) {
         guard let matrixService else { return }
         notificationGeneration += 1
         let generation = notificationGeneration
         let previousMode = roomNotificationMode
         roomNotificationMode = mode
-        Task {
+        // In the order chosen: sent at once, the older could arrive last.
+        let before = notificationTask
+        notificationTask = Task {
+            await before?.value
             do {
-                try await matrixService.setRoomNotificationMode(roomId: roomId, mode: mode)
+                try await send(matrixService, roomId)
             } catch {
-                guard generation == notificationGeneration else { return }
-                roomNotificationMode = previousMode
-            }
-        }
-    }
-
-    func restoreDefaultNotifications() {
-        guard let matrixService else { return }
-        notificationGeneration += 1
-        let generation = notificationGeneration
-        let previousMode = roomNotificationMode
-        roomNotificationMode = nil
-        Task {
-            do {
-                try await matrixService.restoreDefaultRoomNotificationMode(roomId: roomId)
-            } catch {
+                errorReporter?.report(.notificationSettingsFailed(error.readableDescription))
                 guard generation == notificationGeneration else { return }
                 roomNotificationMode = previousMode
             }
@@ -154,22 +174,26 @@ final class TimelineInspectorViewModel {
 
     // MARK: - Room Access Actions
 
+    // What was saved is shown at once: read back now, the room would still
+    // say what it did before, until the change returns in a sync.
+
     func updateJoinRule(_ rule: String) async throws {
         guard let matrixService else { return }
         try await matrixService.updateJoinRule(roomId: roomId, rule: rule)
-        await reload()
+        details?.joinRule = rule
+        details?.isPublic = rule == "public"
     }
 
     func updateHistoryVisibility(_ visibility: String) async throws {
         guard let matrixService else { return }
         try await matrixService.updateHistoryVisibility(roomId: roomId, visibility: visibility)
-        await reload()
+        details?.historyVisibility = visibility
     }
 
     func updateRoomVisibility(isPublic: Bool) async throws {
         guard let matrixService else { return }
         try await matrixService.updateRoomVisibility(roomId: roomId, isPublic: isPublic)
-        await reload()
+        isInDirectory = isPublic
     }
 
     // MARK: - Space Settings Actions
@@ -177,25 +201,34 @@ final class TimelineInspectorViewModel {
     func setRoomName(_ name: String) async throws {
         guard let matrixService else { return }
         try await matrixService.setRoomName(roomId: roomId, name: name)
-        await reload()
+        details?.name = name
     }
 
     func setRoomTopic(_ topic: String) async throws {
         guard let matrixService else { return }
         try await matrixService.setRoomTopic(roomId: roomId, topic: topic)
-        await reload()
+        details?.topic = topic
     }
 
     func uploadRoomAvatar(mimeType: String, data: Data) async throws {
         guard let matrixService else { return }
+        let old = details?.avatarURL
         try await matrixService.uploadRoomAvatar(roomId: roomId, mimeType: mimeType, data: data)
-        await reload()
+        // Its address is known only from the sync.
+        Task {
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let new = await matrixService.roomDetails(roomId: roomId)?.avatarURL, new != old else { continue }
+                details?.avatarURL = new
+                return
+            }
+        }
     }
 
     func removeRoomAvatar() async throws {
         guard let matrixService else { return }
         try await matrixService.removeRoomAvatar(roomId: roomId)
-        await reload()
+        details?.avatarURL = nil
     }
 
     // MARK: - Alias Actions
@@ -204,29 +237,8 @@ final class TimelineInspectorViewModel {
         guard let matrixService else { return }
         try await matrixService.updateCanonicalAlias(roomId: roomId, alias: alias, altAliases: altAliases)
 
-        // Optimistically update local details so the UI reflects the change
-        // immediately, without waiting for the SDK sync to propagate the
-        // state event local echo.
-        if let current = details {
-            details = RoomDetails(
-                id: current.id,
-                name: current.name,
-                topic: current.topic,
-                avatarURL: current.avatarURL,
-                isEncrypted: current.isEncrypted,
-                isPublic: current.isPublic,
-                isDirect: current.isDirect,
-                canonicalAlias: alias,
-                alternativeAliases: altAliases,
-                memberCount: current.memberCount,
-                members: current.members,
-                pinnedEventIds: current.pinnedEventIds,
-                joinRule: current.joinRule,
-                historyVisibility: current.historyVisibility,
-                permissions: current.permissions,
-                powerLevelSettings: current.powerLevelSettings
-            )
-        }
+        details?.canonicalAlias = alias
+        details?.alternativeAliases = altAliases
     }
 
     @discardableResult
@@ -249,9 +261,9 @@ final class TimelineInspectorViewModel {
     // MARK: - Permission Actions
 
     func updatePowerLevelSettings(_ settings: RoomPowerLevelSettings) async throws {
-        guard let matrixService else { return }
-        try await matrixService.updatePowerLevelSettings(roomId: roomId, settings: settings)
-        await reload()
+        guard let matrixService, let current = powerLevelSettings else { return }
+        try await matrixService.updatePowerLevelSettings(roomId: roomId, from: current, to: settings)
+        details?.powerLevelSettings = settings
     }
 
     /// Whether the current user has admin privileges in this room.
@@ -295,7 +307,8 @@ final class TimelineInspectorViewModel {
     /// Reloads room details from the server.
     func reload() async {
         guard let matrixService else { return }
-        details = await matrixService.roomDetails(roomId: roomId)
+        // Not found for a moment, as while the list is rebuilt: what is shown stays.
+        if let new = await matrixService.roomDetails(roomId: roomId) { details = new }
     }
 
     /// Creates a view model pre-populated with preview data for use in `#Preview` blocks.

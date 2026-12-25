@@ -93,9 +93,14 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         }
         // Not every call rings: one in a group, or from another app, is only
         // seen to have begun. Its ring, if there is one, comes first.
-        matrixService.onCallStarted = { [weak self] room in
+        matrixService.onCallStarted = { [weak self, weak matrixService] started in
+            guard let owner = matrixService?.userId() else { return }
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2))
+                // Signed out, another account or no longer in the room: a
+                // call there is not announced.
+                guard let matrixService, matrixService.userId() == owner,
+                      let room = matrixService.publishedRoom(started.id) else { return }
                 guard room.hasRoomCall, !room.ownUserInRoomCall, !CallCenter.shared.rangLately(in: room.id) else { return }
                 self?.announceCall(in: room, ring: nil)
             }

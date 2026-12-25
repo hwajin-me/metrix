@@ -129,14 +129,16 @@ struct TimelineBottomBar: View {
                     )
                 },
                 onSendVoice: { recording in
+                    let reply = compose.replyingTo?.eventID
                     guard await viewModel.sendVoiceMessage(
                         url: recording.url,
                         duration: recording.duration,
                         waveform: recording.waveform,
                         mimeType: recording.mimeType,
-                        inReplyTo: compose.replyingTo?.eventID
+                        inReplyTo: reply
                     ) else { return false }
-                    compose.replyingTo = nil
+                    // Another reply, begun while it was sent, stays.
+                    if compose.replyingTo?.eventID == reply { compose.replyingTo = nil }
                     onSendWillScroll()
                     return true
                 }
