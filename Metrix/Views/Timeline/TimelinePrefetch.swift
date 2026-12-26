@@ -245,9 +245,32 @@ final class TimelineHistoryPrefetcher {
     }
 }
 
-/// Pure bounded planner that merges visible conversations (in display order)
-/// with prior recently visited conversations, deduplicating and excluding
-/// active, exhausted, or invalid rooms.
+/// Device-local resource policy. The room history itself is account scoped.
+enum ConversationPreloadRule: String, CaseIterable {
+    case off, recent, recentThenVisible, visibleFirst
+
+    static let key = "timeline.preloadRule"
+    static let countKey = "timeline.preloadCount"
+    static let counts = 1...4
+    static let defaultCount = 3
+    #if os(iOS)
+    static let standard = Self.recentThenVisible
+    #else
+    static let standard = Self.recent
+    #endif
+
+    var usesVisibleRooms: Bool { self == .recentThenVisible || self == .visibleFirst }
+
+    var label: String {
+        switch self {
+        case .off: String(localized: "Off")
+        case .recent: String(localized: "Recent Chats Only")
+        case .recentThenVisible: String(localized: "Recent Chats, Then Visible")
+        case .visibleFirst: String(localized: "Visible Chats, Then Recent")
+        }
+    }
+}
+
 enum ConversationPrefetchPlanner {
     static func candidates(
         visibleInOrder: [String],
@@ -255,24 +278,22 @@ enum ConversationPrefetchPlanner {
         validRooms: Set<String>,
         activeRoomId: String?,
         exhausted: Set<String> = [],
-        limit: Int = 4
+        limit: Int = 4,
+        rule: ConversationPreloadRule = .visibleFirst
     ) -> [String] {
-        guard limit > 0 else { return [] }
+        guard rule != .off, limit > 0 else { return [] }
+        let count = min(limit, ConversationPreloadRule.counts.upperBound)
         var seen = Set<String>()
         var result: [String] = []
-        result.reserveCapacity(limit)
-
-        func consider(_ roomId: String) {
-            guard result.count < limit,
-                  roomId != activeRoomId,
-                  validRooms.contains(roomId),
-                  !exhausted.contains(roomId),
-                  seen.insert(roomId).inserted else { return }
-            result.append(roomId)
+        let first = rule == .visibleFirst ? visibleInOrder : priorRooms
+        let second = rule == .visibleFirst ? priorRooms : (rule.usesVisibleRooms ? visibleInOrder : [])
+        for source in [first, second] {
+            for id in source where id != activeRoomId && validRooms.contains(id)
+                && !exhausted.contains(id) && seen.insert(id).inserted {
+                result.append(id)
+                if result.count == count { return result }
+            }
         }
-
-        for id in visibleInOrder { consider(id) }
-        for id in priorRooms { consider(id) }
         return result
     }
 }

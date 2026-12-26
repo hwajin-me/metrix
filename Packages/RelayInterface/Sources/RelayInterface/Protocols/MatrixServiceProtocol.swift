@@ -684,7 +684,7 @@ public protocol MatrixServiceProtocol: AnyObject, Observable {
     func awaitRemoteDecline(roomId: String, since: Date) async -> Bool
 
     /// Loads the timelines of these rooms ahead of time, within the room the
-    /// timeline cache has left, so they open at once. Used on iPhone and iPad.
+    /// timeline cache has left, so they open at once.
     func prewarmTimelines(roomIds: [String]) async
     func prewarmTimelines(roomIds: [String], preserving: Set<String>) async
     func cancelPrewarming(preserving roomIds: Set<String>)

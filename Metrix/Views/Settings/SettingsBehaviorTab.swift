@@ -102,6 +102,8 @@ struct SettingsBehaviorTab: View {
                 Text("When disabled, rooms open at your last read position so you can catch up on missed messages.")
             }
 
+            ConversationPreloadSettings()
+
             Section {
                 Toggle("Show Membership & Profile Changes", isOn: $showMembershipEvents)
                 Toggle("Show Room State Changes", isOn: $showStateEvents)
@@ -349,5 +351,27 @@ struct CombinedSpacesSettingsSection: View {
 
     private func names(of group: CombinedSpaces.Group) -> String {
         matrixService.spaces.filter { group.spaces.contains($0.id) }.map(\.name).sorted().formatted(.list(type: .and))
+    }
+}
+
+private struct ConversationPreloadSettings: View {
+    @AppStorage(ConversationPreloadRule.key) private var rule = ConversationPreloadRule.standard
+    @AppStorage(ConversationPreloadRule.countKey) private var count = ConversationPreloadRule.defaultCount
+
+    var body: some View {
+        Section {
+            Picker("Preload Chats", selection: $rule) {
+                ForEach(ConversationPreloadRule.allCases, id: \.self) { option in
+                    Text(option.label).tag(option)
+                }
+            }
+            if rule != .off {
+                Stepper("Chat Limit: \(count)", value: $count, in: ConversationPreloadRule.counts)
+            }
+        } header: {
+            Text("Background Loading")
+        } footer: {
+            Text("Prepare messages while you use the app. Recent chats are the ones you opened last. A higher limit uses more memory and data. Loading pauses in Low Data Mode or when the device gets too warm.")
+        }
     }
 }

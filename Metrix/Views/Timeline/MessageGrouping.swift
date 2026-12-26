@@ -20,7 +20,7 @@ import RelayInterface
 /// Precomputed layout metadata for a single message within the timeline.
 /// Built once per body evaluation by ``MessageRowBuilder/buildRows(for:hasReachedStart:)``
 /// so the `ForEach` body doesn't need index-based lookups.
-struct MessageGroupInfo: Equatable, Sendable {
+nonisolated struct MessageGroupInfo: Equatable, Sendable {
     var readerPreview: [String] = []
     var summarizesReadersInNextRow = false
     var hasReaders: Bool { summarizesReadersInNextRow || !readerPreview.isEmpty }
@@ -52,7 +52,7 @@ struct MessageGroupInfo: Equatable, Sendable {
 /// A message bundled with its precomputed layout metadata, used as the
 /// element type for the `ForEach` to avoid capturing the full groupInfo
 /// dictionary or messages array in each row's closure.
-struct MessageRow: Identifiable, Equatable {
+nonisolated struct MessageRow: Identifiable, Equatable, Sendable {
     let message: TimelineMessage
     var info: MessageGroupInfo
     let isPaginationTrigger: Bool
@@ -167,7 +167,7 @@ nonisolated struct TimelineRowOrder: RandomAccessCollection {
 // MARK: - Row Builder
 
 /// Namespace for timeline row construction and system event collapsing.
-enum MessageRowBuilder {
+nonisolated enum MessageRowBuilder {
     /// The minimum number of consecutive system events required to collapse
     /// them into an expandable group.
     static let systemEventCollapseThreshold = 4
@@ -296,10 +296,10 @@ enum MessageRowBuilder {
 
 // Receipts move forward. Keep at most five distinct IDs per stream while
 // walking backwards: three faces, one overflow indicator and a possible author.
-enum MessageReaders {
+nonisolated enum MessageReaders {
     // A receipt changes the preview for a whole range of messages. Reuse
     // the same array storage throughout that range, including author exclusions.
-    private struct Stream {
+    private nonisolated struct Stream {
         var ids: [String] = []
         var faces: [String] = []
         var excluding: [String: [String]] = [:]
@@ -365,7 +365,7 @@ enum MessageReaders {
 /// again must not walk the history or briefly expose hidden system events.
 @MainActor
 final class TimelineRowCache {
-    struct Key: Equatable {
+    nonisolated struct Key: Equatable, Sendable {
         let version: UInt
         let reachedStart: Bool
         let membership: Bool
@@ -374,7 +374,7 @@ final class TimelineRowCache {
         var timeHeaders = TimeHeaderSpacing.standard
     }
 
-    struct Snapshot {
+    nonisolated struct Snapshot: Sendable {
         let rows: [MessageRow]
         let membershipCount: Int
         /// Changes whenever the rows are built again, cheaper to watch than the rows.
@@ -391,19 +391,37 @@ final class TimelineRowCache {
         weak var timeline: AnyObject?
         let cache: TimelineRowCache
     }
-    /// One per timeline still alive, so a conversation shown again reuses it.
-    private static var byTimeline: [ObjectIdentifier: Owned] = [:]
+    /// Oldest first. A background insertion must not randomly displace a
+    /// conversation that the user just visited.
+    private static var recent: [Owned] = []
 
     static func shared(for timeline: AnyObject) -> TimelineRowCache {
-        let id = ObjectIdentifier(timeline)
-        byTimeline = byTimeline.filter { $0.value.timeline != nil }
-        if let owned = byTimeline[id], owned.timeline === timeline { return owned.cache }
-        if byTimeline.count >= 8, let victim = byTimeline.keys.first {
-            byTimeline.removeValue(forKey: victim)
+        recent.removeAll { $0.timeline == nil }
+        if let index = recent.firstIndex(where: { $0.timeline === timeline }) {
+            let owned = recent.remove(at: index)
+            recent.append(owned)
+            return owned.cache
         }
+        if recent.count >= 8 { recent.removeFirst() }
         let cache = TimelineRowCache()
-        byTimeline[id] = Owned(timeline: timeline, cache: cache)
+        recent.append(Owned(timeline: timeline, cache: cache))
         return cache
+    }
+
+    /// A foreground snapshot always wins a race with speculative grouping.
+    func preload(_ key: Key, messages: @autoclosure () -> [TimelineMessage],
+                 isCurrent: () -> Bool) async {
+        guard !Task.isCancelled, entry?.0 != key else { return }
+        let incoming = messages()
+        guard !incoming.isEmpty, incoming.count <= 512 else { return }
+        let revision = builds
+        let result = await Self.prepareRows(key, incoming: incoming)
+        guard !Task.isCancelled, isCurrent(), revision == builds else { return }
+        _ = install(result, for: key)
+    }
+
+    @concurrent private static func prepareRows(_ key: Key, incoming: [TimelineMessage]) async -> Grouped {
+        group(key, incoming: incoming)
     }
 
     func snapshot(_ key: Key, changedIDs: Set<String>? = nil, messages: @autoclosure () -> [TimelineMessage]) -> Snapshot {
@@ -447,6 +465,18 @@ final class TimelineRowCache {
                 return snapshot
             }
         }
+        return install(Self.group(key, incoming: incoming), for: key)
+    }
+
+    private nonisolated struct Grouped: Sendable {
+        let source: [TimelineMessage]
+        let positions: [String: Int]
+        let rows: [MessageRow]
+        let membershipCount: Int
+    }
+
+    private nonisolated static func group(_ key: Key, incoming: [TimelineMessage]) -> Grouped {
+        let positions: [String: Int]
         let latest = Dictionary(incoming.enumerated().map { ($0.element.id, $0.offset) },
                                 uniquingKeysWith: { _, last in last })
         let source: [TimelineMessage]
@@ -475,14 +505,19 @@ final class TimelineRowCache {
                 }
             }
         }
-        let snapshot = Snapshot(
+        return Grouped(
+            source: source, positions: positions,
             rows: MessageRowBuilder.buildRows(for: visible, hasReachedStart: key.reachedStart, receiptSource: source,
                                               readerFilter: key.readerFilter, timeHeaders: key.timeHeaders),
-            membershipCount: source.lazy.filter { $0.kind == .membership }.count,
-            revision: builds
+            membershipCount: source.lazy.filter { $0.kind == .membership }.count
         )
+    }
+
+    private func install(_ result: Grouped, for key: Key) -> Snapshot {
+        let snapshot = Snapshot(rows: result.rows, membershipCount: result.membershipCount, revision: builds)
         builds &+= 1
-        self.source = source
+        source = result.source
+        positions = result.positions
         entry = (key, snapshot)
         return snapshot
     }
@@ -511,7 +546,7 @@ nonisolated struct ReaderFilter: Equatable, Sendable {
 
 /// How far apart messages must be for the time to show between them, as in
 /// Messages: a new day always shows it.
-enum TimeHeaderSpacing: String, CaseIterable, Sendable {
+nonisolated enum TimeHeaderSpacing: String, CaseIterable, Sendable {
     case fifteenMinutes
     case hour
     case threeHours

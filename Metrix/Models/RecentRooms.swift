@@ -22,7 +22,9 @@ enum RecentRooms {
     /// Puts `roomId` first.
     static func note(_ roomId: String, account: String?, defaults: UserDefaults = .standard) {
         guard let account else { return }
-        defaults.set(moved(roomId, toFrontOf: ids(account: account, defaults: defaults)), forKey: key(for: account))
+        let existing = ids(account: account, defaults: defaults)
+        guard existing.first != roomId else { return }
+        defaults.set(moved(roomId, toFrontOf: existing), forKey: key(for: account))
     }
 
     nonisolated static func moved(_ roomId: String, toFrontOf ids: [String]) -> [String] {

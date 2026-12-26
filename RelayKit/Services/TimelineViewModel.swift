@@ -312,7 +312,21 @@ final class TimelineViewModel: TimelineViewModelProtocol {
 
     // MARK: - Public
 
+    @ObservationIgnored private var speculativeOpen = false
+
+    func preloadTimeline() async {
+        guard openingTimeline == nil, sdkTimeline == nil else { return }
+        speculativeOpen = true
+        await openIfNeeded()
+    }
+
     func loadTimeline() async {
+        // A real open takes ownership of error reporting even mid-flight.
+        speculativeOpen = false
+        await openIfNeeded()
+    }
+
+    private func openIfNeeded() async {
         // A cold open may coincide with prewarming the same conversation.
         // Join its setup instead of installing two listeners on the same VM.
         if let openingTimeline {
@@ -354,6 +368,7 @@ final class TimelineViewModel: TimelineViewModelProtocol {
                 summary: "Failed to load timeline in \(roomLabel)",
                 detail: error.localizedDescription, roomId: roomId
             )
+            guard !speculativeOpen else { isLoading = false; return }
             #if os(iOS)
             if !NetworkErrorClassifier.isOfflineShaped(error) {
                 errorReporter.report(.messageLoadFailed(error.localizedDescription))

@@ -92,6 +92,7 @@ struct MainView: View {
 
     var body: some View {
         directoryAndSettingsSheets
+            .modifier(ConversationPreloading(activeRoomId: selectedRoomId))
     }
 
     private var sidebarColumn: some View {

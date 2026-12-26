@@ -43,6 +43,17 @@ struct MatrixServiceDeliveryTests {
         #expect(MatrixService.retiredRooms(cached: ["y"] + cache + ["x"], prepared: ["y"], capacity: 16) == ["28"])
     }
 
+    @Test func fourPreloadsFitAlongsideAnOpenWindowAndNavigation() {
+        let opened = ["old", "kept", "window", "selected"]
+        let retired = MatrixService.retiredRooms(cached: opened, prepared: [], capacity: 8,
+                                                 visible: ["window", "selected"], reserved: 5)
+        #expect(retired == ["old"])
+        let plan = MatrixService.preparationPlan(visible: ["a", "b", "c", "d"],
+                                                 cached: opened.filter { !retired.contains($0) },
+                                                 prepared: [], capacity: 8)
+        #expect(plan.load == ["a", "b", "c", "d"])
+    }
+
     @Test func prewarmCancellationProtectsClaimedSelectedAndVisibleRooms() {
         let running: Set<String> = ["selected", "claimed", "visible", "speculative1", "speculative2"]
         let prepared: Set<String> = ["selected", "claimed", "visible", "speculative1", "speculative3"]

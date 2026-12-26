@@ -451,20 +451,20 @@ public final class MatrixService: MatrixServiceProtocol {
     private let timelineCacheCapacity = 16
     #endif
     public private(set) var timelineCacheRevision: UInt = 0
+    private var preparationRevision: UInt = 0
     @ObservationIgnored private var pendingCacheRevisionBump = false
     @ObservationIgnored private var visibleTimelines: [UUID: String] = [:]
     @ObservationIgnored private var preparedRooms: Set<String> = []
-    #if os(iOS)
+    /// Opened rooms keep their SDK listener only while selected for reuse.
+    @ObservationIgnored private var retainedTimelines: Set<String> = []
     private struct PreparingEntry {
         let token: UUID
         let task: Task<Void, Never>
         var claimed: Bool = false
     }
     @ObservationIgnored private var preparation: Task<Void, Never>?
-    @ObservationIgnored private var preparingIDs: Set<String> = []
     @ObservationIgnored private var preparingTasks: [String: PreparingEntry] = [:]
     @ObservationIgnored private var prefetchedHistoryRooms: Set<String> = []
-    #endif
     private var cachedNotificationKeywords: [String] = []
     private var verificationController: SessionVerificationControllerProxy?
     private var verificationObservationTask: Task<Void, Never>?
@@ -592,7 +592,6 @@ public final class MatrixService: MatrixServiceProtocol {
                 drainTasks.append(entry.task)
             }
             preparingTasks.removeAll()
-            preparingIDs.removeAll()
             let managedWork = managedFetch
             managedFetchSlot.stopForSuspension()
             let workBudget: Duration = urgent ? .milliseconds(350) : .seconds(1)
@@ -623,7 +622,10 @@ public final class MatrixService: MatrixServiceProtocol {
     private func followConditions() {
         let mayPrefetch = SystemConditions.shared.now.mayPrefetch
         historyFetcher.isHeld = !mayPrefetch
-        if !mayPrefetch { managedFetchSlot.interrupt(onlyUnasked: true) }
+        if !mayPrefetch {
+            managedFetchSlot.interrupt(onlyUnasked: true)
+            cancelPrewarming()
+        }
         incomingMedia?.goOn()
         ApiLink.shared.resume()
     }
@@ -1561,14 +1563,12 @@ public final class MatrixService: MatrixServiceProtocol {
     private func teardown() async {
         archiveMaintenance?.cancel()
         archiveMaintenance = nil
-        #if os(iOS)
         preparation?.cancel()
         preparation = nil
         for entry in preparingTasks.values { entry.task.cancel() }
         preparingTasks.removeAll()
-        preparingIDs.removeAll()
+        retainedTimelines.removeAll()
         prefetchedHistoryRooms.removeAll()
-        #endif
         sessionGeneration = UUID()
         CallDepartures.shared.stopAll()
         profileTask?.cancel()
@@ -3529,52 +3529,51 @@ public final class MatrixService: MatrixServiceProtocol {
     public func trackTimeline(_ token: UUID, roomId: String?) {
         let previous = visibleTimelines[token]
         visibleTimelines[token] = roomId
-        #if os(iOS)
         if let roomId {
             preparingTasks[roomId]?.claimed = true
         }
-        #endif
         updateLiveChats()
-        #if os(macOS)
         if let previous, previous != roomId, !visibleTimelines.values.contains(previous) {
             suspendTimeline(roomId: previous)
             evictStaleTimelines()
         }
-        #endif
     }
 
     public func cachedTimelineViewModel(roomId: String) -> (any TimelineViewModelProtocol)? {
-        timelineViewModels[roomId]
+        // Let each preload start grouping as soon as its model exists, even
+        // if another room in the same batch is still waiting for the server.
+        _ = preparationRevision
+        _ = timelineCacheRevision
+        return timelineViewModels[roomId]
     }
 
     public func makeTimelineViewModel(roomId: String) -> (any TimelineViewModelProtocol)? {
         preparedRooms.remove(roomId)
-        #if os(iOS)
         preparingTasks[roomId]?.claimed = true
-        #endif
         let model = timelineModel(roomId: roomId, preparing: false)
-        #if os(iOS)
-        // Only navigation may retire opened rooms. Keep space for one
-        // preparation batch even after visiting more than a cacheful.
-        if model != nil {
-            discardTimelines(ids: Self.retiredRooms(cached: timelineAccessOrder, prepared: preparedRooms,
-                                                    capacity: timelineCacheCapacity, visible: Set(visibleTimelines.values)))
+        // Only navigation may retire opened rooms. Protect every window.
+        if model != nil, !retainedTimelines.isEmpty {
+            let protected = Set(visibleTimelines.values).union(retainedTimelines)
+            discardTimelines(ids: Self.retiredRooms(
+                cached: timelineAccessOrder, prepared: preparedRooms, capacity: timelineCacheCapacity,
+                visible: protected, reserved: min(5, retainedTimelines.count + 1)
+            ))
         }
-        #endif
         return model
     }
 
     nonisolated static func retiredRooms(cached: [String], prepared: Set<String>, capacity: Int,
-                                          visible: Set<String> = []) -> [String] {
+                                          visible: Set<String> = [], reserved: Int = 4) -> [String] {
         let opened = cached.filter { !prepared.contains($0) }
-        let excess = max(0, opened.count - max(1, capacity - 4))
+        let excess = max(0, opened.count - max(1, capacity - reserved))
         return Array(opened.dropLast().filter { !visible.contains($0) }.prefix(excess))
     }
 
     private func timelineModel(roomId: String, preparing: Bool) -> TimelineViewModel? {
         if let cached = timelineViewModels[roomId] {
             touchTimelineAccessOrder(roomId)
-            if !preparing {
+            // A SwiftUI body refresh of a visible room isn't navigation.
+            if !preparing, !visibleTimelines.values.contains(roomId) {
                 subscribeToRoom(roomId)
             }
             return cached
@@ -3621,8 +3620,12 @@ public final class MatrixService: MatrixServiceProtocol {
 
         // A speculative load must not permanently subscribe every room
         // scrolled past. Selecting a cached room subscribes it above.
-        if preparing { preparedRooms.insert(roomId) }
-        else { subscribeToRoom(roomId) }
+        if preparing {
+            preparedRooms.insert(roomId)
+            preparationRevision &+= 1
+        } else {
+            subscribeToRoom(roomId)
+        }
 
         return vm
     }
@@ -3661,86 +3664,58 @@ public final class MatrixService: MatrixServiceProtocol {
         prepared.subtracting(wanted.union(claimed).union(visible).union(preserving))
     }
 
-    #if os(iOS)
     public func prewarmTimelines(roomIds: [String]) async {
         await prewarmTimelines(roomIds: roomIds, preserving: [])
     }
 
     public func cancelPrewarming(preserving roomIds: Set<String> = []) {
+        updatePreparation(wanted: [], preserving: roomIds, enabled: false)
+    }
+
+    /// Stop only work that hasn't been claimed by a window. An opened room
+    /// keeps its messages on eviction from the warm set, a speculative one
+    /// can be discarded completely.
+    private func updatePreparation(wanted: Set<String>, preserving: Set<String>, enabled: Bool) {
         preparation?.cancel()
         preparation = nil
         let visible = Set(visibleTimelines.values)
         let claimed = Set(preparingTasks.compactMap { $0.value.claimed ? $0.key : nil })
+        let previous = retainedTimelines
+        retainedTimelines = enabled ? wanted.union(preserving) : []
         let toCancel = Self.cancellablePrewarmRooms(
-            running: Set(preparingTasks.keys),
-            wanted: [],
-            claimed: claimed,
-            visible: visible,
-            preserving: roomIds
+            running: Set(preparingTasks.keys), wanted: wanted, claimed: claimed,
+            visible: visible, preserving: preserving
         )
-        var obsoletePrepared: [String] = []
         for id in toCancel {
-            if let entry = preparingTasks.removeValue(forKey: id) {
-                entry.task.cancel()
-            }
-            preparingIDs.remove(id)
-            if preparedRooms.contains(id) {
-                obsoletePrepared.append(id)
-            }
+            preparingTasks.removeValue(forKey: id)?.task.cancel()
         }
-        if !obsoletePrepared.isEmpty {
-            discardTimelines(ids: obsoletePrepared)
-        }
+        let obsolete = Self.obsoletePreparedRooms(
+            prepared: preparedRooms, wanted: wanted, claimed: claimed,
+            visible: visible, preserving: preserving
+        )
+        discardTimelines(ids: Array(obsolete))
+        let retiring = Self.cancellablePrewarmRooms(
+            running: previous, wanted: wanted, claimed: claimed, visible: visible, preserving: preserving
+        )
+        for id in retiring { suspendTimeline(roomId: id) }
+    }
+
+    private var mayPrepareTimelines: Bool {
+        #if os(iOS)
+        guard !storeSuspension.isPaused else { return false }
+        #endif
+        return !errorReporter.needsSignIn && isNetworkConnected && SystemConditions.shared.now.mayPrefetch
     }
 
     public func prewarmTimelines(roomIds: [String], preserving: Set<String>) async {
-        let visible = Set(visibleTimelines.values)
-        let claimed = Set(preparingTasks.compactMap { $0.value.claimed ? $0.key : nil })
-        if roomIds.isEmpty {
+        guard !Task.isCancelled else { return }
+        guard mayPrepareTimelines, let session = currentClient else {
             cancelPrewarming(preserving: preserving)
-            let obsolete = Self.obsoletePreparedRooms(
-                prepared: preparedRooms,
-                wanted: [],
-                claimed: claimed,
-                visible: visible,
-                preserving: preserving
-            )
-            if !obsolete.isEmpty {
-                discardTimelines(ids: Array(obsolete))
-            }
             return
         }
-        // Dedupe against already-running tasks so unchanged candidates keep
-        // making progress instead of cancelling and restarting on every pass.
-        guard !Task.isCancelled, !errorReporter.needsSignIn, isNetworkConnected,
-              !storeSuspension.isPaused,
-              let session = client else { return }
         let generation = sessionGeneration
-        let wanted = Set(roomIds)
-        let toCancel = Self.cancellablePrewarmRooms(
-            running: Set(preparingTasks.keys),
-            wanted: wanted,
-            claimed: claimed,
-            visible: visible,
-            preserving: preserving
-        )
-        for id in toCancel {
-            if let entry = preparingTasks.removeValue(forKey: id) {
-                entry.task.cancel()
-            }
-            preparingIDs.remove(id)
-        }
-        // A speculative timeline only stays warm while it's a candidate.
-        // Tapping a room promotes it out of this set immediately.
-        let obsolete = Self.obsoletePreparedRooms(
-            prepared: preparedRooms,
-            wanted: wanted,
-            claimed: claimed,
-            visible: visible,
-            preserving: preserving
-        )
-        discardTimelines(ids: Array(obsolete))
-        preparation?.cancel()
+        updatePreparation(wanted: Set(roomIds), preserving: preserving, enabled: true)
+        guard !roomIds.isEmpty else { return }
         let next = Task(priority: .utility) { [weak self] in
             guard let self, !Task.isCancelled, self.isCurrentSession(client: session, generation: generation) else { return }
             await self.prepareVisibleRooms(roomIds, session: session, generation: generation)
@@ -3750,94 +3725,65 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     private func prepareVisibleRooms(_ ids: [String], session: ClientProxy, generation: UUID) async {
-        guard !errorReporter.needsSignIn, isNetworkConnected, !storeSuspension.isPaused,
-              isCurrentSession(client: session, generation: generation) else { return }
         let visible = Set(visibleTimelines.values)
         let plan = Self.preparationPlan(visible: ids, cached: timelineAccessOrder,
                                         prepared: preparedRooms, capacity: timelineCacheCapacity)
         discardTimelines(ids: plan.drop.filter { !visible.contains($0) })
-
+        let missing = Set(plan.load)
         var seen = Set<String>()
-        var candidates: [String] = []
-        for id in plan.load where seen.insert(id).inserted {
-            candidates.append(id)
-        }
-        // Also run a single bounded silent history prefetch for cached live
-        // rooms near the viewport that still have fewer than 40 messages.
-        for id in ids where seen.insert(id).inserted {
-            guard let vm = timelineViewModels[id],
-                  vm.timelineFocus == .live,
-                  !vm.hasReachedStart,
-                  vm.messages.count < 40,
-                  !prefetchedHistoryRooms.contains(id) else { continue }
-            candidates.append(id)
-        }
-
-        let maxConcurrent = 3
-        for roomId in candidates {
-            guard !Task.isCancelled,
-                  isCurrentSession(client: session, generation: generation),
-                  !errorReporter.needsSignIn,
-                  isNetworkConnected,
-                  SystemConditions.shared.now.mayPrefetch,
-                  !storeSuspension.isPaused else { break }
-            if preparingTasks[roomId] != nil { continue }
-            if preparingTasks.count >= maxConcurrent { break }
-
+        for roomId in ids where seen.insert(roomId).inserted {
+            // Refill slots as work completes. A concurrency limit must not
+            // silently truncate the tail of the user's selection.
+            while preparingTasks.count >= 2, let running = preparingTasks.values.first {
+                guard !Task.isCancelled else { return }
+                await running.task.value
+            }
+            guard !Task.isCancelled, mayPrepareTimelines,
+                  isCurrentSession(client: session, generation: generation) else { return }
+            guard preparingTasks[roomId] == nil, !visibleTimelines.values.contains(roomId),
+                  let summary = publishedRoom(roomId), summary.membership == .joined, !summary.isSpace else { continue }
             let vm: TimelineViewModel
             if let existing = timelineViewModels[roomId] {
+                guard existing.timelineFocus == .live,
+                      existing.sdkTimeline == nil || shouldPrefetchHistory(existing, roomId: roomId) else { continue }
                 vm = existing
             } else {
-                guard timelineViewModels.count < timelineCacheCapacity - 1,
+                guard missing.contains(roomId), timelineViewModels.count < timelineCacheCapacity - 1,
                       let created = timelineModel(roomId: roomId, preparing: true) else { continue }
                 vm = created
             }
-
-            preparingIDs.insert(roomId)
             let token = UUID()
             let task = Task(priority: .utility) { [weak self] in
                 await self?.prepareTimeline(vm, roomId: roomId, session: session, generation: generation)
-                guard let self else { return }
-                if self.sessionGeneration == generation,
-                   self.preparingTasks[roomId]?.token == token {
-                    self.preparingTasks.removeValue(forKey: roomId)
-                    self.preparingIDs.remove(roomId)
-                }
+                guard let self, self.sessionGeneration == generation,
+                      self.preparingTasks[roomId]?.token == token else { return }
+                self.preparingTasks.removeValue(forKey: roomId)
             }
-            preparingTasks[roomId] = PreparingEntry(token: token, task: task, claimed: false)
+            preparingTasks[roomId] = PreparingEntry(token: token, task: task)
         }
-
-        let active = Array(preparingTasks.filter { ids.contains($0.key) }.values.map(\.task))
+        let active = preparingTasks.filter { seen.contains($0.key) }.values.map(\.task)
         for task in active {
-            guard !Task.isCancelled, isCurrentSession(client: session, generation: generation) else { break }
+            guard !Task.isCancelled else { return }
             await task.value
         }
     }
 
+    private func shouldPrefetchHistory(_ vm: TimelineViewModel, roomId: String) -> Bool {
+        !vm.hasReachedStart && vm.messages.count < 40 && !prefetchedHistoryRooms.contains(roomId)
+    }
+
     private func prepareTimeline(_ vm: TimelineViewModel, roomId: String, session: ClientProxy, generation: UUID) async {
-        guard !Task.isCancelled,
+        guard !Task.isCancelled, mayPrepareTimelines,
               isCurrentSession(client: session, generation: generation),
-              !errorReporter.needsSignIn,
-              isNetworkConnected,
-              !storeSuspension.isPaused,
-              timelineViewModels[roomId] === vm else { return }
-        if vm.sdkTimeline == nil {
-            await vm.loadTimeline()
-        }
-        guard !Task.isCancelled,
+              timelineViewModels[roomId] === vm, preparingTasks[roomId]?.claimed == false else { return }
+        if vm.sdkTimeline == nil { await vm.preloadTimeline() }
+        guard !Task.isCancelled, mayPrepareTimelines,
               isCurrentSession(client: session, generation: generation),
-              !errorReporter.needsSignIn,
-              isNetworkConnected,
-              !storeSuspension.isPaused,
-              timelineViewModels[roomId] === vm,
-              vm.timelineFocus == .live,
-              !vm.hasReachedStart,
-              vm.messages.count < 40,
-              !prefetchedHistoryRooms.contains(roomId) else { return }
+              timelineViewModels[roomId] === vm, preparingTasks[roomId]?.claimed == false,
+              vm.timelineFocus == .live, vm.sdkTimeline != nil, shouldPrefetchHistory(vm, roomId: roomId) else { return }
         prefetchedHistoryRooms.insert(roomId)
         await vm.prefetchMoreHistory()
     }
-    #endif
 
     public func makeThreadTimelineViewModel(roomId: String) -> (any TimelineViewModelProtocol)? {
         guard let room = room(id: roomId) else { return nil }
@@ -3864,10 +3810,8 @@ public final class MatrixService: MatrixServiceProtocol {
     /// available for instant display, but its SDK observation tasks and handles
     /// are released.
     public func suspendTimeline(roomId: String) {
-        #if os(macOS)
-        guard !visibleTimelines.values.contains(roomId) else { return }
-        #endif
-        guard let vm = timelineViewModels[roomId], !vm.isSuspended else { return }
+        guard !visibleTimelines.values.contains(roomId), let vm = timelineViewModels[roomId] else { return }
+        guard !retainedTimelines.contains(roomId) || vm.timelineFocus != .live else { return }
         vm.suspend()
         // The SDK's Timeline object is released by suspend(), allowing the
         // Rust runtime to drop its internal resources.  There is no explicit
@@ -3933,11 +3877,9 @@ public final class MatrixService: MatrixServiceProtocol {
             preparedRooms.remove(id)
             stopLiveChat(id)
             visibleTimelines = visibleTimelines.filter { $0.value != id }
-            #if os(iOS)
             preparingTasks.removeValue(forKey: id)?.task.cancel()
-            preparingIDs.remove(id)
+            retainedTimelines.remove(id)
             prefetchedHistoryRooms.remove(id)
-            #endif
             if let vm = timelineViewModels.removeValue(forKey: id) {
                 removedAny = true
                 if !vm.isSuspended {
