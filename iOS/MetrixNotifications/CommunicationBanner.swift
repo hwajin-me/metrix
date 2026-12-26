@@ -25,15 +25,15 @@ extension NotificationMessage {
     /// Nil when the banner must not name the sender, or when the system
     /// will not take it, and the plain banner goes out instead.
     func communicating(_ content: UNNotificationContent, roomId: String) async -> UNNotificationContent? {
-        guard call == nil, Self.preview != .nothing, NotificationIcon.chosen != .appIcon else { return nil }
+        guard call == nil, Self.preview != .nothing, icon != .appIcon else { return nil }
 
         // Behind the app lock the conversation is not suggested in the share
         // sheet or by Siri, where anyone holding the phone would see it.
         let locked = UserDefaults(suiteName: AppGroup.identifier)?.bool(forKey: Self.appLockKey) == true
         return await BannerSupport.communicating(
-            content, conversation: roomId, roomName: roomName, isDirect: isDirect,
-            senderId: senderId, senderName: author, senderImage: senderImage, roomImage: roomImage,
-            ownUserId: ownUserId, donates: !locked
+            content, conversation: roomId, names: names,
+            senderId: senderId, senderImage: senderImage, roomImage: roomImage,
+            ownUserId: ownUserId, donates: !locked && !usesLocalArtwork
         )
     }
 
@@ -68,7 +68,7 @@ extension NotificationMessage {
         guard let attachment = try? UNNotificationAttachment(
             identifier: "photo", url: url,
             options: [UNNotificationAttachmentOptionsTypeHintKey: type.identifier,
-                      UNNotificationAttachmentOptionsThumbnailHiddenKey: NotificationIcon.chosen != .photo]
+                      UNNotificationAttachmentOptionsThumbnailHiddenKey: icon != .photo]
         ) else { return content }
         copy.attachments = [attachment]
         return copy

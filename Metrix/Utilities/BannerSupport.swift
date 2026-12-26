@@ -19,6 +19,19 @@ import UserNotifications
 /// What a message banner is made of, on the Mac, where the app makes its own,
 /// and in the iOS notification service extension, which makes them for pushes.
 nonisolated enum BannerSupport {
+    /// A verified system contact helps Focus match allowed people. Keep the
+    /// Matrix sender as the account handle, including in a group conversation.
+    static func senderPerson(names: NotificationNames, senderId: String, image: Data?) -> INPerson {
+        INPerson(
+            personHandle: INPersonHandle(value: senderId, type: .unknown),
+            nameComponents: nil,
+            displayName: names.sender,
+            image: image.map { INImage(imageData: $0) },
+            contactIdentifier: names.contactID,
+            customIdentifier: senderId
+        )
+    }
+
     /// A banner from a person, the way Messages shows one: their picture in
     /// place of the app's, and the room's for a group where the system allows
     /// it. Nil when the system will not take it.
@@ -27,18 +40,11 @@ nonisolated enum BannerSupport {
     ///   share sheet and by Siri: not while the app is locked.
     static func communicating(
         _ content: UNNotificationContent,
-        conversation: String, roomName: String, isDirect: Bool,
-        senderId: String, senderName: String?, senderImage: Data?, roomImage: Data?,
+        conversation: String, names: NotificationNames,
+        senderId: String, senderImage: Data?, roomImage: Data?,
         ownUserId: String, donates: Bool
     ) async -> UNNotificationContent? {
-        let sender = INPerson(
-            personHandle: INPersonHandle(value: senderId, type: .unknown),
-            nameComponents: nil,
-            displayName: senderName ?? senderId,
-            image: senderImage.map { INImage(imageData: $0) },
-            contactIdentifier: nil,
-            customIdentifier: senderId
-        )
+        let sender = senderPerson(names: names, senderId: senderId, image: senderImage)
         // The user, who only needs to be told apart from the sender.
         let me = INPerson(
             personHandle: INPersonHandle(value: ownUserId, type: .unknown),
@@ -47,12 +53,12 @@ nonisolated enum BannerSupport {
         )
         // The system takes a conversation for a group when it has a name and
         // more than one recipient: the user and the sender.
-        let isGroup = !isDirect && roomName != senderName
+        let isGroup = names.group != nil
         let intent = INSendMessageIntent(
             recipients: isGroup ? [me, sender] : nil,
             outgoingMessageType: .outgoingMessageText,
             content: content.body,
-            speakableGroupName: isGroup ? INSpeakableString(spokenPhrase: roomName) : nil,
+            speakableGroupName: names.group.map { INSpeakableString(spokenPhrase: $0) },
             conversationIdentifier: conversation,
             serviceName: nil,
             sender: sender,
@@ -66,7 +72,7 @@ nonisolated enum BannerSupport {
         #endif
         let interaction = INInteraction(intent: intent, response: nil)
         interaction.direction = .incoming
-        if donates { try? await interaction.donate() }
+        if donates && !names.usesContact { try? await interaction.donate() }
         return try? content.updating(from: intent)
     }
 

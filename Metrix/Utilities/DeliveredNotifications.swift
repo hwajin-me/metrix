@@ -35,6 +35,42 @@ enum DeliveredNotifications {
         let content: UNNotificationContent
     }
 
+    /// The notification extension may only make a duplicate passive. When
+    /// the app resumes, remove these copies even if the room is still unread.
+    /// Never infer duplicates from text, sender, a timestamp or a room alone.
+    nonisolated static func redundant(_ delivered: [Delivered], owner: String) -> [String] {
+        guard !owner.isEmpty else { return [] }
+        var winners: [String: (id: String, provisional: Bool)] = [:]
+        var remove = Set<String>()
+        for item in delivered.sorted(by: { $0.date > $1.date }) {
+            let info = item.content.userInfo
+            guard info["metrixCall"] == nil, info["burstSummary"] == nil,
+                  !plain(item.id).hasPrefix("reply-failed-"),
+                  let room = roomId(of: item.content), !room.isEmpty,
+                  let event = info["event_id"] as? String, !event.isEmpty else { continue }
+            let token = MessageDelivery.token(owner: owner, room: room, event: event)
+            let marked = info[MessageDelivery.provisionalKey] as? String == token
+            if let user = info["userId"] as? String {
+                guard user == owner else { continue }
+            } else if !marked { continue }
+            if info["metrixDuplicate"] as? Bool == true {
+                remove.insert(item.id)
+                continue
+            }
+            let provisional = marked || placeholder(item.id) != nil
+            if let winner = winners[token] {
+                guard winner.id != item.id else { continue }
+                if !winner.provisional || provisional {
+                    remove.insert(item.id)
+                    continue
+                }
+                remove.insert(winner.id)
+            }
+            winners[token] = (item.id, provisional)
+        }
+        return remove.sorted()
+    }
+
     /// The banners of messages read since, here or on another device, going by
     /// a sync that began at `before`: what came later may not be in it.
     nonisolated static func read(_ delivered: [Delivered], before: Date, owner: String,
@@ -52,7 +88,8 @@ enum DeliveredNotifications {
     /// their room. Nor is a thread's message: the room's count leaves it out.
     nonisolated private static func isMessage(_ banner: Delivered) -> Bool {
         let info = banner.content.userInfo
-        guard info["metrixCall"] == nil, info["metrixThread"] as? Bool != true else { return false }
+        guard info["metrixCall"] == nil, info["metrixThread"] as? Bool != true,
+              info["metrixReactionTarget"] == nil, info["metrixIncludesThread"] as? Bool != true else { return false }
         // Not decrypted yet: not in the room's count either.
         return !plain(banner.id).hasPrefix("reply-failed-") && placeholder(banner.id) == nil
     }
@@ -99,6 +136,9 @@ enum DeliveredNotifications {
         content.threadIdentifier = roomId(of: banner) ?? ""
         content.userInfo["roomId"] = banner.userInfo["roomId"]
         content.userInfo["userId"] = banner.userInfo["userId"]
+        for key in ["metrixThread", "metrixThreadRoot", "metrixNoReply"] {
+            content.userInfo[key] = banner.userInfo[key]
+        }
         content.categoryIdentifier = "ROOM_MESSAGE"
         return content
     }

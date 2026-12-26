@@ -130,11 +130,21 @@ enum ContactLinks {
     static func vouched(_ userId: String, ownServer: String?, allowed: ContactLinkFields = .all) -> ContactPerson? {
         let directory = ContactsDirectory.shared
         if trustsBridges(on: ownServer), isBridged(userId, ownServer: ownServer) {
-            return directory.person(roomName: nil, directUserId: userId, directDisplayName: nil, allowed: allowed)
+            // An RCS service may be saved by its number or its full email.
+            // Resolve both together so two different cards remain ambiguous.
+            return directory.person(roomName: nil, directUserId: userId,
+                                    directDisplayName: trustedServiceNumber(userId), allowed: allowed)
         }
         // Elsewhere only the ID as a whole counts, not what its name carries.
         guard !allowed.isDisjoint(with: .matrixIDs) else { return nil }
         return directory.person(matrixID: userId)
+    }
+
+    /// Only used after verifying the bridge's server. Never read a number from a room title.
+    nonisolated static func trustedServiceNumber(_ userId: String) -> String? {
+        guard userId.hasPrefix("@"), userId.contains(":"), let bridge = BridgeAddress(userId),
+              bridge.address != bridge.display else { return nil }
+        return bridge.display
     }
 
     /// Whether an account is of the user's own server, where a number or an

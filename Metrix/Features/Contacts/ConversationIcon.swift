@@ -2,6 +2,7 @@ import ImageIO
 import PhotosUI
 import RelayInterface
 import enum RelayKit.ConversationPreferences
+import enum RelayKit.AppGroup
 import SwiftUI
 
 /// Private to this account and device. The conversation prefix makes sign-out
@@ -48,6 +49,52 @@ enum ConversationIcon {
         try folder.setResourceValues(values)
         try jpeg.write(to: url, options: [.atomic, .completeFileProtection])
     }
+
+    /// Render the same user-selected icon for system banners, without sharing
+    /// the original file or a contact thumbnail with other processes.
+    @MainActor static func notificationImage(owner: String, room: String) -> Data? {
+        let key = key(owner: owner, room: room)
+        guard let value = UserDefaults.standard.string(forKey: key), !value.isEmpty else { return nil }
+        let image: CGImage?
+        if value.hasPrefix("photo:") {
+            guard let source = CGImageSourceCreateWithURL(ConversationPreferences.photoURL(key: key) as CFURL, nil) else { return nil }
+            image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 144
+            ] as CFDictionary)
+        } else {
+            guard choices.contains(value) else { return nil }
+            image = ImageRenderer(content: Text(value).font(.system(size: 84))
+                .frame(width: 144, height: 144).background(Color.accentColor.opacity(0.16))).cgImage
+        }
+        let data = NSMutableData()
+        guard let image, let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        return CGImageDestinationFinalize(destination) ? data as Data : nil
+    }
+
+    @MainActor static func updateBanner(owner: String, room: String) {
+        #if os(iOS)
+        let image = NotificationPreview.current == .nothing ? nil : notificationImage(owner: owner, room: room)
+        NotificationArtwork.set(image, root: AppGroup.containerURL, owner: owner, room: room)
+        #endif
+    }
+
+    #if os(iOS)
+    @MainActor static func publishExisting(owner: String, rooms: [RoomSummary]) {
+        guard let root = AppGroup.containerURL else { return }
+        guard NotificationPreview.current != .nothing else {
+            NotificationArtwork.forget(root, owner: owner)
+            return
+        }
+        for room in rooms where !room.isSpace {
+            guard let value = UserDefaults.standard.string(forKey: key(owner: owner, room: room.id)),
+                  !value.isEmpty, !FileManager.default.fileExists(atPath: NotificationArtwork.url(root, owner: owner, room: room.id).path)
+            else { continue }
+            updateBanner(owner: owner, room: room.id)
+        }
+    }
+    #endif
 }
 
 struct ConversationIconButton: View {
@@ -135,6 +182,7 @@ private struct ConversationIconPicker: View {
                     guard !Task.isCancelled, service.userId() == owner else { return }
                     try ConversationIcon.save(jpeg, key: key)
                     value = "photo:" + UUID().uuidString
+                    ConversationIcon.updateBanner(owner: owner, room: room.id)
                     dismiss()
                 } catch { if !Task.isCancelled { failed = true } }
             }
@@ -150,6 +198,7 @@ private struct ConversationIconPicker: View {
         do {
             if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
             value = symbol
+            ConversationIcon.updateBanner(owner: owner, room: room.id)
             dismiss()
         } catch { failed = true }
     }

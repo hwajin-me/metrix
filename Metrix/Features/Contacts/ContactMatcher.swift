@@ -115,6 +115,16 @@ nonisolated struct ContactMatcher: Sendable {
         return ids.first
     }
 
+    /// Only full Matrix IDs, never numbers, mail addresses or display-name suggestions.
+    var uniqueMatrixLinks: [String: ContactRecord.ID] {
+        guard !fields.isDisjoint(with: .matrixIDs) else { return [:] }
+        var result: [String: ContactRecord.ID] = [:]
+        for (key, ids) in index where key.hasPrefix("m:") && ids.count == 1 {
+            result[String(key.dropFirst(2))] = ids.first
+        }
+        return result
+    }
+
     private mutating func add(_ keys: [String], id: ContactRecord.ID) {
         for key in keys { index[key, default: []].insert(id) }
     }
@@ -123,7 +133,16 @@ nonisolated struct ContactMatcher: Sendable {
         let fields = self.fields.intersection(allowed)
         var keys: [String] = []
         if !fields.isDisjoint(with: .matrixIDs), let identity = Self.matrixID(value) { keys.append("m:" + identity) }
+        let candidate = Self.contactAddress(value)
+        if fields.contains(.emailAddresses), let email = Self.email(candidate) { keys.append("e:" + email) }
+        if fields.contains(.phoneNumbers) { keys += Self.phoneKeys(candidate, indexing: false) }
+        return keys
+    }
+
+    private static func contactAddress(_ value: String) -> String {
+        // Keep the complete email even when the notification shows just a service number.
         var candidate = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let bridge = BridgeAddress(candidate) { return bridge.address }
         if candidate.hasPrefix("@"), let colon = candidate.firstIndex(of: ":") {
             candidate = String(candidate[candidate.index(after: candidate.startIndex)..<colon])
         } else if let colon = candidate.firstIndex(of: ":"), !candidate.contains("://") {
@@ -138,10 +157,7 @@ nonisolated struct ContactMatcher: Sendable {
                 candidate = remainder
             }
         }
-        candidate = candidate.replacingOccurrences(of: "=40", with: "@")
-        if fields.contains(.emailAddresses), let email = Self.email(candidate) { keys.append("e:" + email) }
-        if fields.contains(.phoneNumbers) { keys += Self.phoneKeys(candidate, indexing: false) }
-        return keys
+        return candidate.replacingOccurrences(of: "=40", with: "@")
     }
 
     private static func email(_ value: String) -> String? {

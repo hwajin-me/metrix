@@ -178,7 +178,7 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
             // expiry and event ID so answering and declining use this call.
             if incoming, !state.answered, pushCall == nil, let ring {
                 pushCall = ring
-                provider.reportCall(with: id, updated: update(name: ring.callerName, video: ring.isVideo))
+                provider.reportCall(with: id, updated: update(name: NotificationPreview.current == .nothing ? "Metrix Call" : ring.callerName, video: ring.isVideo))
             }
             return
         }
@@ -194,7 +194,8 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         connected = false
         self.fallback = fallback
         let update = update(
-            name: NotificationPreview.current.callName(roomName: room.name),
+            name: ring.map { NotificationPreview.current == .nothing ? "Metrix Call" : $0.callerName }
+                ?? NotificationPreview.current.callName(roomName: room.name, contactName: NotificationContacts.caller(in: room, service: service)),
             video: ring?.isVideo ?? false
         )
         pendingReports.insert(id)
@@ -255,7 +256,7 @@ final class CallCenter: NSObject, @preconcurrency CXProviderDelegate, SystemCall
         incoming = true
         connected = false
         startMonitor()
-        let update = update(name: payload.callerName, video: payload.isVideo)
+        let update = update(name: NotificationPreview.current == .nothing ? "Metrix Call" : payload.callerName, video: payload.isVideo)
         pendingReports.insert(id)
         provider.reportNewIncomingCall(with: id, update: update) { [weak self] error in
             Task { @MainActor in

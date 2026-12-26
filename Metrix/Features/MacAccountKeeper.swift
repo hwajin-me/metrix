@@ -234,7 +234,8 @@ final class MacAccountKeeper {
         }
 
         let content = UNMutableNotificationContent()
-        content.title = NotificationPreview.current.callTitle(roomName: room.name, isDirect: room.isDirect)
+        content.title = NotificationPreview.current.callTitle(
+            roomName: room.name, isDirect: room.isDirect, contactName: NotificationContacts.caller(in: room, service: matrixService))
         content.body = "Open the room to join."
         content.sound = room.isDirect ? nil : .default
         content.threadIdentifier = room.id
@@ -295,17 +296,18 @@ final class MacAccountKeeper {
         let kind = MessageAlert(direct: event.isDirect, mention: event.isMention)
         let filter = MessageAlert.Filter.current(in: NotificationIcon.defaults)
         let watching = foregroundRoom(matrixService) == event.roomId && InAppBanners.shared.canShowInApp
+        let names = NotificationContacts.names(for: event, service: matrixService, preview: preview)
         if !watching, filter.allows(kind),
-           InAppBanners.shared.present(event, preview: preview, isAppActive: PlatformActions.isAppActive, owner: matrixService.userId()) { return }
+           InAppBanners.shared.present(event, names: names, preview: preview, isAppActive: PlatformActions.isAppActive, owner: matrixService.userId()) { return }
         let content = UNMutableNotificationContent()
-        let banner = preview.banner(
-            roomName: event.roomName, author: event.messageAuthor,
-            message: event.messageBody, isDirect: event.isDirect
-        )
+        let banner = preview.banner(names: names, message: event.messageBody)
         content.title = banner.title
         content.body = banner.body
+        let delegated = PlatformActions.isAppActive && InAppNotificationStyle.current == .banner
+            && AppleFocusStatus.silencesApp
         content.sound = event.playsSound
-            ? AlertStore.shared.choices.sound(room: event.roomId, sender: event.senderId) : nil
+            ? AlertStore.shared.choices.sound(room: event.roomId, sender: event.senderId,
+                soundEnabled: !delegated || InAppNotificationStyle.playsSound) : nil
         if event.isMention,
            NotificationIcon.defaults?.bool(forKey: MentionNotificationPolicy.focusKey) == true {
             content.interruptionLevel = .timeSensitive
@@ -315,6 +317,9 @@ final class MacAccountKeeper {
         content.userInfo = ["roomId": event.roomId, "userId": matrixService.userId() ?? "",
                             NotificationPreview.limitKey: preview.rawValue]
         content.userInfo["event_id"] = event.messageEventId
+        content.userInfo["metrixReactionTarget"] = event.reactionTarget
+        content.setReplyRoute(inThread: event.isInThread, root: event.threadRoot,
+                              unavailable: event.replacementID != nil || event.reactionTarget != nil)
         content.categoryIdentifier = NotificationDelegate.roomMessageCategoryIdentifier
 
         // Suppress the banner when the user is actively viewing this room,
@@ -328,7 +333,7 @@ final class MacAccountKeeper {
            MessageBursts.shared.collect(owner: matrixService.userId(), room: event.roomId,
                                         kind: kind, seconds: MessageBursts.window) { return }
         let identifier = event.replacementID ?? "room-\(event.roomId)-\(Date.now.timeIntervalSince1970)"
-        MacNotificationBanner.post(content, identifier: identifier, for: event, preview: preview, service: matrixService)
+        MacNotificationBanner.post(content, identifier: identifier, for: event, names: names, preview: preview, service: matrixService)
     }
 
     /// Suggests conversations to macOS only when notifications may name them.

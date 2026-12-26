@@ -57,7 +57,7 @@ struct ContactsSettingsSection: View {
         } header: {
             Text("Apple Contacts")
         } footer: {
-            Text("Conversations with someone in your contacts show the contact\u{2019}s name and photo. Contacts stay on this device.")
+            Text("Conversations with someone in your contacts show the contact\u{2019}s name and photo. Notifications can show linked names when previews allow names. Contacts stay on this device.")
         }
     }
 

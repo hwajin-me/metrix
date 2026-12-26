@@ -34,10 +34,6 @@ enum MacNotificationBanner {
     static let pictureDeadline: Duration = .seconds(3)
     static let photoDeadline: Duration = .seconds(5)
 
-    static var chosenIcon: NotificationIcon {
-        NotificationIcon.stored(in: NotificationIcon.defaults)
-    }
-
     /// The banner posted last: each waits for it, so banners keep the order
     /// their messages came in while their pictures load.
     private static var lastPost: Task<Void, Never>?
@@ -50,7 +46,7 @@ enum MacNotificationBanner {
     /// before it.
     static func post(
         _ content: UNMutableNotificationContent, identifier: String, for event: RoomNotificationEvent,
-        preview: NotificationPreview, service: MatrixService
+        names: NotificationNames, preview: NotificationPreview, service: MatrixService
     ) {
         let owner = service.userId()
         let previous = lastPost
@@ -58,7 +54,7 @@ enum MacNotificationBanner {
         let photoAllowed = making <= photosAtOnce
         lastPost = Task {
             // Its pictures load while the ones before it still wait for theirs.
-            let banner = content.interruptionLevel == .passive || !photoAllowed ? content : await styled(content, for: event, preview: preview, service: service, photoAllowed: photoAllowed)
+            let banner = content.interruptionLevel == .passive || !photoAllowed ? content : await styled(content, for: event, names: names, preview: preview, service: service, photoAllowed: photoAllowed)
             making -= 1
             await previous?.value
             let kind = MessageAlert(direct: event.isDirect, mention: event.isMention)
@@ -68,7 +64,9 @@ enum MacNotificationBanner {
                 for attachment in banner.attachments { try? FileManager.default.removeItem(at: attachment.url) }
                 return
             }
-            let current = NotificationPreview.current
+            let staleContact = names.usesContact &&
+                NotificationContacts.names(for: event, service: service, preview: preview) != names
+            let current: NotificationPreview = staleContact ? .nothing : NotificationPreview.current
             let final = current == preview ? banner : current.limitedContent(content)
             if final !== banner {
                 for attachment in banner.attachments { try? FileManager.default.removeItem(at: attachment.url) }
@@ -90,9 +88,9 @@ enum MacNotificationBanner {
     /// the sender or the system will not take it.
     static func styled(
         _ content: UNMutableNotificationContent, for event: RoomNotificationEvent,
-        preview: NotificationPreview, service: MatrixService, photoAllowed: Bool = true
+        names: NotificationNames, preview: NotificationPreview, service: MatrixService, photoAllowed: Bool = true
     ) async -> UNNotificationContent {
-        let icon = chosenIcon
+        let icon = AlertStore.shared.choices.icon(room: event.roomId, defaults: NotificationIcon.defaults)
         guard preview != .nothing, icon != .appIcon, let senderId = event.senderId,
               let ownUserId = service.userId() else { return content }
 
@@ -101,17 +99,27 @@ enum MacNotificationBanner {
         let space = icon == .space ? spacePicture(for: event.roomId, in: service) : nil
         let wantsPhoto = photoAllowed && icon == .photo && preview == .nameAndMessage
         async let spaceImage = picture(space, service: service)
-        async let personImage = picture(event.senderAvatarURL, service: service, event: event)
+        let custom = ConversationIcon.notificationImage(owner: ownUserId, room: event.roomId)
+        let contactPhoto: Data?
+        if let id = names.contactID, custom == nil {
+            contactPhoto = await ContactsDirectory.shared.thumbnail(for: id)
+        } else {
+            contactPhoto = nil
+        }
+        let localImage = custom ?? contactPhoto
+        let fallback = event.isDirect ? event.senderAvatarURL ?? event.roomAvatarURL : event.roomAvatarURL ?? event.senderAvatarURL
+        async let personImage = picture(localImage == nil ? fallback : nil, service: service, event: localImage == nil ? event : nil)
         async let photoData = wantsPhoto ? photoWithinDeadline(event.photo, service: service) : nil
         var senderImage = await spaceImage
+        if senderImage == nil { senderImage = localImage }
         if senderImage == nil { senderImage = await personImage }
 
         var styled: UNNotificationContent = content
         // The Mac has no app lock to keep the suggestion behind.
         if let updated = await BannerSupport.communicating(
-            content, conversation: event.roomId, roomName: event.roomName, isDirect: event.isDirect,
-            senderId: senderId, senderName: event.messageAuthor, senderImage: senderImage, roomImage: nil,
-            ownUserId: ownUserId, donates: true
+            content, conversation: event.roomId, names: names,
+            senderId: senderId, senderImage: senderImage, roomImage: nil,
+            ownUserId: ownUserId, donates: localImage == nil
         ) {
             styled = updated
         }

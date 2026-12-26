@@ -54,6 +54,8 @@ public struct RoomNotificationEvent: Sendable {
     public var playsSound: Bool = true
     /// A reply in a thread, which the room's unread count leaves out.
     public var isInThread = false
+    public var threadRoot: String?
+    public var reactionTarget: String?
 }
 
 /// Where to fetch a photo a message carries: its thumbnail where it has one.
@@ -63,11 +65,34 @@ public struct NotificationPhoto: Sendable, Equatable {
     /// Its size in bytes, when the sender gave it.
     public let size: UInt64?
 
+    /// The video itself may only be used with the thumbnail endpoint.
+    public let thumbnailOnly: Bool
+
+    nonisolated init(source: MediaSource, size: UInt64? = nil, thumbnailOnly: Bool = false) {
+        self.url = source.url()
+        self.sourceJSON = source.toJson()
+        self.size = size
+        self.thumbnailOnly = thumbnailOnly
+    }
+
+    nonisolated init?(_ video: VideoMessageContent) {
+        self.init(movie: video.source, poster: video.info?.thumbnailSource, size: video.info?.thumbnailInfo?.size)
+    }
+
+    nonisolated init?(movie: MediaSource, poster: MediaSource?, size: UInt64?) {
+        if let poster, poster.url() != movie.url() {
+            self.init(source: poster, size: size)
+        } else {
+            // An encrypted movie cannot be resized by the server.
+            guard let plain = try? MediaSource.fromUrl(url: movie.url()),
+                  plain.toJson() == movie.toJson() else { return nil }
+            self.init(source: plain, thumbnailOnly: true)
+        }
+    }
+
     nonisolated init(_ image: ImageMessageContent) {
         let source = image.info?.thumbnailSource ?? image.source
-        url = source.url()
-        sourceJSON = source.toJson()
-        size = image.info?.thumbnailSource != nil ? image.info?.thumbnailInfo?.size : image.info?.size
+        self.init(source: source, size: image.info?.thumbnailSource != nil ? image.info?.thumbnailInfo?.size : image.info?.size)
     }
 }
 
@@ -1503,7 +1528,7 @@ private final class RoomEntry: Identifiable {
             roomAvatarURL: summary.avatarURL,
             photo: eventInfo.photo,
             removesID: decrypted && !announced.hasUndecrypted ? "utd-\(id)" : nil, playsSound: !decrypted || takesPlaceholderSound(),
-            isInThread: eventInfo.isInThread
+            isInThread: eventInfo.threadRoot != nil, threadRoot: eventInfo.threadRoot
         ))
     }
 
@@ -1519,7 +1544,7 @@ private final class RoomEntry: Identifiable {
         var photo: NotificationPhoto?
         /// An edit: the message it changes was already announced.
         var isEdit = false
-        var isInThread = false
+        var threadRoot: String?
     }
 
     /// Preview information extracted from the latest event.
@@ -1568,17 +1593,21 @@ private final class RoomEntry: Identifiable {
         var mentions: Mentions?
         var photo: NotificationPhoto?
         var isEdit = false
-        var isInThread = false
+        var threadRoot: String?
         if case .msgLike(let msgLike) = content {
-            isInThread = msgLike.threadRoot != nil
+            threadRoot = msgLike.threadRoot
             switch msgLike.kind {
             case .message(let mc):
                 isEdit = mc.isEdited
                 mentions = mc.mentions
                 body = notificationBody(mc.msgType)
                 focusText = filterText(mc.msgType)
-                if case .image(let image) = mc.msgType { photo = NotificationPhoto(image) }
-            case .sticker: body = "Sent a sticker"; focusText = ""
+                photo = Self.photo(in: mc.msgType)
+            case .sticker(_, let info, let source):
+                body = "Sent a sticker"
+                focusText = ""
+                photo = NotificationPhoto(source: info.thumbnailSource ?? source,
+                                          size: info.thumbnailSource == nil ? info.size : info.thumbnailInfo?.size)
             case .poll: body = "Started a poll"; focusText = ""
             default: break
             }
@@ -1587,7 +1616,7 @@ private final class RoomEntry: Identifiable {
         return LatestEventInfo(
             timestamp: timestamp, senderId: senderId,
             author: author, body: body, mentions: mentions, focusText: focusText,
-            avatarURL: avatarURL, photo: photo, isEdit: isEdit, isInThread: isInThread
+            avatarURL: avatarURL, photo: photo, isEdit: isEdit, threadRoot: threadRoot
         )
     }
 
@@ -1603,19 +1632,27 @@ private final class RoomEntry: Identifiable {
     }
 
     nonisolated private static func photo(in type: MessageType) -> NotificationPhoto? {
-        if case .image(let image) = type { NotificationPhoto(image) } else { nil }
+        switch type {
+        case .image(let image): NotificationPhoto(image)
+        case .video(let video): NotificationPhoto(video)
+        case .file(let file) where NotificationBodyText.isVideo(file):
+            NotificationPhoto(movie: file.source, poster: file.info?.thumbnailSource, size: file.info?.thumbnailInfo?.size)
+        default: nil
+        }
     }
 
     /// What a banner says of a message; `nil` for what is not announced.
     nonisolated private static func notificationBody(_ type: MessageType) -> String? {
         switch type {
-        case .text(let content): content.body
-        case .image: "Sent an image"
-        case .video: "Sent a video"
+        case .text(let content): NotificationBodyText.plain(content.body, formatted: content.formatted?.body)
+        case .image(let image): NotificationBodyText.caption(image.caption, formatted: image.formattedCaption?.body, fallback: "Sent an image")
+        case .video(let video): NotificationBodyText.caption(video.caption, formatted: video.formattedCaption?.body, fallback: "Sent a video")
         case .audio: "Sent audio"
+        case .file(let file) where NotificationBodyText.isVideo(file):
+            NotificationBodyText.caption(file.caption, formatted: file.formattedCaption?.body, fallback: "Sent a video")
         case .file: "Sent a file"
         case .emote(let content): "* \(content.body)"
-        case .notice(let content): content.body
+        case .notice(let content): NotificationBodyText.plain(content.body, formatted: content.formatted?.body)
         case .location: "Shared a location"
         case .gallery: "Sent a gallery"
         case .other: nil
@@ -1665,16 +1702,28 @@ private final class RoomEntry: Identifiable {
         let raw = item.rawEvent.data(using: .utf8).flatMap {
             try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
         }
+        let relation = (raw?["content"] as? [String: Any])?["m.relates_to"] as? [String: Any]
+        let inThread = relation?["rel_type"] as? String == "m.thread"
         let body: String?
         var focusText: String?
         let photo: NotificationPhoto?
-        if case .messageLike(.roomMessage(let type, _)) = content {
+        var reactionTarget: String?
+        if case .messageLike(.reactionContent(let target)) = content {
+            reactionTarget = target
+            body = NotificationBodyText.reaction(relation, target: target)
+            focusText = ""
+            photo = nil
+        } else if case .messageLike(.sticker) = content {
+            body = "Sent a sticker"
+            focusText = ""
+            photo = NotificationBodyText.stickerSource(raw?["content"] as? [String: Any]).map { NotificationPhoto(source: $0) }
+        } else if case .messageLike(.roomMessage(let type, _)) = content {
             body = Self.notificationBody(type)
             focusText = Self.filterText(type)
             photo = Self.photo(in: type)
         } else {
             switch content {
-            case .messageLike(.sticker), .messageLike(.poll): focusText = ""
+            case .messageLike(.poll): focusText = ""
             default: break
             }
             body = RoomOutagePolicy.notificationDescription(eventType: raw?["type"] as? String)
@@ -1709,7 +1758,8 @@ private final class RoomEntry: Identifiable {
             photo: photo,
             removesID: decrypted && !announced.hasUndecrypted ? "utd-\(id)" : nil,
             playsSound: (item.isNoisy ?? true) && (!decrypted || takesPlaceholderSound()),
-            isInThread: ((raw?["content"] as? [String: Any])?["m.relates_to"] as? [String: Any])?["rel_type"] as? String == "m.thread"
+            isInThread: inThread, threadRoot: inThread ? relation?["event_id"] as? String : nil,
+            reactionTarget: reactionTarget
         ))
     }
 

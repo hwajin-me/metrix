@@ -1,4 +1,5 @@
 import AppIntents
+import Intents
 import RelayInterface
 import SwiftUI
 import UserNotifications
@@ -160,6 +161,63 @@ struct MessageTypePicker: View {
     }
 }
 
+/// The system knows which apps and people may interrupt a Focus. Its
+/// shared status is optional and independent of Metrix's own Focus filter.
+@MainActor
+enum AppleFocusStatus {
+    static var silencesApp: Bool {
+        let center = INFocusStatusCenter.default
+        guard center.authorizationStatus == .authorized else { return false }
+        return center.focusStatus.isFocused == true
+    }
+}
+
+private struct FocusStatusAccess: View {
+    @Environment(\.scenePhase) private var phase
+    @State private var status = INFocusStatusCenter.default.authorizationStatus
+    @State private var requesting = false
+
+    var body: some View {
+        Group {
+            switch status {
+            case .notDetermined:
+                Button("Allow Focus Status Access") {
+                    requesting = true
+                    INFocusStatusCenter.default.requestAuthorization { result in
+                        Task { @MainActor in
+                            status = result
+                            requesting = false
+                        }
+                    }
+                }
+                .disabled(requesting)
+                .accessibilityIdentifier("notifications.focus.request")
+            case .authorized:
+                LabeledContent("Focus Status Access", value: "Allowed")
+            case .denied:
+                LabeledContent("Focus Status Access", value: "Denied")
+                #if os(iOS)
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    Link("Open Metrix Settings", destination: url)
+                }
+                #else
+                Text("To allow access, open System Settings → Privacy & Security → Focus.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                #endif
+            case .restricted:
+                LabeledContent("Focus Status Access", value: "Restricted")
+            @unknown default:
+                LabeledContent("Focus Status Access", value: "Unavailable")
+            }
+            Text("When Focus shares that alerts are silenced, system notifications replace Metrix banners so allowed people and time-sensitive mentions follow your system settings. Focus status stays on this device.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        .onChange(of: phase, initial: true) { _, phase in
+            if phase == .active { status = INFocusStatusCenter.default.authorizationStatus }
+        }
+    }
+}
+
 struct MessageAlertSettings: View {
     @Environment(\.matrixService) private var service
     @AppStorage(FocusLists.key) private var data = Data()
@@ -201,6 +259,7 @@ struct MessageAlertSettings: View {
             Text("These settings apply when Apple Focus has no Metrix restrictions. A selected list can further limit alerts. Calls and verification are unchanged.")
         }
         Section("Apple Focus") {
+            FocusStatusAccess()
             LabeledContent("Current filter") {
                 switch filter {
                 case .standard: Text("All messages")

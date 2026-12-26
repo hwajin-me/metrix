@@ -36,6 +36,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let presentation: PushPresentation
         var routingOwner: String?
         var call: NotificationMessage.Call?
+        var linkedContact: NotificationMessage.LinkedContact?
         // Only for a changed filter while styling. Never copied into userInfo.
         var focusText: String?
         /// Whether this message is in the app's badge yet: a badge the
@@ -43,7 +44,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         var counted = false
         var skipArtwork = false
         var burstEligible = false
-        var claimed: Bool?
+        var receipt: MessageDelivery.Decision?
     }
 
     private let pending = Mutex<Pending?>(nil)
@@ -91,24 +92,30 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                    !MessageAlert.Filter.restrictsPriority(in: store) {
                     NSUbiquitousKeyValueStore.default.synchronize()
                 }
-                let claimed = owner.map {
-                    MessageDelivery.claim(owner: $0, room: roomId, event: eventId,
-                                          directory: AppGroup.containerURL)
-                }
                 return self?.pending.withLock { pending in
+                    // An expiry that already took the pending request must
+                    // not leave a final claim for content it never delivered.
+                    guard pending != nil else { return false }
+                    let receipt = owner.map {
+                        MessageDelivery.reserve(owner: $0, room: roomId, event: eventId,
+                                                directory: AppGroup.containerURL, provisional: false)
+                    }
                     pending?.routingOwner = owner
-                    pending?.claimed = claimed
+                    pending?.receipt = receipt
                     pending?.call = message.call
+                    pending?.linkedContact = message.linkedContact
                     pending?.focusText = message.focusText
                     guard let content = pending?.content else { return false }
-                    if claimed == false {
+                    if receipt == .duplicate {
                         pending?.skipArtwork = true
                         return false
                     }
                     PushPresentation.bind(content, room: roomId, owner: message.ownUserId)
                     message.apply(to: content)
                     if owner != nil { content.userInfo["metrixSender"] = message.senderId }
-                    if message.isInThread { content.userInfo["metrixThread"] = true }
+                    content.setReplyRoute(inThread: message.isInThread, root: message.threadRoot,
+                                          unavailable: message.replyUnavailable)
+                    content.userInfo["metrixReactionTarget"] = message.reactionTarget
                     content.userInfo["metrixSent"] = message.sentAt?.timeIntervalSince1970
                     pending?.burstEligible = owner != nil && !message.isMention && message.isNoisy
                         && !presentation.silent && content.interruptionLevel != .passive
@@ -149,7 +156,11 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                     }
                     return
                 }
-                if pending.withLock({ $0?.claimed == false }) {
+                let receipt = pending.withLock { $0?.receipt }
+                if receipt == .upgrade {
+                    _ = await MessageDelivery.removeProvisional(owner: message.ownUserId, room: roomId, event: eventId)
+                }
+                if receipt == .duplicate {
                     finish()
                     return
                 }
@@ -176,7 +187,9 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     }
 
     private static func callName(_ message: NotificationMessage) -> String {
-        NotificationMessage.preview.callName(roomName: message.author ?? message.roomName)
+        let contact = message.linkedContact
+        return NotificationMessage.preview.callName(roomName: message.roomName, author: message.author,
+                                                    contactName: contact?.isCurrent == true ? contact?.name : nil)
     }
 
     override func serviceExtensionTimeWillExpire() {
@@ -211,31 +224,26 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             if call.hasExpired { return .missed }
             return call.rings ? .incoming : .started
         }
+        let preview: NotificationPreview = ready.linkedContact?.isCurrent == false ? .nothing : NotificationMessage.preview
         let result = verified && (!candidate.title.isEmpty || !candidate.body.isEmpty)
-            ? NotificationMessage.preview.limitedContent(candidate, call: callState)
+            ? preview.limitedContent(candidate, call: callState)
             : candidate
-        // "New encrypted message", from Metrix itself.
-        let hasPlaceholder = ready.call == nil && !MessageDelivery.claim(
-            owner: ready.routingOwner ?? NotificationMessage.signedInUser, room: ready.roomId,
-            event: MessageDelivery.placeholder(ready.eventId), directory: AppGroup.containerURL, record: false)
-        let duplicate: Bool
-        if let claimed = ready.claimed {
-            duplicate = !claimed
-        } else if let owner = ready.routingOwner {
-            duplicate = !MessageDelivery.claim(owner: owner, room: ready.roomId, event: ready.eventId,
-                                               directory: AppGroup.containerURL)
-        } else if ready.call == nil, replacement == nil {
-            // Not read. Metrix may have shown the message itself meanwhile;
-            // if not, it still can, so nothing is claimed here.
-            duplicate = hasPlaceholder || !MessageDelivery.claim(
-                owner: NotificationMessage.signedInUser, room: ready.roomId, event: ready.eventId,
-                directory: AppGroup.containerURL, record: false)
-        } else {
-            duplicate = false
+        var receipt = ready.receipt
+        if receipt == nil, ready.call == nil, replacement == nil,
+           let owner = NotificationMessage.signedInUser, !owner.isEmpty {
+            // A second failed expansion is not a second alert. The real
+            // message can still replace this generic notification later.
+            receipt = MessageDelivery.reserve(owner: owner, room: ready.roomId, event: ready.eventId,
+                                              directory: AppGroup.containerURL, provisional: true)
+            ready.content.userInfo[MessageDelivery.provisionalKey] = MessageDelivery.token(
+                owner: owner, room: ready.roomId, event: ready.eventId)
         }
+        let hasPlaceholder = receipt == .upgrade
+        let duplicate = receipt == .duplicate
         // Late, for a message read meanwhile: known by the app's own count,
         // which leaves out calls and threads.
         let isRead = ready.routingOwner != nil && ready.content.userInfo["metrixThread"] == nil
+            && ready.content.userInfo["metrixReactionTarget"] == nil
             && UnreadBadge.isRead(ready.roomId, eventId: ready.eventId)
         if duplicate || isRead {
             // Production lacks the filtering entitlement, so keep the prepared
@@ -243,6 +251,10 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             let quietCopy = (ready.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
             quietCopy.filterCriteria = FocusAudience.suppressed
             quietCopy.userInfo["metrixDuplicate"] = true
+            if let owner = ready.routingOwner {
+                quietCopy.userInfo[MessageDelivery.provisionalKey] = MessageDelivery.token(
+                    owner: owner, room: ready.roomId, event: ready.eventId)
+            }
             ready.presentation.restrict(quietCopy, quiet: true)
             if !ready.presentation.hideBadge, let badge = UnreadBadge.current {
                 quietCopy.badge = NSNumber(value: badge)

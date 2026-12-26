@@ -179,6 +179,58 @@ struct ScreenAttendanceTests {
         #expect(ForegroundPresentation.onMac(message, isAttended: false) == [.list, .sound])
     }
 
+    @Test func inAppRetryDoesNotCountTwiceOrReplaceADecryptedMessage() {
+        let attendance = attendance()
+        let banners = InAppBanners(attendance: attendance, post: { _ in })
+        defer { banners.clear() }
+        let window = UUID()
+        banners.register(window, open: { _ in }, eligible: { _ in true })
+        banners.setActive(window, true)
+        func message(_ id: String, placeholder: Bool = false) -> InAppMessage {
+            InAppMessage(roomId: "!room:x", title: "A", body: "same text", pictureName: "", pictureURL: nil,
+                         pictureID: nil, isMention: false, playsSound: false, owner: "@me:x", eventId: id,
+                         placeholderID: placeholder ? "utd-!room:x" : nil)
+        }
+        let real = message("$one")
+        banners.enqueue(message("$one", placeholder: true))
+        banners.enqueue(real)
+        banners.enqueue(message("$one"))
+        banners.enqueue(message("$one", placeholder: true))
+        #expect(banners.current?.id == real.id && banners.current?.count == 1)
+        banners.enqueue(message("$two"))
+        #expect(banners.current?.eventId == "$two" && banners.current?.count == 2)
+    }
+
+    @Test func delayedActionsStayWithTheirBannerAndDraftsAreNotReplaced() throws {
+        let banners = InAppBanners(attendance: attendance(), post: { _ in })
+        defer { banners.clear() }
+        let window = UUID()
+        banners.register(window, open: { _ in }, isRead: { _ in false }, eligible: { _ in true })
+        banners.setActive(window, true)
+        func message(_ body: String, mention: Bool = false, root: String? = nil) -> InAppMessage {
+            InAppMessage(roomId: "!room:x", title: "A", body: body, pictureName: "", pictureURL: nil,
+                         pictureID: nil, isMention: mention, playsSound: false, owner: "@me:x",
+                         isInThread: root != nil, threadRoot: root)
+        }
+        let first = message("one", root: "$one"), next = message("two"), third = message("three", root: "$three")
+        banners.enqueue(first)
+        #expect(banners.isCurrent(first, in: window))
+        banners.enqueue(next)
+        #expect(!banners.isCurrent(first, in: window))
+        #expect(!banners.isCurrent(next, in: UUID()))
+        #expect(banners.current?.replyTarget == .room && banners.current?.includesThread == true)
+        banners.hold(true)
+        banners.enqueue(third)
+        #expect(banners.isCurrent(next, in: window))
+        banners.dismiss()
+        #expect(!banners.isCurrent(next, in: window))
+        #expect(banners.current?.replyTarget == .thread("$three"))
+        let mention = message("mention", mention: true, root: "$mention")
+        #expect(mention.merging(next).replyTarget == .thread("$mention"))
+        #expect(mention.merging(third).replyTarget == .thread("$mention"))
+        #expect(first.merging(third).replyTarget == .thread("$three"))
+    }
+
     /// The room's count says nothing of a thread, or of what is not decrypted.
     @Test func aBannerOutsideTheRoomsCountIsNotTakenForRead() throws {
         let attendance = attendance()
@@ -201,6 +253,8 @@ struct ScreenAttendanceTests {
         try #require(posted.map(\.content.threadIdentifier) == ["!thread:x", "!utd:x"])
         // The message takes the placeholder's place once it is decrypted.
         #expect(posted[1].identifier == "utd-!utd:x")
+        #expect(posted[0].content.quickReplyTarget == .room)
+        #expect(posted[1].content.quickReplyTarget == .unavailable)
         // Nor does the sweep of read rooms take them, but it would another.
         let plain = UNMutableNotificationContent()
         plain.userInfo = ["roomId": "!read:x", "userId": me]

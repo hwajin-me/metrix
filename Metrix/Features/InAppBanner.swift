@@ -10,7 +10,6 @@ import UserNotifications
 import RelayKit
 import SwiftUI
 #if os(iOS)
-import Intents
 import UIKit
 #else
 import AppKit
@@ -24,6 +23,14 @@ enum InAppNotificationStyle: String, CaseIterable, Identifiable {
     case system
     /// Nothing but the unread count.
     case off
+
+    func presentation(focusSilencesApp: Bool) -> Self {
+        self == .banner && focusSilencesApp ? .system : self
+    }
+
+    static var presentation: Self {
+        current.presentation(focusSilencesApp: AppleFocusStatus.silencesApp)
+    }
 
     static let key = "notifications.inApp.style"
     static let soundKey = "notifications.inApp.sound"
@@ -126,9 +133,21 @@ enum BannerPlacement: String, CaseIterable {
     }
 }
 
+extension UNNotificationContent {
+    nonisolated var notificationDestinationID: String? {
+        userInfo["metrixReactionTarget"] as? String ?? userInfo["event_id"] as? String
+    }
+
+    nonisolated var quickReplyTarget: MatrixService.QuickReplyTarget {
+        guard userInfo["metrixNoReply"] == nil, userInfo["metrixReactionTarget"] == nil else { return .unavailable }
+        return .init(isInThread: userInfo["metrixThread"] as? Bool == true,
+                     threadRoot: userInfo["metrixThreadRoot"] as? String)
+    }
+}
+
 /// One banner's content, as the notification preview setting allows.
 struct InAppMessage: Identifiable, Equatable {
-    var id = UUID()
+    let id = UUID()
     let roomId: String
     var title: String
     var body: String
@@ -138,6 +157,9 @@ struct InAppMessage: Identifiable, Equatable {
     var pictureID: String?
     var pictureSymbol = "person.fill"
     var receivedPhoto: NotificationPhoto?
+    /// A system-managed thumbnail produced by the notification extension.
+    var receivedAttachment: URL?
+    var hasPreviewImage: Bool { receivedPhoto != nil || receivedAttachment != nil }
     var isMention: Bool
     var playsSound = true
     var isDirect = false
@@ -150,6 +172,16 @@ struct InAppMessage: Identifiable, Equatable {
     var isContentRedacted = false
     /// The room's count leaves a thread's messages out.
     var isInThread = false
+    var threadRoot: String?
+    var reactionTarget: String?
+    // A folded thread is outside the room's unread count even when the
+    // displayed message (and hence the reply destination) is in the room.
+    var includesThread = false
+    var replyUnavailable = false
+    var replyTarget: MatrixService.QuickReplyTarget {
+        guard placeholderID == nil, reactionTarget == nil, !replyUnavailable else { return .unavailable }
+        return .init(isInThread: isInThread, threadRoot: threadRoot)
+    }
     /// Not decrypted yet, it is in no count either: what the system's
     /// notification is called, so that the message can take its place.
     var placeholderID: String?
@@ -166,11 +198,14 @@ struct InAppMessage: Identifiable, Equatable {
     var isDigest = false
 
     /// Never recover information a stricter setting already removed.
-    func limited(to preview: NotificationPreview) -> Self {
-        guard preview != .nameAndMessage, !isDigest || preview == .nothing else { return self }
+    func limited(to preview: NotificationPreview, mediaEnabled: Bool = true, locked: Bool = false) -> Self {
         var copy = self
+        if !preview.permitsMedia(enabled: mediaEnabled, locked: locked, gatewayAllows: !isContentRedacted) {
+            copy.receivedPhoto = nil
+            copy.receivedAttachment = nil
+        }
+        guard preview != .nameAndMessage, !isDigest || preview == .nothing else { return copy }
         copy.body = "New message"
-        copy.receivedPhoto = nil
         copy.isContentRedacted = true
         if preview == .nothing {
             copy.title = "Metrix"
@@ -189,9 +224,10 @@ struct InAppMessage: Identifiable, Equatable {
     /// Never promote an ordinary message to a mention by copying just the flag.
     func merging(_ incoming: Self) -> Self {
         var result = isMention && !incoming.isMention ? self : incoming
-        result.id = id
+        // Keep the selected event's UUID. Photo tasks and delayed actions
+        // belong to that event, even when a sync event has no Matrix ID.
         result.count = count + incoming.count
-        result.isInThread = isInThread || incoming.isInThread
+        result.includesThread = includesThread || isInThread || incoming.includesThread || incoming.isInThread
         return result
     }
 }
@@ -263,24 +299,22 @@ final class InAppBanners {
     /// Shows the message in the app's banner if that is the chosen style and
     /// Metrix is in front.
     /// - Returns: Whether it was shown here, so the system's is not posted.
-    func present(_ event: RoomNotificationEvent, preview: NotificationPreview, isAppActive: Bool, owner: String? = nil) -> Bool {
+    func present(_ event: RoomNotificationEvent, names: NotificationNames, preview: NotificationPreview, isAppActive: Bool, owner: String? = nil) -> Bool {
         // Somewhere to show it, in front and not locked; else the system's.
         guard event.notificationMode != .mute,
               event.notificationMode != .mentionsAndKeywordsOnly || event.isMention else { return true }
         guard isAppActive, !isCovered, hasVisibleHost else { return false }
-        switch InAppNotificationStyle.current {
+        switch InAppNotificationStyle.presentation {
         case .system: return false
         case .off: return true
         case .banner: break
         }
-        let banner = preview.banner(
-            roomName: event.roomName, author: event.messageAuthor,
-            message: event.messageBody, isDirect: event.isDirect)
+        let banner = preview.banner(names: names, message: event.messageBody)
         let showsWho = preview != .nothing
-        let icon = NotificationIcon.stored(in: NotificationIcon.defaults)
+        let icon = AlertStore.shared.choices.icon(room: event.roomId, defaults: NotificationIcon.defaults)
         let spaceURL = icon == .space ? NotificationIcon.defaults?.dictionary(forKey: NotificationIcon.spacePicturesKey)?[event.roomId] as? String : nil
         let picture = icon.bannerPicture(
-            roomID: event.roomId, senderName: event.messageAuthor ?? event.roomName,
+            roomID: event.roomId, senderName: names.sender,
             roomName: event.roomName, senderURL: event.senderAvatarURL, roomURL: event.roomAvatarURL,
             photoURL: nil, isDirect: event.isDirect, spaceURL: spaceURL)
         enqueue(InAppMessage(
@@ -294,38 +328,51 @@ final class InAppBanners {
             receivedPhoto: preview == .nameAndMessage && icon == .photo ? event.photo : nil,
             isMention: event.isMention, playsSound: event.playsSound, isDirect: event.isDirect, owner: owner,
             senderId: event.senderId, focusRevision: NotificationIcon.defaults?.string(forKey: FocusAudience.revisionKey),
-            eventId: event.messageEventId,
+            eventId: event.messageEventId ?? event.bridgeEventID,
             receivedAt: .now,
             isContentRedacted: preview != .nameAndMessage,
-            isInThread: event.isInThread, placeholderID: event.replacementID))
+            isInThread: event.isInThread, threadRoot: event.threadRoot,
+            reactionTarget: event.reactionTarget, placeholderID: event.replacementID))
         return true
     }
 
     /// The extension already applied privacy, sounds, grouping and Focus.
-    func presentRemote(_ content: UNNotificationContent, owner: String, room: String,
+    func presentRemote(_ content: UNNotificationContent, owner: String, room: String, summary: RoomSummary?,
                        kind: MessageAlert, playsSound: Bool, identifier: String) -> Bool {
         guard canShowInApp else { return false }
-        switch InAppNotificationStyle.current {
+        switch InAppNotificationStyle.presentation {
         case .off: return true
         case .system: return false
         case .banner: break
         }
-        let icon = NotificationIcon.stored(in: NotificationIcon.defaults)
+        let icon = AlertStore.shared.choices.icon(room: room, defaults: NotificationIcon.defaults)
         let limitRaw = content.userInfo[NotificationPreview.limitKey] as? String
         let hidden = limitRaw == NotificationPreview.nothing.rawValue
         let isRedacted = limitRaw != nil && limitRaw != NotificationPreview.nameAndMessage.rawValue
         let spaceURL = icon == .space && !hidden ? NotificationIcon.defaults?.dictionary(forKey: NotificationIcon.spacePicturesKey)?[room] as? String : nil
+        // Mentions can arrive in either kind of room. Their Focus category is
+        // independent of which conversation picture should be shown.
+        let direct = summary?.isDirect ?? (kind == .direct)
+        let picture = icon.bannerPicture(roomID: room, senderName: content.title, roomName: summary?.name ?? content.title,
+                                         senderURL: nil, roomURL: summary?.avatarURL, photoURL: nil,
+                                         isDirect: direct, spaceURL: spaceURL)
         enqueue(InAppMessage(roomId: room, title: content.title, body: content.body,
-                             pictureName: content.title, pictureURL: spaceURL, pictureID: hidden ? nil : room,
-                             pictureSymbol: hidden || icon == .appIcon ? "app-icon" : "person.fill",
+                             pictureName: hidden ? "Metrix" : picture.name, pictureURL: hidden ? nil : picture.url,
+                             pictureID: hidden ? nil : picture.id, pictureSymbol: hidden ? "app-icon" : picture.symbol,
+                             receivedAttachment: icon == .photo && !isRedacted
+                                 ? content.attachments.first { $0.identifier == "photo" && $0.url.isFileURL }?.url : nil,
                              isMention: kind == .mention, playsSound: playsSound,
-                             isDirect: kind == .direct, owner: owner,
+                             isDirect: direct, owner: owner,
                              senderId: content.userInfo["metrixSender"] as? String,
                              focusRevision: content.userInfo[FocusAudience.matchedKey] as? String,
                              eventId: content.userInfo["event_id"] as? String,
                              receivedAt: .now,
                              isContentRedacted: isRedacted,
                              isInThread: content.userInfo["metrixThread"] as? Bool == true,
+                             threadRoot: content.userInfo["metrixThreadRoot"] as? String,
+                             reactionTarget: content.userInfo["metrixReactionTarget"] as? String,
+                             includesThread: content.userInfo["metrixIncludesThread"] as? Bool == true,
+                             replyUnavailable: content.userInfo["metrixNoReply"] != nil,
                              placeholderID: DeliveredNotifications.placeholder(identifier)))
         return true
     }
@@ -334,7 +381,7 @@ final class InAppBanners {
     /// a random sender or replace an interactive message already on screen.
     func presentDigest(body: String) -> Bool {
         guard canShowInApp else { return false }
-        switch InAppNotificationStyle.current {
+        switch InAppNotificationStyle.presentation {
         case .off: return true
         case .system: return false
         case .banner: break
@@ -365,8 +412,10 @@ final class InAppBanners {
     }
 
     private func permitted(_ message: InAppMessage, preview: NotificationPreview) -> InAppMessage? {
-        var safe = message.limited(to: preview)
         #if os(iOS)
+        var safe = message.limited(to: preview,
+            mediaEnabled: NotificationIcon.defaults?.object(forKey: NotificationIcon.mediaKey) as? Bool != false,
+            locked: UserDefaults.standard.bool(forKey: AppLock.key))
         if !message.isSample, let owner = message.owner, let activeHost, let host = hosts[activeHost] {
             let push = PushRegistration.shared
             let sender = message.senderId ?? ""
@@ -377,8 +426,10 @@ final class InAppBanners {
             if rule.alert == .silent { safe.playsSound = false }
             if rule.generic { safe = safe.limited(to: .nothing) }
         }
-        #endif
         return safe
+        #else
+        return message.limited(to: preview)
+        #endif
     }
 
     func updatePresentation(style: InAppNotificationStyle, preview: NotificationPreview) {
@@ -400,8 +451,35 @@ final class InAppBanners {
     func enqueue(_ incoming: InAppMessage) {
         guard let message = permitted(incoming, preview: .current) else { return }
         guard message.isSample || allowsFocus(message) else { return }
+        // A late push may replace a local encrypted placeholder. Neither
+        // a retry nor the decrypted copy should increase the message count.
+        if let event = message.eventId, !event.isEmpty {
+            func sameEvent(_ old: InAppMessage) -> Bool {
+                old.belongsToSameConversation(as: message) && old.eventId == event
+            }
+            if let current, sameEvent(current) {
+                if current.placeholderID != nil && message.placeholderID == nil {
+                    var replacement = message
+                    replacement.count = current.count
+                    self.current = replacement
+                    isHeld = false
+                    isSeen = false
+                    restartTimer()
+                }
+                return
+            }
+            if let index = queue.firstIndex(where: sameEvent) {
+                if queue[index].placeholderID != nil && message.placeholderID == nil {
+                    var replacement = message
+                    replacement.count = queue[index].count
+                    replacement.playsSound = queue[index].playsSound && message.playsSound
+                    queue[index] = replacement
+                }
+                return
+            }
+        }
         // A conversation already showing, or waiting: its newest message, counted.
-        if let current, current.belongsToSameConversation(as: message) {
+        if !isHeld, let current, current.belongsToSameConversation(as: message) {
             let next = current.merging(message)
             self.current = next
             isSeen = false
@@ -434,6 +512,13 @@ final class InAppBanners {
         queue.removeAll { !$0.isSample && (!eligible($0) || !allowsFocus($0)) }
         guard !queue.isEmpty else {
             withAnimation(.smooth) { current = nil }
+            return
+        }
+        // Focus can start while a reply keeps the queue waiting. Never
+        // replay the dismissed banner when handing the rest to the system.
+        if AppleFocusStatus.silencesApp, queue.first?.isSample != true {
+            current = nil
+            handToSystem()
             return
         }
         let next = queue.removeFirst()
@@ -469,6 +554,10 @@ final class InAppBanners {
         if !held { restartTimer() }
     }
 
+    func isCurrent(_ message: InAppMessage, in host: UUID) -> Bool {
+        activeHost == host && current?.id == message.id
+    }
+
     func dismiss() {
         timer?.cancel()
         showNext()
@@ -489,7 +578,7 @@ final class InAppBanners {
                   isRead: @escaping (InAppMessage) -> Bool = { _ in false },
                   eligible: @escaping (InAppMessage) -> Bool) {
         hosts[id] = Host(open: { message in
-            if let eventOpen, let uri = InAppMessage.destination(room: message.roomId, event: message.eventId) {
+            if let eventOpen, let uri = InAppMessage.destination(room: message.roomId, event: message.reactionTarget ?? message.eventId) {
                 eventOpen(uri)
             } else {
                 open(message.roomId)
@@ -546,7 +635,7 @@ final class InAppBanners {
         let isRead = activeHost.flatMap { hosts[$0]?.isRead } ?? { _ in false }
         let waiting = InAppNotificationStyle.current == .off ? [] :
             ([shown].compactMap(\.self) + queue).filter { !$0.isSample && eligible($0) && allowsFocus($0)
-                && ($0.isInThread || $0.placeholderID != nil || !isRead($0)) }
+                && ($0.isInThread || $0.includesThread || $0.reactionTarget != nil || $0.placeholderID != nil || !isRead($0)) }
         queue.removeAll()
         timer?.cancel()
         current = nil
@@ -555,21 +644,33 @@ final class InAppBanners {
             let content = UNMutableNotificationContent()
             content.title = message.title
             content.body = message.body
-            content.sound = message.playsSound && InAppNotificationStyle.playsSound && pending.id != shown?.id
-                ? AlertStore.shared.choices.sound(room: message.roomId, sender: message.senderId) : nil
+            content.sound = message.playsSound && pending.id != shown?.id
+                ? AlertStore.shared.choices.sound(room: message.roomId, sender: message.senderId,
+                                                  soundEnabled: InAppNotificationStyle.playsSound,
+                                                  hapticsEnabled: InAppNotificationStyle.vibrates) : nil
             content.threadIdentifier = message.roomId
             content.userInfo = ["roomId": message.roomId, "userId": message.owner ?? "",
                                 NotificationPreview.limitKey: NotificationPreview.current.rawValue]
             content.userInfo["event_id"] = message.eventId
+            if message.placeholderID != nil, let owner = message.owner, let event = message.eventId {
+                content.userInfo[MessageDelivery.provisionalKey] = MessageDelivery.token(
+                    owner: owner, room: message.roomId, event: event)
+            }
+            content.userInfo["metrixReactionTarget"] = message.reactionTarget
             content.userInfo["metrixSender"] = message.senderId
             content.userInfo[NotificationPreview.handedOverKey] = true
-            if message.isInThread { content.userInfo["metrixThread"] = true }
+            content.setReplyRoute(inThread: message.isInThread, root: message.threadRoot,
+                                  unavailable: message.replyTarget == .unavailable)
+            if message.includesThread { content.userInfo["metrixIncludesThread"] = true }
             // Checked against the text, which nobody after this sees whole.
             content.userInfo[FocusAudience.matchedKey] = message.focusRevision
+            if pending.id == shown?.id { content.interruptionLevel = .passive }
+            else if message.isMention, NotificationIcon.defaults?.bool(forKey: MentionNotificationPolicy.focusKey) == true {
+                content.interruptionLevel = .timeSensitive
+            }
             MessageAlert(direct: message.isDirect, mention: message.isMention)
                 .apply(to: content, filter: .current(in: NotificationIcon.defaults))
             content.categoryIdentifier = "ROOM_MESSAGE"
-            if pending.id == shown?.id { content.interruptionLevel = .passive }
             post(UNNotificationRequest(
                 identifier: message.placeholderID ?? "room-\(message.roomId)-\(Date.now.timeIntervalSince1970)",
                 content: content, trigger: nil))
@@ -586,21 +687,16 @@ final class InAppBanners {
     }
 
     private func playSound(_ message: InAppMessage) {
-        guard message.playsSound else { return }
-        #if os(iOS)
-        let center = INFocusStatusCenter.default
-        if center.authorizationStatus == .authorized, center.focusStatus.isFocused == true {
-            guard message.isMention,
-                  UserDefaults(suiteName: AppGroup.identifier)?.bool(forKey: MentionNotificationPolicy.focusKey) == true else { return }
-        }
-        #endif
-        let choice = AlertStore.shared.choices.resolved(room: message.roomId, sender: message.senderId)
-        if InAppNotificationStyle.playsSound { AlertPlayer.play(choice.tone) }
-        if InAppNotificationStyle.vibrates { AlertPlayer.vibrate(choice.haptic) }
+        guard message.playsSound, !AppleFocusStatus.silencesApp else { return }
+        let choice = AlertStore.shared.choices.feedback(room: message.roomId, sender: message.senderId,
+                                                       soundEnabled: InAppNotificationStyle.playsSound,
+                                                       hapticsEnabled: InAppNotificationStyle.vibrates)
+        AlertPlayer.play(choice.tone)
+        AlertPlayer.vibrate(choice.haptic)
     }
 
     private func announce(_ message: InAppMessage) {
-        guard Date.now.timeIntervalSince(lastAnnouncement) >= 2 else { return }
+        guard !AppleFocusStatus.silencesApp, Date.now.timeIntervalSince(lastAnnouncement) >= 2 else { return }
         lastAnnouncement = .now
         let text = "\(message.title): \(message.body)"
         #if os(iOS)
@@ -621,6 +717,7 @@ struct InAppBannerView: View {
     let onDismiss: () -> Void
     let onHold: (Bool) -> Void
     var onDetailChanged: ((Bool) -> Void)? = nil
+    var isCurrent: () -> Bool = { true }
 
     @AppStorage(BannerPlacement.pictureKey) private var showPicture = true
     @AppStorage(BannerPlacement.timeKey) private var showTime = true
@@ -636,13 +733,11 @@ struct InAppBannerView: View {
     @AppStorage("notifications.inApp.space") private var showSpace = true
     @State private var drag: CGFloat = 0
 
-    private var isAppLockEnabled: Bool {
-        #if os(iOS)
-        UserDefaults.standard.bool(forKey: AppLock.key)
-        #else
-        false
-        #endif
-    }
+    #if os(iOS)
+    @AppStorage(AppLock.key) private var isAppLockEnabled = false
+    #else
+    private let isAppLockEnabled = false
+    #endif
 
     private var canCopy: Bool {
         !message.isContentRedacted && !message.isDigest && !message.body.isEmpty
@@ -650,6 +745,7 @@ struct InAppBannerView: View {
 
     private var canReply: Bool {
         !message.isSample && !message.isDigest && !isAppLockEnabled && !message.roomId.isEmpty
+            && message.replyTarget != .unavailable
     }
 
     private var canMarkRead: Bool {
@@ -707,10 +803,14 @@ struct InAppBannerView: View {
         let owner = message.owner
         let sendPublic = ConversationPreferences.publicReceipts(account: owner, room: roomId)
         Task { @MainActor in
+            guard isCurrent(), let owner, service.userId() == owner else { return }
             let ok = await service.markAsReadSuccessfully(roomId: roomId, sendPublicReceipt: sendPublic)
-            if ok {
-                DeliveredNotifications.remove(forRoom: roomId)
+            guard isCurrent(), service.userId() == owner else { return }
+            guard ok else {
+                replyError = String(localized: "Not Marked as Read")
+                return
             }
+            DeliveredNotifications.remove(forRoom: roomId)
             setShowingDetail(false)
             onDismiss()
         }
@@ -724,12 +824,18 @@ struct InAppBannerView: View {
         let roomId = message.roomId
         let expectedOwner = message.owner
         Task { @MainActor in
+            guard isCurrent(), let expectedOwner, service.userId() == expectedOwner, canReply else {
+                isSendingReply = false
+                return
+            }
             defer { isSendingReply = false }
             guard let matrixService = service as? MatrixService else {
                 replyError = String(localized: "Quick reply unavailable.")
                 return
             }
-            let result = await matrixService.sendTextNow(roomId: roomId, text: trimmed, expectedOwner: expectedOwner)
+            let result = await matrixService.sendTextNow(roomId: roomId, text: trimmed, expectedOwner: expectedOwner,
+                                                         target: message.replyTarget)
+            guard isCurrent(), service.userId() == expectedOwner else { return }
             switch result {
             case .sent, .queued:
                 replyText = ""
@@ -745,14 +851,42 @@ struct InAppBannerView: View {
         }
     }
 
+    private func loadPreviewImage() async {
+        photoImage = nil
+        guard isCurrent(), let owner = message.owner, owner == service.userId() else { return }
+        let image: PlatformImage?
+        if let url = message.receivedAttachment, url.isFileURL {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            image = await ImageDecoding.decodedThumbnail(file: url, maxPixelSize: 160)
+        } else if let photo = message.receivedPhoto {
+            let info = TimelineMessage.MediaInfo(mxcURL: photo.url, mediaSourceJSON: photo.sourceJSON,
+                                                 filename: "photo", size: photo.size)
+            image = await info.previewImage(using: service, pixels: 160, allowOriginal: !photo.thumbnailOnly,
+                                            isVideo: photo.thumbnailOnly)
+        } else { return }
+        guard let image, !Task.isCancelled, isCurrent(), service.userId() == owner else { return }
+        photoImage = (message.id, image)
+    }
+
+    private var conversationForAvatar: RoomSummary? {
+        guard !message.isSample, let id = message.pictureID, let owner = message.owner,
+              owner == service.userId(), let room = service.rooms.first(where: { $0.id == id }) else { return nil }
+        if message.pictureSymbol == "person.2.fill", message.pictureURL != nil { return nil }
+        let custom = UserDefaults.standard.string(forKey: ConversationIcon.key(owner: owner, room: id))
+        if custom?.isEmpty == false { return room }
+        if room.isDirect, let peer = room.directUserId, peer == message.senderId,
+           message.pictureURL == nil || ContactLinks.person(for: room, ownServer: service.ownServer)?.hasImage == true { return room }
+        return message.pictureURL == nil && !room.isDirect ? room : nil
+    }
+
     @ViewBuilder
     private var avatarContent: some View {
         if message.pictureSymbol == "app-icon" {
             AppIconPreview(choice: .current, size: size.picture)
-        } else if let image = photoImage, image.id == message.id, message.receivedPhoto != nil {
+        } else if let image = photoImage, image.id == message.id, message.hasPreviewImage {
             AvatarPhoto(image: image.value, size: size.picture).clipShape(Circle())
-        } else if message.pictureURL == nil, !message.isSample, let room = message.pictureID,
-                  let summary = service.rooms.first(where: { $0.id == room }) {
+        } else if let summary = conversationForAvatar {
             ContactAvatarView(room: summary, size: size.picture)
         } else {
             AvatarView(name: message.pictureName, mxcURL: message.pictureURL, size: size.picture,
@@ -787,12 +921,12 @@ struct InAppBannerView: View {
                     .disabled(replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSendingReply)
                     .accessibilityLabel("Send Reply")
                 }
-                if let replyError {
-                    Text(replyError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+            }
+            if let replyError {
+                Text(replyError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -850,14 +984,7 @@ struct InAppBannerView: View {
             HStack(alignment: showingDetail ? .top : .center, spacing: UIArea.banners.gap(12)) {
                 if showPicture {
                     avatarContent
-                        .task(id: message.receivedPhoto == nil ? nil : message.id) {
-                            photoImage = nil
-                            guard let photo = message.receivedPhoto, let owner = message.owner, owner == service.userId() else { return }
-                            let info = TimelineMessage.MediaInfo(mxcURL: photo.url, mediaSourceJSON: photo.sourceJSON, filename: "photo", size: photo.size)
-                            guard let image = await info.previewImage(using: service, pixels: 160, allowOriginal: true),
-                                  !Task.isCancelled, service.userId() == owner else { return }
-                            photoImage = (message.id, image)
-                        }
+                        .task(id: message.hasPreviewImage ? message.id : nil) { await loadPreviewImage() }
                         .overlay(alignment: .bottomTrailing) {
                             if message.isMention {
                                 Image(systemName: "at.circle.fill")
@@ -919,7 +1046,7 @@ struct InAppBannerView: View {
                 }
             }
             if showingDetail && canExpand {
-                if let image = photoImage, image.id == message.id, message.receivedPhoto != nil {
+                if let image = photoImage, image.id == message.id, message.hasPreviewImage {
                     AvatarPhoto(image: image.value, size: 160)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1018,6 +1145,13 @@ private struct InAppBannerHost: ViewModifier {
     @AppStorage(InAppNotificationStyle.key) private var style = InAppNotificationStyle.standard
     @AppStorage(NotificationPreview.key) private var preview = NotificationPreview.standard
     @AppStorage(InAppBannerDuration.key) private var duration = InAppBannerDuration.standard
+    #if os(iOS)
+    @AppStorage(NotificationIcon.mediaKey, store: NotificationIcon.defaults) private var mediaEnabled = true
+    @AppStorage(AppLock.key) private var lockEnabled = false
+    #else
+    private let mediaEnabled = true
+    private let lockEnabled = false
+    #endif
 
     init(open: @escaping (String) -> Void) { self.open = open }
 
@@ -1036,7 +1170,7 @@ private struct InAppBannerHost: ViewModifier {
         }
     }
 
-    func body(content: Content) -> some View {
+    private func overlay(on content: Content) -> some View {
         content
             .overlay {
                 if style == .banner, banners.activeHost == id, banners.current != nil, detailOpen {
@@ -1053,20 +1187,22 @@ private struct InAppBannerHost: ViewModifier {
             .overlay(alignment: placement.alignment) {
                 if style == .banner, banners.activeHost == id, let message = banners.current {
                     InAppBannerView(
-                        message: message.limited(to: preview),
+                        message: message.limited(to: preview, mediaEnabled: mediaEnabled, locked: lockEnabled),
                         onTap: {
+                            guard banners.isCurrent(message, in: id) else { return }
                             detailOpen = false
                             banners.tap()
                         },
                         onDismiss: {
                             // Marking read or replying ends later: the next
                             // banner, showing by then, is not theirs to close.
-                            guard banners.current?.id == message.id else { return }
+                            guard banners.isCurrent(message, in: id) else { return }
                             detailOpen = false
                             banners.dismiss()
                         },
-                        onHold: { banners.hold($0) },
-                        onDetailChanged: { detailOpen = $0 }
+                        onHold: { if banners.isCurrent(message, in: id) { banners.hold($0) } },
+                        onDetailChanged: { if banners.isCurrent(message, in: id) { detailOpen = $0 } },
+                        isCurrent: { banners.isCurrent(message, in: id) }
                     )
                     .id(message.id)
                     #if os(iOS)
@@ -1081,22 +1217,32 @@ private struct InAppBannerHost: ViewModifier {
                     #endif
                 }
             }
-            .onChange(of: banners.current?.id) { _, newValue in
-                if newValue == nil { detailOpen = false }
-            }
+    }
+
+    private func refreshPresentation() {
+        banners.updatePresentation(style: style, preview: preview)
+        if banners.current == nil { banners.dismiss() }
+    }
+
+    private func presentation(of content: Content) -> some View {
+        overlay(on: content)
+            #if os(iOS)
+            .onChange(of: mediaEnabled, refreshPresentation)
+            .onChange(of: lockEnabled, refreshPresentation)
+            .onChange(of: PushRegistration.shared.policyRevision, refreshPresentation)
+            #endif
+            .onChange(of: style, refreshPresentation)
+            .onChange(of: preview, refreshPresentation)
+            .onChange(of: duration) { banners.durationChanged() }
+    }
+
+    func body(content: Content) -> some View {
+        presentation(of: content)
+            .onChange(of: banners.current?.id) { detailOpen = false }
             .onAppear {
                 updateEligibility()
                 banners.setActive(id, scenePhase == .active)
             }
-            #if os(iOS)
-            .onChange(of: PushRegistration.shared.policyRevision) {
-                banners.updatePresentation(style: style, preview: preview)
-                if banners.current == nil { banners.dismiss() }
-            }
-            #endif
-            .onChange(of: style) { banners.updatePresentation(style: style, preview: preview) }
-            .onChange(of: preview) { banners.updatePresentation(style: style, preview: preview) }
-            .onChange(of: duration) { banners.durationChanged() }
             .onChange(of: openRoom) { updateEligibility() }
             .onChange(of: ObjectIdentifier(service)) { updateEligibility() }
             .onDisappear { banners.unregister(id) }

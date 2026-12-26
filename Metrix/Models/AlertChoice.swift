@@ -58,8 +58,9 @@ nonisolated enum AlertHaptic: String, Codable, CaseIterable, Identifiable, Senda
 nonisolated struct AlertChoice: Codable, Equatable, Sendable {
     var tone: AlertTone?
     var haptic: AlertHaptic?
+    var icon: NotificationIcon?
 
-    var isEmpty: Bool { tone == nil && haptic == nil }
+    var isEmpty: Bool { tone == nil && haptic == nil && icon == nil }
 }
 
 /// Whose sound and vibration it is.
@@ -112,10 +113,19 @@ nonisolated struct AlertChoices: Codable, Equatable, Sendable {
         return (chain.lazy.compactMap(\.tone).first ?? .system, chain.lazy.compactMap(\.haptic).first ?? .standard)
     }
 
-    /// The sound for a notification of the system's. It vibrates with any
-    /// sound, so a silent one keeps the vibration where only that is wanted.
-    func sound(room: String, sender: String?) -> UNNotificationSound? {
-        let (tone, haptic) = resolved(room: room, sender: sender)
+    func icon(room: String, defaults: UserDefaults?) -> NotificationIcon {
+        rooms[room]?.icon ?? NotificationIcon.stored(in: defaults)
+    }
+
+    /// The two in-app switches independently limit the resolved room settings.
+    func feedback(room: String, sender: String?, soundEnabled: Bool, hapticsEnabled: Bool) -> (tone: AlertTone, haptic: AlertHaptic) {
+        let choice = resolved(room: room, sender: sender)
+        return (soundEnabled ? choice.tone : .silent, hapticsEnabled ? choice.haptic : .off)
+    }
+
+    /// A silent sound lets iOS apply its system haptics when only vibration is requested.
+    func sound(room: String, sender: String?, soundEnabled: Bool = true, hapticsEnabled: Bool = true) -> UNNotificationSound? {
+        let (tone, haptic) = feedback(room: room, sender: sender, soundEnabled: soundEnabled, hapticsEnabled: hapticsEnabled)
         if let file = tone.file { return UNNotificationSound(named: UNNotificationSoundName(file + ".caf")) }
         guard tone == .silent else { return .default }
         #if os(iOS)

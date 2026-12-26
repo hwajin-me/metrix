@@ -4587,6 +4587,25 @@ public final class MatrixService: MatrixServiceProtocol {
 
     @ObservationIgnored private let replyWaits = QuickReplyWaits()
 
+    public enum QuickReplyTarget: Equatable, Sendable {
+        case room
+        case thread(String)
+        case unavailable
+
+        public nonisolated init(isInThread: Bool, threadRoot: String?) {
+            guard isInThread else {
+                self = threadRoot == nil ? .room : .unavailable
+                return
+            }
+            guard let root = threadRoot, root.hasPrefix("$"), root.utf8.count > 1, root.utf8.count <= 255,
+                  !root.contains(where: { $0.isWhitespace }), root.rangeOfCharacter(from: .controlCharacters) == nil else {
+                self = .unavailable
+                return
+            }
+            self = .thread(root)
+        }
+    }
+
     public enum QuickReplyResult: Equatable, Sendable {
         case sent, queued, failed(String)
     }
@@ -4597,7 +4616,8 @@ public final class MatrixService: MatrixServiceProtocol {
     }
 
     /// Queue once; only claim delivery after observing the local echo as sent.
-    public func sendTextNow(roomId: String, text: String, expectedOwner: String? = nil) async -> QuickReplyResult {
+    public func sendTextNow(roomId: String, text: String, expectedOwner: String? = nil,
+                            target: QuickReplyTarget = .room) async -> QuickReplyResult {
         guard let owner = client, let room = room(id: roomId) else {
             return .failed("Conversation unavailable")
         }
@@ -4605,7 +4625,20 @@ public final class MatrixService: MatrixServiceProtocol {
             // Direct queue submission avoids loading an entire UI timeline in background.
             let content = messageEventContentFromMarkdown(md: text)
                 .withMentions(mentions: Mentions(userIds: [], room: false))
-            let timeline = try await room.timeline()
+            let timeline: Timeline
+            switch target {
+            case .room:
+                timeline = try await room.timeline()
+            case .thread(let root):
+                guard QuickReplyTarget(isInThread: true, threadRoot: root) == target else {
+                    return .failed("Thread unavailable")
+                }
+                timeline = try await room.timelineWithConfiguration(configuration: TimelineConfiguration(
+                    focus: .thread(rootEventId: root), filter: .all, internalIdPrefix: nil,
+                    dateDividerMode: .daily, trackReadReceipts: .allEvents, reportUtds: false))
+            case .unavailable:
+                return .failed("Quick reply unavailable")
+            }
             guard client === owner, Self.replyOwnerMatches(expected: expectedOwner, current: userId()) else {
                 return .failed("Session changed")
             }

@@ -15,6 +15,16 @@
 import Foundation
 import UserNotifications
 
+extension UNMutableNotificationContent {
+    /// Keep the thread marker even when its root is missing. Such a notification
+    /// must never become a room reply after redaction or a handoff.
+    nonisolated func setReplyRoute(inThread: Bool, root: String?, unavailable: Bool = false) {
+        userInfo["metrixThread"] = inThread ? true : nil
+        userInfo["metrixThreadRoot"] = inThread ? root : nil
+        userInfo["metrixNoReply"] = unavailable ? true : nil
+    }
+}
+
 /// What a message notification may reveal.
 ///
 /// A banner's text leaves Metrix: macOS shows it on screen, and keeps it in its
@@ -48,15 +58,16 @@ enum NotificationPreview: String, CaseIterable, Identifiable {
 
     /// The banner's title for a call under this setting: a call names the
     /// conversation no more than a message would.
-    func callTitle(roomName: String, isDirect: Bool) -> String {
-        switch self {
-        case .nameAndMessage, .nameOnly: isDirect ? "\(roomName) is calling" : "Call in \(roomName)"
-        case .nothing: "Incoming Call"
-        }
+    func callTitle(roomName: String, isDirect: Bool, missed: Bool = false, contactName: String? = nil) -> String {
+        guard self != .nothing else { return missed ? "Missed Call" : "Incoming Call" }
+        let name = callName(roomName: roomName, contactName: isDirect ? contactName : nil)
+        if missed { return isDirect ? "Missed call from \(name)" : "Missed call in \(name)" }
+        return isDirect ? "\(name) is calling" : "Call in \(name)"
     }
 
-    func callName(roomName: String) -> String {
-        self == .nothing ? "Metrix Call" : roomName
+    func callName(roomName: String, author: String? = nil, contactName: String? = nil) -> String {
+        guard self != .nothing else { return "Metrix Call" }
+        return NotificationNames(roomName: roomName, author: author, isDirect: true, contactName: contactName).sender
     }
 
     /// The setting as it is stored now.
@@ -94,7 +105,7 @@ enum NotificationPreview: String, CaseIterable, Identifiable {
         safe.interruptionLevel = source.interruptionLevel
         safe.relevanceScore = source.relevanceScore
         for key in ["roomId", "userId", "event_id", "room_id", "metrixSender",
-                    "metrixDuplicate", "metrixCall", "metrixThread", "metrixSent", FocusAudience.matchedKey,
+                    MessageDelivery.provisionalKey, "metrixDuplicate", "metrixCall", "metrixThread", "metrixThreadRoot", "metrixReactionTarget", "metrixIncludesThread", "metrixNoReply", "metrixSent", FocusAudience.matchedKey,
                     Self.handedOverKey] {
             safe.userInfo[key] = source.userInfo[key]
         }
@@ -103,18 +114,22 @@ enum NotificationPreview: String, CaseIterable, Identifiable {
 
     /// The banner's title and body for a message under this setting.
     func banner(roomName: String, author: String?, message: String?, isDirect: Bool) -> (title: String, body: String) {
-        let who = isDirect ? roomName : "\(author ?? "Unknown sender") in \(roomName)"
-        switch self {
-        case .nameAndMessage: return (who, message ?? "New message")
-        case .nameOnly: return (who, "New message")
-        case .nothing: return ("Metrix", "New message")
+        banner(names: NotificationNames(roomName: roomName, author: author, isDirect: isDirect), message: message)
+    }
+
+    func banner(names: NotificationNames, message: String?) -> (title: String, body: String) {
+        guard self != .nothing else { return ("Metrix", "New message") }
+        let who = names.title
+        guard self == .nameAndMessage, let message, message.contains(where: { !$0.isWhitespace }) else {
+            return (who, "New message")
         }
+        return (who, message)
     }
 }
 
 /// The picture a message's banner shows beside it. Kept in the app group,
 /// where the notification service extension reads it.
-enum NotificationIcon: String, CaseIterable, Identifiable {
+nonisolated enum NotificationIcon: String, CaseIterable, Identifiable, Codable, Sendable {
     /// The sender's profile picture, the conversation's for a group.
     case profile
     /// The picture of the Space the conversation is in.
@@ -151,15 +166,16 @@ enum NotificationIcon: String, CaseIterable, Identifiable {
     func bannerPicture(roomID: String, senderName: String, roomName: String,
                        senderURL: String?, roomURL: String?, photoURL: String?,
                        isDirect: Bool = false, spaceURL: String? = nil) -> (name: String, url: String?, id: String?, symbol: String) {
+        let names = NotificationNames(roomName: roomName, author: senderName, isDirect: false)
         switch self {
         case .profile:
-            return (senderName, isDirect ? senderURL ?? roomURL : roomURL ?? senderURL, roomID, "person.fill")
+            return (names.sender, isDirect ? senderURL ?? roomURL : roomURL ?? senderURL, roomID, "person.fill")
         case .space:
-            return (roomName, spaceURL ?? roomURL, roomID, "person.2.fill")
+            return (names.group ?? names.sender, spaceURL ?? roomURL, roomID, "person.2.fill")
         case .appIcon:
             return ("Metrix", nil, "Metrix", "app-icon")
         case .photo:
-            return (senderName, photoURL ?? (isDirect ? senderURL ?? roomURL : roomURL ?? senderURL), roomID, "person.fill")
+            return (names.sender, photoURL ?? (isDirect ? senderURL ?? roomURL : roomURL ?? senderURL), roomID, "person.fill")
         }
     }
 }

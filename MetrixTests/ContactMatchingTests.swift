@@ -37,6 +37,33 @@ nonisolated struct ContactMatchingTests {
         #expect(matcher.match(roomName: nil, directUserId: nil, directDisplayName: "sms_ALICE@example.com") == alice.id)
     }
 
+    @Test func decoratedBridgeAddressesRespectFieldAndAmbiguityRules() {
+        let value = "imessage_alice=40example.com 💕"
+        let matcher = ContactMatcher(records: [alice])
+        #expect(matcher.match(roomName: value, directUserId: nil, directDisplayName: nil) == alice.id)
+        #expect(matcher.match(roomName: value, directUserId: nil, directDisplayName: nil, allowed: .phoneNumbers) == nil)
+        let other = ContactRecord(id: "other", displayName: "Other", emails: ["alice@example.com"])
+        #expect(ContactMatcher(records: [alice, other]).match(roomName: value, directUserId: nil, directDisplayName: nil) == nil)
+        let phone = ContactRecord(id: "phone", displayName: "Phone", phones: ["12345678"])
+        let service = "imessage_12345678=40botplatform.maapservice.com 💕"
+        #expect(ContactMatcher(records: [phone]).match(roomName: service, directUserId: nil, directDisplayName: nil) == nil)
+    }
+
+    @Test func verifiedServiceNumberHonorsAmbiguityAndFieldRestrictions() {
+        let address = "12345678@botplatform.maapservice.com"
+        let id = "@imessage_12345678=40botplatform.maapservice.com:example.org"
+        let number = ContactLinks.trustedServiceNumber(id)
+        #expect(number == "12345678")
+        #expect(ContactLinks.trustedServiceNumber("@imessage_12345678=40example.org:example.org") == nil)
+        #expect(ContactLinks.trustedServiceNumber("imessage_12345678=40botplatform.maapservice.com 💕") == nil)
+        let phone = ContactRecord(id: "phone", displayName: "Phone", phones: ["1234-5678"])
+        let email = ContactRecord(id: "email", displayName: "Email", emails: [address])
+        let matcher = ContactMatcher(records: [phone, email])
+        #expect(matcher.match(roomName: nil, directUserId: id, directDisplayName: number) == nil)
+        #expect(matcher.match(roomName: nil, directUserId: id, directDisplayName: number, allowed: .phoneNumbers) == phone.id)
+        #expect(matcher.match(roomName: nil, directUserId: id, directDisplayName: number, allowed: .emailAddresses) == email.id)
+    }
+
     @Test func ambiguity() {
         let other = ContactRecord(id: "other", displayName: "Other", phones: ["01048338795"],
                                   emails: ["alice@example.com"], matrixIDs: ["@Alice:example.org"])

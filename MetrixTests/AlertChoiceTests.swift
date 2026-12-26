@@ -47,6 +47,66 @@ import UserNotifications
         #expect(choices.sound(room: "!r", sender: nil) == nil)
     }
 
+    @Test func roomIconsSurviveMirroringAndDoNotChangeAudio() throws {
+        let (store, _, mirror) = store()
+        mirror.set(NotificationIcon.appIcon.rawValue, forKey: NotificationIcon.key)
+        store.set(AlertChoice(tone: .chime, haptic: .double, icon: .profile), for: .room("team"))
+        store.set(AlertChoice(haptic: .off), for: .person("alice"))
+        let values = AlertChoices.load(from: mirror)
+        #expect(values.icon(room: "team", defaults: mirror) == .profile)
+        #expect(values.icon(room: "other", defaults: mirror) == .appIcon)
+        #expect(values.resolved(room: "team", sender: "alice") == (.chime, .off))
+        #expect(values.resolved(room: "team", sender: "bob") == (.chime, .double))
+        store.set(AlertChoice(icon: .space), for: .room("team"))
+        #expect(!store.choices[.room("team")].isEmpty)
+        store.set(AlertChoice(), for: .room("team"))
+        #expect(AlertChoices.load(from: mirror).icon(room: "team", defaults: mirror) == .appIcon)
+        let legacy = try JSONDecoder().decode(AlertChoice.self, from: Data(#"{"tone":"bell","haptic":"light"}"#.utf8))
+        #expect(legacy == AlertChoice(tone: .bell, haptic: .light))
+    }
+
+    @Test func soundAndHapticSwitchesAreIndependentDuringHandoff() {
+        var choices = AlertChoices()
+        choices[.room("group")] = AlertChoice(tone: .bell, haptic: .triple)
+        for sound in [false, true] {
+            for vibration in [false, true] {
+                let feedback = choices.feedback(room: "group", sender: "sender",
+                                                soundEnabled: sound, hapticsEnabled: vibration)
+                #expect(feedback.tone == (sound ? .bell : .silent))
+                #expect(feedback.haptic == (vibration ? .triple : .off))
+            }
+        }
+        #expect(choices.sound(room: "group", sender: nil, soundEnabled: false, hapticsEnabled: false) == nil)
+    }
+
+    @Test func privateArtworkIsScopedAndRemoved() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bytes = Data("synthetic icon".utf8)
+        NotificationArtwork.set(bytes, root: root, owner: "a", room: "one")
+        NotificationArtwork.set(bytes, root: root, owner: "b", room: "two")
+        #expect(NotificationArtwork.read(root, owner: "a", room: "one") == bytes)
+        #expect(NotificationArtwork.read(root, owner: "a", room: "two") == nil)
+        #expect(NotificationArtwork.read(root, owner: "b", room: "one") == nil)
+        NotificationArtwork.forget(root, owner: "a")
+        #expect(NotificationArtwork.read(root, owner: "a", room: "one") == nil)
+        #expect(NotificationArtwork.read(root, owner: "b", room: "two") == bytes)
+        NotificationArtwork.set(nil, root: root, owner: "b", room: "two")
+        #expect(NotificationArtwork.read(root, owner: "b", room: "two") == nil)
+    }
+
+    @Test func customConversationEmojiRendersForTheRightAccountOnly() throws {
+        let owner = UUID().uuidString
+        let key = ConversationIcon.key(owner: owner, room: "room")
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        UserDefaults.standard.set("🌻", forKey: key)
+        let image = try #require(ConversationIcon.notificationImage(owner: owner, room: "room"))
+        #expect(image.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]))
+        #expect(ConversationIcon.notificationImage(owner: "other", room: "room") == nil)
+        UserDefaults.standard.set("", forKey: key)
+        #expect(ConversationIcon.notificationImage(owner: owner, room: "room") == nil)
+    }
+
     @Test("Every tone is in the app")
     func files() {
         for tone in AlertTone.allCases {
