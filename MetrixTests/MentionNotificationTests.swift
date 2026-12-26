@@ -65,6 +65,30 @@ struct MentionNotificationTests {
         #expect(NotificationBodyText.plain("", formatted: html) == "one\ntwo\n{ 😀 & <b>\nheading\nitem")
         #expect(NotificationBodyText.plain("", formatted: "a<br><br><br><br>b") == "a\n\nb")
     }
+    @Test func inlineEmojiSurviveFormattedOnlyNotifications() {
+        let html = #"<mx-reply>old</mx-reply>🙌🏽<img data-mx-emoticon src="mxc://example.org/one" alt=":party:"> <img alt=':wave:' data-mx-emoticon="">"#
+        #expect(NotificationBodyText.plain("", formatted: html) == "🙌🏽:party: :wave:")
+        #expect(NotificationBodyText.plain("👨‍👩‍👧‍👦", formatted: html) == "👨‍👩‍👧‍👦")
+        #expect(NotificationBodyText.plain(" ", formatted: #"<img alt="skip" src="https://example.org/one">🎉"#) == "🎉")
+        #expect(NotificationBodyText.caption("  ", formatted: html, fallback: "Sent a video") == "🙌🏽:party: :wave:")
+        #expect(NotificationBodyText.caption("\n", formatted: nil, fallback: "Sent a video") == "Sent a video")
+        #expect(NotificationBodyText.caption("영상 🎬", formatted: nil, fallback: "Sent a video") == "영상 🎬")
+    }
+
+    @Test func reactionsRespectTheTargetAndDoNotExposeMediaURLs() {
+        func preview(_ key: String, target: String = "$event", type: String = "m.annotation") -> String {
+            NotificationBodyText.reaction(["rel_type": type, "key": key, "event_id": target], target: "$event")
+        }
+        for key in ["👍🏽", "👩‍💻", "🇰🇷", "❤️", "1️⃣", ":party_parrot:"] {
+            #expect(preview(key) == "Reacted " + key)
+        }
+        for key in ["", "mxc://example.org/private", "a\nb", "👍\u{202E}", String(repeating: "😀", count: 50)] {
+            #expect(preview(key) == "Reacted to a message")
+        }
+        #expect(preview("👍", target: "$other") == "Reacted to a message")
+        #expect(preview("👍", type: "m.replace") == "Reacted to a message")
+    }
+
     @Test func catchUpRequiresEvaluatedRules() {
         #expect(!MentionNotificationPolicy.isMention(pushResult: nil,
             userIDs: ["@me:test"], currentUserID: "@me:test", body: "urgent",

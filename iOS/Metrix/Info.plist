@@ -48,6 +48,8 @@
 	<string>public.app-category.social-networking</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Metrix uses the camera to scan sign-in codes, for video calls and to take photos you send.</string>
+	<key>NSFocusStatusUsageDescription</key>
+	<string>Metrix uses Focus status on this device to let the system handle message alerts when Focus silences notifications.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>Metrix shows the names and photos of your contacts for conversations with their phone numbers, e-mail addresses or Matrix IDs. Contacts stay on this device.</string>
 	<key>NSFaceIDUsageDescription</key>

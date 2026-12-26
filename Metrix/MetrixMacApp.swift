@@ -586,11 +586,12 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
 
     /// Sends a reply typed into a banner. One that cannot go out says so, and
     /// becomes the conversation's draft unless something else is written there.
-    private func sendReply(_ text: String, to roomId: String, expectedOwner: String) async {
+    private func sendReply(_ text: String, to roomId: String, expectedOwner: String,
+                           target: MatrixService.QuickReplyTarget) async {
         guard let matrixService, let owner = account, owner == expectedOwner,
               case .loggedIn = matrixService.authState else { return }
         do {
-            let result = await matrixService.sendTextNow(roomId: roomId, text: text, expectedOwner: expectedOwner)
+            let result = await matrixService.sendTextNow(roomId: roomId, text: text, expectedOwner: expectedOwner, target: target)
             if case .failed(let reason) = result { throw RelayError.messageSendFailed(reason) }
         } catch {
             guard account == owner,
@@ -599,7 +600,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
             let draft = await matrixService.loadDraft(roomId: roomId)
             guard account == owner,
                   case .loggedIn = matrixService.authState else { return }
-            if (draft ?? "").isEmpty {
+            if target == .room, (draft ?? "").isEmpty {
                 await matrixService.saveDraft(roomId: roomId, text: text)
                 guard account == owner,
                       case .loggedIn = matrixService.authState else { return }
@@ -613,6 +614,8 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
             content.sound = .default
             content.threadIdentifier = roomId
             content.userInfo = ["roomId": roomId, "userId": owner]
+            if case .thread(let root) = target { content.setReplyRoute(inThread: true, root: root) }
+            if target == .unavailable { content.userInfo["metrixNoReply"] = true }
             content.categoryIdentifier = Self.roomMessageCategoryIdentifier
             try? await UNUserNotificationCenter.current().add(UNNotificationRequest(
                 identifier: "reply-failed-\(roomId)-\(Date.now.timeIntervalSince1970)", content: content, trigger: nil
@@ -659,7 +662,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
                response.actionIdentifier == Self.replyActionIdentifier {
                 let text = reply.userText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard let roomId, !text.isEmpty else { return }
-                await sendReply(text, to: roomId, expectedOwner: owner)
+                await sendReply(text, to: roomId, expectedOwner: owner, target: content.quickReplyTarget)
                 return
             }
             if response.actionIdentifier == Self.markReadActionIdentifier {
@@ -679,7 +682,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
                 return
             }
 
-            let eventId = content.userInfo["event_id"] as? String
+            let eventId = content.notificationDestinationID
             await MainActor.run {
                 guard account == owner else { return }
                 if let roomId, let uri = InAppMessage.destination(room: roomId, event: eventId) {

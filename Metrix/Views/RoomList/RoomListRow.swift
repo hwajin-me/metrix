@@ -83,6 +83,7 @@ struct RoomListRow: View {
             if isCompact { compactBody } else { fullBody }
         }
         .fontDesign(listFont.design)
+        .modifier(ConversationVisibility(room: room))
         .onGeometryChange(for: RoomRowWidth.self) { proxy in
             RoomRowWidth(width: proxy.size.width, threshold: 100)
         } action: { widthBand = $0 }

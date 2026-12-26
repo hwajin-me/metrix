@@ -220,6 +220,11 @@ nonisolated final class FakeHomeserver: @unchecked Sendable {
         } else if path.contains("/profile/") { reply(connection, json: ["displayname": "Tester"], then: then)
         } else if path.hasSuffix("/members") {
             reply(connection, json: ["chunk": [event(type: "m.room.member", content: ["membership": "join"], id: "$member", stateKey: Self.user), event(type: "m.room.member", sender: Self.bot, content: ["membership": "join"], id: "$bot", stateKey: Self.bot)]], then: then)
+        } else if path.contains("/rooms/" + Self.room + "/event/"),
+                  let stored = lock.withLock({ events.first { $0["event_id"] as? String == path.split(separator: "/").last.map(String.init) } }) {
+            reply(connection, json: stored, then: then)
+        } else if path.contains("/rooms/" + Self.room + "/relations/") {
+            reply(connection, json: ["chunk": []], then: then)
         } else if path.hasSuffix("/messages") { reply(connection, json: ["chunk": [], "start": "empty", "end": "empty"], then: then)
         } else if path.hasSuffix("/read_markers") || path.contains("/receipt/") { reply(connection, then: then)
         } else { reply(connection, status: 404, json: ["errcode": "M_UNRECOGNIZED", "error": "Unknown route"], then: then) }

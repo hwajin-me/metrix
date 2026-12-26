@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import Contacts
 import Foundation
 import MatrixRustSDK
 import OSLog
@@ -19,9 +20,90 @@ import UserNotifications
 
 /// A message fetched and decrypted for its banner.
 struct NotificationMessage: Sendable {
+    private(set) var usesLocalArtwork = false
+    private(set) var icon = NotificationIcon.standard
     let roomName: String
     let senderId: String
     var author: String?
+    private(set) var linkedContact: LinkedContact?
+    var names: NotificationNames {
+        NotificationNames(roomName: roomName, author: author, isDirect: isDirect,
+                          contactName: linkedContact?.name, contactID: linkedContact?.identifier)
+    }
+
+    struct LinkedContact: Sendable {
+        let owner: String
+        let room: String
+        let sender: String
+        let direct: Bool
+        let identifier: String
+        let name: String
+        let thumbnail: Data?
+
+        private struct Reference: Equatable, Sendable {
+            let id: String?
+            let query: NotificationContactIndex.BridgeQuery?
+        }
+        private let source: Reference
+
+        private static func reference(owner: String, room: String, sender: String, direct: Bool) -> Reference? {
+            guard let index = NotificationContactIndex.load(from: UserDefaults(suiteName: AppGroup.identifier)) else { return nil }
+            let id = index.identifier(owner: owner, room: room, sender: sender, direct: direct)
+            let query = index.bridgeQuery(owner: owner, room: room, sender: sender, direct: direct)
+            guard id != nil || query != nil else { return nil }
+            let status = CNContactStore.authorizationStatus(for: .contacts)
+            guard status == .authorized || status == .limited else { return nil }
+            return Reference(id: id, query: query)
+        }
+
+        var isCurrent: Bool {
+            Self.reference(owner: owner, room: room, sender: sender, direct: direct) == source
+        }
+
+        static func resolve(owner: String, room: String, sender: String, direct: Bool, wantsPhoto: Bool) async -> Self? {
+            guard let source = reference(owner: owner, room: room, sender: sender, direct: direct) else { return nil }
+            // Only targeted lookups, never a permission prompt or an address book scan.
+            return await BannerSupport.withinDeadline(.milliseconds(350)) {
+                let store = CNContactStore()
+                var ids = Set([source.id].compactMap { $0 })
+                do {
+                    if let phone = source.query?.phone {
+                        let predicate = CNContact.predicateForContacts(matching: CNPhoneNumber(stringValue: phone))
+                        let found = try store.unifiedContacts(matching: predicate, keysToFetch: [
+                            CNContactIdentifierKey as CNKeyDescriptor, CNContactPhoneNumbersKey as CNKeyDescriptor])
+                        for card in found {
+                            // The system can match partial numbers. Apply the app's full-number rules too.
+                            let record = ContactRecord(id: card.identifier, displayName: "",
+                                                       phones: card.phoneNumbers.map { $0.value.stringValue })
+                            if ContactMatcher(records: [record], fields: .phoneNumbers)
+                                .match(roomName: nil, directUserId: phone, directDisplayName: nil) != nil {
+                                ids.insert(card.identifier)
+                            }
+                        }
+                    }
+                    if let email = source.query?.email {
+                        let predicate = CNContact.predicateForContacts(matchingEmailAddress: email)
+                        let found = try store.unifiedContacts(matching: predicate, keysToFetch: [
+                            CNContactIdentifierKey as CNKeyDescriptor, CNContactEmailAddressesKey as CNKeyDescriptor])
+                        for card in found where card.emailAddresses.contains(where: {
+                            ($0.value as String).caseInsensitiveCompare(email) == .orderedSame
+                        }) { ids.insert(card.identifier) }
+                    }
+                } catch { return nil }
+                guard ids.count == 1, let id = ids.first, !Task.isCancelled else { return nil }
+                var keys = [CNContactFormatter.descriptorForRequiredKeys(for: .fullName),
+                            CNContactOrganizationNameKey as CNKeyDescriptor]
+                if wantsPhoto { keys.append(CNContactThumbnailImageDataKey as CNKeyDescriptor) }
+                guard let card = try? store.unifiedContact(withIdentifier: id, keysToFetch: keys),
+                      card.identifier == id else { return nil }
+                let full = CNContactFormatter.string(from: card, style: .fullName) ?? ""
+                let contact = Self(owner: owner, room: room, sender: sender, direct: direct,
+                                   identifier: card.identifier, name: full.isEmpty ? card.organizationName : full,
+                                   thumbnail: wantsPhoto ? card.thumbnailImageData : nil, source: source)
+                return contact.isCurrent ? contact : nil
+            }
+        }
+    }
     let body: String?
     private(set) var focusText: String?
     let isDirect: Bool
@@ -30,6 +112,9 @@ struct NotificationMessage: Sendable {
     var isMention = false
     /// The room's unread count leaves threads out.
     private(set) var isInThread = false
+    private(set) var threadRoot: String?
+    private(set) var reactionTarget: String?
+    private(set) var replyUnavailable = false
     private(set) var sentAt: Date?
     /// Set when the event is a call's notification rather than a message.
     var call: Call?
@@ -73,7 +158,7 @@ struct NotificationMessage: Sendable {
             applyCall(call, to: content)
             return
         }
-        let banner = Self.preview.banner(roomName: roomName, author: author, message: body, isDirect: isDirect)
+        let banner = Self.preview.banner(names: names, message: body)
         content.title = banner.title
         content.body = banner.body
         content.subtitle = isMention && Self.preview != .nothing ? "Mentioned you" : ""
@@ -97,22 +182,23 @@ struct NotificationMessage: Sendable {
     /// through a Focus, with the ringtone. A call that stopped ringing
     /// before the push arrived is a missed call, quietly.
     private func applyCall(_ call: Call, to content: UNMutableNotificationContent) {
-        let caller = isDirect ? roomName : (author ?? "Someone")
+        let caller = names.sender
+        let conversation = names.group ?? caller
         let kind = call.isVideo ? "video call" : "call"
         // Reading the room does not take a call's banner away.
         content.userInfo["metrixCall"] = (call.hasExpired ? NotificationPreview.CallState.missed
             : call.rings ? .incoming : .started).rawValue
         let reveals = Self.preview != .nothing
         if call.hasExpired || !call.rings {
-            content.title = reveals ? (call.hasExpired ? "Missed \(kind)" : "Call in \(roomName)") : "Metrix"
-            content.body = reveals ? (isDirect ? caller : "\(caller) in \(roomName)") : (call.hasExpired ? "Missed call" : "A call started")
+            content.title = reveals ? (call.hasExpired ? "Missed \(kind)" : "Call in \(conversation)") : "Metrix"
+            content.body = reveals ? names.title : (call.hasExpired ? "Missed call" : "A call started")
             content.interruptionLevel = .passive
             content.sound = nil
             return
         }
         // A room of two is named after the other person: the call is theirs.
-        let isOneToOne = isDirect || roomName == caller
-        content.title = reveals ? (isOneToOne ? "\(caller) is calling" : roomName) : "Metrix"
+        let isOneToOne = isDirect
+        content.title = reveals ? (isOneToOne ? "\(caller) is calling" : conversation) : "Metrix"
         content.body = reveals
             ? (isOneToOne ? "Tap to answer the \(kind)." : "\(caller) started a \(kind). Tap to join.")
             : "Incoming call"
@@ -178,13 +264,26 @@ struct NotificationMessage: Sendable {
             }
             var message = NotificationMessage(item, currentUserID: stored.userId)
             message.ownUserId = stored.userId
+            let defaults = UserDefaults(suiteName: AppGroup.identifier)
+            let choices = AlertChoices.load(from: defaults)
+            let icon = choices.icon(room: roomId, defaults: defaults)
+            message.icon = icon
+            if preview != .nothing {
+                message.linkedContact = await LinkedContact.resolve(owner: stored.userId, room: roomId,
+                                                                   sender: message.senderId, direct: message.isDirect,
+                                                                   wantsPhoto: presentation.showIcon && icon != .appIcon)
+            }
             // Commit the verified actions before optional profile and media lookups.
             guard textReady(message) else { return .message(message) }
             if preview != .nothing {
-                let icon = NotificationIcon.chosen
-                let space = presentation.icon ?? (icon == .space ? Self.spacePicture(of: roomId) : nil)
-                let wantsName = message.author == message.senderId
-                let wantsAvatar = presentation.showIcon && icon != .appIcon && space == nil && message.senderAvatarUrl == nil
+                let custom = presentation.showIcon && icon != .appIcon
+                    ? NotificationArtwork.read(AppGroup.containerURL, owner: stored.userId, room: roomId) : nil
+                let gateway = choices.rooms[roomId]?.icon == nil && custom == nil ? presentation.icon : nil
+                let space = icon == .space ? Self.spacePicture(of: roomId) ?? gateway : gateway
+                let localSender = (message.isDirect ? custom : nil) ?? message.linkedContact?.thumbnail
+                let wantsName = !message.names.usesContact && (message.author == message.senderId ||
+                    message.author?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false)
+                let wantsAvatar = presentation.showIcon && icon != .appIcon && localSender == nil && space == nil && message.senderAvatarUrl == nil
                 if wantsName || wantsAvatar {
                     let sender = message.senderId
                     let identity = await BannerSupport.withinDeadline(.seconds(2)) { () -> PicturesIdentity? in
@@ -206,14 +305,15 @@ struct NotificationMessage: Sendable {
                 // The pictures together, and not for long: the banner has its
                 // words already and must not wait on them.
                 if presentation.showIcon, icon != .appIcon {
-                    let isGroup = !message.isDirect && message.roomName != message.author
+                    let isGroup = !message.isDirect
                     let found = await BannerSupport.pictures(
                         space: space,
-                        sender: message.senderAvatarUrl ?? (message.isDirect ? message.roomAvatarUrl : nil),
-                        room: isGroup ? message.roomAvatarUrl : nil
+                        sender: localSender == nil ? message.senderAvatarUrl ?? (message.isDirect ? message.roomAvatarUrl : nil) : nil,
+                        room: isGroup && custom == nil ? message.roomAvatarUrl : nil
                     ) { await Self.thumbnail($0, client: client) }
-                    message.senderImage = found.sender
-                    message.roomImage = found.room
+                    message.usesLocalArtwork = custom != nil || message.linkedContact?.thumbnail != nil
+                    message.senderImage = found.sender ?? localSender ?? custom
+                    message.roomImage = found.room ?? custom
                 }
                 if Self.allowsMedia(presentation), message.call == nil, message.photoSource != nil || presentation.image != nil {
                     let source = message.photoSource
@@ -320,7 +420,9 @@ struct NotificationMessage: Sendable {
             try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
         }
         let written = raw?["content"] as? [String: Any]
-        isInThread = (written?["m.relates_to"] as? [String: Any])?["rel_type"] as? String == "m.thread"
+        let relation = written?["m.relates_to"] as? [String: Any]
+        isInThread = relation?["rel_type"] as? String == "m.thread"
+        threadRoot = isInThread ? relation?["event_id"] as? String : nil
         let mentions = written?["m.mentions"] as? [String: Any]
         let intentional = (mentions?["user_ids"] as? [String] ?? []).contains(currentUserID)
         isMention = highlight ?? item.hasMention ?? intentional
@@ -334,7 +436,17 @@ struct NotificationMessage: Sendable {
             sentAt = Date(timeIntervalSince1970: TimeInterval(event.timestamp()) / 1000)
             author = item.senderInfo.displayName ?? senderId
             let content = try? event.content()
-            body = content.flatMap(Self.body(of:))
+            // An undecrypted placeholder cannot prove the destination of a reply.
+            replyUnavailable = written == nil || content == nil
+            if case .messageLike(.roomEncrypted) = content { replyUnavailable = true }
+            if case .messageLike(.reactionContent(let target)) = content {
+                reactionTarget = target
+                body = NotificationBodyText.reaction(relation, target: target)
+                replyUnavailable = true
+                focusText = ""
+            } else {
+                body = content.flatMap(Self.body(of:))
+            }
             if case .messageLike(.roomMessage(let type, _)) = content {
                 switch type {
                 case .text, .notice: focusText = body
@@ -344,6 +456,7 @@ struct NotificationMessage: Sendable {
                 }
             } else if case .messageLike(.sticker) = content {
                 focusText = ""
+                photoSource = NotificationBodyText.stickerSource(written)
             } else if case .messageLike(.poll) = content {
                 focusText = ""
             }
@@ -352,13 +465,16 @@ struct NotificationMessage: Sendable {
                 case .image(let item):
                     selectPreview(item.info?.thumbnailSource, size: item.info?.thumbnailInfo?.size, original: item.source)
                 case .video(let item):
-                    selectPreview(item.info?.thumbnailSource, size: item.info?.thumbnailInfo?.size, original: item.source)
+                    let poster = item.info?.thumbnailSource
+                    selectPreview(poster?.url() == item.source.url() ? nil : poster,
+                                  size: item.info?.thumbnailInfo?.size, original: item.source)
                 case .file(let item):
                     let mime = item.info?.mimetype?.lowercased() ?? ""
-                    let visual = mime.hasPrefix("image/") || mime.hasPrefix("video/") ||
-                        ["jpg", "jpeg", "png", "gif", "heic", "webp", "mp4", "mov", "m4v"].contains((item.filename as NSString).pathExtension.lowercased())
-                    selectPreview(item.info?.thumbnailSource, size: item.info?.thumbnailInfo?.size,
-                                  original: visual ? item.source : nil)
+                    let visual = mime.hasPrefix("image/") || NotificationBodyText.isVideo(item) ||
+                        ["jpg", "jpeg", "png", "gif", "heic", "webp"].contains((item.filename as NSString).pathExtension.lowercased())
+                    let poster = item.info?.thumbnailSource
+                    selectPreview(poster?.url() == item.source.url() ? nil : poster,
+                                  size: item.info?.thumbnailInfo?.size, original: visual ? item.source : nil)
                 default: break
                 }
             }
@@ -379,9 +495,11 @@ struct NotificationMessage: Sendable {
         case .roomMessage(let messageType, _):
             return switch messageType {
             case .text(let text): NotificationBodyText.plain(text.body, formatted: text.formatted?.body)
-            case .image(let item): item.caption ?? "Sent an image"
-            case .video(let item): item.caption ?? "Sent a video"
+            case .image(let item): NotificationBodyText.caption(item.caption, formatted: item.formattedCaption?.body, fallback: "Sent an image")
+            case .video(let item): NotificationBodyText.caption(item.caption, formatted: item.formattedCaption?.body, fallback: "Sent a video")
             case .audio: "Sent audio"
+            case .file(let item) where NotificationBodyText.isVideo(item):
+                NotificationBodyText.caption(item.caption, formatted: item.formattedCaption?.body, fallback: "Sent a video")
             case .file(let item): item.caption ?? (item.filename.isEmpty ? "Sent a file" : String(item.filename.prefix(200)))
             case .emote(let emote): "* \(emote.body)"
             case .notice(let notice): NotificationBodyText.plain(notice.body, formatted: notice.formatted?.body)
@@ -458,9 +576,4 @@ private final class ExtensionSessionDelegate: ClientSessionDelegate {
         }
         Logger(subsystem: "us.myong.metrix", category: "NotificationService").error("Keychain refused a refreshed session")
     }
-}
-
-extension NotificationIcon {
-    /// What the user chose in the app, read from the app group.
-    static var chosen: NotificationIcon { stored(in: UserDefaults(suiteName: AppGroup.identifier)) }
 }

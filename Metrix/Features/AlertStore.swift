@@ -168,6 +168,17 @@ struct AlertChoiceRows: View {
     var body: some View {
         let store = AlertStore.shared
         let choice = store.choices[target]
+        if case .room = target {
+            Picker("Notification Icon", selection: Binding(
+                get: { choice.icon }, set: { icon in update { $0.icon = icon } }
+            )) {
+                Text("Default").tag(NotificationIcon?.none)
+                ForEach(NotificationIcon.allCases) { option in
+                    Text(option.title).tag(NotificationIcon?.some(option))
+                }
+            }
+            .accessibilityIdentifier("alert.icon")
+        }
         Picker("Sound", selection: Binding(
             get: { target == .everything ? choice.tone ?? .system : choice.tone },
             set: { tone in
@@ -215,7 +226,7 @@ struct AlertChoiceSection: View {
         Section {
             AlertChoiceRows(target: target)
         } header: {
-            Text("Sound & Vibration")
+            if case .room = target { Text("Conversation Alerts") } else { Text("Sound & Vibration") }
         } footer: {
             Text(footer)
         }
@@ -225,7 +236,7 @@ struct AlertChoiceSection: View {
         switch target {
         case .everything: "Used wherever nothing else is chosen."
         case .space: "For every conversation in this Space, unless the conversation or the person has their own."
-        case .room: "For this conversation, unless the person writing has their own."
+        case .room: "The icon applies to this conversation. A sender’s sound and vibration settings take priority."
         case .person: "For this person\u{2019}s messages, in every conversation."
         }
     }
@@ -277,7 +288,7 @@ struct CustomAlertsSection: View {
                 .sheet(item: $editing) { AlertEditorSheet(item: $0) }
                 .sheet(isPresented: $adding) { AlertTargetPicker() }
         } header: {
-            Text("Custom Sounds")
+            Text("Custom Alerts")
         } footer: {
             #if os(iOS)
             Text("A person\u{2019}s choice comes first, then the conversation\u{2019}s, then the Space\u{2019}s. While Metrix is closed, notifications use the chosen sound, and iOS decides how they vibrate.")
@@ -288,7 +299,7 @@ struct CustomAlertsSection: View {
     }
 
     static func summary(_ choice: AlertChoice) -> String {
-        [choice.tone?.title, choice.haptic.map { String(localized: "Vibration: \($0.title)") }]
+        [choice.icon.map { String(localized: $0.title) }, choice.tone?.title, choice.haptic.map { String(localized: "Vibration: \($0.title)") }]
             .compactMap(\.self).joined(separator: " \u{00B7} ")
     }
 

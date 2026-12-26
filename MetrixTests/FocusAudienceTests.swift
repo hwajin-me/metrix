@@ -97,6 +97,19 @@ struct FocusAudienceTests {
         #expect(defaults.data(forKey: FocusAudience.dataKey) == nil)
     }
 
+    @Test func focusDelegatesExceptionsToTheSystemAndPreservesOff() {
+        for style in InAppNotificationStyle.allCases {
+            #expect(style.presentation(focusSilencesApp: false) == style)
+            let expected: InAppNotificationStyle = style == .off ? .off : .system
+            #expect(style.presentation(focusSilencesApp: true) == expected)
+        }
+        let muted = UNMutableNotificationContent()
+        muted.sound = .default
+        muted.interruptionLevel = .timeSensitive
+        MessageAlert.mention.apply(to: muted, filter: .quiet)
+        #expect(muted.sound == nil && muted.interruptionLevel == .passive)
+    }
+
     @Test func systemPredicateAndLocalRestrictions() throws {
         let intent = MessageFocusIntent()
         intent.alerts = .standard

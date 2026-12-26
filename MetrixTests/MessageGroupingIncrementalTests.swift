@@ -6,6 +6,66 @@ import Testing
 
 @MainActor
 struct MessageGroupingIncrementalTests {
+    @Test func preparedRowsSurviveReopenWithoutReadingMessagesAgain() async {
+        let model = NSObject()
+        let cache = TimelineRowCache.shared(for: model)
+        let message = TimelineMessage(id: "$one", senderID: "@a:example.org", body: "Ready",
+                                      timestamp: Date(timeIntervalSince1970: 1), isOutgoing: false)
+        let key = TimelineRowCache.Key(version: 4, reachedStart: false, membership: false, state: true,
+                                       readerFilter: ReaderFilter(custom: "@hidden:test"), timeHeaders: .day)
+        var reads = 0
+        func messages() -> [TimelineMessage] { reads += 1; return [message] }
+        await cache.preload(key, messages: messages()) { true }
+        let reopened = TimelineRowCache.shared(for: model)
+        let rows = reopened.snapshot(key, messages: messages())
+        #expect(rows.rows.map(\.id) == ["$one"])
+        #expect(reads == 1)
+        #expect(rows.revision == 0)
+        var changed = key
+        changed.timeHeaders = .hour
+        #expect(reopened.snapshot(changed, messages: messages()).revision == 1)
+        #expect(reads == 2)
+        let replacement = NSObject()
+        #expect(TimelineRowCache.shared(for: replacement) !== cache)
+    }
+
+    @Test func discardedBackgroundResultCannotReplaceForegroundRows() async {
+        let cache = TimelineRowCache()
+        let key = TimelineRowCache.Key(version: 1, reachedStart: false, membership: true, state: true)
+        let old = TimelineMessage(id: "$old", senderID: "@a:test", body: "Old",
+                                  timestamp: Date(timeIntervalSince1970: 1), isOutgoing: false)
+        await cache.preload(key, messages: [old]) { false }
+        #expect(cache.snapshot(key, messages: []).rows.isEmpty)
+        let next = TimelineRowCache.Key(version: 2, reachedStart: false, membership: true, state: true)
+        let foreground = TimelineRowCache.Key(version: 3, reachedStart: false, membership: true, state: true)
+        // Simulate a foreground snapshot arriving at the commit point.
+        await cache.preload(next, messages: [old]) {
+            _ = cache.snapshot(foreground, messages: [])
+            return true
+        }
+        let result = cache.snapshot(foreground, messages: [old])
+        #expect(result.rows.isEmpty)
+        #expect(result.revision == 1)
+    }
+
+    @Test func speculativeGroupingSkipsLongHistories() async {
+        let cache = TimelineRowCache()
+        let key = TimelineRowCache.Key(version: 1, reachedStart: true, membership: true, state: true)
+        let message = TimelineMessage(id: "$one", senderID: "@a:test", body: "Skipped",
+                                      timestamp: Date(timeIntervalSince1970: 1), isOutgoing: false)
+        await cache.preload(key, messages: Array(repeating: message, count: 513)) { true }
+        #expect(cache.snapshot(key, messages: []).rows.isEmpty)
+    }
+
+    @Test func rowCacheEvictsTheLeastRecentlyUsedModel() {
+        let models = (0..<9).map { _ in NSObject() }
+        let caches = models.prefix(8).map { TimelineRowCache.shared(for: $0) }
+        #expect(TimelineRowCache.shared(for: models[0]) === caches[0])
+        _ = TimelineRowCache.shared(for: models[8])
+        #expect(TimelineRowCache.shared(for: models[0]) === caches[0])
+        #expect(TimelineRowCache.shared(for: models[1]) !== caches[1])
+    }
+
     @Test func duplicateIDsKeepTheLatestValueAtTheFirstPosition() {
         let original = TimelineMessage(id: "$echo", senderID: "@a:example.org", body: "Local",
                                        timestamp: Date(timeIntervalSince1970: 1), isOutgoing: true)

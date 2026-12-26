@@ -10,6 +10,7 @@ final class ContactsDirectory {
     private(set) var revision = 0
     private(set) var contactCount = 0
     private(set) var loadError: String?
+    private(set) var readyForNotifications = false
 
     var enabled: Bool {
         didSet {
@@ -72,6 +73,11 @@ final class ContactsDirectory {
         pendingReload?.cancel()
     }
 
+    func refreshAuthorization() {
+        guard enabled, CNContactStore.authorizationStatus(for: .contacts) != authorizationStatus else { return }
+        scheduleReload()
+    }
+
     func requestAccess() async {
         do {
             _ = try await CNContactStore().requestAccess(for: .contacts)
@@ -90,7 +96,12 @@ final class ContactsDirectory {
         return ContactPerson(id: id, name: record.displayName, hasImage: record.hasImage)
     }
 
-    /// The contact whose card holds this Matrix ID.
+    /// Full Matrix references for group notifications.
+    var notificationMatrixLinks: [String: ContactRecord.ID] {
+        guard enabled, isAuthorized, readyForNotifications else { return [:] }
+        return matcher.uniqueMatrixLinks
+    }
+
     func person(matrixID: String) -> ContactPerson? {
         _ = revision
         guard enabled, isAuthorized, let id = matcher.match(matrixID: matrixID), let record = records[id] else { return nil }
@@ -107,7 +118,16 @@ final class ContactsDirectory {
     }
 
     /// Tells the views that which conversation shows which contact changed.
-    func touch() { revision &+= 1 }
+    func touch() {
+        invalidateNotificationLinks()
+        revision &+= 1
+    }
+
+    private func invalidateNotificationLinks() {
+        #if os(iOS)
+        if defaults === UserDefaults.standard { NotificationContactIndex.save(nil, in: NotificationIcon.defaults) }
+        #endif
+    }
 
     /// The contact with this identifier, for a link the user made.
     func person(id: ContactRecord.ID) -> ContactPerson? {
@@ -135,6 +155,8 @@ final class ContactsDirectory {
     }
 
     func reload() async {
+        readyForNotifications = false
+        invalidateNotificationLinks()
         generation += 1
         let currentGeneration = generation
         authorizationStatus = CNContactStore.authorizationStatus(for: .contacts)
@@ -158,6 +180,7 @@ final class ContactsDirectory {
             matcher = result.1
             contactCount = records.count
             loadError = nil
+            readyForNotifications = true
             revision &+= 1
         } catch {
             guard currentGeneration == generation else { return }
@@ -179,6 +202,8 @@ final class ContactsDirectory {
     }
 
     private func scheduleReload() {
+        readyForNotifications = false
+        invalidateNotificationLinks()
         pendingReload?.cancel()
         // Invalidate results from a load already in progress.
         generation += 1

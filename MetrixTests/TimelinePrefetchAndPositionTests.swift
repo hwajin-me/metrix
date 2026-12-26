@@ -266,6 +266,62 @@ struct TimelinePrefetchAndPositionTests {
         ).isEmpty)
     }
 
+    @Test func preloadRulesRespectPriorityMembershipAndDeviceLimit() {
+        func planned(_ rule: ConversationPreloadRule, _ limit: Int = 3) -> [String] {
+            ConversationPrefetchPlanner.candidates(
+                visibleInOrder: ["active", "visible", "shared", "another", "last"],
+                priorRooms: ["left", "recent", "active", "shared", "recent"],
+                validRooms: ["active", "recent", "shared", "visible", "another", "last"],
+                activeRoomId: "active", limit: limit, rule: rule
+            )
+        }
+        #expect(planned(.off).isEmpty)
+        #expect(planned(.recent) == ["recent", "shared"])
+        #expect(planned(.recentThenVisible) == ["recent", "shared", "visible"])
+        #expect(planned(.visibleFirst) == ["visible", "shared", "another"])
+        #expect(planned(.recent, 1) == ["recent"])
+        #expect(planned(.recentThenVisible, 100) == ["recent", "shared", "visible", "another"])
+        #expect(planned(.recent, -1).isEmpty)
+    }
+
+    @Test func recentPreloadsAreScopedToTheAccountAndSurviveReopening() throws {
+        let suite = "ConversationPreloadTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        RecentRooms.note("a", account: "first", defaults: defaults)
+        RecentRooms.note("other", account: "second", defaults: defaults)
+        RecentRooms.note("b", account: "first", defaults: defaults)
+        RecentRooms.note("a", account: "first", defaults: defaults)
+        RecentRooms.note("a", account: "first", defaults: defaults)
+        let reopened = try #require(UserDefaults(suiteName: suite))
+        #expect(RecentRooms.ids(account: "first", defaults: reopened) == ["a", "b"])
+        #expect(RecentRooms.ids(account: "second", defaults: reopened) == ["other"])
+        #expect(RecentRooms.ids(account: nil, defaults: reopened).isEmpty)
+        RecentRooms.forget(account: "first", defaults: reopened)
+        #expect(RecentRooms.ids(account: "first", defaults: reopened).isEmpty)
+        #expect(RecentRooms.ids(account: "second", defaults: reopened) == ["other"])
+    }
+
+    @Test func scrollingStopsVisiblePreparationWithoutDroppingRecents() {
+        let list = VisibleConversations()
+        list.order = ["z", "a", "b"]
+        let first = UUID()
+        list.update(first, roomID: "z")
+        list.update(UUID(), roomID: "a")
+        list.update(UUID(), roomID: "a")
+        #expect(list.candidates == ["z", "a"])
+        list.scrolling = true
+        #expect(list.candidates.isEmpty)
+        let ids = ConversationPrefetchPlanner.candidates(
+            visibleInOrder: list.candidates, priorRooms: ["r"], validRooms: ["r", "a", "z"],
+            activeRoomId: nil, rule: .recentThenVisible
+        )
+        #expect(ids == ["r"])
+        list.update(first, roomID: nil)
+        list.scrolling = false
+        #expect(list.candidates == ["a"])
+    }
+
     @Test func mountedConversationPoolRespectsCapacityOrderAndAccountReset() {
         let pool = MountedConversationPool(capacity: 3)
         #expect(pool.syncAccount("@a:test").isEmpty)

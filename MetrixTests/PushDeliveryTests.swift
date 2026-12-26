@@ -265,10 +265,75 @@ struct PushDeliveryTests {
         #expect(await MessageDelivery.claimFromSync(owner: me, room: room, event: "$3", directory: directory, now: 1_005))
         // "New encrypted message" leaves the message itself to be shown, and a
         // push that cannot be read either knows of it.
-        let placeholder = MessageDelivery.placeholder("$4")
-        #expect(await MessageDelivery.claimFromSync(owner: me, room: room, event: placeholder, directory: directory, now: 1_000))
-        #expect(!MessageDelivery.claim(owner: me, room: room, event: placeholder, directory: directory, record: false, now: 1_010))
-        #expect(MessageDelivery.claim(owner: me, room: room, event: "$4", directory: directory, now: 1_010))
+        #expect(await MessageDelivery.reserveFromSync(owner: me, room: room, event: "$4", directory: directory,
+                                                       provisional: true, now: 1_000) == .first)
+        #expect(MessageDelivery.reserve(owner: me, room: room, event: "$4", directory: directory,
+                                        provisional: true, now: 1_010) == .duplicate)
+        #expect(MessageDelivery.reserve(owner: me, room: room, event: "$4", directory: directory,
+                                        provisional: false, now: 1_010) == .upgrade)
+        #expect(MessageDelivery.reserve(owner: me, room: room, event: "$4", directory: directory,
+                                        provisional: true, now: 1_011) == .duplicate)
+    }
+
+    @Test func simultaneousPlaceholderAndDecryptionAlertOnlyOnce() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let owner = me, conversation = room
+        for index in 0..<64 {
+            let event = "$race-\(index)"
+            async let sync = MessageDelivery.reserveFromSync(owner: owner, room: conversation, event: event,
+                                                             directory: directory, provisional: true)
+            let remote = Task.detached {
+                MessageDelivery.reserve(owner: owner, room: conversation, event: event,
+                                        directory: directory, provisional: false)
+            }
+            let (a, b) = await (sync, remote.value)
+            #expect((a == .first && b == .upgrade) || (a == .duplicate && b == .first))
+            #expect(!MessageDelivery.claim(owner: owner, room: conversation, event: event, directory: directory))
+        }
+    }
+
+    @Test func onlySameAccountRoomAndEventAreDuplicates() {
+        let receipt = MessageDelivery.token(owner: me, room: room, event: "$one")
+        let generic = DeliveredNotifications.Delivered(id: "fallback", date: synced,
+            content: content(["room_id": room, "event_id": "$one", MessageDelivery.provisionalKey: receipt]))
+        let rows = [
+            generic,
+            banner("earlier", ["event_id": "$one"], age: 10),
+            banner("decrypted", ["event_id": "$one"], age: 2),
+            banner("retry", ["event_id": "$one", "metrixDuplicate": true], age: 1),
+            banner("other-room", ["event_id": "$one", "roomId": "!other:x"]),
+            banner("other-owner", ["event_id": "$one", "userId": "@other:x"]),
+            banner("different", ["event_id": "$two"]),
+            banner("call", ["event_id": "$one", "metrixCall": "incoming"]),
+            banner("no-id"), banner("also-no-id")
+        ]
+        #expect(DeliveredNotifications.redundant(rows, owner: me) == ["earlier", "fallback", "retry"])
+        #expect(DeliveredNotifications.redundant([generic], owner: me).isEmpty)
+        #expect(DeliveredNotifications.redundant(rows, owner: "@other:x").isEmpty)
+        #expect(DeliveredNotifications.redundant(rows, owner: "").isEmpty)
+    }
+
+    @Test func repeatedFallbackAndDistinctEventsInTheSameRoom() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func reserve(_ event: String, provisional: Bool) -> MessageDelivery.Decision {
+            MessageDelivery.reserve(owner: me, room: room, event: event, directory: directory,
+                                    provisional: provisional, now: 1_000)
+        }
+        #expect(reserve("$generic", provisional: true) == .first)
+        #expect(reserve("$generic", provisional: true) == .duplicate)
+        #expect(reserve("$generic", provisional: false) == .upgrade)
+        #expect(reserve("$generic", provisional: false) == .duplicate)
+        let events = (1...100).map { "$different-\($0)" }
+        for event in events { #expect(reserve(event, provisional: false) == .first) }
+        for event in events { #expect(reserve(event, provisional: false) == .duplicate) }
+        let token = MessageDelivery.token(owner: me, room: room, event: "$generic")
+        #expect(token != MessageDelivery.token(owner: "other", room: room, event: "$generic"))
+        #expect(token != MessageDelivery.token(owner: me, room: "other", event: "$generic"))
+        #expect(token != MessageDelivery.token(owner: me, room: room, event: "$different"))
     }
 
     // MARK: - Late pushes

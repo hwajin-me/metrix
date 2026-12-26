@@ -153,7 +153,7 @@ struct MetrixApp: App {
     /// app leaves the screen, as Spaces change seldom; removed otherwise.
     private func writeSpacePictures() {
         let shared = UserDefaults(suiteName: AppGroup.identifier)
-        guard NotificationIcon.stored(in: shared) == .space else {
+        guard NotificationIcon.stored(in: shared) == .space || AlertStore.shared.choices.rooms.values.contains(where: { $0.icon == .space }) else {
             shared?.removeObject(forKey: NotificationIcon.spacePicturesKey)
             return
         }
@@ -172,7 +172,7 @@ struct MetrixApp: App {
 
     private var mainContent: some View {
         PrimaryWindowGate(ownership: windowOwnership) { isPrimary in
-            ContentView()
+            let window = ContentView()
                 .inAppBanners { appActions.pendingRoomId = $0 }
                 .respectsReduceMotion()
                 .environment(\.matrixService, contentService)
@@ -210,6 +210,8 @@ struct MetrixApp: App {
                 .onChange(of: matrixService.authState) { old, state in
                     // A session that ended without a sign-out (revoked elsewhere).
                     if case let .loggedIn(userId: account) = old, old != state {
+                        NotificationContactIndex.save(nil, in: NotificationIcon.defaults)
+                        NotificationArtwork.forget(AppGroup.containerURL, owner: account)
                         TimelineHeightCache.shared.clearAll()
                         if state == .loggedOut {
                             ScheduledMessages.shared.removeAccount(account)
@@ -270,6 +272,15 @@ struct MetrixApp: App {
                 // At launch, once for all windows: the lock asks only when it
                 // starts locked, and not again after a cancelled prompt.
                 .task { await appLock.returnedToForeground() }
+                .onChange(of: ContactsDirectory.shared.revision, initial: true) {
+                    if isPrimary { NotificationContacts.publish(matrixService) }
+                }
+                .onChange(of: isPrimary && matrixService.hasLoadedRooms) {
+                    if isPrimary { NotificationContacts.publish(matrixService) }
+                    if isPrimary, let owner = matrixService.userId() {
+                        ConversationIcon.publishExisting(owner: owner, rooms: matrixService.rooms)
+                    }
+                }
                 // Choosing the Space's picture has the next banner show it.
                 .onChange(of: notificationIcon) {
                     if isPrimary { writeSpacePictures() }
@@ -286,6 +297,7 @@ struct MetrixApp: App {
                     // and locks: taking a share empties it, and locking twice
                     // changes nothing.
                     if phase == .active {
+                        if isPrimary { ContactsDirectory.shared.refreshAuthorization() }
                         if isPrimary, push.deviceToken == nil, case .loggedIn = matrixService.authState { UIApplication.shared.registerForRemoteNotifications() }
                         takePendingShare()
                         Task { await appLock.returnedToForeground() }
@@ -296,6 +308,7 @@ struct MetrixApp: App {
                             MessageBursts.shared.flush()
                             notifications.registerCategories()
                             writeSpacePictures()
+                            NotificationContacts.publish(matrixService)
                         }
                     }
                     // A push may have set the badge meanwhile: the app's
@@ -303,6 +316,7 @@ struct MetrixApp: App {
                     // Not on coming back: the rooms are still those of the last visit.
                     if phase != .active { Task { await notifications.showBadge() } }
                 }
+            window
                 // Once both the account and Apple's device token are known,
                 // the homeserver learns where to send notifications.
                 .task(id: PusherDuty(isPrimary: isPrimary, request: pusherRequest, retry: push.retry)) {
@@ -376,6 +390,10 @@ struct MetrixApp: App {
                     // of pushed messages, under the same setting.
                     UserDefaults(suiteName: AppGroup.identifier)?
                         .set(notificationPreview.rawValue, forKey: NotificationPreview.key)
+                    if isPrimary { NotificationContacts.publish(matrixService) }
+                    if isPrimary, let owner = matrixService.userId() {
+                        ConversationIcon.publishExisting(owner: owner, rooms: matrixService.rooms)
+                    }
                     // The share extension asks for the face or code as well
                     // before it lists the conversations.
                     UserDefaults(suiteName: AppGroup.identifier)?

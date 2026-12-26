@@ -106,6 +106,7 @@ struct MainView: View { // swiftlint:disable:this type_body_length
 
     var body: some View {
         navigationContent
+        .modifier(ConversationPreloading(activeRoomId: selectedRoomId))
         .overlay {
             if showQuickSwitch {
                 quickSwitchOverlay

@@ -60,9 +60,7 @@ struct RoomListView: View {
     @State private var rowLimit = RoomListSections.windowStep
     @State private var feed = RoomFeed<RoomListQuery, RoomListSnapshot>(isSame: RoomListSnapshot.sameOrder)
     @State private var holds = RoomListHolds()
-    #if os(iOS)
-    @State private var preparation = VisibleConversations()
-    #endif
+    @Environment(\.visibleConversations) private var preparation
     @State private var inviteToDecline: RoomSummary?
     @State private var showDeclineConfirmation = false
     /// A conversation the user is about to report as spam.
@@ -148,28 +146,23 @@ struct RoomListView: View {
         .pullToRefresh { @MainActor in await matrixService.refreshNow() }
         // Rows stay where they are while the list moves; new places come after.
         .onScrollPhaseChange { _, phase in
-            #if os(iOS)
-            preparation.scrolling = phase.isScrolling
-            #endif
+            preparation?.scrolling = phase.isScrolling
             holds.scroll(phase.isScrolling) { feed.hold(holds.isHeld) }
         }
         // A list that goes away mid-scroll never says it stopped.
         .onDisappear {
-            #if os(iOS)
-            preparation.scrolling = false
-            #endif
+            preparation?.scrolling = false
             holds.release()
             feed.hold(false)
         }
-        #if os(iOS)
-        .environment(\.visibleConversations, preparation)
         .background {
-            ConversationPreparation(
-                rooms: preparation,
-                orderedVisible: pinned.map(\.id) + rows.map(\.id),
-                activeRoomId: selectedRoomId
-            )
+            if let preparation {
+                Color.clear.onChange(of: pinned.map(\.id) + rows.map(\.id), initial: true) { _, order in
+                    preparation.order = order
+                }
+            }
         }
+        #if os(iOS)
         // Nor under a finger: a row that moved would lose its tap.
         .gesture(TouchHold { down in
             holds.touch(down) { feed.hold(holds.isHeld) }
@@ -1532,12 +1525,12 @@ enum SpamReport {
     }
 }
 
-#if os(iOS)
 /// Observe only the rows on screen. The list itself never depends on these
 /// changes, so scrolling does not rebuild or re-sort the room list.
 @Observable @MainActor
 final class VisibleConversations {
     var scrolling = false
+    var order: [String] = []
     private var visible: [UUID: String] = [:]
 
     func update(_ token: UUID, roomID: String?) {
@@ -1549,7 +1542,9 @@ final class VisibleConversations {
     }
 
     var candidates: [String] {
-        scrolling ? [] : Set(visible.values).sorted()
+        let ids = visibleSet
+        guard !ids.isEmpty else { return [] }
+        return order.filter(ids.contains) + ids.subtracting(order).sorted()
     }
 }
 
@@ -1563,65 +1558,129 @@ struct ConversationVisibility: ViewModifier {
     @State private var token = UUID()
 
     func body(content: Content) -> some View {
+        if let rooms {
+            content
+                .onScrollVisibilityChange(threshold: 0.2) { visible in
+                    rooms.update(token, roomID: visible && room.membership == .joined && !room.isSpace ? room.id : nil)
+                }
+                .onDisappear { rooms.update(token, roomID: nil) }
+        } else {
+            content
+        }
+    }
+}
+
+/// Lives above the split view so a compact navigation push or a hidden
+/// sidebar doesn't cancel preparation of recent conversations.
+struct ConversationPreloading: ViewModifier {
+    let activeRoomId: String?
+    @State private var rooms = VisibleConversations()
+    @AppStorage(ConversationPreloadRule.key) private var rule = ConversationPreloadRule.standard
+
+    func body(content: Content) -> some View {
         content
-            .onScrollVisibilityChange(threshold: 0.2) { visible in
-                rooms?.update(token, roomID: visible && room.membership == .joined && !room.isSpace ? room.id : nil)
+            .environment(\.visibleConversations, rule.usesVisibleRooms ? rooms : nil)
+            .background {
+                ConversationPreparation(rooms: rooms, activeRoomId: activeRoomId, rule: rule)
             }
-            .onDisappear { rooms?.update(token, roomID: nil) }
     }
 }
 
 private struct ConversationPreparation: View {
     private struct PreparationKey: Equatable {
         let account: String?
-        let isActiveScene: Bool
+        let active: String?
         let ids: [String]
-        let mayPrepare: Bool
+        let enabled: Bool
     }
 
     let rooms: VisibleConversations
-    let orderedVisible: [String]
     let activeRoomId: String?
+    let rule: ConversationPreloadRule
     @Environment(\.scenePhase) private var scene
     @Environment(\.matrixService) private var service
+    @Environment(\.errorReporter) private var errors
+    @AppStorage(ConversationPreloadRule.countKey) private var count = ConversationPreloadRule.defaultCount
+
+    private var plan: PreparationKey {
+        let account = service.userId()
+        guard rule != .off, scene == .active, let account, service.authState == .loggedIn(userId: account),
+              !errors.needsSignIn, service.isNetworkConnected, SystemConditions.shared.now.mayPrefetch,
+              let matrix = service as? MatrixService else {
+            return PreparationKey(account: account, active: activeRoomId, ids: [], enabled: false)
+        }
+        let prior = RecentRooms.ids(account: account)
+        let visible = rule.usesVisibleRooms ? rooms.candidates : []
+        // Look up only the short candidate list. Avoid scanning the full
+        // account's rooms on every scroll, preview or receipt update.
+        let valid = Set((prior + visible).filter { id in
+            guard let room = matrix.publishedRoom(id) else { return false }
+            return room.membership == .joined && !room.isSpace
+        })
+        let ids = ConversationPrefetchPlanner.candidates(
+            visibleInOrder: visible, priorRooms: prior, validRooms: valid,
+            activeRoomId: activeRoomId, limit: count, rule: rule
+        )
+        return PreparationKey(account: account, active: activeRoomId, ids: ids, enabled: true)
+    }
 
     var body: some View {
-        let account = service.userId()
-        let isActiveScene = scene == .active
+        let key = plan
         let preserving: Set<String> = activeRoomId.map { [$0] } ?? []
-        let ids: [String] = {
-            guard isActiveScene, account != nil else { return [] }
-            let onScreen = rooms.visibleSet
-            let visibleInOrder = orderedVisible.filter { onScreen.contains($0) }
-                + onScreen.subtracting(orderedVisible).sorted()
-            let validRooms = Set(service.rooms.lazy.filter { $0.membership == .joined && !$0.isSpace }.map(\.id))
-            let prior = RecentRooms.ids(account: account)
-            return ConversationPrefetchPlanner.candidates(
-                visibleInOrder: visibleInOrder,
-                priorRooms: prior,
-                validRooms: validRooms,
-                activeRoomId: activeRoomId,
-                limit: 4
-            )
-        }()
         Color.clear.allowsHitTesting(false)
-            .task(id: PreparationKey(account: account, isActiveScene: isActiveScene, ids: ids,
-                                     mayPrepare: SystemConditions.shared.now.mayPrefetch)) {
-                guard isActiveScene, account != nil, !ids.isEmpty else {
+            .background {
+                if key.enabled, let matrix = service as? MatrixService {
+                    ForEach(key.ids, id: \.self) { id in
+                        if let model = matrix.cachedTimelineViewModel(roomId: id) {
+                            PreparedConversationRows(roomId: id, model: model)
+                                .id(ObjectIdentifier(model))
+                        }
+                    }
+                }
+            }
+            .task(id: key, priority: .utility) {
+                guard !Task.isCancelled else { return }
+                guard key.enabled else {
                     service.cancelPrewarming(preserving: preserving)
                     return
                 }
-                do { try await Task.sleep(for: .milliseconds(350)) }
-                catch { return }
-                guard !Task.isCancelled, scene == .active, service.userId() == account else {
-                    service.cancelPrewarming(preserving: preserving)
-                    return
+                if !key.ids.isEmpty {
+                    do { try await Task.sleep(for: .milliseconds(350)) }
+                    catch { return }
                 }
-                await service.prewarmTimelines(roomIds: ids, preserving: preserving)
+                guard !Task.isCancelled, scene == .active, service.userId() == key.account else { return }
+                await service.prewarmTimelines(roomIds: key.ids, preserving: preserving)
             }
-            .onDisappear {
-                service.cancelPrewarming(preserving: preserving)
-            }
+            .onDisappear { service.cancelPrewarming(preserving: preserving) }
     }
 }
-#endif
+
+/// Only immutable message data is grouped. No composer, receipts, media
+/// views or scroll-position handlers run for a speculative conversation.
+private struct PreparedConversationRows: View {
+    let roomId: String
+    let model: any TimelineViewModelProtocol
+    @AppStorage("behavior.showMembershipEvents") private var membership = true
+    @AppStorage("behavior.showStateEvents") private var state = true
+    @AppStorage(ReaderFilter.bridgeKey) private var hideBridges = true
+    @AppStorage(ReaderFilter.customKey) private var hiddenReaders = ""
+    @AppStorage(TimeHeaderSpacing.key) private var timeHeaders = TimeHeaderSpacing.standard
+
+    var body: some View {
+        let overrides = RoomBehaviorStore.shared.overrides(for: roomId)
+        let key = TimelineRowCache.Key(
+            version: model.messagesVersion, reachedStart: model.hasReachedStart,
+            membership: overrides.showMembershipEvents ?? membership, state: overrides.showStateEvents ?? state,
+            readerFilter: ReaderFilter(hideBridges: hideBridges, custom: hiddenReaders), timeHeaders: timeHeaders
+        )
+        Color.clear.task(id: key, priority: .utility) {
+            do { try await Task.sleep(for: .milliseconds(150)) }
+            catch { return }
+            guard !Task.isCancelled, model.timelineFocus == .live, !model.messages.isEmpty,
+                  model.messagesVersion == key.version, SystemConditions.shared.now.mayPrefetch else { return }
+            await TimelineRowCache.shared(for: model).preload(key, messages: model.messages) {
+                model.messagesVersion == key.version && model.hasReachedStart == key.reachedStart
+            }
+        }
+    }
+}

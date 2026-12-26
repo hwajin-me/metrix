@@ -199,7 +199,8 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
            let room = matrixService?.publishedRoom(event.roomId) {
             CallCenter.shared.noteRing(in: room.id)
             announceCall(in: room, ring: CallPush(eventId: eventId, roomId: room.id, expiresAt: min(expiry, .now + CallPush.longestRing),
-                isVideo: event.callIsVideo, callerName: NotificationPreview.current.callName(roomName: room.name)))
+                isVideo: event.callIsVideo, callerName: NotificationPreview.current.callName(
+                    roomName: room.name, contactName: NotificationContacts.caller(in: room, service: matrixService, sender: event.senderId))))
             return
         }
         var event = event
@@ -250,18 +251,17 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         let deliveryEventId = Self.canonicalEventID(messageEventId: event.messageEventId,
                                                     bridgeEventID: event.bridgeEventID)
         if event.callEventId == nil, let id = deliveryEventId {
-            // Provisional UTD placeholders check for an existing APNs claim
-            // without consuming the receipt needed by their decrypted replacement.
-            // They leave one of their own, so that a late push knows of them.
-            guard let owner = matrixService?.userId() else { return }
-            let isPlaceholder = event.replacementID != nil
-            guard await MessageDelivery.claimFromSync(owner: owner, room: event.roomId, event: id,
-                                                      directory: AppGroup.containerURL, record: !isPlaceholder) else { return }
-            if isPlaceholder {
-                guard await MessageDelivery.claimFromSync(owner: owner, room: event.roomId, event: MessageDelivery.placeholder(id),
-                                                          directory: AppGroup.containerURL) else { return }
+            let receipt = await MessageDelivery.reserveFromSync(
+                owner: account, room: event.roomId, event: id, directory: AppGroup.containerURL,
+                provisional: event.replacementID != nil)
+            guard receipt != .duplicate, !Task.isCancelled, account == matrixService?.userId() else { return }
+            if receipt == .upgrade {
+                if await MessageDelivery.removeProvisional(owner: account, room: event.roomId, event: id) {
+                    event.playsSound = false
+                }
+                guard !Task.isCancelled, account == matrixService?.userId() else { return }
             }
-            guard !Task.isCancelled, owner == matrixService?.userId() else { return }
+            if let placeholder = event.replacementID, placeholders[placeholder] != ticket { return }
         }
         if push?.policyRevision != policyRevision {
             // Account rules can change during the cross-process receipt claim.
@@ -283,17 +283,19 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         ) { return }
         let filter = MessageAlert.Filter.current(in: store)
         let watching = isWatching(event.roomId)
+        let names = NotificationContacts.names(for: event, service: service, preview: preview)
         if !watching, filter.allows(kind),
-           InAppBanners.shared.present(event, preview: preview, isAppActive: UIApplication.shared.applicationState == .active, owner: matrixService?.userId()) { return }
-        let banner = preview.banner(
-            roomName: event.roomName, author: event.messageAuthor,
-            message: event.messageBody, isDirect: event.isDirect
-        )
+           InAppBanners.shared.present(event, names: names, preview: preview, isAppActive: UIApplication.shared.applicationState == .active, owner: matrixService?.userId()) { return }
+        let banner = preview.banner(names: names, message: event.messageBody)
         let content = UNMutableNotificationContent()
         content.title = banner.title
         content.body = banner.body
+        let delegated = UIApplication.shared.applicationState == .active && InAppNotificationStyle.current == .banner
+            && AppleFocusStatus.silencesApp
         content.sound = event.playsSound
-            ? AlertStore.shared.choices.sound(room: event.roomId, sender: event.senderId) : nil
+            ? AlertStore.shared.choices.sound(room: event.roomId, sender: event.senderId,
+                soundEnabled: !delegated || InAppNotificationStyle.playsSound,
+                hapticsEnabled: !delegated || InAppNotificationStyle.vibrates) : nil
         content.subtitle = event.isMention && preview != .nothing ? "Mentioned you" : ""
         content.relevanceScore = event.isMention ? 1 : 0.5
         if event.isMention,
@@ -305,8 +307,14 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         content.userInfo = ["roomId": event.roomId, "userId": matrixService?.userId() ?? "",
                             NotificationPreview.limitKey: preview.rawValue]
         content.userInfo["event_id"] = deliveryEventId
+        if event.replacementID != nil, let deliveryEventId {
+            content.userInfo[MessageDelivery.provisionalKey] = MessageDelivery.token(
+                owner: account, room: event.roomId, event: deliveryEventId)
+        }
         content.userInfo["metrixSender"] = event.senderId
-        if event.isInThread { content.userInfo["metrixThread"] = true }
+        content.userInfo["metrixReactionTarget"] = event.reactionTarget
+        content.setReplyRoute(inThread: event.isInThread, root: event.threadRoot,
+                              unavailable: event.replacementID != nil || event.reactionTarget != nil)
         if event.callEventId == nil { content.userInfo[FocusAudience.matchedKey] = revision }
         content.categoryIdentifier = Self.roomMessageCategory
         if watching { content.interruptionLevel = .passive }
@@ -320,9 +328,35 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         let requestID = event.replacementID
             ?? deliveryEventId.map { "room-\(event.roomId)-\($0)" }
             ?? "room-\(event.roomId)-\(Date.now.timeIntervalSince1970)"
+        // A local fallback should carry the same verified contact as an
+        // expanded push. Never put a Contacts identifier in userInfo.
+        var outgoing: UNNotificationContent = content
+        if !watching, names.contactID != nil, let sender = event.senderId,
+           AlertStore.shared.choices.icon(room: event.roomId, defaults: store) != .appIcon {
+            let styled = await BannerSupport.communicating(
+                content, conversation: event.roomId, names: names, senderId: sender,
+                senderImage: nil, roomImage: nil, ownUserId: account, donates: false)
+            guard !Task.isCancelled, matrixService?.userId() == account,
+                  PushWait.lets(mode(for: event), isMention: event.isMention),
+                  kind.allowsDelivery(in: store, owner: account, sender: sender, room: event.roomId,
+                                      body: event.focusText) else { return }
+            let current = NotificationPreview.current
+            let stale = NotificationContacts.names(for: event, service: service, preview: current) != names
+            if push?.policyRevision != policyRevision {
+                let latest = push?.presentation(owner: account, room: event.roomId, sender: sender,
+                    bridges: nil, spaces: Array(service.publishedRoom(event.roomId)?.parentSpaceIds ?? []))
+                guard latest?.alert != .blocked else { return }
+                if latest?.alert == .silent { content.sound = nil }
+                outgoing = NotificationPreview.nothing.limitedContent(content)
+            } else if stale || current.tightens(preview) {
+                outgoing = (stale ? NotificationPreview.nothing : current).limitedContent(content)
+            } else {
+                outgoing = styled ?? content
+            }
+        }
         try? await UNUserNotificationCenter.current().add(UNNotificationRequest(
             identifier: requestID,
-            content: content, trigger: nil
+            content: outgoing, trigger: nil
         ))
     }
 
@@ -347,10 +381,15 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         let room = matrixService?.publishedRoom(event.roomId)
         return PushWait.tells(
             waited: waited, isWatching: isWatching(event.roomId),
-            isDelivered: delivered.contains { $0.request.content.userInfo["event_id"] as? String == id },
+            isDelivered: delivered.contains {
+                let info = $0.request.content.userInfo
+                return info["event_id"] as? String == id && info["roomId"] as? String == event.roomId
+                    && info["userId"] as? String == matrixService?.userId()
+                    && info[MessageDelivery.provisionalKey] == nil && info["metrixDuplicate"] as? Bool != true
+            },
             isRead: room.map {
                 PushWait.isRead(unread: $0.notificationCount + $0.highlightCount, clearedAt: $0.optimisticClearedAt, arrived: arrived,
-                                waited: waited, isCounted: !event.isInThread && event.replacementID == nil)
+                                waited: waited, isCounted: !event.isInThread && event.reactionTarget == nil && event.replacementID == nil)
             } ?? false,
             mode: mode(for: event), isMention: event.isMention)
     }
@@ -412,6 +451,17 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         reconciling = true
         Task { @MainActor in
             defer { reconciling = false }
+            // The duplicate markers do not need a successful sync.
+            if let owner = matrixService?.userId() {
+                let center = UNUserNotificationCenter.current()
+                let delivered = await center.deliveredNotifications()
+                if owner == matrixService?.userId() {
+                    let extra = DeliveredNotifications.redundant(
+                        delivered.map { .init(id: $0.request.identifier, date: $0.date, content: $0.request.content) },
+                        owner: owner)
+                    if !extra.isEmpty { center.removeDeliveredNotifications(withIdentifiers: extra) }
+                }
+            }
             while !questions.open.isEmpty, UIApplication.shared.applicationState != .background {
                 if await !reconcile(settle: .seconds(5)) { try? await Task.sleep(for: .seconds(1)) }
             }
@@ -491,11 +541,14 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
         if room.isDirect, !watching, !silent { CallRinger.shared.start() }
 
         let content = UNMutableNotificationContent()
-        content.title = NotificationPreview.current.callTitle(roomName: room.name, isDirect: room.isDirect)
+        let preview = NotificationPreview.current
+        content.title = preview.callTitle(roomName: room.name, isDirect: room.isDirect, missed: missed,
+                                          contactName: NotificationContacts.caller(in: room, service: matrixService))
         content.body = missed ? "Missed call." : "Open the room to join."
         content.sound = silent || room.isDirect ? nil : .default
         content.threadIdentifier = room.id
         content.userInfo = ["roomId": room.id, "userId": matrixService.userId() ?? "",
+                            NotificationPreview.limitKey: preview.rawValue,
                             "metrixCall": (missed ? NotificationPreview.CallState.missed : .incoming).rawValue]
         content.categoryIdentifier = Self.roomMessageCategory
         content.interruptionLevel = silent || watching ? .passive : .timeSensitive
@@ -590,8 +643,10 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             let preview: NotificationPreview = local?.generic == true ? .nothing : .current
             let safe = preview.limitedContent(content)
             let passive = content.interruptionLevel == .passive
+            let delegated = InAppNotificationStyle.current == .banner && AppleFocusStatus.silencesApp
             let audible = !passive && local?.alert != .silent && content.sound != nil
-            if !passive, summary != nil, InAppBanners.shared.presentRemote(safe, owner: owner, room: room,
+                && (!delegated || InAppNotificationStyle.playsSound)
+            if !passive, let summary, InAppBanners.shared.presentRemote(safe, owner: owner, room: room, summary: summary,
                                                  kind: kind, playsSound: audible,
                                                  identifier: notification.request.identifier) { return [] }
             // willPresent can only choose presentation options for the original.
@@ -630,7 +685,7 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
                InAppBanners.shared.canShowInApp {
                 guard !isWatching(room) else { return [] }
                 if InAppBanners.shared.presentRemote(preview.limitedContent(content), owner: owner, room: room,
-                    kind: kind, playsSound: content.sound != nil && policy?.alert != .silent,
+                    summary: matrixService?.publishedRoom(room), kind: kind, playsSound: content.sound != nil && policy?.alert != .silent,
                     identifier: notification.request.identifier) { return [] }
             }
             let original = (content.userInfo[NotificationPreview.limitKey] as? String)
@@ -689,13 +744,13 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
             if let text {
                 guard !text.isEmpty else { return nil }
                 guard let roomId, let notDone else { return notDone }
-                return await sendReply(text, to: roomId, expectedOwner: owner, notDone: notDone)
+                return await sendReply(text, to: roomId, expectedOwner: owner, target: banner.quickReplyTarget, notDone: notDone)
             }
             if banner.categoryIdentifier == Self.verificationCategory {
                 matrixService.shouldPresentVerificationSheet = true
             } else if banner.categoryIdentifier == Self.roomMessageCategory, let roomId {
                 if action == UNNotificationDefaultActionIdentifier,
-                   let uri = InAppMessage.destination(room: roomId, event: banner.userInfo["event_id"] as? String) {
+                   let uri = InAppMessage.destination(room: roomId, event: banner.notificationDestinationID) {
                     matrixService.pendingDeepLink = uri
                 } else {
                     appActions?.pendingRoomId = roomId
@@ -747,13 +802,13 @@ final class NotificationCoordinator: NSObject, @preconcurrency UNUserNotificatio
     /// Sends a reply typed into a banner, and returns only once it has
     /// reached the server: iOS keeps the app running until then and no longer.
     private func sendReply(_ text: String, to roomId: String, expectedOwner: String,
-                           notDone: UNMutableNotificationContent) async -> UNMutableNotificationContent? {
+                           target: MatrixService.QuickReplyTarget, notDone: UNMutableNotificationContent) async -> UNMutableNotificationContent? {
         // An older banner still offers it after the app lock was turned on.
         guard let matrixService, !UserDefaults.standard.bool(forKey: AppLock.key) else { return notDone }
         // Started for this alone, nothing else would turn a queue that an
         // earlier failure stopped on again.
         matrixService.startSyncIfNeeded()
-        switch await matrixService.sendTextNow(roomId: roomId, text: text, expectedOwner: expectedOwner) {
+        switch await matrixService.sendTextNow(roomId: roomId, text: text, expectedOwner: expectedOwner, target: target) {
         case .sent: return nil
         case .queued:
             notDone.title = "Reply will send when online"
